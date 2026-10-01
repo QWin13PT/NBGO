@@ -1,0 +1,32 @@
+---
+description: Verification, testing, performance budgets, failure handling
+alwaysApply: false
+---
+
+# Testing (AGENTS.md §10–§12)
+
+## Offline (agent-runnable)
+
+- `tools/validate_hlsl.py`: compile all shaders; fail on error/warning; report instruction counts and register pressure.
+- Unit tests (Python) for tools; HLSL math golden tests via `fxc` when a GPU runner exists; otherwise static checks (`UNVERIFIED-GPU`).
+- INI lint: duplicate sections, undefined refs, missing includes.
+- Hash table check: all replacement hashes exist in `shader_catalog.json` for the current build.
+
+## Online (human-run, agent-specified)
+
+- Standard capture set (same camera, same time-of-day) → `captures/reference` (vanilla) vs `captures/results`.
+- `diff_captures.py` metrics + side-by-side; flag UI changes, black frames, NaN speckles, flicker.
+- Stress: loading screens, cutscenes, pause, binoculars, NVG, fast pans, weather, alt-tab, resolution change.
+
+## Performance budgets (initial)
+
+Target: RTX 3060-class at 1440p, 60 FPS, Balanced preset.
+Per-feature: SSAO ≤ 1.0 ms, SSR ≤ 1.5 ms, clouds ≤ 2.0 ms (temporal), water ≤ 0.7 ms, post chain ≤ 1.0 ms, total mod ≤ 5–6 ms. Never claim a budget is met without measurements in `bench_report.md`.
+
+## Failure handling
+
+- **Crash on inject:** last known-good deploy, bisect INI modules, log in `STATE.md`.
+- **Black screen / flicker:** resource hazards, format mismatches, missing clears, wrong stage insertion.
+- **Hash mismatch after update:** halt; regenerate catalogs; do not edit hashes blindly.
+- **Cannot obtain a buffer:** record in `DECISIONS.md`, propose alternatives, escalate to the human.
+- **Uncertainty:** 2–3 hypotheses ranked by evidence, cheapest discriminating experiment for each.

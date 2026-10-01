@@ -1,0 +1,25 @@
+---
+description: Phase definitions and gates — pull this in when planning
+alwaysApply: false
+---
+
+# Phases (AGENTS.md §8)
+
+Each phase: Tasks → Deliverables → Gate. Do not enter the next phase until the gate passes.
+
+- **Phase 0** Bootstrap & Safety — layout, deploy/rollback, validate_hlsl, glossary. Gate: unmodified Steam launch + deploy/rollback of a harmless test file.
+- **Phase 1** Prior art & injection spike — wiki hook-check (`CheckModuleHook`), Gate P (runtime bypass preferred over patched *copy*), Routes A (3DMigoto as d3d11.dll), B (chained), C (our ASI), D (RenderDoc analysis, always). Gate: one primary injection route with evidence + trivial shader tint confirmed.
+- **Phase 2** Frame recon — 2A targeted for Tier 1, 2B full recon. See `20-recon.mdc`.
+- **Phase 3** Core library & debug views — `common/*.hlsli`, debug views, settings JSON→INI. Gate: debug views in ≥5 scenarios.
+- **Phase 4** Tier 1 first wins — AO upgrade, bloom upgrade, tonemap+grading, TAA (or documented fallback). Independent effects first. Each has a toggle and A/B screenshots.
+- **Phase 5** Lighting & PBR.
+- **Phase 6** Sky, atmosphere, volumetric clouds.
+- **Phase 7** Water.
+- **Phase 8** Fixes & extras (Fusion-Fix-style).
+- **Phase 9** Packaging, UX (ImGui later), presets, clean-machine install test.
+
+Full task lists live in `AGENTS.md`. When planning, read that section rather than inventing scope.
+
+## Gate P reminder
+
+Follow the wiki page for the hook-check patch; never invent offsets. Verify the human's exe matches the documented signature and version; if not, stop. Prefer a runtime bypass inside our plugin (Route C). A patched copy is only for Routes A/B/D, only with consent, never on the pristine file.

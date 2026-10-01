@@ -1,0 +1,33 @@
+---
+description: Frame reconnaissance and human-in-the-loop protocol
+globs: analysis/**,tools/**
+alwaysApply: false
+---
+
+# Frame reconnaissance (AGENTS.md Phase 2 + §5)
+
+The agent cannot see the game running. Visual verification comes from screenshots/captures the human places in `captures/inbox/`.
+
+Offline: read logs, parse dumps, decompile/compile HLSL, write INI, run tests, generate reports, diff outputs. Cannot: launch the game, hunt shaders interactively, or judge visuals.
+
+## Phase 2A (do first — Tier 1)
+
+Identify with hashes + confidence: depth + reversed-Z, G-buffer normals/depth, camera matrices, the two SSAO passes and their consumer, lighting-combine/tonemap, bloom, velocity map, color-grading LUT, final AA. Scenes: day exterior, night, interior.
+
+## Phase 2B (before Tier 2)
+
+Full pass list, full G-buffer decode, scenario matrix (day, dusk, night, rain, fog, interior, water, vegetation, cutscene, vehicle). Cross-reference MGSV Modding Wiki (FoxKit lights/water, Fx Nodes, FILTERLUT, NVG).
+
+## Deliverables
+
+- `tools/parse_frameanalysis.py` → timeline JSON
+- `analysis/passes.md` — named passes, formats, producer/consumer, evidence
+- `analysis/shader_catalog.json` — hash → stage, role, IO, cbuffers, confidence, evidence
+- `analysis/resources_catalog.json`
+- `FINDINGS.md` sections for G-buffer, depth, camera matrices, lighting, sky, water
+
+Courrèges 2017 (Appendix A of `AGENTS.md`) is a **hypothesis list only**. Re-verify on this build.
+
+## Confidence
+
+Never promote `HYPOTHESIS` → `VERIFIED` without evidence (log line, hash, RenderDoc event ID, or a debug-view screenshot confirmed by the human).

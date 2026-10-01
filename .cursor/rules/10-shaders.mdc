@@ -1,0 +1,19 @@
+---
+description: Shader engineering conventions (HLSL SM 5.0)
+globs: src/shaders/**/*.hlsl,src/shaders/**/*.hlsli
+alwaysApply: false
+---
+
+# Shader engineering (AGENTS.md §9)
+
+- Target **SM 5.0** (`ps_5_0`, `cs_5_0`, etc.). Compile with `/Zi /O3 /WX` in the CI-equivalent script (`tools/validate_hlsl.py`).
+- Replacement shaders: preserve the **exact input/output signature and register bindings** of the original (from decompiled output). Only change the math. Keep an `// ORIGINAL_HASH: xxxxxxxx` and `// GAME_BUILD: ...` header.
+- All tunables in a `cbuffer` / `[Constants]` backed struct; no magic numbers inline without a named constant.
+- Guard against NaN/inf: `saturate`, `max(eps,...)`, `isfinite` debug path; never output negative or NaN to HDR targets.
+- Respect the game's color pipeline: confirm whether a pass operates in linear HDR, gamma, or log; do not mix.
+- Never sample a resource that is simultaneously bound as an RTV/UAV (hazard). Use copy passes where needed.
+- Decompiled shaders: treat as reference; rewrite cleanly, don't paste whole dumps into the repo.
+- Every module exposes `enable`, `intensity`, and a debug flag; default = off for risky modules.
+- Prefer **additive new passes** over editing fragile original shaders when equivalent quality is possible.
+
+Naming: replacements live in `src/shaders/replacements/` as `{hash}-{stage}_replace.hlsl` (example `1234abcd-ps_replace.hlsl`). Shared headers in `src/shaders/common/`. New full-screen/compute passes in `src/shaders/custom/`.

@@ -1,0 +1,62 @@
+# Local machine config (game path, GPU notes). Never commit.
+config.local.json
+
+# Generated deploy payload (built from src/; copied into the game folder by tools/deploy.py)
+dist/*
+!dist/.gitkeep
+!dist/README.md
+
+# Raw dumps and captured binaries — never commit game assets
+analysis/raw/*
+!analysis/raw/README.md
+game_dumps/*
+!game_dumps/README.md
+ShaderCache/
+_mgsvcs_backup/
+
+# Binary / proprietary formats
+*.bin
+*.rdc
+*.cso
+*.pdb
+*.dds
+*.fpk
+*.fpkd
+*.dat
+*.pftxs
+*.exe
+*.dll
+*.asi
+
+# Human screenshot drops (keep folder READMEs)
+captures/inbox/**
+captures/reference/**
+captures/results/**
+!captures/inbox/.gitkeep
+!captures/inbox/README.md
+!captures/reference/.gitkeep
+!captures/reference/README.md
+!captures/results/.gitkeep
+!captures/results/README.md
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+.env
+
+# OS / editors
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*~
+.vs/
+.vscode/
+*.user
+
+# Git hook backup copies
+.git/hooks/*.bak

@@ -1,0 +1,430 @@
+"""Copy the MGSV-CS payload (dist/) into the game folder, with backup and rollback.
+
+Never copies mgsvtpp.exe or anything under master/. Game path comes from
+--game-dir, env MGSVCS_GAME_DIR, or gitignored config.local.json.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+EXE_NAME = "mgsvtpp.exe"
+BACKUP_DIR_NAME = "_mgsvcs_backup"
+MANIFEST_NAME = "manifest.json"
+CONFIG_NAME = "config.local.json"
+TEST_FILE_NAME = "mgsvcs_phase0_test.txt"
+FORBIDDEN_FILE_NAMES = {EXE_NAME.lower()}
+FORBIDDEN_DIR_PREFIXES = ("master",)
+
+# Files that are part of this repo's dist/ bookkeeping, not a game payload.
+DIST_SKIP_NAMES = {".gitkeep", "readme.md"}
+
+
+class DeployError(Exception):
+    pass
+
+
+def repo_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def dist_dir(root: Path | None = None) -> Path:
+    return (root or repo_root()) / "dist"
+
+
+def config_path(root: Path | None = None) -> Path:
+    return (root or repo_root()) / CONFIG_NAME
+
+
+def load_config(root: Path | None = None) -> dict[str, Any]:
+    path = config_path(root)
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise DeployError(f"Could not parse {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise DeployError(f"{path} must contain a JSON object")
+    return data
+
+
+def resolve_game_dir(
+    cli_game_dir: str | None,
+    root: Path | None = None,
+) -> Path:
+    if cli_game_dir:
+        return Path(cli_game_dir).expanduser().resolve()
+    env = os.environ.get("MGSVCS_GAME_DIR")
+    if env:
+        return Path(env).expanduser().resolve()
+    cfg = load_config(root)
+    raw = cfg.get("game_dir")
+    if isinstance(raw, str) and raw.strip():
+        return Path(raw).expanduser().resolve()
+    example = (root or repo_root()) / "config.local.json.example"
+    raise DeployError(
+        "No game folder set. Pass --game-dir, set MGSVCS_GAME_DIR, or copy "
+        f"{example.name} to {CONFIG_NAME} and edit game_dir."
+    )
+
+
+def require_game_exe(game_dir: Path) -> Path:
+    exe = game_dir / EXE_NAME
+    if not exe.is_file():
+        raise DeployError(
+            f"Did not find {EXE_NAME} in {game_dir}. "
+            "Point game_dir at the folder that contains the game executable "
+            "(usually ...\\steamapps\\common\\MGS_TPP)."
+        )
+    return exe
+
+
+def backup_dir(game_dir: Path) -> Path:
+    return game_dir / BACKUP_DIR_NAME
+
+
+def manifest_path(game_dir: Path) -> Path:
+    return backup_dir(game_dir) / MANIFEST_NAME
+
+
+def read_manifest(game_dir: Path) -> dict[str, Any] | None:
+    path = manifest_path(game_dir)
+    if not path.is_file():
+        return None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise DeployError(f"Corrupt manifest at {path}")
+    return data
+
+
+def write_manifest(game_dir: Path, data: dict[str, Any], dry_run: bool) -> None:
+    path = manifest_path(game_dir)
+    if dry_run:
+        print(f"[dry-run] would write {path}")
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def rel_posix(path: Path) -> str:
+    return path.as_posix()
+
+
+def is_forbidden_relative(rel: Path) -> str | None:
+    """Return a reason if this relative payload path must not be copied."""
+    parts = [p.lower() for p in rel.parts]
+    if not parts:
+        return "empty path"
+    if parts[0] in FORBIDDEN_DIR_PREFIXES:
+        return f"refuses to touch game archives ({rel.as_posix()})"
+    if parts[-1] in FORBIDDEN_FILE_NAMES:
+        return f"refuses to copy {parts[-1]}"
+    if parts[0] == BACKUP_DIR_NAME.lower():
+        return "refuses to write into the backup folder"
+    return None
+
+
+def iter_payload_files(payload: Path) -> list[Path]:
+    if not payload.is_dir():
+        raise DeployError(f"Payload folder does not exist: {payload}")
+    files: list[Path] = []
+    for path in sorted(payload.rglob("*")):
+        if not path.is_file():
+            continue
+        if path.name.lower() in DIST_SKIP_NAMES:
+            continue
+        files.append(path)
+    return files
+
+
+def payload_relative(payload: Path, file_path: Path) -> Path:
+    return file_path.relative_to(payload)
+
+
+def prepare_test(payload: Path, dry_run: bool) -> Path:
+    payload.mkdir(parents=True, exist_ok=True)
+    dest = payload / TEST_FILE_NAME
+    body = (
+        "MGSV-CS Phase 0 safety test file.\n"
+        "Harmless. Safe to delete. Created by tools/deploy.py --prepare-test.\n"
+        f"created_utc={datetime.now(timezone.utc).isoformat()}\n"
+    )
+    if dry_run:
+        print(f"[dry-run] would write {dest}")
+        return dest
+    dest.write_text(body, encoding="utf-8")
+    print(f"Wrote test payload {dest}")
+    return dest
+
+
+def init_config(game_dir: Path, root: Path, dry_run: bool) -> Path:
+    path = config_path(root)
+    data = {"game_dir": str(game_dir)}
+    if dry_run:
+        print(f"[dry-run] would write {path}: {data}")
+        return path
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    print(f"Wrote {path}")
+    return path
+
+
+def plan_deploy(payload: Path, game_dir: Path) -> dict[str, Any]:
+    require_game_exe(game_dir)
+    existing = read_manifest(game_dir) or {
+        "version": 1,
+        "game_dir": str(game_dir),
+        "added": [],
+        "replaced": [],
+    }
+    added = set(existing.get("added") or [])
+    replaced = {entry["rel"]: entry for entry in existing.get("replaced") or []}
+
+    files = iter_payload_files(payload)
+    if not files:
+        raise DeployError(
+            f"{payload} has no payload files. Run: python tools/deploy.py --prepare-test"
+        )
+
+    actions: list[dict[str, str]] = []
+    new_added = set(added)
+    new_replaced = dict(replaced)
+
+    for src in files:
+        rel = payload_relative(payload, src)
+        reason = is_forbidden_relative(rel)
+        if reason:
+            raise DeployError(f"Blocked payload file {rel.as_posix()}: {reason}")
+        dest = game_dir / rel
+        rel_s = rel_posix(rel)
+        if dest.exists():
+            if rel_s in new_added:
+                actions.append({"op": "overwrite_ours", "rel": rel_s})
+            elif rel_s in new_replaced:
+                actions.append({"op": "overwrite_replaced", "rel": rel_s})
+            else:
+                actions.append({"op": "replace", "rel": rel_s})
+                new_replaced[rel_s] = {
+                    "rel": rel_s,
+                    "backup": rel_posix(Path(BACKUP_DIR_NAME) / "files" / rel),
+                }
+        else:
+            actions.append({"op": "add", "rel": rel_s})
+            new_added.add(rel_s)
+
+    return {
+        "actions": actions,
+        "manifest": {
+            "version": 1,
+            "game_dir": str(game_dir),
+            "updated_utc": datetime.now(timezone.utc).isoformat(),
+            "added": sorted(new_added),
+            "replaced": sorted(new_replaced.values(), key=lambda e: e["rel"]),
+        },
+    }
+
+
+def copy_with_parents(src: Path, dest: Path, dry_run: bool) -> None:
+    if dry_run:
+        print(f"[dry-run] copy {src} -> {dest}")
+        return
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dest)
+
+
+def execute_deploy(
+    payload: Path,
+    game_dir: Path,
+    plan: dict[str, Any],
+    dry_run: bool,
+) -> None:
+    bdir = backup_dir(game_dir)
+    files_backup = bdir / "files"
+    for action in plan["actions"]:
+        rel = Path(action["rel"])
+        src = payload / rel
+        dest = game_dir / rel
+        op = action["op"]
+        if op == "replace":
+            backup_dest = files_backup / rel
+            copy_with_parents(dest, backup_dest, dry_run)
+            copy_with_parents(src, dest, dry_run)
+            print(f"replace {rel.as_posix()} (original backed up)")
+        elif op in {"add", "overwrite_ours", "overwrite_replaced"}:
+            copy_with_parents(src, dest, dry_run)
+            print(f"{op} {rel.as_posix()}")
+        else:
+            raise DeployError(f"Unknown op {op}")
+    write_manifest(game_dir, plan["manifest"], dry_run)
+    print("Deploy finished." if not dry_run else "[dry-run] deploy not applied.")
+
+
+def execute_rollback(game_dir: Path, dry_run: bool) -> None:
+    require_game_exe(game_dir)
+    manifest = read_manifest(game_dir)
+    if manifest is None:
+        raise DeployError(
+            f"No manifest at {manifest_path(game_dir)}. Nothing to roll back."
+        )
+
+    bdir = backup_dir(game_dir)
+    files_backup = bdir / "files"
+
+    for rel_s in manifest.get("added") or []:
+        dest = game_dir / rel_s
+        if dry_run:
+            print(f"[dry-run] delete added {dest}")
+        elif dest.is_file():
+            dest.unlink()
+            print(f"deleted added {rel_s}")
+            _remove_empty_parents(dest.parent, game_dir)
+        else:
+            print(f"already gone: {rel_s}")
+
+    for entry in manifest.get("replaced") or []:
+        rel_s = entry["rel"]
+        dest = game_dir / rel_s
+        backup = game_dir / entry["backup"]
+        if not backup.is_file() and not dry_run:
+            raise DeployError(
+                f"Backup missing for {rel_s} (expected {backup}). "
+                "Stop and use Steam 'Verify integrity of game files'."
+            )
+        copy_with_parents(backup, dest, dry_run)
+        print(f"restored {rel_s}")
+
+    if dry_run:
+        print(f"[dry-run] would remove backup tree {bdir}")
+        print("[dry-run] rollback not applied.")
+        return
+
+    if bdir.is_dir():
+        shutil.rmtree(bdir)
+    print("Rollback finished. Backup folder removed.")
+
+
+def _remove_empty_parents(start: Path, stop: Path) -> None:
+    current = start.resolve()
+    stop = stop.resolve()
+    while current != stop:
+        try:
+            current.rmdir()
+        except OSError:
+            break
+        current = current.parent
+
+
+def print_status(game_dir: Path | None, root: Path) -> None:
+    print(f"repo: {root}")
+    print(f"dist: {dist_dir(root)}")
+    cfg = config_path(root)
+    print(f"config: {cfg} ({'present' if cfg.is_file() else 'missing'})")
+    if game_dir is None:
+        try:
+            game_dir = resolve_game_dir(None, root)
+        except DeployError as exc:
+            print(f"game_dir: not set ({exc})")
+            return
+    print(f"game_dir: {game_dir}")
+    exe = game_dir / EXE_NAME
+    print(f"{EXE_NAME}: {'found' if exe.is_file() else 'NOT FOUND'}")
+    man = manifest_path(game_dir)
+    print(f"manifest: {man} ({'present' if man.is_file() else 'none'})")
+    payload_files = []
+    payload = dist_dir(root)
+    if payload.is_dir():
+        payload_files = [
+            payload_relative(payload, p).as_posix() for p in iter_payload_files(payload)
+        ]
+    print(f"payload files: {payload_files or '(empty)'}")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        description="Deploy MGSV-CS payload into the game folder (with backup/rollback)."
+    )
+    p.add_argument(
+        "--game-dir",
+        help=f"Folder that contains {EXE_NAME}. Overrides config.local.json.",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print actions without writing anything.",
+    )
+    p.add_argument(
+        "--rollback",
+        action="store_true",
+        help="Restore backed-up files and delete files we added.",
+    )
+    p.add_argument(
+        "--prepare-test",
+        action="store_true",
+        help=f"Write a harmless {TEST_FILE_NAME} into dist/ (Phase 0 safety test).",
+    )
+    p.add_argument(
+        "--init-config",
+        action="store_true",
+        help="Write config.local.json from --game-dir.",
+    )
+    p.add_argument(
+        "--status",
+        action="store_true",
+        help="Print config / exe / payload status.",
+    )
+    p.add_argument("--repo-root", default=None, help=argparse.SUPPRESS)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    root = Path(args.repo_root).resolve() if args.repo_root else repo_root()
+    payload = dist_dir(root)
+
+    try:
+        if args.status:
+            game_dir = None
+            try:
+                game_dir = resolve_game_dir(args.game_dir, root)
+            except DeployError:
+                game_dir = Path(args.game_dir).expanduser().resolve() if args.game_dir else None
+            print_status(game_dir, root)
+            return 0
+
+        if args.init_config:
+            if not args.game_dir:
+                raise DeployError("--init-config requires --game-dir")
+            init_config(resolve_game_dir(args.game_dir, root), root, args.dry_run)
+            if not args.prepare_test and not args.rollback:
+                return 0
+
+        if args.prepare_test:
+            prepare_test(payload, args.dry_run)
+            if not args.rollback:
+                return 0
+
+        game_dir = resolve_game_dir(args.game_dir, root)
+
+        if args.rollback:
+            execute_rollback(game_dir, args.dry_run)
+            return 0
+
+        plan = plan_deploy(payload, game_dir)
+        for action in plan["actions"]:
+            print(f"{action['op']:20} {action['rel']}")
+        execute_deploy(payload, game_dir, plan, args.dry_run)
+        return 0
+    except DeployError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
