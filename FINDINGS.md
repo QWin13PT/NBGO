@@ -285,3 +285,7 @@ Constant-buffer sizes cb0/cb2/cb5 match the Nexus 2615 source exactly. Render si
 **LIKELY (Nexus 2615 motion compute shader):** t3 encoding: `r` = moving-object weight, `b/a` = screen motion, 0.5 = still, scaled by viewport/128 (±64 px). Static world motion is **not** in t3; it is rebuilt from depth + current/previous camera matrices.
 
 **Probe bug (fixed same day):** with a 16-entry per-vtable table the plugin logged "table full" every frame (~56k lines). Either MGSV has >16 context vtables or the slot gets rewritten; next run logs which.
+
+**VERIFIED (F7 velocity view, human 2026-10-03, 3 screenshots in `analysis/raw/`, local only):** t3 is a per-object velocity map. Snake and wind-animated trees have `r` = 1 (red); terrain, sky and **grass** are 0 (black). Standing still = flat red (motion ≈ 0); walking adds green/blue on limbs and weapon (`b/a` ≠ 0.5). Grass in front of Snake shows black, so grass writes no object velocity (DLAA may ghost on swaying grass — **HYPOTHESIS**). Static world needs camera reprojection (step e).
+
+**VERIFIED (same run):** 20 distinct context vtables hooked for Draw/DrawIndexed; one slot later found reset (now re-hooked when it equals the stored original). Log 274 lines vs 56k before.

@@ -2563,6 +2563,7 @@ static void* find_vtable_orig(VtableOrig* table, void* com_object)
 static SRWLOCK g_drawPatchLock = SRWLOCK_INIT;
 static int g_drawTableFullLogged = 0;
 static int g_drawOverwrittenLogged = 0;
+static int g_drawRehookLogged = 0;
 
 // Run 2026-10-03 logged "table full" every frame with 16 entries: MGSV either has more
 // context vtables than that, or something rewrites the slot after us. Distinguish the two.
@@ -2596,6 +2597,20 @@ static void patch_slot_per_vtable(void* com_object, UINT slot, void* hook, Vtabl
         {
             g_drawTableFullLogged = 1;
             log_core("mgsvcs_core: dlaa vtable table full; some draws not hooked");
+        }
+    }
+    else if (table[i].vtable == vtable && vtable[slot] == table[i].orig &&
+        VirtualProtect(&vtable[slot], sizeof(void*), PAGE_EXECUTE_READWRITE, &old_protect))
+    {
+        // Slot holds the plain d3d11 function again (run 2026-10-03 saw this once):
+        // likely a fresh vtable copy at a reused address. Re-hooking cannot chain anyone.
+        vtable[slot] = hook;
+        VirtualProtect(&vtable[slot], sizeof(void*), old_protect, &tmp);
+        if (++g_drawRehookLogged <= 8)
+        {
+            sprintf_s(line, sizeof(line), "mgsvcs_core: dlaa %s re-hooked vtable #%u (slot reset to original)",
+                name, (unsigned)(i + 1));
+            log_core(line);
         }
     }
     else if (table[i].vtable == vtable)
