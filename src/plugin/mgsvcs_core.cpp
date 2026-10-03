@@ -199,6 +199,7 @@ static float g_gradeContrast = 1.0f;
 static float g_gradeSaturation = 1.0f;
 static int g_gradeDither = 1;
 static int g_dumpAsm = 1;
+static int g_logCombine = 1;
 static int g_bloomCapturedLogged = 0;
 static int g_bloomPsBindLogged = 0;
 static int g_bloomExtractBindsLogged = 0;
@@ -1396,6 +1397,100 @@ static void maybe_dump_ps_asm(const void* bytecode, SIZE_T length)
     }
 }
 
+// Live lighting-combine census: which permutation is actually bound during play.
+// Bind counts are summed per 5 s window and written to mgsvcs_core.log.
+static const size_t kMaxCombines = 32;
+static ID3D11PixelShader* g_combinePs[kMaxCombines];
+static uint64_t g_combineHash[kMaxCombines];
+static volatile LONG g_combineBinds[kMaxCombines];
+static volatile LONG g_combineCount = 0;
+static volatile LONG g_combineNextLogTick = 0;
+static int g_combineLogLines = 0;
+static const int kMaxCombineLogLines = 240;
+
+static void register_combine_ps(ID3D11PixelShader* ps, uint64_t hash)
+{
+    LONG idx;
+    char line[96];
+    if (!g_logCombine || ps == NULL)
+    {
+        return;
+    }
+    idx = InterlockedIncrement(&g_combineCount) - 1;
+    if (idx < 0 || (size_t)idx >= kMaxCombines)
+    {
+        InterlockedDecrement(&g_combineCount);
+        return;
+    }
+    g_combineHash[idx] = hash;
+    g_combineBinds[idx] = 0;
+    MemoryBarrier();
+    g_combinePs[idx] = ps;
+    sprintf_s(line, sizeof(line), "mgsvcs_core: combine created %016llx", (unsigned long long)hash);
+    log_core(line);
+}
+
+static void note_combine_bind(ID3D11PixelShader* ps)
+{
+    LONG n;
+    LONG i;
+    LONG now;
+    LONG next;
+    if (!g_logCombine || ps == NULL)
+    {
+        return;
+    }
+    n = g_combineCount;
+    if (n > (LONG)kMaxCombines)
+    {
+        n = (LONG)kMaxCombines;
+    }
+    for (i = 0; i < n; ++i)
+    {
+        if (g_combinePs[i] == ps)
+        {
+            InterlockedIncrement(&g_combineBinds[i]);
+            break;
+        }
+    }
+    if (i == n)
+    {
+        return;
+    }
+    now = (LONG)GetTickCount();
+    next = g_combineNextLogTick;
+    if (next != 0 && now - next < 0)
+    {
+        return;
+    }
+    if (InterlockedCompareExchange(&g_combineNextLogTick, now + 5000, next) != next)
+    {
+        return;
+    }
+    if (next == 0 || g_combineLogLines >= kMaxCombineLogLines)
+    {
+        return;
+    }
+    {
+        char line[512];
+        size_t len;
+        sprintf_s(line, sizeof(line), "mgsvcs_core: combine binds t=%lu:", (unsigned long)now);
+        len = strlen(line);
+        for (i = 0; i < n && len + 32 < sizeof(line); ++i)
+        {
+            LONG c = InterlockedExchange(&g_combineBinds[i], 0);
+            if (c > 0)
+            {
+                sprintf_s(line + len, sizeof(line) - len, " %016llx=%ld",
+                    (unsigned long long)g_combineHash[i], (long)c);
+                len = strlen(line);
+            }
+        }
+        ++g_combineLogLines;
+        log_core(line);
+    }
+}
+
 static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
     ID3D11Device* self,
     const void* bytecode,
@@ -1413,6 +1508,11 @@ static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
     {
         record_pixel_shader(bytecode, length);
         maybe_dump_ps_asm(bytecode, length);
+        if (g_logCombine && bytecode != NULL && length != 0 && out_shader != NULL && *out_shader != NULL &&
+            binds_light_combine_inputs(bytecode, length))
+        {
+            register_combine_ps(*out_shader, fnv1a64(bytecode, (size_t)length));
+        }
         if (!g_inCreateMagenta && ao_armed() && bytecode != NULL && length != 0 &&
             out_shader != NULL && *out_shader != NULL &&
             fnv1a64(bytecode, (size_t)length) == kAoGeneratePsHash)
@@ -1628,6 +1728,7 @@ static void STDMETHODCALLTYPE HookPSSetShader(
     UINT num_instances)
 {
     ID3D11PixelShader* bind = shader;
+    note_combine_bind(shader);
     if (g_aoOrigPs != NULL && g_aoProbePs != NULL &&
         (shader == g_aoOrigPs || shader == g_aoProbePs))
     {
@@ -2878,7 +2979,11 @@ static void read_ini(void)
             {
                 continue;
             }
-            if (strstr(line, "dump_asm"))
+            if (strstr(line, "log_combine"))
+            {
+                g_logCombine = atoi(eq + 1) != 0;
+            }
+            else if (strstr(line, "dump_asm"))
             {
                 g_dumpAsm = atoi(eq + 1) != 0;
             }

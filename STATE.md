@@ -31,10 +31,10 @@ Exe 1.0.15.4. IHHook on. **Never FOB.**
 
 ## HUMAN ACTION REQUIRED
 
-None pending. Next build needs one launch.
+Deploy; play ~2 min each: free-roam day, a building interior, (optional) night or Mother Base. Note rough clock time of each change. Send `mgsvcs_core.log`; copy new `mgsvcs_asm_*.txt` to `analysis/raw/`.
 
 ## Next
 
-Log which combine PS is actually bound each frame (hash at PSSetShader for the 2146-writing draw). Then write the tonemap ADR: replace the live curve (we have its maths) vs recover highlights from alpha. Then 4.4 TAA/SMAA.
+Census build ready (`log_combine`, 5 s bind counts per combine hash). Read log → map live hash to curve. Then write the tonemap ADR: replace the live curve (we have its maths) vs recover highlights from alpha. Then 4.4 TAA/SMAA.
 
 **Parked (Phase 4):** quality bloom (ADR-0021). **Parked (Phase 5):** screen-space sun shadows (ADR-0015). **Parked (Phase 9):** Community Shaders–style menu (ADR-0020).
