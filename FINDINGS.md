@@ -320,3 +320,5 @@ Constant-buffer sizes cb0/cb2/cb5 match the Nexus 2615 source exactly. Render si
 
 **VERIFIED (two launches 2026-10-04, game log):** with screen-size BGRA8 render targets numbered in creation order (numbering restarts when the size changes), the velocity pass reads object motion from **#6** (t3) and writes full motion to **#7** (rt0) at 2560×1440, identical both launches. Built: `[dlaa] float_velocity = 1` creates #6/#7 as RGBA16F and remaps Fox's B8G8R8A8 RTV/SRV requests on them to R16G16B16A16_FLOAT. Risk (HYPOTHESIS): a CopyResource between these and a BGRA8 texture would silently fail; other resolutions may number differently.
 
+**Float velocity run 1 (human 2026-10-04): game hung on a level load.** Before that it worked (`velocity textures are float (exact decode)`, DLAA live at the menu). Log: because numbering restarts per size, the build also upgraded #6/#7 at 1024×576 (boot) and an unrelated **#6 at 640×360**. **HYPOTHESIS:** the 640×360 texture (or #7 via motion blur) is used in a way that breaks as float. Fix built: upgrade only width ≥ 1024 and only #6 (object velocity); #7 stays 8-bit (our float camera motion covers the static world).
+

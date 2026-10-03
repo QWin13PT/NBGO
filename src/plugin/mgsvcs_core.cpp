@@ -299,7 +299,9 @@ static int g_dlaaMotionPrecise = 1;
 // Float velocity: create Fox's velocity textures (creation numbers, VERIFIED stable #6/#7 at
 // 2560x1440 over two launches 2026-10-04) as RGBA16F instead of BGRA8, and remap their views.
 static int g_dlaaFloatVel = 0;
-static LONG g_dlaaFloatVelNumbers[2] = { 6, 7 };
+// Default: only #6 (object velocity t3). #7 (rt0) also feeds Fox's motion blur; our float camera
+// motion already covers the static world, so it stays 8-bit. -1 = unused slot.
+static LONG g_dlaaFloatVelNumbers[2] = { 6, -1 };
 static ID3D11PixelShader* g_dlaaDebugPs = NULL;
 static ID3D11Device* g_dlaaDebugDevice = NULL;
 static ID3D11PixelShader* g_dlaaVelPs = NULL;
@@ -2302,7 +2304,9 @@ static HRESULT STDMETHODCALLTYPE HookCreateTexture2D(
         return E_FAIL;
     }
     LONG number = claim_texture_candidate(desc);
-    if (g_dlaaFloatVel && number != 0 && initial == NULL && out_tex != NULL &&
+    // Width >= 1024: numbering restarts per size, and run 2026-10-04 also hit an unrelated 640x360 #6
+    // (game hung on the next load).
+    if (g_dlaaFloatVel && number != 0 && initial == NULL && out_tex != NULL && desc->Width >= 1024 &&
         (number == g_dlaaFloatVelNumbers[0] || number == g_dlaaFloatVelNumbers[1]))
     {
         D3D11_TEXTURE2D_DESC up = *desc;
@@ -4445,8 +4449,8 @@ static void read_ini(void)
             else if (_stricmp(section, "dlaa") == 0 && strstr(line, "velocity_textures"))
             {
                 long a = 0;
-                long b = 0;
-                if (sscanf_s(eq + 1, " %ld , %ld", &a, &b) == 2)
+                long b = -1;
+                if (sscanf_s(eq + 1, " %ld , %ld", &a, &b) >= 1)
                 {
                     g_dlaaFloatVelNumbers[0] = a;
                     g_dlaaFloatVelNumbers[1] = b;

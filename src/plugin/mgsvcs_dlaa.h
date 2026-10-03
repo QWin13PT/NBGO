@@ -211,11 +211,14 @@ public:
         }
         cb[18] = motion_exact ? 1.0f : 0.0f;
         cb[19] = object_exact ? 1.0f : 0.0f;
-        if (motion_exact != last_exact_)
+        const int exact_state = (motion_exact ? 1 : 0) | (object_exact ? 2 : 0);
+        if (exact_state != last_exact_)
         {
-            last_exact_ = motion_exact;
-            Log(motion_exact ? "mgsvcs_core: dlaa velocity textures are float (exact decode)"
-                             : "mgsvcs_core: dlaa velocity textures are 8-bit (dead-zone decode)");
+            last_exact_ = exact_state;
+            Log(object_exact ? "mgsvcs_core: dlaa object velocity is float (exact decode, no bias)"
+                             : "mgsvcs_core: dlaa object velocity is 8-bit (dead zone + bias)");
+            Log(motion_exact ? "mgsvcs_core: dlaa full-motion rt0 is float"
+                             : "mgsvcs_core: dlaa full-motion rt0 is 8-bit (fallback only)");
         }
         if (precise != last_precise_)
         {
@@ -507,7 +510,7 @@ private:
     ID3D11ComputeShader* pack_ = nullptr;
     ID3D11Buffer* params_cb_ = nullptr;
     bool last_precise_ = false;
-    bool last_exact_ = false;
+    int last_exact_ = -1;
     ID3D11VertexShader* blit_vs_ = nullptr;
     ID3D11PixelShader* blit_ps_ = nullptr;
     UINT w_ = 0, h_ = 0;

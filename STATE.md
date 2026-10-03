@@ -38,7 +38,8 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] DLAA (e) float camera motion runs (log 2026-10-04); Snake still smears slightly
 - [x] DLAA object_bias: 1 = shimmer on Snake (human 2026-10-04); stopgap only, default 0.5
 - [x] Velocity textures = creation #6 (t3) / #7 (rt0), stable over 2 launches
-- [ ] Float velocity (RGBA16F #6/#7) — built + deployed, awaiting test
+- [x] Float velocity #6+#7 (all sizes): hung on level load (human 2026-10-04)
+- [ ] Float velocity #6 only, width ≥ 1024 — built + deployed, awaiting test
 - [ ] Foliage dots under DLAA: read Fox foliage PS, confirm dither (HYPOTHESIS)
 - [ ] (parked) float object velocity: re-target Fox's t3 writers
 
