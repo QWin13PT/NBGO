@@ -30,6 +30,7 @@
 
 // ID3D11DeviceVtbl — SDK 10.0.28000.0 um/d3d11.h (IUnknown 0–2, then device)
 static const UINT kCreateTexture2DSlot = 5;
+static const UINT kCreateShaderResourceViewSlot = 7;
 static const UINT kCreateUnorderedAccessViewSlot = 8;
 static const UINT kCreateRenderTargetViewSlot = 9;
 static const UINT kCreateDepthStencilViewSlot = 10;
@@ -295,6 +296,10 @@ static int g_dlaaToggleKey = VK_F6;
 static int g_dlaaInput = 1;
 // 1 = float camera motion from cPSScene (step e); 0 = Fox's 8-bit rt0 motion only.
 static int g_dlaaMotionPrecise = 1;
+// Float velocity: create Fox's velocity textures (creation numbers, VERIFIED stable #6/#7 at
+// 2560x1440 over two launches 2026-10-04) as RGBA16F instead of BGRA8, and remap their views.
+static int g_dlaaFloatVel = 0;
+static LONG g_dlaaFloatVelNumbers[2] = { 6, 7 };
 static ID3D11PixelShader* g_dlaaDebugPs = NULL;
 static ID3D11Device* g_dlaaDebugDevice = NULL;
 static ID3D11PixelShader* g_dlaaVelPs = NULL;
@@ -2204,13 +2209,42 @@ static SRWLOCK g_texCandidateLock = SRWLOCK_INIT;
 
 static int dlaa_armed(void);
 
-static void note_texture_candidate(const D3D11_TEXTURE2D_DESC* desc, ID3D11Texture2D* tex)
+static const size_t kMaxUpgraded = 8;
+static ID3D11Resource* g_upgradedTex[kMaxUpgraded];
+static size_t g_upgradedNext = 0;
+static int g_srgbOnUpgradedLogged = 0;
+
+static int is_upgraded_texture(ID3D11Resource* res)
 {
-    if (!dlaa_armed() || desc == NULL || tex == NULL || desc->Width < 640 || desc->MipLevels != 1 ||
-        desc->ArraySize != 1 || desc->SampleDesc.Count != 1 || (desc->BindFlags & D3D11_BIND_RENDER_TARGET) == 0 ||
-        (desc->Format != DXGI_FORMAT_B8G8R8A8_TYPELESS && desc->Format != DXGI_FORMAT_B8G8R8A8_UNORM))
+    size_t i;
+    if (res == NULL)
     {
-        return;
+        return 0;
+    }
+    for (i = 0; i < kMaxUpgraded; ++i)
+    {
+        if (g_upgradedTex[i] == res)
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int is_texture_candidate(const D3D11_TEXTURE2D_DESC* desc)
+{
+    return desc != NULL && desc->Width >= 640 && desc->MipLevels == 1 && desc->ArraySize == 1 &&
+        desc->SampleDesc.Count == 1 && (desc->BindFlags & D3D11_BIND_RENDER_TARGET) != 0 &&
+        (desc->Format == DXGI_FORMAT_B8G8R8A8_TYPELESS || desc->Format == DXGI_FORMAT_B8G8R8A8_UNORM);
+}
+
+// Number the next candidate before it is created (same scheme as the probe that found #6/#7).
+static LONG claim_texture_candidate(const D3D11_TEXTURE2D_DESC* desc)
+{
+    LONG n;
+    if (!dlaa_armed() || !is_texture_candidate(desc))
+    {
+        return 0;
     }
     AcquireSRWLockExclusive(&g_texCandidateLock);
     if (desc->Width != g_texCandidateW || desc->Height != g_texCandidateH)
@@ -2220,10 +2254,22 @@ static void note_texture_candidate(const D3D11_TEXTURE2D_DESC* desc, ID3D11Textu
         g_texCandidateH = desc->Height;
         g_texCandidateCount = 0;
     }
+    n = ++g_texCandidateCount;
+    ReleaseSRWLockExclusive(&g_texCandidateLock);
+    return n;
+}
+
+static void bind_texture_candidate(LONG number, const D3D11_TEXTURE2D_DESC* desc, ID3D11Texture2D* tex)
+{
+    if (number == 0 || tex == NULL)
+    {
+        return;
+    }
+    AcquireSRWLockExclusive(&g_texCandidateLock);
     g_texCandidates[g_texCandidateNext].tex = tex;
     g_texCandidates[g_texCandidateNext].width = desc->Width;
     g_texCandidates[g_texCandidateNext].height = desc->Height;
-    g_texCandidates[g_texCandidateNext].number = ++g_texCandidateCount;
+    g_texCandidates[g_texCandidateNext].number = number;
     g_texCandidateNext = (g_texCandidateNext + 1) % kMaxTexCandidates;
     ReleaseSRWLockExclusive(&g_texCandidateLock);
 }
@@ -2255,11 +2301,32 @@ static HRESULT STDMETHODCALLTYPE HookCreateTexture2D(
     {
         return E_FAIL;
     }
+    LONG number = claim_texture_candidate(desc);
+    if (g_dlaaFloatVel && number != 0 && initial == NULL && out_tex != NULL &&
+        (number == g_dlaaFloatVelNumbers[0] || number == g_dlaaFloatVelNumbers[1]))
+    {
+        D3D11_TEXTURE2D_DESC up = *desc;
+        up.Format = DXGI_FORMAT_R16G16B16A16_TYPELESS;
+        hr = g_origCreateTex2D(self, &up, NULL, out_tex);
+        if (SUCCEEDED(hr) && *out_tex != NULL)
+        {
+            char line[128];
+            g_upgradedTex[g_upgradedNext] = *out_tex;  // lookup key only
+            g_upgradedNext = (g_upgradedNext + 1) % kMaxUpgraded;
+            record_texture2d(desc);
+            bind_texture_candidate(number, desc, *out_tex);
+            sprintf_s(line, sizeof(line), "mgsvcs_core: dlaa float velocity: texture #%ld (%ux%u) created as RGBA16F",
+                (long)number, desc->Width, desc->Height);
+            log_core(line);
+            return hr;
+        }
+        log_core("mgsvcs_core: dlaa float velocity: RGBA16F create failed; kept BGRA8");
+    }
     hr = g_origCreateTex2D(self, desc, initial, out_tex);
     if (SUCCEEDED(hr))
     {
         record_texture2d(desc);
-        note_texture_candidate(desc, out_tex != NULL ? *out_tex : NULL);
+        bind_texture_candidate(number, desc, out_tex != NULL ? *out_tex : NULL);
     }
     return hr;
 }
@@ -2436,6 +2503,47 @@ static void record_view(
     }
 }
 
+// Views on an upgraded velocity texture: Fox asks for B8G8R8A8; give it the float equivalent.
+static DXGI_FORMAT upgraded_view_format(DXGI_FORMAT asked)
+{
+    if ((asked == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || asked == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB) &&
+        !g_srgbOnUpgradedLogged)
+    {
+        g_srgbOnUpgradedLogged = 1;
+        log_core("mgsvcs_core: dlaa float velocity: sRGB view requested on velocity texture (mapped to float)");
+    }
+    return DXGI_FORMAT_R16G16B16A16_FLOAT;
+}
+
+typedef HRESULT(STDMETHODCALLTYPE* CreateSrvFn)(ID3D11Device* self, ID3D11Resource* res,
+    const D3D11_SHADER_RESOURCE_VIEW_DESC* desc, ID3D11ShaderResourceView** out);
+static CreateSrvFn g_origCreateSrv = NULL;
+
+static HRESULT STDMETHODCALLTYPE HookCreateShaderResourceView(ID3D11Device* self, ID3D11Resource* res,
+    const D3D11_SHADER_RESOURCE_VIEW_DESC* desc, ID3D11ShaderResourceView** out)
+{
+    if (g_origCreateSrv == NULL)
+    {
+        return E_FAIL;
+    }
+    if (is_upgraded_texture(res))
+    {
+        D3D11_SHADER_RESOURCE_VIEW_DESC d = {};
+        if (desc != NULL)
+        {
+            d = *desc;
+        }
+        else
+        {
+            d.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+            d.Texture2D.MipLevels = 1;
+        }
+        d.Format = upgraded_view_format(d.Format);
+        return g_origCreateSrv(self, res, &d, out);
+    }
+    return g_origCreateSrv(self, res, desc, out);
+}
+
 static HRESULT STDMETHODCALLTYPE HookCreateRenderTargetView(
     ID3D11Device* self,
     ID3D11Resource* resource,
@@ -2455,6 +2563,20 @@ static HRESULT STDMETHODCALLTYPE HookCreateRenderTargetView(
     if (g_origCreateRtv == NULL)
     {
         return E_FAIL;
+    }
+    if (is_upgraded_texture(resource))
+    {
+        D3D11_RENDER_TARGET_VIEW_DESC d = {};
+        if (desc != NULL)
+        {
+            d = *desc;
+        }
+        else
+        {
+            d.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        }
+        d.Format = upgraded_view_format(d.Format);
+        return g_origCreateRtv(self, resource, &d, out_view);
     }
     hr = g_origCreateRtv(self, resource, desc, out_view);
     if (SUCCEEDED(hr) && resource_extent(resource, &width, &height, &depth, &array_size, &res_fmt))
@@ -3702,12 +3824,17 @@ static void patch_qi_device(ID3D11Device* device, int device1_plus)
             patch_slot(extra, kCreatePixelShaderSlot, reinterpret_cast<void*>(&HookCreatePixelShader),
                 reinterpret_cast<void**>(&g_origCreatePs));
         }
-        if (g_dumpTextures)
+        if (g_dumpTextures || g_dlaaFloatVel)
         {
             patch_slot(extra, kCreateTexture2DSlot, reinterpret_cast<void*>(&HookCreateTexture2D),
                 reinterpret_cast<void**>(&g_origCreateTex2D));
         }
-        if (g_dumpViews)
+        if (g_dlaaFloatVel)
+        {
+            patch_slot(extra, kCreateShaderResourceViewSlot, reinterpret_cast<void*>(&HookCreateShaderResourceView),
+                reinterpret_cast<void**>(&g_origCreateSrv));
+        }
+        if (g_dumpViews || g_dlaaFloatVel)
         {
             patch_slot(extra, kCreateRenderTargetViewSlot, reinterpret_cast<void*>(&HookCreateRenderTargetView),
                 reinterpret_cast<void**>(&g_origCreateRtv));
@@ -3728,12 +3855,17 @@ static void patch_device_family(ID3D11Device* device)
         patch_slot(device, kCreatePixelShaderSlot, reinterpret_cast<void*>(&HookCreatePixelShader),
             reinterpret_cast<void**>(&g_origCreatePs));
     }
-    if (g_dumpTextures)
+    if (g_dumpTextures || g_dlaaFloatVel)
     {
         patch_slot(device, kCreateTexture2DSlot, reinterpret_cast<void*>(&HookCreateTexture2D),
             reinterpret_cast<void**>(&g_origCreateTex2D));
     }
-    if (g_dumpViews)
+    if (g_dlaaFloatVel)
+    {
+        patch_slot(device, kCreateShaderResourceViewSlot, reinterpret_cast<void*>(&HookCreateShaderResourceView),
+            reinterpret_cast<void**>(&g_origCreateSrv));
+    }
+    if (g_dumpViews || g_dlaaFloatVel)
     {
         patch_slot(device, kCreateRenderTargetViewSlot, reinterpret_cast<void*>(&HookCreateRenderTargetView),
             reinterpret_cast<void**>(&g_origCreateRtv));
@@ -4208,6 +4340,7 @@ static void read_ini(void)
     g_dlaaToggleKey = VK_F6;
     g_dlaaInput = 1;
     g_dlaaMotionPrecise = 1;
+    g_dlaaFloatVel = 0;
     g_dlaaDebugLive = 0;
     g_dlaaHotkey = VK_F7;
     g_tintAlpha = 0.28f;
@@ -4304,6 +4437,20 @@ static void read_ini(void)
                     log_core("mgsvcs_core: dlaa enable=1 ignored: built without the DLSS SDK");
                 }
 #endif
+            }
+            else if (_stricmp(section, "dlaa") == 0 && strstr(line, "float_velocity"))
+            {
+                g_dlaaFloatVel = atoi(eq + 1) != 0;
+            }
+            else if (_stricmp(section, "dlaa") == 0 && strstr(line, "velocity_textures"))
+            {
+                long a = 0;
+                long b = 0;
+                if (sscanf_s(eq + 1, " %ld , %ld", &a, &b) == 2)
+                {
+                    g_dlaaFloatVelNumbers[0] = a;
+                    g_dlaaFloatVelNumbers[1] = b;
+                }
             }
             else if (_stricmp(section, "dlaa") == 0 && strstr(line, "object_bias"))
             {

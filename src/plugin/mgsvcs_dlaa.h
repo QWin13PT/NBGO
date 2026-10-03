@@ -39,7 +39,7 @@ static const char kPackCs[] =
     "    outColor[id.xy] = float4(inColor.Load(p).rgb, 1.0);\n"
     "    float depth = inDepth.Load(p);\n"
     "    outDepth[id.xy] = depth;\n"
-    "    float2 motion = DecodeMotion(inMotion.Load(p).ba);\n"
+    "    float2 motion = DecodeMotion(inMotion.Load(p).ba, params.z);\n"
     "    outBias[id.xy] = 0.0;\n"
     "    if (params.x > 0.5)\n"
     "    {\n"
@@ -54,7 +54,7 @@ static const char kPackCs[] =
     "        }\n"
     "        float4 ov = inObject.Load(p);\n"
     "        outBias[id.xy] = params.y * saturate(ov.r);\n"
-    "        motion = lerp(cam, DecodeMotion(ov.ba), saturate(ov.r));\n"
+    "        motion = lerp(cam, DecodeMotion(ov.ba, params.w), saturate(ov.r));\n"
     "        motion = all(isfinite(motion)) ? motion : 0.0;\n"
     "    }\n"
     "    outMotion[id.xy] = motion;\n"
@@ -67,15 +67,17 @@ static const char kDecodeMotion[] =
     "#ifndef MOTION_DEADZONE\n"
     "#define MOTION_DEADZONE 1\n"
     "#endif\n"
-    "float2 DecodeMotion(float2 ba)\n"
+    "float2 DecodeMotion(float2 ba, float exact)\n"
     "{\n"
     "#if MOTION_DEADZONE\n"
-    "    float2 d = round(ba * 255.0) - 127.5;\n"
-    "    d = (abs(d) <= 0.5) ? 0.0 : d;\n"
-    "    return -d * (128.0 / 255.0);\n"
-    "#else\n"
-    "    return -(ba - 0.5) * 128.0;\n"
+    "    if (exact < 0.5)\n"
+    "    {\n"
+    "        float2 d = round(ba * 255.0) - 127.5;\n"
+    "        d = (abs(d) <= 0.5) ? 0.0 : d;\n"
+    "        return -d * (128.0 / 255.0);\n"
+    "    }\n"
     "#endif\n"
+    "    return -(ba - 0.5) * 128.0;\n"
     "}\n";
 
 static const char kBlitSrc[] =
@@ -188,7 +190,7 @@ public:
         ID3D11ShaderResourceView* srvs[3] = {
             colorSrv ? colorSrv : color_in_.Get(device_, color, rd.Format),
             depth_in_.Get(device_, depth, DepthSrvFormat(dd.Format)),
-            motion_in_.Get(device_, motion, DXGI_FORMAT_B8G8R8A8_UNORM),
+            motion_in_.Get(device_, motion, IsFloat(motion) ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM),
         };
         SafeRelease(color);
         if (!srvs[0] || !srvs[1] || !srvs[2])
@@ -197,12 +199,23 @@ public:
         }
         ID3D11UnorderedAccessView* uavs[4] = { color_uav_, depth_uav_, motion_uav_, bias_uav_ };
         const bool precise = reproj != nullptr && objectVel != nullptr;
+        // Float velocity build: Fox's textures are RGBA16F, so no 8-bit dead zone / bias needed.
+        const bool motion_exact = IsFloat(motion);
+        const bool object_exact = precise && IsFloatView(objectVel);
         float cb[20] = {};
         if (precise)
         {
             memcpy(cb, reproj, sizeof(float) * 16);
             cb[16] = 1.0f;
-            cb[17] = object_bias_;
+            cb[17] = object_exact ? 0.0f : object_bias_;
+        }
+        cb[18] = motion_exact ? 1.0f : 0.0f;
+        cb[19] = object_exact ? 1.0f : 0.0f;
+        if (motion_exact != last_exact_)
+        {
+            last_exact_ = motion_exact;
+            Log(motion_exact ? "mgsvcs_core: dlaa velocity textures are float (exact decode)"
+                             : "mgsvcs_core: dlaa velocity textures are 8-bit (dead-zone decode)");
         }
         if (precise != last_precise_)
         {
@@ -243,7 +256,7 @@ public:
         ep.Feature.pInOutput = output_;
         ep.pInDepth = depth_;
         ep.pInMotionVectors = motion_;
-        ep.pInBiasCurrentColorMask = precise && object_bias_ > 0.0f ? bias_ : nullptr;
+        ep.pInBiasCurrentColorMask = precise && !object_exact && object_bias_ > 0.0f ? bias_ : nullptr;
         ep.InRenderSubrectDimensions.Width = w_;
         ep.InRenderSubrectDimensions.Height = h_;
         ep.InReset = reset ? 1 : 0;
@@ -284,6 +297,26 @@ private:
         t->GetDesc(&d);
         t->Release();
         return d.SampleDesc.Count == 1 && d.ArraySize == 1;
+    }
+
+    static bool IsFloat(ID3D11Resource* res)
+    {
+        D3D11_TEXTURE2D_DESC d = {};
+        return Describe(res, d) && (d.Format == DXGI_FORMAT_R16G16B16A16_TYPELESS ||
+            d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT);
+    }
+
+    static bool IsFloatView(ID3D11ShaderResourceView* srv)
+    {
+        ID3D11Resource* res = nullptr;
+        if (!srv)
+        {
+            return false;
+        }
+        srv->GetResource(&res);
+        bool f = IsFloat(res);
+        SafeRelease(res);
+        return f;
     }
 
     static DXGI_FORMAT DepthSrvFormat(DXGI_FORMAT f)
@@ -474,6 +507,7 @@ private:
     ID3D11ComputeShader* pack_ = nullptr;
     ID3D11Buffer* params_cb_ = nullptr;
     bool last_precise_ = false;
+    bool last_exact_ = false;
     ID3D11VertexShader* blit_vs_ = nullptr;
     ID3D11PixelShader* blit_ps_ = nullptr;
     UINT w_ = 0, h_ = 0;

@@ -318,3 +318,5 @@ Constant-buffer sizes cb0/cb2/cb5 match the Nexus 2615 source exactly. Render si
 
 **Human 2026-10-04 (`object_bias = 1`):** Snake "still a bit jittery" — expected: full current-frame bias removes temporal AA on object pixels. Bias only trades smear for shimmer. Root cause stays the 8-bit object velocity. **Plan (HYPOTHESIS):** Fox's writers output float; precision is lost only in the BGRA8 target. Creating that texture as RGBA16F (and fixing the views made on it) would give ~1/16 px precision without shader edits. First: log the creation number of the t3 / rt0 textures to see if it is stable across launches.
 
+**VERIFIED (two launches 2026-10-04, game log):** with screen-size BGRA8 render targets numbered in creation order (numbering restarts when the size changes), the velocity pass reads object motion from **#6** (t3) and writes full motion to **#7** (rt0) at 2560×1440, identical both launches. Built: `[dlaa] float_velocity = 1` creates #6/#7 as RGBA16F and remaps Fox's B8G8R8A8 RTV/SRV requests on them to R16G16B16A16_FLOAT. Risk (HYPOTHESIS): a CopyResource between these and a BGRA8 texture would silently fail; other resolutions may number differently.
+
