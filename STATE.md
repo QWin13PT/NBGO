@@ -35,7 +35,9 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] DLAA still-camera trails: dead zone → much better (human 2026-10-04)
 - [x] DLAA input = FXAA t0: sharper, now *too* sharp (human 2026-10-04) → needs jitter
 - [ ] DLAA (d) jitter
-- [ ] DLAA (e) float camera motion — built, **deploy after game closes**, awaiting test
+- [x] DLAA (e) float camera motion runs (log 2026-10-04); Snake still smears slightly
+- [ ] DLAA object_bias (Snake smear) — built + deployed, awaiting test
+- [ ] Foliage dots under DLAA: read Fox foliage PS, confirm dither (HYPOTHESIS)
 - [ ] (parked) float object velocity: re-target Fox's t3 writers
 
 ## HUMAN ACTION REQUIRED

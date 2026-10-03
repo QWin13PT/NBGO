@@ -28,6 +28,7 @@ static const char kPackCs[] =
     "RWTexture2D<float4> outColor : register(u0);\n"
     "RWTexture2D<float> outDepth : register(u1);\n"
     "RWTexture2D<float2> outMotion : register(u2);\n"
+    "RWTexture2D<float> outBias : register(u3);\n"
     "[numthreads(8, 8, 1)]\n"
     "void main(uint3 id : SV_DispatchThreadID)\n"
     "{\n"
@@ -39,6 +40,7 @@ static const char kPackCs[] =
     "    float depth = inDepth.Load(p);\n"
     "    outDepth[id.xy] = depth;\n"
     "    float2 motion = DecodeMotion(inMotion.Load(p).ba);\n"
+    "    outBias[id.xy] = 0.0;\n"
     "    if (params.x > 0.5)\n"
     "    {\n"
     "        float2 ndc = float2((id.x + 0.5) / w * 2.0 - 1.0, 1.0 - (id.y + 0.5) / h * 2.0);\n"
@@ -51,6 +53,7 @@ static const char kPackCs[] =
     "            cam = float2((prev.x - ndc.x) * 0.5 * w, (ndc.y - prev.y) * 0.5 * h);\n"
     "        }\n"
     "        float4 ov = inObject.Load(p);\n"
+    "        outBias[id.xy] = params.y * saturate(ov.r);\n"
     "        motion = lerp(cam, DecodeMotion(ov.ba), saturate(ov.r));\n"
     "        motion = all(isfinite(motion)) ? motion : 0.0;\n"
     "    }\n"
@@ -138,6 +141,9 @@ public:
 
     // Set before the first Evaluate (read from the INI).
     void SetMotionDeadzone(bool on) { motion_deadzone_ = on; }
+    // 0..1: how strongly DLAA trusts the current frame on Fox's moving-object pixels
+    // (object velocity r > 0). Hides smear from 8-bit object motion; costs some smoothing there.
+    void SetObjectBias(float v) { object_bias_ = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
 
     bool Failed() const { return failed_; }
     unsigned long long Evaluations() const { return evaluations_; }
@@ -189,13 +195,14 @@ public:
         {
             return Fail("input view creation failed");
         }
-        ID3D11UnorderedAccessView* uavs[3] = { color_uav_, depth_uav_, motion_uav_ };
+        ID3D11UnorderedAccessView* uavs[4] = { color_uav_, depth_uav_, motion_uav_, bias_uav_ };
         const bool precise = reproj != nullptr && objectVel != nullptr;
         float cb[20] = {};
         if (precise)
         {
             memcpy(cb, reproj, sizeof(float) * 16);
             cb[16] = 1.0f;
+            cb[17] = object_bias_;
         }
         if (precise != last_precise_)
         {
@@ -210,7 +217,7 @@ public:
         ctx->CSSetConstantBuffers(0, 1, &params_cb_);
         ctx->CSSetShaderResources(3, 1, &object);
         ctx->CSSetShaderResources(0, 3, srvs);
-        ctx->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
+        ctx->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
         ctx->Dispatch((w_ + 7) / 8, (h_ + 7) / 8, 1);
         ctx->ClearState();
 
@@ -236,6 +243,7 @@ public:
         ep.Feature.pInOutput = output_;
         ep.pInDepth = depth_;
         ep.pInMotionVectors = motion_;
+        ep.pInBiasCurrentColorMask = precise && object_bias_ > 0.0f ? bias_ : nullptr;
         ep.InRenderSubrectDimensions.Width = w_;
         ep.InRenderSubrectDimensions.Height = h_;
         ep.InReset = reset ? 1 : 0;
@@ -398,6 +406,8 @@ private:
         SafeRelease(motion_uav_);
         SafeRelease(output_uav_);
         SafeRelease(output_srv_);
+        SafeRelease(bias_uav_);
+        SafeRelease(bias_);
         SafeRelease(color_);
         SafeRelease(depth_);
         SafeRelease(motion_);
@@ -415,6 +425,7 @@ private:
             !MakeTexture(w, h, DXGI_FORMAT_R32_FLOAT, &depth_, &depth_uav_) ||
             !MakeTexture(w, h, DXGI_FORMAT_R16G16_FLOAT, &motion_, &motion_uav_) ||
             !MakeTexture(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, &output_, &output_uav_) ||
+            !MakeTexture(w, h, DXGI_FORMAT_R8_UNORM, &bias_, &bias_uav_) ||
             FAILED(device_->CreateShaderResourceView(output_, nullptr, &output_srv_)))
         {
             ReleaseSized();
@@ -470,6 +481,9 @@ private:
     ID3D11Texture2D* depth_ = nullptr;
     ID3D11Texture2D* motion_ = nullptr;
     ID3D11Texture2D* output_ = nullptr;
+    ID3D11Texture2D* bias_ = nullptr;
+    ID3D11UnorderedAccessView* bias_uav_ = nullptr;
+    float object_bias_ = 0.5f;
     ID3D11UnorderedAccessView* color_uav_ = nullptr;
     ID3D11UnorderedAccessView* depth_uav_ = nullptr;
     ID3D11UnorderedAccessView* motion_uav_ = nullptr;

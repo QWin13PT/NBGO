@@ -4197,6 +4197,12 @@ static void read_ini(void)
                 }
 #endif
             }
+            else if (_stricmp(section, "dlaa") == 0 && strstr(line, "object_bias"))
+            {
+#ifdef MGSVCS_DLAA
+                g_dlaaRuntime.SetObjectBias((float)atof(eq + 1));
+#endif
+            }
             else if (_stricmp(section, "dlaa") == 0 && strstr(line, "camera_motion"))
             {
                 g_dlaaMotionPrecise = atoi(eq + 1) != 0;
