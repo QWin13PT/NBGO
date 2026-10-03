@@ -152,6 +152,8 @@ The late pair is **not** bloom. Shader names are lighting. Bloom stays the raste
 1. `c0 = image²` (image is gamma-2 encoded). 2. `c1 = min(bloom, 0.5)`, bilinear, UV + 2 full-res pixels. 3. **Screen blend** `saturate(c0 + c1 − c0·c1)`. 4. `c·rsqrt(max(c, 1/512))` (≈ sqrt). 5. FILTERLUT: `saturate·15/16`, slice = floor(b·16)/16, +0.5 texel offsets, lerp. 6. **alpha = Rec.601 luma** (0.299, 0.587, 0.114).
 Our previous probe added raw bloom after the LUT with alpha=1 → explains the brighter, cooler sky. Probe rewritten to this order.
 
+**VERIFIED (human 2026-10-03, F10 cliff A/B):** rewritten grade (Fox `Tonemap_ps` order) is **indistinguishable** from vanilla. Fidelity baseline for all colour work on `47d41359f6b415ce`.
+
 **Parked (human 2026-10-03):** quality bloom (convolution-only) “doesn’t look good.” ADR-0021. Vanilla bloom stays. Next is grade skip-LUT on `47d41359f6b415ce`.
 
 **VERIFIED (human 2026-10-02, `mgsvcs_core.log`):** `[ao] probe=1` ran. Lines `ao probe=1 (replace 5d24a5d512d7ed88)` and `ao probe replaced 5d24a5d512d7ed88`. Hash match at CreatePixelShader works on the field shader.
