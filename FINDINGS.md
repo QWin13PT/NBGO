@@ -167,6 +167,22 @@ Our previous probe added raw bloom after the LUT with alpha=1 → explains the b
 **LIKELY:** the lit scene image's **alpha stores HDR luminance**, encoded `alpha = sqrt(L / 32)` (range 0..32, 8-bit). Fox's exposure and bright-pass read it back as `a²·32`. Which texture they read (2146 vs 2149) is not yet tied to an EID. If true, highlights clipped to 255 in RGB still carry their real brightness in alpha → partial highlight recovery is possible after the combine (AGENTS §4.3 option B, with ~4 % luminance steps near L=1 and ~1 % near L=16).
 The 10 other dumps are `Sky_*` atmosphere precompute (Bruneton-style transmittance/inscatter), caught by an over-broad name scan; the dumper now matches combine permutations by `inAlbedo` + `inLightDiffuse` bindings instead. `b94d5406d4afc98b` was not dumped (cap hit).
 
+**VERIFIED (human 2026-10-03, F10 valley A/B):** grade v1 (contrast 1.05, saturation 1.10, dither) "looks good, very subtle differences." No artefacts reported.
+
+**VERIFIED (disassembly, 9 lighting-combine permutations, matched by `inAlbedo` + `inLightDiffuse`):** the tonemap lives at the end of the combine, and the curve depends on the permutation.
+
+| PS hash | Fox source | Tail of shader |
+|---|---|---|
+| `0c1f34f2e5bc32bd` | `DeferredRenderingTone_ps` | **no curve**: writes linear rgb |
+| `9ce87aebefc479b5` | `DeferredRendering_ps` | (not read; same size as Tone) |
+| `5a478190c272f1f5` / `e7ca08e6325673d2` | `…Tone_GVFog` / `…_VolFog` | fog variants |
+| `16808f7ca014e722` / `4d43dad1ae9cbf68` | `DeferredRenderingFilmic[_VolFog]_ps` | **Hable / Uncharted 2 filmic**: `F(x) = ((x(ax+cb)+de)/(x(ax+b)+df)) − e/f`, out = `F(x)/F(W)`; a–f, W from `cb5[10..11]` |
+| `76a4e45a9da774f9` | `DR_VolFog_TppTonemap_MD_ps` | **TppTonemap**: per channel, `x ≤ T → x`; else `T + b − 1/(a·(x − T + b))` (linear then hyperbolic shoulder; continuous when a = 1/b²; asymptote T + b). Params `cb4[0].xyz` = (a, T, b). Adds `inMesh` 8×8 noise (±0.5/128): Fox already dithers here. |
+| `d7138b85de8a18b7` / `ecc2ed5838132f1a` | `DR_TonemapRainFilter[_NoIR]_ps` | rain/wet variants (not read) |
+
+All read variants write **alpha = sqrt(L / 32)**, L = Rec.709 luminance **before** the curve. This confirms the alpha-HDR-luminance encoding at the source (previously LIKELY). The combine writes no gamma on rgb; the grade's `image²` is then **LIKELY** an approximate decode of an sRGB-view write (2146 has dual UNORM/SRGB views).
+**Open:** field-frame combine `b94d5406d4afc98b` was not created in this session, so which curve runs in normal free-roam is **unknown**. Curve constants are cbuffer values, not baked in.
+
 **Parked (human 2026-10-03):** quality bloom (convolution-only) “doesn’t look good.” ADR-0021. Vanilla bloom stays. Next is grade skip-LUT on `47d41359f6b415ce`.
 
 **VERIFIED (human 2026-10-02, `mgsvcs_core.log`):** `[ao] probe=1` ran. Lines `ao probe=1 (replace 5d24a5d512d7ed88)` and `ao probe replaced 5d24a5d512d7ed88`. Hash match at CreatePixelShader works on the field shader.

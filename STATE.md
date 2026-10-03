@@ -4,7 +4,7 @@ Last updated: 2026-10-03
 
 ## Current phase
 
-**Phase 4 — grade/tonemap.** LUT+bloom fidelity **near match** (human 2026-10-03). Residual: bright sky ~+7/255, slightly cool. Grade fidelity **VERIFIED** (human 2026-10-03): our pass = Fox, no visible difference. Grade v1 built (ADR-0023): contrast 1.05, saturation 1.10, dither. Combine/tonemap asm dump armed.
+**Phase 4 — grade/tonemap.** LUT+bloom fidelity **near match** (human 2026-10-03). Residual: bright sky ~+7/255, slightly cool. Grade fidelity **VERIFIED** (human 2026-10-03): our pass = Fox, no visible difference. Grade v1 **VERIFIED** (subtle). Tonemap curves found in combine permutations; alpha = sqrt(L/32) VERIFIED. Open: which permutation is live in free roam.
 
 ## Game / environment
 
@@ -23,15 +23,18 @@ Exe 1.0.15.4. IHHook on. **Never FOB.**
 - [x] Grade HUD label (human 2026-10-03)
 - [x] Grade skip-LUT + keep bloom mix (F10)
 - [x] Grade LUT+bloom fidelity (human 2026-10-03: identical)
-- [ ] Grade upgrade v1 (dither + INI contrast/saturation)
+- [x] Grade upgrade v1 (human 2026-10-03: subtle, looks good)
+- [x] Tonemap recon: combine permutations + curves (Hable, TppTonemap, none)
+- [ ] Identify live combine permutation in free roam
+- [ ] Tonemap ADR (route A curve edit vs B alpha-luminance recovery)
 - [ ] TAA / SMAA fallback
 
 ## HUMAN ACTION REQUIRED
 
-(1) Grade v1 opinion + F10 pair (not received yet). (2) Deploy the rebuilt dumper, launch to free roam, copy new `mgsvcs_asm_*.txt` (combine permutations) to `analysis/raw/`.
+None pending. Next build needs one launch.
 
 ## Next
 
-Tune grade v1 from human feedback. Read combine asm: find the tonemap curve and the alpha = sqrt(L/32) write (LIKELY), count Tonemap permutations, decide route A (edit curve) vs C (16-bit buffers) in an ADR. Then 4.4 TAA/SMAA.
+Log which combine PS is actually bound each frame (hash at PSSetShader for the 2146-writing draw). Then write the tonemap ADR: replace the live curve (we have its maths) vs recover highlights from alpha. Then 4.4 TAA/SMAA.
 
 **Parked (Phase 4):** quality bloom (ADR-0021). **Parked (Phase 5):** screen-space sun shadows (ADR-0015). **Parked (Phase 9):** Community Shaders–style menu (ADR-0020).
