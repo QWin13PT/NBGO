@@ -220,6 +220,18 @@ Evidence: `analysis/frames/mgsvcs_views_dump.md`.
 
 ## Camera matrices
 
+**VERIFIED (our `[dlaa] camera_log`, human 2026-10-03, Angola, 2560×1440):** `cPSScene` (cb2, 480 B) at velocity pass `6c3754e98c3381c0` is uploaded by CPU Map/Unmap and read by our hook. Rows (float4, row-major):
+
+| Row | Value | Meaning |
+|---|---|---|
+| 0–3 | changes with camera; translation column ~±400 | projection × view (`m_projectionView`) |
+| 4–7 | `-1.75 0 0 0 / 0 3.111 0 0 / 0 0 -1.725e-5 0.069 / 0 0 1 0` | projection: x scale 1.75 (sign **negative**), y 3.111 (= 1.75·16/9 → ≈ 60° horizontal FOV), **reversed-Z** depth = 0.069/z − 1.7e-5 |
+| 21 | `-0.5714 0.3214 0.069 -1.725e-5` | inverse projection params (1/x scale, 1/y scale, depth decode) |
+| 22 | `2560 1440 0.069 4000` | viewport size, near, far (near varied 0.05 → 0.069 between frames) |
+| 28 | `0 0 0 0` | offset Nexus 2615 subtracts in reconstruction → Fox applies **no jitter** |
+
+Standing still: rows 0–3 differ only by ~0.3 (idle camera sway). Turning: rows 0–3 change completely. First dump of the session was identity (menu frame).
+
 **LIKELY:** `cPSScene` (480 bytes) on SSAO generate and deferred combine. Contents not dumped (RenderDoc `PipeState.GetConstantBuffer` missing in 1.46). Needed when we implement TAA jitter; not blocking AO/bloom/grade.
 
 **LIKELY (third-party source, Nexus 2615 dev package, `reference/prior_art/mgsv_dlss_2615.md`):** `cPSScene`/`cVSScene` = 30 float4. Regs 0..3 `m_projectionView`, 4..7 `m_projection` (row-major, `dp4(v, cb2[row])`), reg 22.xy = viewport size. Bound at PS/VS **b2**. Not yet read by our own tools.
@@ -289,3 +301,5 @@ Constant-buffer sizes cb0/cb2/cb5 match the Nexus 2615 source exactly. Render si
 **VERIFIED (F7 velocity view, human 2026-10-03, 3 screenshots in `analysis/raw/`, local only):** t3 is a per-object velocity map. Snake and wind-animated trees have `r` = 1 (red); terrain, sky and **grass** are 0 (black). Standing still = flat red (motion ≈ 0); walking adds green/blue on limbs and weapon (`b/a` ≠ 0.5). Grass in front of Snake shows black, so grass writes no object velocity (DLAA may ghost on swaying grass — **HYPOTHESIS**). Static world needs camera reprojection (step e).
 
 **VERIFIED (same run):** 20 distinct context vtables hooked for Draw/DrawIndexed; one slot later found reset (now re-hooked when it equals the stored original). Log 274 lines vs 56k before.
+
+**VERIFIED full motion (F7 view 2, human 2026-10-03, screenshots 23.41.02/23.41.09):** the velocity pass output **rt0** (2560×1440 BGRA8, shader-readable) holds camera **and** object motion. Standing still: black. Turning: whole world lit, sky saturated (largest motion), Snake dark (moves with the camera), grass included. Decode `-(ba - 0.5) * 128` px (Nexus 2615, LIKELY) gives ~0.5 px steps: usable but coarse for DLAA, hence their float "precise" camera path.
