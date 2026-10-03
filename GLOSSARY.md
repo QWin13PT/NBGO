@@ -285,3 +285,7 @@ A simple hash. We use the 64-bit version on pixel-shader bytecode so each unique
 ## Steam verify
 
 Steam → game → Properties → Installed Files → "Verify integrity of game files". Redownloads any file that does not match the official copy. Last-resort rollback.
+
+## Disassembly
+
+Turning compiled shader bytecode back into readable GPU instructions (not the original source code). It shows what the shader actually does, step by step.
