@@ -30,7 +30,7 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] DLSS mod source reviewed; velocity/FXAA hashes VERIFIED created (2026-10-03)
 - [x] DLAA (a) observe: velocity + FXAA run 1/frame, deferred, 2560×1440 (human 2026-10-03)
 - [x] DLAA (b) velocity debug view (F7) — objects light up (human 2026-10-03)
-- [ ] DLAA (c) dump cPSScene
+- [ ] DLAA (c) cPSScene log + full-motion view (F7 x2) — built + deployed, awaiting test
 - [ ] DLAA (d) jitter · (e) motion build · (f) NGX evaluate
 
 ## HUMAN ACTION REQUIRED
