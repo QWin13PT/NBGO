@@ -63,3 +63,6 @@ Desktop.ini
 
 # Git hook backup copies
 .git/hooks/*.bak
+
+# NVIDIA DLSS SDK (NVIDIA license) - fetched by tools/fetch_dlss_sdk.py, never commit
+third_party/

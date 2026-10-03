@@ -25,7 +25,17 @@ if errorlevel 1 exit /b 1
 
 if not exist "%OUTDIR%" mkdir "%OUTDIR%"
 pushd "%OUTDIR%"
-cl /nologo /LD /O2 /W3 /WX "%SRC%" /Fe:"mgsvcs_core.asi" /link /DLL d3d11.lib
+REM DLAA (ADR-0024) is compiled in only when the NVIDIA SDK was fetched (python tools\fetch_dlss_sdk.py).
+set "SDK=%ROOT%\third_party\dlss-sdk"
+set "DLAA_FLAGS="
+if exist "%SDK%\lib\Windows_x86_64\x64\nvsdk_ngx_d.lib" (
+  set "DLAA_FLAGS=/DMGSVCS_DLAA /I"%SDK%\include""
+  set "LIB=%SDK%\lib\Windows_x86_64\x64;%LIB%"
+  echo DLSS SDK found: building with DLAA.
+) else (
+  echo DLSS SDK not found: building without DLAA.
+)
+cl /nologo /LD /O2 /W3 /WX /EHsc /MD %DLAA_FLAGS% "%SRC%" /Fe:"mgsvcs_core.asi" /link /DLL d3d11.lib
 set ERR=%ERRORLEVEL%
 del /q mgsvcs_core.obj mgsvcs_core.lib mgsvcs_core.exp 2>nul
 popd
@@ -37,5 +47,9 @@ copy /Y "%ROOT%\src\shaders\replacements\4ec0a8a72d2b4f2c-ps_replace.hlsl" "%ROO
 copy /Y "%ROOT%\src\shaders\replacements\c852433179703ced-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\bloom_separable_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\replacements\47d41359f6b415ce-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+if exist "%ROOT%\third_party\dlss-runtime\nvngx_dlss.dll" (
+  if not exist "%ROOT%\dist\mgsvcs_dlss" mkdir "%ROOT%\dist\mgsvcs_dlss"
+  copy /Y "%ROOT%\third_party\dlss-runtime\nvngx_dlss.dll" "%ROOT%\dist\mgsvcs_dlss\" >nul
+)
 echo Built %OUTDIR%\mgsvcs_core.asi
 endlocal

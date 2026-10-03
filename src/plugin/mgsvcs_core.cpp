@@ -18,6 +18,14 @@
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "d3dcompiler.lib")
 #pragma comment(lib, "user32.lib")
+#ifdef MGSVCS_DLAA
+// Built only when third_party/dlss-sdk exists (tools/fetch_dlss_sdk.py). ADR-0024.
+#include <memory>
+#include "mgsvcs_bridge.h"
+#include "mgsvcs_dlaa.h"
+#pragma comment(lib, "nvsdk_ngx_d.lib")
+#pragma comment(lib, "advapi32.lib")  // NGX reads the driver path from the registry
+#endif
 
 // ID3D11DeviceVtbl — SDK 10.0.28000.0 um/d3d11.h (IUnknown 0–2, then device)
 static const UINT kCreateTexture2DSlot = 5;
@@ -38,6 +46,8 @@ static const UINT kDrawSlot = 13;
 static const UINT kMapSlot = 14;
 static const UINT kUnmapSlot = 15;
 static const UINT kUpdateSubresourceSlot = 48;
+static const UINT kExecuteCommandListSlot = 58;
+static const UINT kFinishCommandListSlot = 114;
 static const UINT kCSSetShaderSlot = 69;
 // IDXGISwapChainVtbl Present (after DXGI IUnknown + IDXGIObject + IDXGIDeviceSubObject)
 static const UINT kPresentSlot = 8;
@@ -275,6 +285,11 @@ static ID3D11ShaderResourceView* volatile g_dlaaMotionSrv = NULL;
 static ID3D11Resource* g_dlaaMotionRes = NULL;
 // ADR-0024 step (c): log cPSScene (cb2, 480 B) as uploaded by the CPU, at the velocity draw.
 static int g_dlaaCamera = 0;
+// ADR-0024 step (f-lite): DLAA after FXAA. enable=1 arms it; F6 toggles it live (A/B vs FXAA).
+static int g_dlaaEnable = 0;
+static volatile int g_dlaaLive = 0;
+static volatile int g_dlaaResetNext = 1;
+static int g_dlaaToggleKey = VK_F6;
 static ID3D11PixelShader* g_dlaaDebugPs = NULL;
 static ID3D11Device* g_dlaaDebugDevice = NULL;
 static ID3D11PixelShader* g_dlaaVelPs = NULL;
@@ -305,7 +320,7 @@ static int hud_armed(void)
 
 static int dlaa_armed(void)
 {
-    return g_dlaaObserve || g_dlaaDebugView || g_dlaaCamera;
+    return g_dlaaObserve || g_dlaaDebugView || g_dlaaCamera || g_dlaaEnable;
 }
 
 static int replacements_armed(void)
@@ -3083,6 +3098,9 @@ static void dlaa_observe_draw(ID3D11DeviceContext* ctx, int indexed, UINT count)
         if (g_dlaaDebugView)
         {
             dlaa_grab_velocity(ctx);
+        }
+        if (g_dlaaDebugView || g_dlaaEnable)
+        {
             dlaa_grab_motion(ctx);
         }
         if (g_dlaaCamera)
@@ -3127,6 +3145,113 @@ static void dlaa_observe_draw(ID3D11DeviceContext* ctx, int indexed, UINT count)
     dlaa_census_tick();
 }
 
+#ifdef MGSVCS_DLAA
+typedef HRESULT(STDMETHODCALLTYPE* FinishCommandListFn)(ID3D11DeviceContext* self, BOOL restore,
+    ID3D11CommandList** out);
+typedef void(STDMETHODCALLTYPE* ExecuteCommandListFn)(ID3D11DeviceContext* self, ID3D11CommandList* list,
+    BOOL restore);
+static VtableOrig g_finishOrig[kMaxDrawVtables];
+static VtableOrig g_executeOrig[kMaxDrawVtables];
+static mgsvcs_bridge::Bridge g_bridge;
+static mgsvcs_dlaa::Runtime g_dlaaRuntime(log_core);
+static DWORD g_dlaaLastTick = 0;
+static volatile int g_dlaaCutFailLogged = 0;
+
+// Everything the immediate-context action needs, kept alive until the list runs or dies.
+struct DlaaJob
+{
+    ID3D11RenderTargetView* rtv = nullptr;
+    ID3D11Resource* depth = nullptr;
+    ID3D11Resource* motion = nullptr;
+    ~DlaaJob()
+    {
+        mgsvcs_dlaa::SafeRelease(rtv);
+        mgsvcs_dlaa::SafeRelease(depth);
+        mgsvcs_dlaa::SafeRelease(motion);
+    }
+};
+
+// Runs on the immediate context, between the FXAA prefix and the rest of the frame.
+static void dlaa_run(ID3D11DeviceContext* imm, const DlaaJob& job)
+{
+    DWORD now = GetTickCount();
+    float frame_ms = g_dlaaLastTick ? (float)(now - g_dlaaLastTick) : 16.667f;
+    bool reset = InterlockedExchange(reinterpret_cast<volatile LONG*>(&g_dlaaResetNext), 0) != 0 ||
+        frame_ms > 250.0f;
+    g_dlaaLastTick = now;
+    if (frame_ms < 1.0f || frame_ms > 250.0f)
+    {
+        frame_ms = 16.667f;
+    }
+    if (g_dlaaRuntime.Evaluate(imm, job.rtv, job.depth, job.motion, reset, frame_ms))
+    {
+        unsigned long long n = g_dlaaRuntime.Evaluations();
+        if (n == 1 || n % 3600 == 0)
+        {
+            char line[96];
+            sprintf_s(line, sizeof(line), "mgsvcs_core: dlaa evaluations=%llu", n);
+            log_core(line);
+        }
+    }
+}
+
+// Called on the deferred context right after Fox's FXAA draw.
+static void dlaa_schedule(ID3D11DeviceContext* ctx)
+{
+    ID3D11ShaderResourceView* depth_srv = NULL;
+    FinishCommandListFn finish;
+    std::shared_ptr<DlaaJob> job;
+    HRESULT hr;
+    if (!g_dlaaEnable || !g_dlaaLive || g_dlaaDebugLive || g_dlaaRuntime.Failed() ||
+        g_dlaaMotionSrv == NULL || g_dlaaMotionRes == NULL || ctx->GetType() != D3D11_DEVICE_CONTEXT_DEFERRED)
+    {
+        return;
+    }
+    finish = reinterpret_cast<FinishCommandListFn>(find_vtable_orig(g_finishOrig, ctx));
+    if (finish == NULL)
+    {
+        return;
+    }
+    job = std::make_shared<DlaaJob>();
+    ctx->OMGetRenderTargets(1, &job->rtv, NULL);
+    ctx->PSGetShaderResources(3, 1, &depth_srv);  // FXAA t3 = main D32S8 depth (VERIFIED 2026-10-03)
+    if (depth_srv != NULL)
+    {
+        depth_srv->GetResource(&job->depth);
+        depth_srv->Release();
+    }
+    job->motion = g_dlaaMotionRes;
+    job->motion->AddRef();
+    if (job->rtv == NULL || job->depth == NULL)
+    {
+        return;
+    }
+    hr = g_bridge.Cut(ctx, reinterpret_cast<mgsvcs_bridge::FinishFn>(finish),
+        [job](ID3D11DeviceContext* imm) { dlaa_run(imm, *job); });
+    if (FAILED(hr) && !g_dlaaCutFailLogged)
+    {
+        char line[96];
+        g_dlaaCutFailLogged = 1;
+        sprintf_s(line, sizeof(line), "mgsvcs_core: dlaa cut after FXAA failed hr=%08lx", (unsigned long)hr);
+        log_core(line);
+    }
+}
+
+static HRESULT STDMETHODCALLTYPE HookFinishCommandList(ID3D11DeviceContext* self, BOOL restore,
+    ID3D11CommandList** out)
+{
+    FinishCommandListFn orig = reinterpret_cast<FinishCommandListFn>(find_vtable_orig(g_finishOrig, self));
+    return g_bridge.Finish(self, restore, out, reinterpret_cast<mgsvcs_bridge::FinishFn>(orig));
+}
+
+static void STDMETHODCALLTYPE HookExecuteCommandList(ID3D11DeviceContext* self, ID3D11CommandList* list,
+    BOOL restore)
+{
+    ExecuteCommandListFn orig = reinterpret_cast<ExecuteCommandListFn>(find_vtable_orig(g_executeOrig, self));
+    g_bridge.Execute(self, list, restore, reinterpret_cast<mgsvcs_bridge::ExecuteFn>(orig));
+}
+#endif
+
 static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UINT start)
 {
     DrawFn orig = reinterpret_cast<DrawFn>(find_vtable_orig(g_drawOrig, self));
@@ -3139,6 +3264,12 @@ static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UI
     {
         orig(self, count, start);
     }
+#ifdef MGSVCS_DLAA
+    if (g_dlaaEnable && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_dlaaFxaaPs)
+    {
+        dlaa_schedule(self);
+    }
+#endif
 }
 
 static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT count, UINT start, INT base)
@@ -3159,6 +3290,15 @@ static void patch_context_draws(void* ctx)
     }
     patch_slot_per_vtable(ctx, kDrawSlot, reinterpret_cast<void*>(&HookDraw), g_drawOrig, "Draw");
     patch_slot_per_vtable(ctx, kDrawIndexedSlot, reinterpret_cast<void*>(&HookDrawIndexed), g_drawIndexedOrig, "DrawIndexed");
+#ifdef MGSVCS_DLAA
+    if (g_dlaaEnable)
+    {
+        patch_slot_per_vtable(ctx, kFinishCommandListSlot, reinterpret_cast<void*>(&HookFinishCommandList),
+            g_finishOrig, "FinishCommandList");
+        patch_slot_per_vtable(ctx, kExecuteCommandListSlot, reinterpret_cast<void*>(&HookExecuteCommandList),
+            g_executeOrig, "ExecuteCommandList");
+    }
+#endif
     if (g_dlaaCamera)
     {
         patch_slot_per_vtable(ctx, kMapSlot, reinterpret_cast<void*>(&HookMap), g_mapOrig, "Map");
@@ -3654,6 +3794,7 @@ static DWORD WINAPI ao_toggle_thread(LPVOID param)
     int prev_bloom = 0;
     int prev_grade = 0;
     int prev_dlaa = 0;
+    int prev_dlaa_toggle = 0;
     (void)param;
     for (;;)
     {
@@ -3697,6 +3838,20 @@ static DWORD WINAPI ao_toggle_thread(LPVOID param)
                 MessageBeep(g_gradeLive ? MB_ICONEXCLAMATION : MB_OK);
             }
             prev_grade = down ? 1 : 0;
+        }
+        if (g_dlaaEnable)
+        {
+            down = (GetAsyncKeyState(g_dlaaToggleKey) & 0x8000) != 0;
+            if (down && !prev_dlaa_toggle)
+            {
+                char line[96];
+                g_dlaaLive = g_dlaaLive ? 0 : 1;
+                g_dlaaResetNext = 1;
+                sprintf_s(line, sizeof(line), "mgsvcs_core: dlaa live=%d (hotkey)", g_dlaaLive);
+                log_core(line);
+                MessageBeep(g_dlaaLive ? MB_ICONASTERISK : MB_OK);
+            }
+            prev_dlaa_toggle = down ? 1 : 0;
         }
         if (g_dlaaDebugView)
         {
@@ -3743,6 +3898,9 @@ static void read_ini(void)
     g_dlaaObserve = 0;
     g_dlaaDebugView = 0;
     g_dlaaCamera = 0;
+    g_dlaaEnable = 0;
+    g_dlaaLive = 0;
+    g_dlaaToggleKey = VK_F6;
     g_dlaaDebugLive = 0;
     g_dlaaHotkey = VK_F7;
     g_tintAlpha = 0.28f;
@@ -3827,6 +3985,22 @@ static void read_ini(void)
             else if (_stricmp(section, "dlaa") == 0 && strstr(line, "observe"))
             {
                 g_dlaaObserve = atoi(eq + 1) != 0;
+            }
+            else if (_stricmp(section, "dlaa") == 0 && strstr(line, "enable"))
+            {
+#ifdef MGSVCS_DLAA
+                g_dlaaEnable = atoi(eq + 1) != 0;
+                g_dlaaLive = g_dlaaEnable;
+#else
+                if (atoi(eq + 1) != 0)
+                {
+                    log_core("mgsvcs_core: dlaa enable=1 ignored: built without the DLSS SDK");
+                }
+#endif
+            }
+            else if (_stricmp(section, "dlaa") == 0 && strstr(line, "toggle_key"))
+            {
+                g_dlaaToggleKey = parse_hotkey(eq + 1);
             }
             else if (_stricmp(section, "dlaa") == 0 && strstr(line, "camera_log"))
             {

@@ -1,0 +1,406 @@
+// DLAA runtime (ADR-0024 step f-lite): NVIDIA DLSS at native resolution, no jitter yet.
+// Runs on the immediate context inside the command-list bridge (mgsvcs_bridge.h), right after
+// Fox's FXAA pass. Inputs: FXAA output (colour), main depth (D32S8), velocity-pass rt0 motion.
+// Structure follows Nexus 2615 playtest_runtime.hpp (0BSD); NGX calls per the NVIDIA DLSS SDK.
+#pragma once
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <string>
+#include "nvsdk_ngx.h"
+#include "nvsdk_ngx_helpers.h"
+#include "nvsdk_ngx_helpers_d3d.h"
+
+namespace mgsvcs_dlaa {
+
+typedef void (*LogFn)(const char*);
+
+// Packs inputs into DLSS-friendly textures. Motion decode: -(ba - 0.5) * 128 px
+// (Fox BGRA8 velocity, Nexus 2615 fused path; LIKELY). Depth: reversed-Z (VERIFIED).
+static const char kPackCs[] =
+    "Texture2D<float4> inColor : register(t0);\n"
+    "Texture2D<float> inDepth : register(t1);\n"
+    "Texture2D<float4> inMotion : register(t2);\n"
+    "RWTexture2D<float4> outColor : register(u0);\n"
+    "RWTexture2D<float> outDepth : register(u1);\n"
+    "RWTexture2D<float2> outMotion : register(u2);\n"
+    "[numthreads(8, 8, 1)]\n"
+    "void main(uint3 id : SV_DispatchThreadID)\n"
+    "{\n"
+    "    uint w, h;\n"
+    "    outColor.GetDimensions(w, h);\n"
+    "    if (id.x >= w || id.y >= h) return;\n"
+    "    int3 p = int3(id.xy, 0);\n"
+    "    outColor[id.xy] = float4(inColor.Load(p).rgb, 1.0);\n"
+    "    outDepth[id.xy] = inDepth.Load(p);\n"
+    "    outMotion[id.xy] = -(inMotion.Load(p).ba - 0.5) * 128.0;\n"
+    "}\n";
+
+static const char kBlitSrc[] =
+    "Texture2D<float4> inImage : register(t0);\n"
+    "float4 vs(uint id : SV_VertexID) : SV_Position\n"
+    "{\n"
+    "    float2 p = float2((id << 1) & 2, id & 2);\n"
+    "    return float4(p * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);\n"
+    "}\n"
+    "float4 ps(float4 position : SV_Position) : SV_Target\n"
+    "{\n"
+    "    return float4(inImage.Load(int3(position.xy, 0)).rgb, 1.0);\n"
+    "}\n";
+
+template <class T> static void SafeRelease(T*& p)
+{
+    if (p)
+    {
+        p->Release();
+        p = nullptr;
+    }
+}
+
+// A view on someone else's texture, rebuilt only when the texture or wanted format changes.
+struct CachedSrv
+{
+    ID3D11Resource* resource = nullptr;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    ID3D11ShaderResourceView* srv = nullptr;
+    void Reset()
+    {
+        SafeRelease(srv);
+        SafeRelease(resource);
+        format = DXGI_FORMAT_UNKNOWN;
+    }
+    ID3D11ShaderResourceView* Get(ID3D11Device* dev, ID3D11Resource* res, DXGI_FORMAT fmt)
+    {
+        if (res == resource && fmt == format && srv)
+        {
+            return srv;
+        }
+        Reset();
+        D3D11_SHADER_RESOURCE_VIEW_DESC d = {};
+        d.Format = fmt;
+        d.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        d.Texture2D.MipLevels = 1;
+        if (FAILED(dev->CreateShaderResourceView(res, &d, &srv)))
+        {
+            srv = nullptr;
+            return nullptr;
+        }
+        resource = res;
+        resource->AddRef();
+        format = fmt;
+        return srv;
+    }
+};
+
+class Runtime
+{
+public:
+    explicit Runtime(LogFn log) : log_(log) {}
+
+    bool Failed() const { return failed_; }
+    unsigned long long Evaluations() const { return evaluations_; }
+
+    // colorRtv: the game's FXAA render-target view (its format decides sRGB handling).
+    bool Evaluate(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* colorRtv, ID3D11Resource* depth,
+        ID3D11Resource* motion, bool reset, float frameMs)
+    {
+        if (failed_)
+        {
+            return false;
+        }
+        ID3D11Resource* color = nullptr;
+        colorRtv->GetResource(&color);
+        D3D11_TEXTURE2D_DESC cd = {};
+        D3D11_RENDER_TARGET_VIEW_DESC rd = {};
+        D3D11_TEXTURE2D_DESC dd = {};
+        if (!Describe(color, cd) || !Describe(depth, dd) || dd.Width != cd.Width || dd.Height != cd.Height)
+        {
+            SafeRelease(color);
+            return Fail("input sizes do not match");
+        }
+        colorRtv->GetDesc(&rd);
+        if (!device_ && !Init(ctx))
+        {
+            SafeRelease(color);
+            return false;
+        }
+        if (cd.Width != w_ || cd.Height != h_)
+        {
+            if (!Resize(cd.Width, cd.Height))
+            {
+                SafeRelease(color);
+                return false;
+            }
+            reset = true;
+        }
+        ID3D11ShaderResourceView* srvs[3] = {
+            color_in_.Get(device_, color, rd.Format),
+            depth_in_.Get(device_, depth, DepthSrvFormat(dd.Format)),
+            motion_in_.Get(device_, motion, DXGI_FORMAT_B8G8R8A8_UNORM),
+        };
+        SafeRelease(color);
+        if (!srvs[0] || !srvs[1] || !srvs[2])
+        {
+            return Fail("input view creation failed");
+        }
+        ID3D11UnorderedAccessView* uavs[3] = { color_uav_, depth_uav_, motion_uav_ };
+        ctx->CSSetShader(pack_, nullptr, 0);
+        ctx->CSSetShaderResources(0, 3, srvs);
+        ctx->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
+        ctx->Dispatch((w_ + 7) / 8, (h_ + 7) / 8, 1);
+        ctx->ClearState();
+
+        if (!feature_)
+        {
+            NVSDK_NGX_DLSS_Create_Params cp = {};
+            cp.Feature.InWidth = w_;
+            cp.Feature.InHeight = h_;
+            cp.Feature.InTargetWidth = w_;
+            cp.Feature.InTargetHeight = h_;
+            cp.Feature.InPerfQualityValue = NVSDK_NGX_PerfQuality_Value_DLAA;
+            cp.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_DepthInverted;
+            NVSDK_NGX_Result r = NGX_D3D11_CREATE_DLSS_EXT(ctx, &feature_, params_, &cp);
+            if (NVSDK_NGX_FAILED(r) || !feature_)
+            {
+                return NgxFail("create DLAA feature", r);
+            }
+            Log("mgsvcs_core: dlaa feature created");
+            reset = true;
+        }
+        NVSDK_NGX_D3D11_DLSS_Eval_Params ep = {};
+        ep.Feature.pInColor = color_;
+        ep.Feature.pInOutput = output_;
+        ep.pInDepth = depth_;
+        ep.pInMotionVectors = motion_;
+        ep.InRenderSubrectDimensions.Width = w_;
+        ep.InRenderSubrectDimensions.Height = h_;
+        ep.InReset = reset ? 1 : 0;
+        ep.InMVScaleX = 1.0f;
+        ep.InMVScaleY = 1.0f;
+        ep.InPreExposure = 1.0f;
+        ep.InExposureScale = 1.0f;
+        ep.InFrameTimeDeltaInMsec = frameMs;
+        NVSDK_NGX_Result r = NGX_D3D11_EVALUATE_DLSS_EXT(ctx, feature_, params_, &ep);
+        if (NVSDK_NGX_FAILED(r))
+        {
+            return NgxFail("evaluate", r);
+        }
+        ctx->ClearState();
+
+        // Write DLAA's result back over the FXAA output through the game's own view.
+        D3D11_VIEWPORT vp = { 0.0f, 0.0f, (float)w_, (float)h_, 0.0f, 1.0f };
+        ctx->OMSetRenderTargets(1, &colorRtv, nullptr);
+        ctx->RSSetViewports(1, &vp);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(blit_vs_, nullptr, 0);
+        ctx->PSSetShader(blit_ps_, nullptr, 0);
+        ctx->PSSetShaderResources(0, 1, &output_srv_);
+        ctx->Draw(3, 0);
+        ctx->ClearState();
+        ++evaluations_;
+        return true;
+    }
+
+private:
+    static bool Describe(ID3D11Resource* res, D3D11_TEXTURE2D_DESC& d)
+    {
+        ID3D11Texture2D* t = nullptr;
+        if (!res || FAILED(res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&t))) || !t)
+        {
+            return false;
+        }
+        t->GetDesc(&d);
+        t->Release();
+        return d.SampleDesc.Count == 1 && d.ArraySize == 1;
+    }
+
+    static DXGI_FORMAT DepthSrvFormat(DXGI_FORMAT f)
+    {
+        switch (f)
+        {
+        case DXGI_FORMAT_R32G8X24_TYPELESS:
+        case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
+            return DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+        case DXGI_FORMAT_R24G8_TYPELESS:
+        case DXGI_FORMAT_D24_UNORM_S8_UINT:
+            return DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+        default:
+            return DXGI_FORMAT_R32_FLOAT;
+        }
+    }
+
+    bool Init(ID3D11DeviceContext* ctx)
+    {
+        ctx->GetDevice(&device_);
+        if (!device_)
+        {
+            return Fail("no device");
+        }
+        wchar_t exe[MAX_PATH] = {};
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        std::wstring dir(exe);
+        dir = dir.substr(0, dir.find_last_of(L"\\/"));
+        feature_dir_ = dir + L"\\mgsvcs_dlss";
+        const wchar_t* paths[] = { feature_dir_.c_str() };
+        NVSDK_NGX_FeatureCommonInfo info = {};
+        info.PathListInfo.Path = paths;
+        info.PathListInfo.Length = 1;
+        NVSDK_NGX_Result r = NVSDK_NGX_D3D11_Init_with_ProjectID("8f3c2a61-4d7e-4b9a-a1c5-6e2f0b7d9c34",
+            NVSDK_NGX_ENGINE_TYPE_CUSTOM, "MGSV-CS 0.1", feature_dir_.c_str(), device_, &info);
+        if (NVSDK_NGX_FAILED(r))
+        {
+            return NgxFail("NGX init (is mgsvcs_dlss\\nvngx_dlss.dll present? NVIDIA RTX + current driver?)", r);
+        }
+        if (NVSDK_NGX_FAILED(NVSDK_NGX_D3D11_GetCapabilityParameters(&params_)) || !params_)
+        {
+            return Fail("NGX capability parameters unavailable");
+        }
+        int available = 0;
+        NVSDK_NGX_Parameter_GetI(params_, NVSDK_NGX_Parameter_SuperSampling_Available, &available);
+        if (!available)
+        {
+            return Fail("DLSS not available on this GPU/driver");
+        }
+        if (!CompileShaders())
+        {
+            return false;
+        }
+        Log("mgsvcs_core: dlaa NGX initialised");
+        return true;
+    }
+
+    bool Compile(const char* src, const char* entry, const char* target, ID3DBlob** out)
+    {
+        ID3DBlob* err = nullptr;
+        HRESULT hr = D3DCompile(src, strlen(src), "mgsvcs_dlaa", nullptr, nullptr, entry, target,
+            D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, out, &err);
+        if (err)
+        {
+            if (FAILED(hr))
+            {
+                Log(static_cast<const char*>(err->GetBufferPointer()));
+            }
+            err->Release();
+        }
+        return SUCCEEDED(hr);
+    }
+
+    bool CompileShaders()
+    {
+        ID3DBlob* cs = nullptr;
+        ID3DBlob* vs = nullptr;
+        ID3DBlob* ps = nullptr;
+        bool ok = Compile(kPackCs, "main", "cs_5_0", &cs) && Compile(kBlitSrc, "vs", "vs_5_0", &vs) &&
+            Compile(kBlitSrc, "ps", "ps_5_0", &ps) &&
+            SUCCEEDED(device_->CreateComputeShader(cs->GetBufferPointer(), cs->GetBufferSize(), nullptr, &pack_)) &&
+            SUCCEEDED(device_->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &blit_vs_)) &&
+            SUCCEEDED(device_->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &blit_ps_));
+        SafeRelease(cs);
+        SafeRelease(vs);
+        SafeRelease(ps);
+        return ok ? true : Fail("shader compile/create failed");
+    }
+
+    bool MakeTexture(UINT w, UINT h, DXGI_FORMAT f, ID3D11Texture2D** tex, ID3D11UnorderedAccessView** uav)
+    {
+        D3D11_TEXTURE2D_DESC d = {};
+        d.Width = w;
+        d.Height = h;
+        d.MipLevels = 1;
+        d.ArraySize = 1;
+        d.Format = f;
+        d.SampleDesc.Count = 1;
+        d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        return SUCCEEDED(device_->CreateTexture2D(&d, nullptr, tex)) &&
+            SUCCEEDED(device_->CreateUnorderedAccessView(*tex, nullptr, uav));
+    }
+
+    void ReleaseSized()
+    {
+        if (feature_)
+        {
+            NVSDK_NGX_D3D11_ReleaseFeature(feature_);
+            feature_ = nullptr;
+        }
+        SafeRelease(color_uav_);
+        SafeRelease(depth_uav_);
+        SafeRelease(motion_uav_);
+        SafeRelease(output_uav_);
+        SafeRelease(output_srv_);
+        SafeRelease(color_);
+        SafeRelease(depth_);
+        SafeRelease(motion_);
+        SafeRelease(output_);
+        color_in_.Reset();
+        depth_in_.Reset();
+        motion_in_.Reset();
+        w_ = h_ = 0;
+    }
+
+    bool Resize(UINT w, UINT h)
+    {
+        ReleaseSized();
+        if (!MakeTexture(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, &color_, &color_uav_) ||
+            !MakeTexture(w, h, DXGI_FORMAT_R32_FLOAT, &depth_, &depth_uav_) ||
+            !MakeTexture(w, h, DXGI_FORMAT_R16G16_FLOAT, &motion_, &motion_uav_) ||
+            !MakeTexture(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, &output_, &output_uav_) ||
+            FAILED(device_->CreateShaderResourceView(output_, nullptr, &output_srv_)))
+        {
+            ReleaseSized();
+            return Fail("texture creation failed");
+        }
+        w_ = w;
+        h_ = h;
+        char line[96];
+        sprintf_s(line, sizeof(line), "mgsvcs_core: dlaa textures %ux%u", w, h);
+        Log(line);
+        return true;
+    }
+
+    void Log(const char* s)
+    {
+        if (log_)
+        {
+            log_(s);
+        }
+    }
+
+    bool Fail(const char* what)
+    {
+        char line[256];
+        sprintf_s(line, sizeof(line), "mgsvcs_core: dlaa FAILED (%s); DLAA off until restart", what);
+        Log(line);
+        failed_ = true;
+        return false;
+    }
+
+    bool NgxFail(const char* what, NVSDK_NGX_Result r)
+    {
+        char line[256];
+        sprintf_s(line, sizeof(line), "%s: NGX result 0x%08x", what, (unsigned)r);
+        return Fail(line);
+    }
+
+    LogFn log_;
+    bool failed_ = false;
+    unsigned long long evaluations_ = 0;
+    std::wstring feature_dir_;
+    ID3D11Device* device_ = nullptr;
+    NVSDK_NGX_Parameter* params_ = nullptr;
+    NVSDK_NGX_Handle* feature_ = nullptr;
+    ID3D11ComputeShader* pack_ = nullptr;
+    ID3D11VertexShader* blit_vs_ = nullptr;
+    ID3D11PixelShader* blit_ps_ = nullptr;
+    UINT w_ = 0, h_ = 0;
+    ID3D11Texture2D* color_ = nullptr;
+    ID3D11Texture2D* depth_ = nullptr;
+    ID3D11Texture2D* motion_ = nullptr;
+    ID3D11Texture2D* output_ = nullptr;
+    ID3D11UnorderedAccessView* color_uav_ = nullptr;
+    ID3D11UnorderedAccessView* depth_uav_ = nullptr;
+    ID3D11UnorderedAccessView* motion_uav_ = nullptr;
+    ID3D11UnorderedAccessView* output_uav_ = nullptr;
+    ID3D11ShaderResourceView* output_srv_ = nullptr;
+    CachedSrv color_in_, depth_in_, motion_in_;
+};
+
+}  // namespace mgsvcs_dlaa

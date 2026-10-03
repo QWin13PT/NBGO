@@ -21,6 +21,8 @@ ADR-0011 chose SMAA because no velocity or jitter was seen. The Nexus 2615 devel
 3. NVIDIA SDK + runtime DLL fetched by the user from NVIDIA/DLSS (pinned commit) under NVIDIA terms; never committed. MinHook only if vtable patching proves insufficient.
 4. Do not run both mods at once (both hook the same context methods).
 
+**Amendment 2026-10-03 (human "A go"):** order changed to (f-lite) DLAA with Fox's 8-bit rt0 motion, no jitter → (d) jitter → (e) float camera motion, so the risky NGX/command-list part is proven first. SDK fetched by `tools/fetch_dlss_sdk.py` (pinned NVIDIA/DLSS commit, SHA-256 checked) into gitignored `third_party/`; runtime `nvngx_dlss.dll` 310.9.1.0 (NVIDIA-signed) copied locally from the Nexus 2615 package. Bridge ported to `src/plugin/mgsvcs_bridge.h` (0BSD). Plugin now builds with `/EHsc /MD`.
+
 ### Consequences
 
 Requires Motion Blur On and Post Processing High+; we must neutralise Fox motion blur's visual effect if unwanted (**HYPOTHESIS**: can skip its composite). Deferred-context NGX evaluation needs the command-list cut technique (`command_bridge.hpp`) — the riskiest step. Grade v1 feedback is still open; finish it first or in parallel only on separate toggles.

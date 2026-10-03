@@ -31,7 +31,9 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] DLAA (a) observe: velocity + FXAA run 1/frame, deferred, 2560×1440 (human 2026-10-03)
 - [x] DLAA (b) velocity debug view (F7) — objects light up (human 2026-10-03)
 - [x] DLAA (c) cPSScene rows decoded; rt0 = full motion (human 2026-10-03)
-- [ ] DLAA (d) jitter · (e) motion build · (f) NGX evaluate
+- [ ] DLAA (f-lite) NGX DLAA after FXAA, rt0 motion, no jitter (F6) — built + deployed, awaiting test
+- [ ] DLAA (d) jitter
+- [ ] DLAA (e) float camera motion
 
 ## HUMAN ACTION REQUIRED
 
