@@ -56,7 +56,11 @@ Pinned target: **exe 1.0.15.4 / title 1.15**. If the human's build differs, halt
 
 ## HUMAN ACTION REQUIRED
 
-See the end of the latest session message (Phase 0 handoff): Python install, SDK install, game path, version check, deploy/rollback test.
+Goal: finish the Phase 0 gate (Python + SDK + confirm Steam path/version + deploy/rollback of a harmless text file).
+Why it matters: later tools and the rollback safety net cannot run until Python exists; shader compile needs `fxc.exe`; hashes and patches are wrong if the exe is not 1.0.15.4.
+Steps: see the session message (max 5). Do not drop any DLLs into the game folder yet.
+Expected artifacts: game path, File version screenshot or text, title-screen version, GPU/driver, deploy/rollback confirmation.
+What I will do once received: record them in this file, run `tests/test_deploy.py`, attempt `validate_hlsl.py`, then open Phase 1.
 
 ## Next (after gate)
 
