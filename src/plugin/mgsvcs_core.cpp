@@ -3998,6 +3998,12 @@ static void read_ini(void)
                 }
 #endif
             }
+            else if (_stricmp(section, "dlaa") == 0 && strstr(line, "motion_deadzone"))
+            {
+#ifdef MGSVCS_DLAA
+                g_dlaaRuntime.SetMotionDeadzone(atoi(eq + 1) != 0);
+#endif
+            }
             else if (_stricmp(section, "dlaa") == 0 && strstr(line, "toggle_key"))
             {
                 g_dlaaToggleKey = parse_hotkey(eq + 1);

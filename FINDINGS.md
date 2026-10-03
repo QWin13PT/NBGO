@@ -303,3 +303,10 @@ Constant-buffer sizes cb0/cb2/cb5 match the Nexus 2615 source exactly. Render si
 **VERIFIED (same run):** 20 distinct context vtables hooked for Draw/DrawIndexed; one slot later found reset (now re-hooked when it equals the stored original). Log 274 lines vs 56k before.
 
 **VERIFIED full motion (F7 view 2, human 2026-10-03, screenshots 23.41.02/23.41.09):** the velocity pass output **rt0** (2560×1440 BGRA8, shader-readable) holds camera **and** object motion. Standing still: black. Turning: whole world lit, sky saturated (largest motion), Snake dark (moves with the camera), grass included. Decode `-(ba - 0.5) * 128` px (Nexus 2615, LIKELY) gives ~0.5 px steps: usable but coarse for DLAA, hence their float "precise" camera path.
+
+## DLAA (ADR-0024)
+
+**VERIFIED runs (human 2026-10-03, Angola, 2560×1440, RTX 4060 Laptop, nvngx_dlss 310.9.1.0):** command-list cut after FXAA `b728ad3ba40157d9` + NGX on the immediate context works: log `dlaa NGX initialised`, `textures 2560x1440`, `feature created`, `evaluations=1`; F6 on/off toggled repeatedly without crash.
+
+**Human report:** standing still shows subtle crawling trails; less visible when moving. **HYPOTHESIS:** UNORM8 cannot store 0.5, so still pixels decode to ±0.25 px constant motion and DLAA drifts its history. Fix: `[dlaa] motion_deadzone = 1` (bytes 127/128 → 0). Awaiting test.
+

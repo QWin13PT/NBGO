@@ -32,7 +32,25 @@ static const char kPackCs[] =
     "    int3 p = int3(id.xy, 0);\n"
     "    outColor[id.xy] = float4(inColor.Load(p).rgb, 1.0);\n"
     "    outDepth[id.xy] = inDepth.Load(p);\n"
-    "    outMotion[id.xy] = -(inMotion.Load(p).ba - 0.5) * 128.0;\n"
+    "    outMotion[id.xy] = DecodeMotion(inMotion.Load(p).ba);\n"
+    "}\n";
+
+// 0.5 is not representable in UNORM8: a still pixel stores 127 or 128 and the plain decode
+// gives a constant +-0.25 px drift (human 2026-10-03: crawling trails when standing still).
+// Bytes 127/128 decode to exactly 0; others centre on 127.5. One step = 128/255 px.
+static const char kDecodeMotion[] =
+    "#ifndef MOTION_DEADZONE\n"
+    "#define MOTION_DEADZONE 1\n"
+    "#endif\n"
+    "float2 DecodeMotion(float2 ba)\n"
+    "{\n"
+    "#if MOTION_DEADZONE\n"
+    "    float2 d = round(ba * 255.0) - 127.5;\n"
+    "    d = (abs(d) <= 0.5) ? 0.0 : d;\n"
+    "    return -d * (128.0 / 255.0);\n"
+    "#else\n"
+    "    return -(ba - 0.5) * 128.0;\n"
+    "#endif\n"
     "}\n";
 
 static const char kBlitSrc[] =
@@ -95,6 +113,9 @@ class Runtime
 {
 public:
     explicit Runtime(LogFn log) : log_(log) {}
+
+    // Set before the first Evaluate (read from the INI).
+    void SetMotionDeadzone(bool on) { motion_deadzone_ = on; }
 
     bool Failed() const { return failed_; }
     unsigned long long Evaluations() const { return evaluations_; }
@@ -268,10 +289,11 @@ private:
         return true;
     }
 
-    bool Compile(const char* src, const char* entry, const char* target, ID3DBlob** out)
+    bool Compile(const char* src, const char* entry, const char* target, ID3DBlob** out,
+        const D3D_SHADER_MACRO* macros = nullptr)
     {
         ID3DBlob* err = nullptr;
-        HRESULT hr = D3DCompile(src, strlen(src), "mgsvcs_dlaa", nullptr, nullptr, entry, target,
+        HRESULT hr = D3DCompile(src, strlen(src), "mgsvcs_dlaa", macros, nullptr, entry, target,
             D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, out, &err);
         if (err)
         {
@@ -289,7 +311,9 @@ private:
         ID3DBlob* cs = nullptr;
         ID3DBlob* vs = nullptr;
         ID3DBlob* ps = nullptr;
-        bool ok = Compile(kPackCs, "main", "cs_5_0", &cs) && Compile(kBlitSrc, "vs", "vs_5_0", &vs) &&
+        std::string pack = std::string(kDecodeMotion) + kPackCs;
+        D3D_SHADER_MACRO macros[] = { { "MOTION_DEADZONE", motion_deadzone_ ? "1" : "0" }, { nullptr, nullptr } };
+        bool ok = Compile(pack.c_str(), "main", "cs_5_0", &cs, macros) && Compile(kBlitSrc, "vs", "vs_5_0", &vs) &&
             Compile(kBlitSrc, "ps", "ps_5_0", &ps) &&
             SUCCEEDED(device_->CreateComputeShader(cs->GetBufferPointer(), cs->GetBufferSize(), nullptr, &pack_)) &&
             SUCCEEDED(device_->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &blit_vs_)) &&
@@ -381,6 +405,7 @@ private:
     }
 
     LogFn log_;
+    bool motion_deadzone_ = true;
     bool failed_ = false;
     unsigned long long evaluations_ = 0;
     std::wstring feature_dir_;
