@@ -195,6 +195,10 @@ static int g_gradeProbe = 0;
 static int g_gradeEnable = 0;
 static volatile int g_gradeLive = 0;
 static int g_gradeHotkey = VK_F10;
+static float g_gradeContrast = 1.0f;
+static float g_gradeSaturation = 1.0f;
+static int g_gradeDither = 1;
+static int g_dumpAsm = 1;
 static int g_bloomCapturedLogged = 0;
 static int g_bloomPsBindLogged = 0;
 static int g_bloomExtractBindsLogged = 0;
@@ -1106,7 +1110,10 @@ static ID3D11PixelShader* grade_ps_for_device(ID3D11Device* device)
     char bloom_slot_def[16];
     char lut_slot_def[16];
     char samp_slot_def[16];
-    D3D_SHADER_MACRO macros[5];
+    char contrast_def[16];
+    char saturation_def[16];
+    char dither_def[4];
+    D3D_SHADER_MACRO macros[8];
 
     if (device == NULL || g_origCreatePs == NULL)
     {
@@ -1140,8 +1147,17 @@ static ID3D11PixelShader* grade_ps_for_device(ID3D11Device* device)
     macros[2].Definition = lut_slot_def;
     macros[3].Name = "MGSVCS_SAMPLER_SLOT";
     macros[3].Definition = samp_slot_def;
-    macros[4].Name = NULL;
-    macros[4].Definition = NULL;
+    sprintf_s(contrast_def, sizeof(contrast_def), "%.3f", (double)g_gradeContrast);
+    sprintf_s(saturation_def, sizeof(saturation_def), "%.3f", (double)g_gradeSaturation);
+    sprintf_s(dither_def, sizeof(dither_def), "%d", g_gradeDither ? 1 : 0);
+    macros[4].Name = "MGSVCS_GRADE_CONTRAST";
+    macros[4].Definition = contrast_def;
+    macros[5].Name = "MGSVCS_GRADE_SATURATION";
+    macros[5].Definition = saturation_def;
+    macros[6].Name = "MGSVCS_GRADE_DITHER";
+    macros[6].Definition = dither_def;
+    macros[7].Name = NULL;
+    macros[7].Definition = NULL;
     if (FAILED(D3DCompile(src, strlen(src), "47d41359f6b415ce-ps_replace.hlsl", macros, NULL, "main",
             "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err)))
     {
@@ -1171,7 +1187,7 @@ static ID3D11PixelShader* grade_ps_for_device(ID3D11Device* device)
     blob->Release();
     g_bloomGradeAltPs = ps;
     g_bloomGradeDevice = device;
-    log_core("mgsvcs_core: grade LUT+bloom fidelity compiled");
+    log_core("mgsvcs_core: grade v1 compiled");
     return g_bloomGradeAltPs;
 }
 
@@ -1278,32 +1294,90 @@ static void record_pixel_shader(const void* bytecode, SIZE_T length)
     }
 }
 
-// One-time disassembly of Fox's grade PS so we can read the real bloom/LUT mix.
+// One-time disassembly of selected Fox PS (grade, lighting combine, any "Tonemap" source).
 // Output is a game shader listing: local only, copy to analysis/raw/ (gitignored).
-static int g_gradeAsmDumped = 0;
+static const uint64_t kLightCombinePsHash = 0xb94d5406d4afc98bull;
+static const size_t kMaxAsmDumps = 16;
+static uint64_t g_asmDumped[kMaxAsmDumps];
+static size_t g_asmDumpedCount = 0;
 
-static void dump_grade_asm(const void* bytecode, SIZE_T length)
+static int bytes_contain(const void* data, size_t n, const char* needle)
+{
+    const unsigned char* p = (const unsigned char*)data;
+    size_t m = strlen(needle);
+    size_t i;
+    if (m == 0 || n < m)
+    {
+        return 0;
+    }
+    for (i = 0; i + m <= n; ++i)
+    {
+        if (p[i] == (unsigned char)needle[0] && memcmp(p + i, needle, m) == 0)
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void dump_ps_asm(const void* bytecode, SIZE_T length, uint64_t hash, const char* why)
 {
     ID3DBlob* text = NULL;
     FILE* f = NULL;
+    char path[64];
+    char line[160];
+    size_t i;
 
-    if (g_gradeAsmDumped || bytecode == NULL || length == 0)
+    if (!g_dumpAsm || bytecode == NULL || length == 0 || g_asmDumpedCount >= kMaxAsmDumps)
     {
         return;
     }
-    g_gradeAsmDumped = 1;
+    for (i = 0; i < g_asmDumpedCount; ++i)
+    {
+        if (g_asmDumped[i] == hash)
+        {
+            return;
+        }
+    }
+    g_asmDumped[g_asmDumpedCount++] = hash;
     if (FAILED(D3DDisassemble(bytecode, length, 0, NULL, &text)) || text == NULL)
     {
-        log_core("mgsvcs_core: grade disassemble failed");
+        sprintf_s(line, sizeof(line), "mgsvcs_core: asm %016llx disassemble failed", (unsigned long long)hash);
+        log_core(line);
         return;
     }
-    if (fopen_s(&f, "mgsvcs_grade_47d41359.asm.txt", "w") == 0 && f != NULL)
+    sprintf_s(path, sizeof(path), "mgsvcs_asm_%016llx.txt", (unsigned long long)hash);
+    if (fopen_s(&f, path, "w") == 0 && f != NULL)
     {
         fwrite(text->GetBufferPointer(), 1, text->GetBufferSize(), f);
         fclose(f);
-        log_core("mgsvcs_core: grade asm written (mgsvcs_grade_47d41359.asm.txt)");
+        sprintf_s(line, sizeof(line), "mgsvcs_core: asm written %s (%s)", path, why);
+        log_core(line);
     }
     text->Release();
+}
+
+static void maybe_dump_ps_asm(const void* bytecode, SIZE_T length)
+{
+    uint64_t hash;
+    if (!g_dumpAsm || bytecode == NULL || length == 0)
+    {
+        return;
+    }
+    hash = fnv1a64(bytecode, (size_t)length);
+    if (hash == kBloomGradePsHash)
+    {
+        dump_ps_asm(bytecode, length, hash, "grade");
+    }
+    else if (hash == kLightCombinePsHash)
+    {
+        dump_ps_asm(bytecode, length, hash, "light combine");
+    }
+    else if (bytes_contain(bytecode, (size_t)length, "Tonemap") ||
+        bytes_contain(bytecode, (size_t)length, "tonemap"))
+    {
+        dump_ps_asm(bytecode, length, hash, "tonemap name");
+    }
 }
 
 static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
@@ -1322,6 +1396,7 @@ static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
     if (SUCCEEDED(hr))
     {
         record_pixel_shader(bytecode, length);
+        maybe_dump_ps_asm(bytecode, length);
         if (!g_inCreateMagenta && ao_armed() && bytecode != NULL && length != 0 &&
             out_shader != NULL && *out_shader != NULL &&
             fnv1a64(bytecode, (size_t)length) == kAoGeneratePsHash)
@@ -1441,7 +1516,6 @@ static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
                 g_bloomGradeOrigPs->AddRef();
             }
             log_bloom_grade_binds(bytecode, length);
-            dump_grade_asm(bytecode, length);
             if (g_gradeProbe)
             {
                 grade_ps_for_device(self);
@@ -2788,7 +2862,11 @@ static void read_ini(void)
             {
                 continue;
             }
-            if (strstr(line, "dump_pixel_shaders"))
+            if (strstr(line, "dump_asm"))
+            {
+                g_dumpAsm = atoi(eq + 1) != 0;
+            }
+            else if (strstr(line, "dump_pixel_shaders"))
             {
                 g_dumpEnabled = atoi(eq + 1) != 0;
             }
@@ -2899,6 +2977,34 @@ static void read_ini(void)
             else if (_stricmp(section, "grade") == 0 && strstr(line, "enable"))
             {
                 g_gradeEnable = atoi(eq + 1) != 0;
+            }
+            else if (_stricmp(section, "grade") == 0 && strstr(line, "contrast"))
+            {
+                g_gradeContrast = (float)atof(eq + 1);
+                if (g_gradeContrast < 0.5f)
+                {
+                    g_gradeContrast = 0.5f;
+                }
+                if (g_gradeContrast > 1.5f)
+                {
+                    g_gradeContrast = 1.5f;
+                }
+            }
+            else if (_stricmp(section, "grade") == 0 && strstr(line, "saturation"))
+            {
+                g_gradeSaturation = (float)atof(eq + 1);
+                if (g_gradeSaturation < 0.0f)
+                {
+                    g_gradeSaturation = 0.0f;
+                }
+                if (g_gradeSaturation > 2.0f)
+                {
+                    g_gradeSaturation = 2.0f;
+                }
+            }
+            else if (_stricmp(section, "grade") == 0 && strstr(line, "dither"))
+            {
+                g_gradeDither = atoi(eq + 1) != 0;
             }
         }
     }

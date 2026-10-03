@@ -4,6 +4,28 @@ Architecture Decision Records. Newest first.
 
 ---
 
+## ADR-0023 — Grade v1 on the matched pass; tonemap waits for combine asm
+
+**Status:** accepted  
+**Date:** 2026-10-03  
+**Phase:** 4
+
+### Context
+
+Our `47d41359f6b415ce` copy is **VERIFIED** identical to Fox. Its input is already 8-bit and clipped (bright sky 255/255/255 in human A/B), so a new tonemap here cannot recover highlights (AGENTS §4.3 option B). Real tonemapping is option A: edit the curve in lighting combine `b94d5406d4afc98b`, which we have not read.
+
+### Decision
+
+1. Grade v1 = INI `contrast` / `saturation` (1.0 = vanilla; shipped 1.05 / 1.10) + triangular dither (±1/255) before the 8-bit write. Alpha stays Rec.601 luma, computed before dither.
+2. Same build dumps disassembly (`dump_asm`) for the combine and any PS whose debug name contains "tonemap". Tonemap route (A vs C) is decided from that evidence in a later ADR.
+3. HDR display output is out of scope (swapchain changes; Present is off-limits with IHHook, ADR-0007/0008).
+
+### Consequences
+
+Dither only removes banding created at this step; banding already baked into the 8-bit input remains (**HYPOTHESIS**: most visible sky banding is upstream).
+
+---
+
 ## ADR-0022 — Grade starts with a skip-LUT probe, not a new tonemap
 
 **Status:** accepted (skip-LUT + HUD **VERIFIED**; keep-bloom mix coded, **UNVERIFIED**)  

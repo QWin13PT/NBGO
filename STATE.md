@@ -4,7 +4,7 @@ Last updated: 2026-10-03
 
 ## Current phase
 
-**Phase 4 — grade/tonemap.** LUT+bloom fidelity **near match** (human 2026-10-03). Residual: bright sky ~+7/255, slightly cool. Grade fidelity **VERIFIED** (human 2026-10-03): our pass = Fox, no visible difference. Next: first real grade upgrade on top.
+**Phase 4 — grade/tonemap.** LUT+bloom fidelity **near match** (human 2026-10-03). Residual: bright sky ~+7/255, slightly cool. Grade fidelity **VERIFIED** (human 2026-10-03): our pass = Fox, no visible difference. Grade v1 built (ADR-0023): contrast 1.05, saturation 1.10, dither. Combine/tonemap asm dump armed.
 
 ## Game / environment
 
@@ -28,10 +28,10 @@ Exe 1.0.15.4. IHHook on. **Never FOB.**
 
 ## HUMAN ACTION REQUIRED
 
-None. Waiting on human choice: grade upgrade v1 vs TAA/SMAA.
+Deploy. F10 A/B at the cliff (sky gradient). Then quit and copy every `mgsvcs_asm_*.txt` from the game folder to `analysis/raw/`.
 
 ## Next
 
-Recommended: grade upgrade v1 on the matched pass (blue-noise/triangular dither before 8-bit write, INI contrast + saturation default 1.0 = vanilla, keep alpha = luma). Then 4.4 TAA feasibility (ADR-0011: no velocity → SMAA/CMAA2 fallback likely).
+Tune grade v1 from human feedback. Read combine asm: find the tonemap curve, count Tonemap permutations, decide route A (edit curve) vs C (16-bit buffers) in an ADR. Then 4.4 TAA/SMAA.
 
 **Parked (Phase 4):** quality bloom (ADR-0021). **Parked (Phase 5):** screen-space sun shadows (ADR-0015). **Parked (Phase 9):** Community Shaders–style menu (ADR-0020).

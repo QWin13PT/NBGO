@@ -4,7 +4,8 @@
 // Fox source name: Tonemap_ps.hlsl (VERIFIED, disassembly 2026-10-03).
 // Fidelity probe, re-written to Fox's order (our code, same maths):
 //   c0 = image^2 ; c1 = min(bloom, 0.5) ; screen(c0, c1) ; sqrt ; FILTERLUT ; alpha = luma.
-// GRADE ON should be indistinguishable from vanilla.
+// Fidelity VERIFIED identical to vanilla (human 2026-10-03).
+// Grade v1 on top: INI contrast/saturation (1.0 = vanilla) + dither before the 8-bit write.
 
 #ifndef MGSVCS_IMAGE_SLOT
 #define MGSVCS_IMAGE_SLOT 0
@@ -17,6 +18,16 @@
 #endif
 #ifndef MGSVCS_SAMPLER_SLOT
 #define MGSVCS_SAMPLER_SLOT 11
+#endif
+
+#ifndef MGSVCS_GRADE_CONTRAST
+#define MGSVCS_GRADE_CONTRAST 1.0
+#endif
+#ifndef MGSVCS_GRADE_SATURATION
+#define MGSVCS_GRADE_SATURATION 1.0
+#endif
+#ifndef MGSVCS_GRADE_DITHER
+#define MGSVCS_GRADE_DITHER 1
 #endif
 
 #define MGSVCS_TREG_I(n) t##n
@@ -43,6 +54,14 @@ float3 sample_filterlut(float3 rgb)
     return lerp(a, b, t);
 }
 
+static const float3 kLumaWeights = float3(0.299, 0.587, 0.114);
+
+// Interleaved gradient noise (Jimenez 2014): cheap, evenly spread per pixel.
+float ign(float2 p)
+{
+    return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
+}
+
 float4 main(float4 position : SV_Position) : SV_Target
 {
     uint w = 1;
@@ -66,6 +85,19 @@ float4 main(float4 position : SV_Position) : SV_Target
     c = c * rsqrt(max(c, 1.0 / 512.0));
 
     float3 rgb = sample_filterlut(c);
-    float lum = dot(rgb, float3(0.299, 0.587, 0.114));
+
+    // Saturation around Fox's own luma weights, then contrast around mid-grey (output encoding).
+    float grey = dot(rgb, kLumaWeights);
+    rgb = lerp(grey.xxx, rgb, MGSVCS_GRADE_SATURATION);
+    rgb = saturate((rgb - 0.5) * MGSVCS_GRADE_CONTRAST + 0.5);
+
+    // Fox writes alpha = luma; later passes may read it. Keep it before dither.
+    float lum = dot(rgb, kLumaWeights);
+
+#if MGSVCS_GRADE_DITHER
+    // Triangular noise of ±1 step of 8-bit (1/255) so LUT gradients do not band.
+    float n = ign(position.xy) + ign(position.xy + float2(47.0, 17.0)) - 1.0;
+    rgb = saturate(rgb + n / 255.0);
+#endif
     return float4(rgb, lum);
 }
