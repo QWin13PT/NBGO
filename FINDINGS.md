@@ -145,6 +145,9 @@ The late pair is **not** bloom. Shader names are lighting. Bloom stays the raste
 
 **VERIFIED (human 2026-10-03, F10 skip-LUT + add inBloom):** horse A/B. `GRADE ON` still a bit more white in the sky; glow on Snake’s arm is **back** (was gone when bloom was skipped). Additive mix **LIKELY**. Remaining delta is the colour LUT. Next: sample FILTERLUT + add bloom (fidelity; F10 should nearly vanish).
 
+**VERIFIED (human 2026-10-03, F10 LUT+bloom fidelity, `captures` horse+cliff A/B):** near match. Cliff pair (same framing) region means, ON−OFF in 0–255: mid sky +1.3/+1.4/+1.9, rock ±0.5, ground ≤0.6, **bright sky near sun +6.3/+6.7/+8.1**. So LUT sampling is right; the residual is in bloom-heavy areas, slightly too strong and cool (blue gains most). Horse pair differs in framing, so not used.
+**HYPOTHESIS:** Fox puts bloom through the LUT (or scales/tints it with `cPSSystem`) instead of adding raw bloom after the LUT. Fox PS is 104770 bytes, far more than LUT+add. Next: read disassembly (one-time dump `mgsvcs_grade_47d41359.asm.txt`, local only → `analysis/raw/`).
+
 **Parked (human 2026-10-03):** quality bloom (convolution-only) “doesn’t look good.” ADR-0021. Vanilla bloom stays. Next is grade skip-LUT on `47d41359f6b415ce`.
 
 **VERIFIED (human 2026-10-02, `mgsvcs_core.log`):** `[ao] probe=1` ran. Lines `ao probe=1 (replace 5d24a5d512d7ed88)` and `ao probe replaced 5d24a5d512d7ed88`. Hash match at CreatePixelShader works on the field shader.

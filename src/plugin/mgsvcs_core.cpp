@@ -1278,6 +1278,34 @@ static void record_pixel_shader(const void* bytecode, SIZE_T length)
     }
 }
 
+// One-time disassembly of Fox's grade PS so we can read the real bloom/LUT mix.
+// Output is a game shader listing: local only, copy to analysis/raw/ (gitignored).
+static int g_gradeAsmDumped = 0;
+
+static void dump_grade_asm(const void* bytecode, SIZE_T length)
+{
+    ID3DBlob* text = NULL;
+    FILE* f = NULL;
+
+    if (g_gradeAsmDumped || bytecode == NULL || length == 0)
+    {
+        return;
+    }
+    g_gradeAsmDumped = 1;
+    if (FAILED(D3DDisassemble(bytecode, length, 0, NULL, &text)) || text == NULL)
+    {
+        log_core("mgsvcs_core: grade disassemble failed");
+        return;
+    }
+    if (fopen_s(&f, "mgsvcs_grade_47d41359.asm.txt", "w") == 0 && f != NULL)
+    {
+        fwrite(text->GetBufferPointer(), 1, text->GetBufferSize(), f);
+        fclose(f);
+        log_core("mgsvcs_core: grade asm written (mgsvcs_grade_47d41359.asm.txt)");
+    }
+    text->Release();
+}
+
 static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
     ID3D11Device* self,
     const void* bytecode,
@@ -1413,6 +1441,7 @@ static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
                 g_bloomGradeOrigPs->AddRef();
             }
             log_bloom_grade_binds(bytecode, length);
+            dump_grade_asm(bytecode, length);
             if (g_gradeProbe)
             {
                 grade_ps_for_device(self);

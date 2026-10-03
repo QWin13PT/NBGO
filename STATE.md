@@ -4,7 +4,7 @@ Last updated: 2026-10-03
 
 ## Current phase
 
-**Phase 4 — grade/tonemap.** Keep-bloom mix **VERIFIED** (arm glow back; sky still clipped). Next: Fox LUT + bloom add — F10 should nearly match vanilla.
+**Phase 4 — grade/tonemap.** LUT+bloom fidelity **near match** (human 2026-10-03). Residual: bright sky ~+7/255, slightly cool. Next: read Fox grade disassembly to get the exact bloom mix.
 
 ## Game / environment
 
@@ -27,10 +27,10 @@ Exe 1.0.15.4. IHHook on. **Never FOB.**
 
 ## HUMAN ACTION REQUIRED
 
-Deploy the LUT+bloom fidelity probe. F10 A/B: `GRADE ON` should look **almost like** `GRADE OFF` (Fox). If they match, we can start a real colour upgrade on top.
+Deploy, launch once to free roam, quit. Send `mgsvcs_grade_47d41359.asm.txt` (game folder) → I move it to `analysis/raw/` (never committed).
 
 ## Next
 
-If fidelity matches: ship a small contrast/saturation tweak, or move to TAA/SMAA. If not: LUT layout or bloom mix is wrong — check log for grade bind slots.
+Read Fox grade asm: bloom before/after LUT, `cPSSystem` scale/tint, any extra steps (vignette, grain, dither). Fix probe → F10 should be indistinguishable. Then small colour tweak or TAA/SMAA.
 
 **Parked (Phase 4):** quality bloom (ADR-0021). **Parked (Phase 5):** screen-space sun shadows (ADR-0015). **Parked (Phase 9):** Community Shaders–style menu (ADR-0020).
