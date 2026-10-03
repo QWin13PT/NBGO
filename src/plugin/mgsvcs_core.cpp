@@ -35,6 +35,9 @@ static const UINT kCreateDeferredContext1Slot = 44;
 static const UINT kPSSetShaderSlot = 9;
 static const UINT kDrawIndexedSlot = 12;
 static const UINT kDrawSlot = 13;
+static const UINT kMapSlot = 14;
+static const UINT kUnmapSlot = 15;
+static const UINT kUpdateSubresourceSlot = 48;
 static const UINT kCSSetShaderSlot = 69;
 // IDXGISwapChainVtbl Present (after DXGI IUnknown + IDXGIObject + IDXGIDeviceSubObject)
 static const UINT kPresentSlot = 8;
@@ -266,6 +269,12 @@ static volatile int g_dlaaDebugLive = 0;
 static int g_dlaaHotkey = VK_F7;
 static const UINT kDlaaDebugSlot = 10;
 static ID3D11ShaderResourceView* volatile g_dlaaVelSrv = NULL;
+// View 2: the velocity pass's own output (rt0). Nexus 2615 feeds it to DLSS as full motion
+// (camera + objects), same 0.5-centred b/a encoding as t3 (LIKELY).
+static ID3D11ShaderResourceView* volatile g_dlaaMotionSrv = NULL;
+static ID3D11Resource* g_dlaaMotionRes = NULL;
+// ADR-0024 step (c): log cPSScene (cb2, 480 B) as uploaded by the CPU, at the velocity draw.
+static int g_dlaaCamera = 0;
 static ID3D11PixelShader* g_dlaaDebugPs = NULL;
 static ID3D11Device* g_dlaaDebugDevice = NULL;
 static ID3D11PixelShader* g_dlaaVelPs = NULL;
@@ -296,7 +305,7 @@ static int hud_armed(void)
 
 static int dlaa_armed(void)
 {
-    return g_dlaaObserve || g_dlaaDebugView;
+    return g_dlaaObserve || g_dlaaDebugView || g_dlaaCamera;
 }
 
 static int replacements_armed(void)
@@ -2756,6 +2765,207 @@ static void dlaa_census_tick(void)
     log_core(line);
 }
 
+// ---- step (c): CPU-side copies of every 480-byte constant buffer upload (cPSScene/cVSScene) ----
+typedef HRESULT(STDMETHODCALLTYPE* MapFn)(ID3D11DeviceContext* self, ID3D11Resource* res, UINT sub,
+    D3D11_MAP type, UINT flags, D3D11_MAPPED_SUBRESOURCE* mapped);
+typedef void(STDMETHODCALLTYPE* UnmapFn)(ID3D11DeviceContext* self, ID3D11Resource* res, UINT sub);
+typedef void(STDMETHODCALLTYPE* UpdateSubresourceFn)(ID3D11DeviceContext* self, ID3D11Resource* res, UINT sub,
+    const D3D11_BOX* box, const void* data, UINT row, UINT depth);
+
+static const UINT kSceneCbBytes = 480;
+static const size_t kMaxSceneUploads = 64;
+struct SceneUpload
+{
+    ID3D11Resource* buffer;
+    unsigned char bytes[480];
+};
+static VtableOrig g_mapOrig[kMaxDrawVtables];
+static VtableOrig g_unmapOrig[kMaxDrawVtables];
+static VtableOrig g_updateOrig[kMaxDrawVtables];
+static SceneUpload g_sceneUploads[kMaxSceneUploads];
+static size_t g_sceneNext = 0;
+static SRWLOCK g_sceneLock = SRWLOCK_INIT;
+// One open Map per thread is enough for Fox's constant uploads; a second one just is not captured.
+static __declspec(thread) ID3D11DeviceContext* t_mapCtx = NULL;
+static __declspec(thread) ID3D11Resource* t_mapRes = NULL;
+static __declspec(thread) void* t_mapData = NULL;
+static volatile LONG g_dlaaCamNextTick = 0;
+static int g_dlaaCamLines = 0;
+static const int kMaxDlaaCamLines = 600;
+static int g_dlaaCamFullLogged = 0;
+static int g_dlaaCamMissLogged = 0;
+
+static int is_scene_cb(ID3D11Resource* res)
+{
+    D3D11_RESOURCE_DIMENSION kind = D3D11_RESOURCE_DIMENSION_UNKNOWN;
+    D3D11_BUFFER_DESC bd = {};
+    if (res == NULL)
+    {
+        return 0;
+    }
+    res->GetType(&kind);
+    if (kind != D3D11_RESOURCE_DIMENSION_BUFFER)
+    {
+        return 0;
+    }
+    static_cast<ID3D11Buffer*>(res)->GetDesc(&bd);
+    return bd.ByteWidth == kSceneCbBytes && (bd.BindFlags & D3D11_BIND_CONSTANT_BUFFER) != 0;
+}
+
+static void store_scene_upload(ID3D11Resource* res, const void* data)
+{
+    size_t i;
+    AcquireSRWLockExclusive(&g_sceneLock);
+    for (i = 0; i < kMaxSceneUploads; ++i)
+    {
+        if (g_sceneUploads[i].buffer == res)
+        {
+            break;
+        }
+    }
+    if (i == kMaxSceneUploads)
+    {
+        // Round-robin replace; only a lookup key, never dereferenced.
+        i = g_sceneNext;
+        g_sceneNext = (g_sceneNext + 1) % kMaxSceneUploads;
+        g_sceneUploads[i].buffer = res;
+    }
+    memcpy(g_sceneUploads[i].bytes, data, kSceneCbBytes);
+    ReleaseSRWLockExclusive(&g_sceneLock);
+}
+
+static int load_scene_upload(ID3D11Resource* res, float* out)
+{
+    size_t i;
+    int found = 0;
+    AcquireSRWLockShared(&g_sceneLock);
+    for (i = 0; i < kMaxSceneUploads; ++i)
+    {
+        if (g_sceneUploads[i].buffer == res)
+        {
+            memcpy(out, g_sceneUploads[i].bytes, kSceneCbBytes);
+            found = 1;
+            break;
+        }
+    }
+    ReleaseSRWLockShared(&g_sceneLock);
+    return found;
+}
+
+static HRESULT STDMETHODCALLTYPE HookMap(ID3D11DeviceContext* self, ID3D11Resource* res, UINT sub,
+    D3D11_MAP type, UINT flags, D3D11_MAPPED_SUBRESOURCE* mapped)
+{
+    MapFn orig = reinterpret_cast<MapFn>(find_vtable_orig(g_mapOrig, self));
+    HRESULT hr = orig != NULL ? orig(self, res, sub, type, flags, mapped) : E_FAIL;
+    if (SUCCEEDED(hr) && g_dlaaCamera && type != D3D11_MAP_READ && mapped != NULL && mapped->pData != NULL &&
+        is_scene_cb(res))
+    {
+        t_mapCtx = self;
+        t_mapRes = res;
+        t_mapData = mapped->pData;
+    }
+    return hr;
+}
+
+static void STDMETHODCALLTYPE HookUnmap(ID3D11DeviceContext* self, ID3D11Resource* res, UINT sub)
+{
+    UnmapFn orig = reinterpret_cast<UnmapFn>(find_vtable_orig(g_unmapOrig, self));
+    if (t_mapRes != NULL && t_mapRes == res && t_mapCtx == self)
+    {
+        // Copy before Unmap: the pointer is invalid afterwards.
+        store_scene_upload(res, t_mapData);
+        t_mapRes = NULL;
+        t_mapCtx = NULL;
+        t_mapData = NULL;
+    }
+    if (orig != NULL)
+    {
+        orig(self, res, sub);
+    }
+}
+
+static void STDMETHODCALLTYPE HookUpdateSubresource(ID3D11DeviceContext* self, ID3D11Resource* res, UINT sub,
+    const D3D11_BOX* box, const void* data, UINT row, UINT depth)
+{
+    UpdateSubresourceFn orig = reinterpret_cast<UpdateSubresourceFn>(find_vtable_orig(g_updateOrig, self));
+    if (g_dlaaCamera && box == NULL && data != NULL && is_scene_cb(res))
+    {
+        store_scene_upload(res, data);
+    }
+    if (orig != NULL)
+    {
+        orig(self, res, sub, box, data, row, depth);
+    }
+}
+
+static void dlaa_log_cam_row(const float* r, UINT row, const char* tag)
+{
+    char line[192];
+    sprintf_s(line, sizeof(line), "mgsvcs_core: dlaa cam %s r%02u % .6g % .6g % .6g % .6g",
+        tag, (unsigned)row, r[row * 4 + 0], r[row * 4 + 1], r[row * 4 + 2], r[row * 4 + 3]);
+    log_core(line);
+}
+
+// Called at the velocity draw. First time: all 30 rows. Then every 2 s: rows Nexus 2615 relies on
+// (0..3 projection*view, 4..7 projection, 21, 22 viewport, 28).
+static void dlaa_log_camera(ID3D11DeviceContext* ctx)
+{
+    static const UINT kRows[] = { 0, 1, 2, 3, 4, 5, 6, 7, 21, 22, 28 };
+    ID3D11Buffer* cb = NULL;
+    float r[120];
+    LONG now;
+    LONG next;
+    UINT i;
+    ctx->PSGetConstantBuffers(2, 1, &cb);
+    if (cb == NULL)
+    {
+        return;
+    }
+    if (!load_scene_upload(cb, r))
+    {
+        cb->Release();
+        if (!g_dlaaCamMissLogged)
+        {
+            g_dlaaCamMissLogged = 1;
+            log_core("mgsvcs_core: dlaa cam: no CPU upload seen for velocity-pass cb2 yet");
+        }
+        return;
+    }
+    cb->Release();
+    if (!g_dlaaCamFullLogged)
+    {
+        g_dlaaCamFullLogged = 1;
+        for (i = 0; i < 30; ++i)
+        {
+            dlaa_log_cam_row(r, i, "full");
+        }
+    }
+    now = (LONG)GetTickCount();
+    next = g_dlaaCamNextTick;
+    if (next != 0 && now - next < 0)
+    {
+        return;
+    }
+    if (InterlockedCompareExchange(&g_dlaaCamNextTick, now + 2000, next) != next)
+    {
+        return;
+    }
+    if (g_dlaaCamLines >= kMaxDlaaCamLines)
+    {
+        return;
+    }
+    {
+        char line[64];
+        sprintf_s(line, sizeof(line), "mgsvcs_core: dlaa cam t=%lu", (unsigned long)now);
+        log_core(line);
+    }
+    for (i = 0; i < sizeof(kRows) / sizeof(kRows[0]); ++i)
+    {
+        dlaa_log_cam_row(r, kRows[i], "");
+    }
+    g_dlaaCamLines += 12;
+}
+
 // Keep a reference to the velocity SRV Fox binds at t3 so the FXAA draw can show it.
 // A replaced SRV (resolution change) is leaked on purpose: another thread may be using it.
 static void dlaa_grab_velocity(ID3D11DeviceContext* ctx)
@@ -2776,11 +2986,70 @@ static void dlaa_grab_velocity(ID3D11DeviceContext* ctx)
     log_core("mgsvcs_core: dlaa velocity SRV grabbed (t3)");
 }
 
+// Make (once per texture) a UNORM view of the velocity pass's render target.
+static void dlaa_grab_motion(ID3D11DeviceContext* ctx)
+{
+    ID3D11RenderTargetView* rtv = NULL;
+    ID3D11Resource* res = NULL;
+    ID3D11Texture2D* tex = NULL;
+    ID3D11Device* dev = NULL;
+    ID3D11ShaderResourceView* srv = NULL;
+    D3D11_TEXTURE2D_DESC td = {};
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+    ctx->OMGetRenderTargets(1, &rtv, NULL);
+    if (rtv == NULL)
+    {
+        return;
+    }
+    rtv->GetResource(&res);
+    rtv->Release();
+    if (res == NULL || res == g_dlaaMotionRes)
+    {
+        if (res != NULL)
+        {
+            res->Release();
+        }
+        return;
+    }
+    if (FAILED(res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&tex))) || tex == NULL)
+    {
+        res->Release();
+        return;
+    }
+    tex->GetDesc(&td);
+    tex->Release();
+    if ((td.BindFlags & D3D11_BIND_SHADER_RESOURCE) == 0)
+    {
+        log_core("mgsvcs_core: dlaa motion rt0 not shader-readable; view 2 unavailable");
+        g_dlaaMotionRes = res;  // remember, keep the reference, do not retry every frame
+        return;
+    }
+    sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    sd.Texture2D.MipLevels = 1;
+    ctx->GetDevice(&dev);
+    if (dev != NULL && SUCCEEDED(dev->CreateShaderResourceView(res, &sd, &srv)) && srv != NULL)
+    {
+        // Old view leaked on purpose (resolution change only): another thread may be using it.
+        InterlockedExchangePointer(reinterpret_cast<void* volatile*>(&g_dlaaMotionSrv), srv);
+        log_core("mgsvcs_core: dlaa motion rt0 view created");
+    }
+    else
+    {
+        log_core("mgsvcs_core: dlaa motion rt0 SRV create failed");
+    }
+    if (dev != NULL)
+    {
+        dev->Release();
+    }
+    g_dlaaMotionRes = res;  // keeps a reference so the pointer cannot be reused
+}
+
 // Returns 1 when it drew the debug view in place of FXAA (caller must skip the original).
 static int dlaa_debug_draw(ID3D11DeviceContext* ctx, DrawFn draw, UINT count, UINT start)
 {
     ID3D11ShaderResourceView* prev = NULL;
-    ID3D11ShaderResourceView* vel = g_dlaaVelSrv;
+    ID3D11ShaderResourceView* vel = g_dlaaDebugLive == 2 ? g_dlaaMotionSrv : g_dlaaVelSrv;
     ID3D11PixelShader* fxaa = g_dlaaFxaaPs;
     if (!g_dlaaDebugLive || g_dlaaDebugPs == NULL || vel == NULL || draw == NULL || g_origPSSet == NULL ||
         t_lastPsCtx != ctx || t_lastPs != fxaa || fxaa == NULL)
@@ -2809,9 +3078,17 @@ static void dlaa_observe_draw(ID3D11DeviceContext* ctx, int indexed, UINT count)
         return;
     }
     ps = t_lastPsCtx == ctx ? t_lastPs : NULL;
-    if (g_dlaaDebugView && ps != NULL && ps == g_dlaaVelPs)
+    if (ps != NULL && ps == g_dlaaVelPs)
     {
-        dlaa_grab_velocity(ctx);
+        if (g_dlaaDebugView)
+        {
+            dlaa_grab_velocity(ctx);
+            dlaa_grab_motion(ctx);
+        }
+        if (g_dlaaCamera)
+        {
+            dlaa_log_camera(ctx);
+        }
     }
     if (!g_dlaaObserve)
     {
@@ -2882,6 +3159,13 @@ static void patch_context_draws(void* ctx)
     }
     patch_slot_per_vtable(ctx, kDrawSlot, reinterpret_cast<void*>(&HookDraw), g_drawOrig, "Draw");
     patch_slot_per_vtable(ctx, kDrawIndexedSlot, reinterpret_cast<void*>(&HookDrawIndexed), g_drawIndexedOrig, "DrawIndexed");
+    if (g_dlaaCamera)
+    {
+        patch_slot_per_vtable(ctx, kMapSlot, reinterpret_cast<void*>(&HookMap), g_mapOrig, "Map");
+        patch_slot_per_vtable(ctx, kUnmapSlot, reinterpret_cast<void*>(&HookUnmap), g_unmapOrig, "Unmap");
+        patch_slot_per_vtable(ctx, kUpdateSubresourceSlot, reinterpret_cast<void*>(&HookUpdateSubresource),
+            g_updateOrig, "UpdateSubresource");
+    }
 }
 
 static void patch_context(ID3D11DeviceContext* ctx)
@@ -3420,7 +3704,7 @@ static DWORD WINAPI ao_toggle_thread(LPVOID param)
             if (down && !prev_dlaa)
             {
                 char line[96];
-                g_dlaaDebugLive = g_dlaaDebugLive ? 0 : 1;
+                g_dlaaDebugLive = (g_dlaaDebugLive + 1) % 3;
                 sprintf_s(line, sizeof(line), "mgsvcs_core: dlaa velocity view=%d (hotkey)", g_dlaaDebugLive);
                 log_core(line);
                 MessageBeep(g_dlaaDebugLive ? MB_ICONEXCLAMATION : MB_OK);
@@ -3458,6 +3742,7 @@ static void read_ini(void)
     g_gradeHotkey = VK_F10;
     g_dlaaObserve = 0;
     g_dlaaDebugView = 0;
+    g_dlaaCamera = 0;
     g_dlaaDebugLive = 0;
     g_dlaaHotkey = VK_F7;
     g_tintAlpha = 0.28f;
@@ -3542,6 +3827,10 @@ static void read_ini(void)
             else if (_stricmp(section, "dlaa") == 0 && strstr(line, "observe"))
             {
                 g_dlaaObserve = atoi(eq + 1) != 0;
+            }
+            else if (_stricmp(section, "dlaa") == 0 && strstr(line, "camera_log"))
+            {
+                g_dlaaCamera = atoi(eq + 1) != 0;
             }
             else if (_stricmp(section, "dlaa") == 0 && strstr(line, "debug_view"))
             {
