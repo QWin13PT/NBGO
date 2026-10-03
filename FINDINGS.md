@@ -222,6 +222,8 @@ Evidence: `analysis/frames/mgsvcs_views_dump.md`.
 
 **LIKELY:** `cPSScene` (480 bytes) on SSAO generate and deferred combine. Contents not dumped (RenderDoc `PipeState.GetConstantBuffer` missing in 1.46). Needed when we implement TAA jitter; not blocking AO/bloom/grade.
 
+**LIKELY (third-party source, Nexus 2615 dev package, `reference/prior_art/mgsv_dlss_2615.md`):** `cPSScene`/`cVSScene` = 30 float4. Regs 0..3 `m_projectionView`, 4..7 `m_projection` (row-major, `dp4(v, cb2[row])`), reg 22.xy = viewport size. Bound at PS/VS **b2**. Not yet read by our own tools.
+
 ## Lighting model
 
 **VERIFIED (EID 13288):** deferred combine reads albedo (BGRA 2177), light diffuse + specular (RGBA16 2192/2195), depth, fog atlas, and SSAO, writes LDR 2146. Formula (Blinn-Phong vs GGX) not read yet.
@@ -266,3 +268,5 @@ Replacing `d3d11.dll` is still expected to trip the wiki check; that path was no
 LIKELY: hashes with bytecode under ~2 KB are runtime/ImGui/helper shaders, not Fox world lighting. Unclassified.
 
 **VERIFIED (human 2026-10-02):** `tint_simple_ps=1` replaced some of those small single-target PS with magenta. Overlay (IHHook ImGui) appeared pink. Game did not crash. Fox passes were not obviously tinted (filter is &lt; 4 KB). Evidence: `mgsvcs_core.log` `replacing simple pixel shaders with magenta`. ADR-0009.
+
+**VERIFIED create (human launch 2026-10-03, Motion Blur On, Post Processing High+, `analysis/raw/mgsvcs_shaders.log`):** `6c3754e98c3381c0` (third-party name `MotionBlurCameraVelocity`), `b728ad3ba40157d9` (FXAA), `4ec0a8a72d2b4f2c` (our blit) are all created on our exe. **Create ≠ execute:** that they draw each frame, and the BGRA8 velocity on PS t3, are still **LIKELY** (Nexus 2615 source) until our plugin sees them bound.

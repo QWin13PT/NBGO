@@ -8,7 +8,7 @@ Last updated: 2026-10-03
 
 ## Game / environment
 
-Exe 1.0.15.4. IHHook on. **Never FOB.**
+Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-03) — DLSS SR/DLAA capable.
 
 ## Checklist
 
@@ -27,7 +27,8 @@ Exe 1.0.15.4. IHHook on. **Never FOB.**
 - [x] Tonemap recon: combine permutations + curves (Hable, TppTonemap, none)
 - [ ] Identify live combine permutation in free roam
 - [ ] Tonemap ADR (route A curve edit vs B alpha-luminance recovery)
-- [ ] TAA / SMAA fallback
+- [x] DLSS mod source reviewed; velocity/FXAA hashes VERIFIED created (2026-10-03)
+- [ ] TAA → DLAA port (ADR-0024 proposed) / SMAA fallback
 
 ## HUMAN ACTION REQUIRED
 

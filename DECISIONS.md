@@ -4,6 +4,29 @@ Architecture Decision Records. Newest first.
 
 ---
 
+## ADR-0024 — Phase 4.4 targets DLAA by porting the DLAA subset of Nexus 2615
+
+**Status:** proposed (needs human yes)  
+**Date:** 2026-10-03  
+**Phase:** 4
+
+### Context
+
+ADR-0011 chose SMAA because no velocity or jitter was seen. The Nexus 2615 developer package (0BSD original code, notes `reference/prior_art/mgsv_dlss_2615.md`) uses a Fox velocity pass `6c3754e98c3381c0` that only runs with Motion Blur on, an FXAA insertion point `b728ad3ba40157d9`, and its own Halton jitter in a shadow copy of `cPSScene`. All three hashes are **VERIFIED created** on our exe (FINDINGS, 2026-10-03). Human GPU: RTX 4060 Laptop (DLSS capable). Our plugin hooks only `PSSetShader` (vtable slot patch); DLAA needs draw-after, command-list and constant-buffer hooks plus NGX.
+
+### Decision
+
+1. Phase 4.4 target = **DLAA (native resolution)**. No SR, frame generation or neural pass (needs exe RVA hooks / unclear licenses). SMAA remains the fallback for non-RTX GPUs or if this ADR fails.
+2. **Port** from the 0BSD source into `mgsvcs_core`, rewritten to our style, in toggleable steps: (a) observe velocity pass + FXAA binds, (b) velocity debug view, (c) dump `cPSScene`, (d) jitter (shadow cb2), (e) motion build compute pass, (f) NGX DLAA evaluate after FXAA. Each step: INI toggle, offline validation, human check.
+3. NVIDIA SDK + runtime DLL fetched by the user from NVIDIA/DLSS (pinned commit) under NVIDIA terms; never committed. MinHook only if vtable patching proves insufficient.
+4. Do not run both mods at once (both hook the same context methods).
+
+### Consequences
+
+Requires Motion Blur On and Post Processing High+; we must neutralise Fox motion blur's visual effect if unwanted (**HYPOTHESIS**: can skip its composite). Deferred-context NGX evaluation needs the command-list cut technique (`command_bridge.hpp`) — the riskiest step. Grade v1 feedback is still open; finish it first or in parallel only on separate toggles.
+
+---
+
 ## ADR-0023 — Grade v1 on the matched pass; tonemap waits for combine asm
 
 **Status:** accepted  
