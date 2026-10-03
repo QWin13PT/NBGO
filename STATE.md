@@ -28,8 +28,8 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [ ] Identify live combine permutation in free roam
 - [ ] Tonemap ADR (route A curve edit vs B alpha-luminance recovery)
 - [x] DLSS mod source reviewed; velocity/FXAA hashes VERIFIED created (2026-10-03)
-- [ ] DLAA (a) observe velocity/FXAA draws — built + deployed, awaiting log
-- [ ] DLAA (b) velocity debug view
+- [x] DLAA (a) observe: velocity + FXAA run 1/frame, deferred, 2560×1440 (human 2026-10-03)
+- [ ] DLAA (b) velocity debug view (F7) — built + deployed, awaiting human check
 - [ ] DLAA (c) dump cPSScene
 - [ ] DLAA (d) jitter · (e) motion build · (f) NGX evaluate
 

@@ -297,3 +297,7 @@ Mixing two images as `a + b − a·b`. Like stacking two projector beams: it alw
 ## Gamma encoding
 
 Storing colours bent (here: square-rooted) so dark tones get more precision in 8 bits. Square the value to undo it before doing light maths.
+
+## Jitter
+
+Moving the camera by a tiny, different sub-pixel amount every frame. Each frame then samples slightly different points inside each pixel; TAA/DLAA combines them into a smoother, sharper image.

@@ -270,3 +270,18 @@ LIKELY: hashes with bytecode under ~2 KB are runtime/ImGui/helper shaders, not F
 **VERIFIED (human 2026-10-02):** `tint_simple_ps=1` replaced some of those small single-target PS with magenta. Overlay (IHHook ImGui) appeared pink. Game did not crash. Fox passes were not obviously tinted (filter is &lt; 4 KB). Evidence: `mgsvcs_core.log` `replacing simple pixel shaders with magenta`. ADR-0009.
 
 **VERIFIED create (human launch 2026-10-03, Motion Blur On, Post Processing High+, `analysis/raw/mgsvcs_shaders.log`):** `6c3754e98c3381c0` (third-party name `MotionBlurCameraVelocity`), `b728ad3ba40157d9` (FXAA), `4ec0a8a72d2b4f2c` (our blit) are all created on our exe. **Create ≠ execute:** that they draw each frame, and the BGRA8 velocity on PS t3, are still **LIKELY** (Nexus 2615 source) until our plugin sees them bound.
+
+## Velocity / FXAA passes (DLAA inputs)
+
+**VERIFIED execute (our `[dlaa] observe` probe, human run 2026-10-03, Angola free roam, 2560×1440, Motion Blur On, `analysis/raw/mgsvcs_core.log`):**
+
+| PS | Runs | Call | Inputs | Output |
+|---|---|---|---|---|
+| `6c3754e98c3381c0` velocity | 1/frame (≈300 per 5 s at 60 fps), deferred context | `Draw(3)` fullscreen, viewport 2560×1440 | t0 + t2 `R32G8X24` (D32S8 depth), **t3 2560×1440 `B8G8R8A8_TYPELESS`** (object velocity); cb0 64 B, cb2 480 B, cb5 208 B (+ cb1 16, cb3 176, cb4 128, cb6 3072, cb7 576) | rt0 2560×1440 BGRA8, ds D32S8 |
+| `b728ad3ba40157d9` FXAA | 1/frame in gameplay, same counts as velocity; 0 for first ~30 s (menu/loading, **HYPOTHESIS**) | `Draw(3)` fullscreen, deferred | t0 2560×1440 BGRA8 (scene), t1 1×1, t2 2560×1440 BGRA8, t3 D32S8, t4 80×45, t5 1280×720, t6 256×16, t7 640×360 | rt0 2560×1440 BGRA8 |
+
+Constant-buffer sizes cb0/cb2/cb5 match the Nexus 2615 source exactly. Render size follows the display (this run 2560×1440; earlier captures 1920×1080).
+
+**LIKELY (Nexus 2615 motion compute shader):** t3 encoding: `r` = moving-object weight, `b/a` = screen motion, 0.5 = still, scaled by viewport/128 (±64 px). Static world motion is **not** in t3; it is rebuilt from depth + current/previous camera matrices.
+
+**Probe bug (fixed same day):** with a 16-entry per-vtable table the plugin logged "table full" every frame (~56k lines). Either MGSV has >16 context vtables or the slot gets rewritten; next run logs which.
