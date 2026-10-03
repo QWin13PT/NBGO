@@ -33,6 +33,8 @@ static const UINT kGetImmediateContext1Slot = 43;
 static const UINT kCreateDeferredContext1Slot = 44;
 // ID3D11DeviceContextVtbl
 static const UINT kPSSetShaderSlot = 9;
+static const UINT kDrawIndexedSlot = 12;
+static const UINT kDrawSlot = 13;
 static const UINT kCSSetShaderSlot = 69;
 // IDXGISwapChainVtbl Present (after DXGI IUnknown + IDXGIObject + IDXGIDeviceSubObject)
 static const UINT kPresentSlot = 8;
@@ -254,6 +256,15 @@ static const uint64_t kBloomBlurHPsHash = 0xe0d3afb9baf01d49ull;
 static const uint64_t kBloomBlurVPsHash = 0x6630cf9525bb2503ull;
 static const uint64_t kBloomGradePsHash = 0x47d41359f6b415ceull;
 static const uint64_t kBlitPsHash = 0x4ec0a8a72d2b4f2cull;
+// ADR-0024 step (a): DLAA observe. Names from Nexus 2615 source (LIKELY); hashes VERIFIED created.
+static const uint64_t kDlaaVelocityPsHash = 0x6c3754e98c3381c0ull;
+static const uint64_t kDlaaFxaaPsHash = 0xb728ad3ba40157d9ull;
+static int g_dlaaObserve = 0;
+static ID3D11PixelShader* g_dlaaVelPs = NULL;
+static ID3D11PixelShader* g_dlaaFxaaPs = NULL;
+// Last PS bound on this thread's context (deferred contexts are recorded on one thread each).
+static __declspec(thread) ID3D11DeviceContext* t_lastPsCtx = NULL;
+static __declspec(thread) ID3D11PixelShader* t_lastPs = NULL;
 
 static int ao_armed(void)
 {
@@ -275,9 +286,14 @@ static int hud_armed(void)
     return g_statusHud;
 }
 
+static int dlaa_armed(void)
+{
+    return g_dlaaObserve;
+}
+
 static int replacements_armed(void)
 {
-    return ao_armed() || bloom_armed() || grade_armed() || hud_armed();
+    return ao_armed() || bloom_armed() || grade_armed() || hud_armed() || dlaa_armed();
 }
 
 static void log_core(const char* line);
@@ -1491,6 +1507,36 @@ static void note_combine_bind(ID3D11PixelShader* ps)
     }
 }
 
+static void dlaa_capture_ps(ID3D11PixelShader* ps, uint64_t hash)
+{
+    ID3D11PixelShader** slot = NULL;
+    char line[96];
+    if (hash == kDlaaVelocityPsHash)
+    {
+        slot = &g_dlaaVelPs;
+    }
+    else if (hash == kDlaaFxaaPsHash)
+    {
+        slot = &g_dlaaFxaaPs;
+    }
+    if (slot == NULL || *slot == ps)
+    {
+        return;
+    }
+    // Keep the first instance; later duplicates would only confuse the census.
+    if (*slot != NULL)
+    {
+        sprintf_s(line, sizeof(line), "mgsvcs_core: dlaa duplicate create %016llx ignored",
+            (unsigned long long)hash);
+        log_core(line);
+        return;
+    }
+    ps->AddRef();
+    *slot = ps;
+    sprintf_s(line, sizeof(line), "mgsvcs_core: dlaa captured %016llx", (unsigned long long)hash);
+    log_core(line);
+}
+
 static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
     ID3D11Device* self,
     const void* bytecode,
@@ -1512,6 +1558,10 @@ static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
             binds_light_combine_inputs(bytecode, length))
         {
             register_combine_ps(*out_shader, fnv1a64(bytecode, (size_t)length));
+        }
+        if (dlaa_armed() && bytecode != NULL && length != 0 && out_shader != NULL && *out_shader != NULL)
+        {
+            dlaa_capture_ps(*out_shader, fnv1a64(bytecode, (size_t)length));
         }
         if (!g_inCreateMagenta && ao_armed() && bytecode != NULL && length != 0 &&
             out_shader != NULL && *out_shader != NULL &&
@@ -1729,6 +1779,8 @@ static void STDMETHODCALLTYPE HookPSSetShader(
 {
     ID3D11PixelShader* bind = shader;
     note_combine_bind(shader);
+    t_lastPsCtx = self;
+    t_lastPs = shader;
     if (g_aoOrigPs != NULL && g_aoProbePs != NULL &&
         (shader == g_aoOrigPs || shader == g_aoProbePs))
     {
@@ -2395,6 +2447,271 @@ static int patch_slot(void* com_object, UINT slot, void* hook, void** orig_stora
     return 1;
 }
 
+// ---- ADR-0024 step (a): DLAA observe (log only, never changes a draw) ----
+// Draw / DrawIndexed are patched per vtable: immediate and deferred contexts may use
+// different d3d11 implementations, so each vtable keeps its own original pointer.
+typedef void(STDMETHODCALLTYPE* DrawFn)(ID3D11DeviceContext* self, UINT count, UINT start);
+typedef void(STDMETHODCALLTYPE* DrawIndexedFn)(ID3D11DeviceContext* self, UINT count, UINT start, INT base);
+
+struct VtableOrig
+{
+    void** vtable;
+    void* orig;
+};
+static const size_t kMaxDrawVtables = 16;
+static VtableOrig g_drawOrig[kMaxDrawVtables];
+static VtableOrig g_drawIndexedOrig[kMaxDrawVtables];
+static volatile LONG g_dlaaVelDraws = 0;
+static volatile LONG g_dlaaVelDeferred = 0;
+static volatile LONG g_dlaaFxaaDraws = 0;
+static volatile LONG g_dlaaFxaaDeferred = 0;
+static volatile LONG g_dlaaVelDetailLeft = 3;
+static volatile LONG g_dlaaFxaaDetailLeft = 3;
+static volatile LONG g_dlaaNextLogTick = 0;
+static int g_dlaaLogLines = 0;
+static const int kMaxDlaaLogLines = 240;
+
+static void* find_vtable_orig(VtableOrig* table, void* com_object)
+{
+    void** vtable = *reinterpret_cast<void***>(com_object);
+    size_t i;
+    for (i = 0; i < kMaxDrawVtables; ++i)
+    {
+        if (table[i].vtable == vtable)
+        {
+            return table[i].orig;
+        }
+    }
+    return NULL;
+}
+
+static void patch_slot_per_vtable(void* com_object, UINT slot, void* hook, VtableOrig* table)
+{
+    void** vtable;
+    size_t i;
+    DWORD old_protect;
+    DWORD tmp;
+    if (com_object == NULL)
+    {
+        return;
+    }
+    vtable = *reinterpret_cast<void***>(com_object);
+    if (vtable[slot] == hook)
+    {
+        return;
+    }
+    for (i = 0; i < kMaxDrawVtables; ++i)
+    {
+        if (table[i].vtable == NULL)
+        {
+            break;
+        }
+    }
+    if (i == kMaxDrawVtables)
+    {
+        log_core("mgsvcs_core: dlaa vtable table full; draw not hooked");
+        return;
+    }
+    if (!VirtualProtect(&vtable[slot], sizeof(void*), PAGE_EXECUTE_READWRITE, &old_protect))
+    {
+        log_core("mgsvcs_core: VirtualProtect on draw vtable failed");
+        return;
+    }
+    // Publish the original before the hook can run.
+    table[i].orig = vtable[slot];
+    MemoryBarrier();
+    table[i].vtable = vtable;
+    vtable[slot] = hook;
+    VirtualProtect(&vtable[slot], sizeof(void*), old_protect, &tmp);
+}
+
+static void dlaa_log_view_texture(const char* tag, UINT slot, ID3D11View* view)
+{
+    ID3D11Resource* res = NULL;
+    ID3D11Texture2D* tex = NULL;
+    D3D11_TEXTURE2D_DESC td = {};
+    char line[224];
+    if (view == NULL)
+    {
+        return;
+    }
+    view->GetResource(&res);
+    if (res != NULL && SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&tex))) && tex)
+    {
+        tex->GetDesc(&td);
+        sprintf_s(line, sizeof(line), "mgsvcs_core: dlaa   %s%u tex %ux%u %s mips=%u msaa=%u",
+            tag, (unsigned)slot, (unsigned)td.Width, (unsigned)td.Height, dxgi_format_name(td.Format),
+            (unsigned)td.MipLevels, (unsigned)td.SampleDesc.Count);
+        tex->Release();
+    }
+    else
+    {
+        sprintf_s(line, sizeof(line), "mgsvcs_core: dlaa   %s%u (not a 2D texture)", tag, (unsigned)slot);
+    }
+    if (res != NULL)
+    {
+        res->Release();
+    }
+    log_core(line);
+}
+
+static void dlaa_log_detail(ID3D11DeviceContext* ctx, const char* name, int indexed, UINT count)
+{
+    ID3D11ShaderResourceView* srvs[8] = {};
+    ID3D11Buffer* cbs[8] = {};
+    ID3D11RenderTargetView* rtvs[4] = {};
+    ID3D11DepthStencilView* dsv = NULL;
+    D3D11_VIEWPORT vp = {};
+    UINT nvp = 1;
+    UINT i;
+    char line[224];
+
+    sprintf_s(line, sizeof(line), "mgsvcs_core: dlaa %s draw ctx=%s %s count=%u",
+        name, ctx->GetType() == D3D11_DEVICE_CONTEXT_DEFERRED ? "deferred" : "immediate",
+        indexed ? "DrawIndexed" : "Draw", (unsigned)count);
+    log_core(line);
+    ctx->RSGetViewports(&nvp, &vp);
+    if (nvp > 0)
+    {
+        sprintf_s(line, sizeof(line), "mgsvcs_core: dlaa   viewport %.0fx%.0f at %.0f,%.0f",
+            vp.Width, vp.Height, vp.TopLeftX, vp.TopLeftY);
+        log_core(line);
+    }
+    ctx->PSGetShaderResources(0, 8, srvs);
+    for (i = 0; i < 8; ++i)
+    {
+        dlaa_log_view_texture("t", i, srvs[i]);
+        if (srvs[i] != NULL)
+        {
+            srvs[i]->Release();
+        }
+    }
+    ctx->PSGetConstantBuffers(0, 8, cbs);
+    for (i = 0; i < 8; ++i)
+    {
+        if (cbs[i] != NULL)
+        {
+            D3D11_BUFFER_DESC bd = {};
+            cbs[i]->GetDesc(&bd);
+            sprintf_s(line, sizeof(line), "mgsvcs_core: dlaa   cb%u bytes=%u", (unsigned)i, (unsigned)bd.ByteWidth);
+            log_core(line);
+            cbs[i]->Release();
+        }
+    }
+    ctx->OMGetRenderTargets(4, rtvs, &dsv);
+    for (i = 0; i < 4; ++i)
+    {
+        dlaa_log_view_texture("rt", i, rtvs[i]);
+        if (rtvs[i] != NULL)
+        {
+            rtvs[i]->Release();
+        }
+    }
+    if (dsv != NULL)
+    {
+        dlaa_log_view_texture("ds", 0, dsv);
+        dsv->Release();
+    }
+}
+
+static void dlaa_census_tick(void)
+{
+    LONG now = (LONG)GetTickCount();
+    LONG next = g_dlaaNextLogTick;
+    char line[192];
+    if (next != 0 && now - next < 0)
+    {
+        return;
+    }
+    if (InterlockedCompareExchange(&g_dlaaNextLogTick, now + 5000, next) != next)
+    {
+        return;
+    }
+    if (next == 0 || g_dlaaLogLines >= kMaxDlaaLogLines)
+    {
+        return;
+    }
+    ++g_dlaaLogLines;
+    sprintf_s(line, sizeof(line),
+        "mgsvcs_core: dlaa draws t=%lu velocity=%ld (deferred %ld) fxaa=%ld (deferred %ld)",
+        (unsigned long)now,
+        (long)InterlockedExchange(&g_dlaaVelDraws, 0), (long)InterlockedExchange(&g_dlaaVelDeferred, 0),
+        (long)InterlockedExchange(&g_dlaaFxaaDraws, 0), (long)InterlockedExchange(&g_dlaaFxaaDeferred, 0));
+    log_core(line);
+}
+
+static void dlaa_observe_draw(ID3D11DeviceContext* ctx, int indexed, UINT count)
+{
+    ID3D11PixelShader* ps;
+    int deferred;
+    if (!g_dlaaObserve)
+    {
+        return;
+    }
+    ps = t_lastPsCtx == ctx ? t_lastPs : NULL;
+    if (ps == NULL || (ps != g_dlaaVelPs && ps != g_dlaaFxaaPs))
+    {
+        dlaa_census_tick();
+        return;
+    }
+    deferred = ctx->GetType() == D3D11_DEVICE_CONTEXT_DEFERRED;
+    if (ps == g_dlaaVelPs)
+    {
+        InterlockedIncrement(&g_dlaaVelDraws);
+        if (deferred)
+        {
+            InterlockedIncrement(&g_dlaaVelDeferred);
+        }
+        if (InterlockedDecrement(&g_dlaaVelDetailLeft) >= 0)
+        {
+            dlaa_log_detail(ctx, "velocity", indexed, count);
+        }
+    }
+    else
+    {
+        InterlockedIncrement(&g_dlaaFxaaDraws);
+        if (deferred)
+        {
+            InterlockedIncrement(&g_dlaaFxaaDeferred);
+        }
+        if (InterlockedDecrement(&g_dlaaFxaaDetailLeft) >= 0)
+        {
+            dlaa_log_detail(ctx, "fxaa", indexed, count);
+        }
+    }
+    dlaa_census_tick();
+}
+
+static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UINT start)
+{
+    DrawFn orig = reinterpret_cast<DrawFn>(find_vtable_orig(g_drawOrig, self));
+    dlaa_observe_draw(self, 0, count);
+    if (orig != NULL)
+    {
+        orig(self, count, start);
+    }
+}
+
+static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT count, UINT start, INT base)
+{
+    DrawIndexedFn orig = reinterpret_cast<DrawIndexedFn>(find_vtable_orig(g_drawIndexedOrig, self));
+    dlaa_observe_draw(self, 1, count);
+    if (orig != NULL)
+    {
+        orig(self, count, start, base);
+    }
+}
+
+static void patch_context_draws(void* ctx)
+{
+    if (!dlaa_armed())
+    {
+        return;
+    }
+    patch_slot_per_vtable(ctx, kDrawSlot, reinterpret_cast<void*>(&HookDraw), g_drawOrig);
+    patch_slot_per_vtable(ctx, kDrawIndexedSlot, reinterpret_cast<void*>(&HookDrawIndexed), g_drawIndexedOrig);
+}
+
 static void patch_context(ID3D11DeviceContext* ctx)
 {
     ID3D11DeviceContext1* ctx1 = NULL;
@@ -2410,12 +2727,14 @@ static void patch_context(ID3D11DeviceContext* ctx)
         reinterpret_cast<void**>(&g_origPSSet));
     patch_slot(ctx, kCSSetShaderSlot, reinterpret_cast<void*>(&HookCSSetShader),
         reinterpret_cast<void**>(&g_origCSSet));
+    patch_context_draws(ctx);
     if (SUCCEEDED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&ctx1))) && ctx1)
     {
         patch_slot(ctx1, kPSSetShaderSlot, reinterpret_cast<void*>(&HookPSSetShader),
             reinterpret_cast<void**>(&g_origPSSet));
         patch_slot(ctx1, kCSSetShaderSlot, reinterpret_cast<void*>(&HookCSSetShader),
             reinterpret_cast<void**>(&g_origCSSet));
+        patch_context_draws(ctx1);
         ctx1->Release();
     }
     if (SUCCEEDED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext2), reinterpret_cast<void**>(&ctx2))) && ctx2)
@@ -2424,6 +2743,7 @@ static void patch_context(ID3D11DeviceContext* ctx)
             reinterpret_cast<void**>(&g_origPSSet));
         patch_slot(ctx2, kCSSetShaderSlot, reinterpret_cast<void*>(&HookCSSetShader),
             reinterpret_cast<void**>(&g_origCSSet));
+        patch_context_draws(ctx2);
         ctx2->Release();
     }
     if (SUCCEEDED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext3), reinterpret_cast<void**>(&ctx3))) && ctx3)
@@ -2432,6 +2752,7 @@ static void patch_context(ID3D11DeviceContext* ctx)
             reinterpret_cast<void**>(&g_origPSSet));
         patch_slot(ctx3, kCSSetShaderSlot, reinterpret_cast<void*>(&HookCSSetShader),
             reinterpret_cast<void**>(&g_origCSSet));
+        patch_context_draws(ctx3);
         ctx3->Release();
     }
     if (SUCCEEDED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext4), reinterpret_cast<void**>(&ctx4))) && ctx4)
@@ -2440,6 +2761,7 @@ static void patch_context(ID3D11DeviceContext* ctx)
             reinterpret_cast<void**>(&g_origPSSet));
         patch_slot(ctx4, kCSSetShaderSlot, reinterpret_cast<void*>(&HookCSSetShader),
             reinterpret_cast<void**>(&g_origCSSet));
+        patch_context_draws(ctx4);
         ctx4->Release();
     }
 }
@@ -2948,6 +3270,7 @@ static void read_ini(void)
     g_gradeEnable = 0;
     g_gradeLive = 0;
     g_gradeHotkey = VK_F10;
+    g_dlaaObserve = 0;
     g_tintAlpha = 0.28f;
     if (fopen_s(&f, "mgsvcs.ini", "r") != 0 || f == NULL)
     {
@@ -3026,6 +3349,10 @@ static void read_ini(void)
                 {
                     g_tintAlpha = 1.0f;
                 }
+            }
+            else if (_stricmp(section, "dlaa") == 0 && strstr(line, "observe"))
+            {
+                g_dlaaObserve = atoi(eq + 1) != 0;
             }
             else if (_stricmp(section, "ao") == 0 && strstr(line, "hotkey"))
             {

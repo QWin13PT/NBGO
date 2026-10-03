@@ -28,11 +28,14 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [ ] Identify live combine permutation in free roam
 - [ ] Tonemap ADR (route A curve edit vs B alpha-luminance recovery)
 - [x] DLSS mod source reviewed; velocity/FXAA hashes VERIFIED created (2026-10-03)
-- [ ] TAA → DLAA port (ADR-0024 proposed) / SMAA fallback
+- [ ] DLAA (a) observe velocity/FXAA draws — built + deployed, awaiting log
+- [ ] DLAA (b) velocity debug view
+- [ ] DLAA (c) dump cPSScene
+- [ ] DLAA (d) jitter · (e) motion build · (f) NGX evaluate
 
 ## HUMAN ACTION REQUIRED
 
-Deploy; play ~2 min each: free-roam day, a building interior, (optional) night or Mother Base. Note rough clock time of each change. Send `mgsvcs_core.log`; copy new `mgsvcs_asm_*.txt` to `analysis/raw/`.
+Deployed 2026-10-03 (combine census + DLAA observe in one build). Motion Blur On, Post Processing High+. Play ~2 min each: free-roam day, a building interior, (optional) night or Mother Base. Note rough clock time of each change. Copy `mgsvcs_core.log` and new `mgsvcs_asm_*.txt` to `analysis/raw/`.
 
 ## Next
 

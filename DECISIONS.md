@@ -6,7 +6,7 @@ Architecture Decision Records. Newest first.
 
 ## ADR-0024 — Phase 4.4 targets DLAA by porting the DLAA subset of Nexus 2615
 
-**Status:** proposed (needs human yes)  
+**Status:** accepted (human yes 2026-10-03: "DLAA next")  
 **Date:** 2026-10-03  
 **Phase:** 4
 
