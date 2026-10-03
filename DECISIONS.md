@@ -4,6 +4,546 @@ Architecture Decision Records. Newest first.
 
 ---
 
+## ADR-0022 — Grade starts with a skip-LUT probe, not a new tonemap
+
+**Status:** accepted (skip-LUT + HUD **VERIFIED**; keep-bloom mix coded, **UNVERIFIED**)  
+**Date:** 2026-10-03  
+**Phase:** 4
+
+### Context
+
+Bloom quality is parked (ADR-0021). Next Tier 1 item is tonemap/grading. Lighting combine 13288 already writes **LDR** 2146 (**LIKELY** tonemap inside). Grade `47d41359f6b415ce` (EID 15553) then reads `inImage` 2149 + `inColorLUT` 1578 + `inBloom` 2345. We do not have a decompile. A second tonemap on 8-bit colour would be a guess on top of Fox’s curve.
+
+### Decision
+
+1. First probe: bind-time swap on `47d41359f6b415ce` that **copies `inImage` only** (skip LUT and bloom mix). `[grade] probe=1`, **F10**. **VERIFIED:** `GRADE ON` = clipped white sky; `GRADE OFF` = Fox sun/haze. HUD label **VERIFIED**.
+2. **VERIFIED:** skip LUT + add `inBloom` → arm glow returns; sky still clipped. Additive bloom mix is **LIKELY**.
+3. Next probe: sample Fox FILTERLUT (16³ strip) + add `inBloom`. F10 should nearly match vanilla.
+4. Do not replace FILTERLUT pack `2cd8477fb4cf8914` or the 16×16×16 volume.
+4. Do not hook Present. Quality curve comes after this A/B.
+5. Bloom stays vanilla (`[bloom] enable=0`).
+
+### Risks
+
+Wrong `inImage` slot = black or garbage. Skipping bloom mix also kills the sun orbs (expected for this probe). Offline only. Rollback: F10 or `probe=0`.
+
+---
+
+## ADR-0021 — Quality bloom parked
+
+**Status:** accepted (parked)  
+**Date:** 2026-10-03  
+**Phase:** 4 (shelved; resume later)
+
+### Context
+
+Human: convolution-only bloom “doesn’t look good”; postpone. Prior A/B: luma cutoff = sky disc (veiling glare); local-peak extract = Fox hexagonal orbs and grass glow gone. Extract is LDR 8-bit; we never beat Fox’s own downsample. Chain and kill probe stay documented (ADR-0016/0017/0019).
+
+### Decision
+
+1. **Stop** quality bloom. `[bloom] enable=0`. Vanilla extract + blur + grade mix stay.
+2. Keep the hashes, F9 kill (`probe=1`), and separable HLSL in tree for a later resume.
+3. Do not start FFT bloom (still parked in ADR-0019).
+4. Next Phase 4 item: grade/tonemap (ADR-0022).
+
+### Risks
+
+A later resume still cannot replace extract until it is decompiled. Offline only.
+
+---
+
+## ADR-0020 — Community Shaders–style menu is Phase 9, not a Present overlay
+
+**Status:** accepted (parked)  
+**Date:** 2026-10-03  
+**Phase:** 9 (later); Phase 4 stays INI + hotkeys + corner HUD
+
+### Context
+
+Human asked for a menu like Skyrim Community Shaders: per-effect on/off, sliders, short descriptions. That *is* the right UX for a modular package named MGSV-CS.
+
+Community Shaders can do it because **it owns** `IDXGISwapChain::Present` and draws ImGui there. We cannot: with IHHook installed, even a no-op Present hook **crashes** (ADR-0007/0008). IHHook already has its own ImGui. Our corner text is a blit-shader HUD, not a real menu (ADR-0018).
+
+### Decision
+
+1. **Should we?** Yes, as the shipping UI (Phase 9). Not before Tier 1 effects exist to put in it.
+2. **Can we clone CS now?** No. Do not hook Present. Do not fight IHHook’s overlay.
+3. **Until then:** `mgsvcs.ini` + F8/F9 + corner ON/OFF. Descriptions stay in the INI comments (and later a settings README). Optional later: live-reload INI on a key, or a Win32 window that is *not* D3D Present, or an IHHook ImGui tab **if** their ASI API allows it (untested).
+4. Sliders that change shader macros still need a recompile or a constant buffer. A menu without a CB/reload path would only flip enable bits.
+
+### Risks
+
+Building ImGui “anyway” on Present will crash. A second overlay stack on IHHook can crash too. Offline only.
+
+---
+
+## ADR-0018 — Status HUD is a blit-shader overlay, not Present
+
+**Status:** accepted (in-game **VERIFIED** 2026-10-03: corner AO/BLOOM ON|OFF)  
+**Date:** 2026-10-03  
+**Phase:** 4
+
+### Context
+
+Human asked for corner text showing which features are ON/OFF. Present overlays and even a no-op Present hook **crash** with IHHook (ADR-0007/0008). IHHook already owns Present/ImGui.
+
+The last write to the swapchain is fullscreen blit EID 15989, PS `4ec0a8a72d2b4f2c` (`inImage` 2146 → 2523). That is a Fox pixel shader we can swap like AO.
+
+### Decision
+
+1. Do **not** hook Present. Draw tiny `AO ON|OFF` / `BLOOM ON|OFF` text inside a replacement of the blit PS.
+2. `[core] status_hud=1`. Bind-time pick among four compiled variants (AO×BLOOM). F8/F9 update the next frame.
+3. Same deploy as the bloom extract kill. Rollback: `status_hud=0`.
+
+### Risks
+
+Wrong blit slot = black screen. Offline only. HUD sits on top of the final picture, including the pistol widget.
+
+---
+
+## ADR-0019 — Convolution bloom is separable Gaussian in Fox’s ping-pong, not FFT
+
+**Status:** accepted (superseded for quality by ADR-0021; convolution-only **UNVERIFIED**, not shipping)  
+**Date:** 2026-10-03  
+**Phase:** 4
+
+### Context
+
+Human asked for convolution bloom. Unreal-style **FFT / spectral** convolution needs extra full-size buffers and a compute pass we do not own. Fox already has a 480×270 ping-pong (14512 / 14527) after the extract. A separable 1D Gaussian is still a convolution (smear with a kernel, split into H then V). That fits the existing draws.
+
+### Decision
+
+1. **Do** replace 14512 `e0d3afb9baf01d49` with horizontal Gaussian and 14527 `6630cf9525bb2503` with vertical. **Do not** replace extract `c852433179703ced` on the quality path — human 2026-10-03: luma cutoff = sky disc, local-peak = OG orbs/glow gone. Those orbs live in Fox’s extract (LDR 8-bit). `probe=1` may still kill extract. Intensity scales the last convolution pass. Axis assignment is **HYPOTHESIS**; if the glow stretches the wrong way, swap the macros.
+2. Keep the bright-pass extract on `c852433179703ced`. Keep Fox’s last blur 14594 and the shared copy 14611.
+3. **Park FFT / physical-kernel convolution** until we have spare UAVs or a custom extra pass that does not hook Present.
+4. F9 toggles extract + both convolution passes together.
+
+### Risks
+
+Wrong H/V = stretched halo. Shared hash = other blurs change. Offline only. Rollback: F9 or `enable=0`.
+
+---
+
+## ADR-0017 — Quality bloom edits the 480×270 generate, not the grade LUT
+
+**Status:** accepted (generate hashes **VERIFIED**; extract-kill **VERIFIED** 2026-10-03; quality extract coded, in-game **UNVERIFIED**)  
+**Date:** 2026-10-03  
+**Phase:** 4
+
+### Context
+
+F9 loud probe on grade `47d41359f6b415ce` **VERIFIED** that `inBloom` (texture 2345, 480×270 BGRA8) is the glow the eye sees. HUD still draws on top, so HUD is after grade. Colour Pass #19–#26 → 2402 → 15293 is a **different** pyramid and is not this glow.
+
+Dump `analysis/frames/rdc_dump_bloom.txt` (same night field `.rdc`, no new capture):
+
+| EID | PS hash | IO | Role |
+|---|---|---|---|
+| 14480 | `c852433179703ced` | 2146 1920×1080 → 2335 | Extract / first downsample |
+| 14496 | `c852433179703ced` | 2335 → 2340 | Same shader, second filter |
+| 14512 | `e0d3afb9baf01d49` | 2340 → 2335 | Blur ping-pong |
+| 14527 | `6630cf9525bb2503` | 2335 → 2340 | Blur ping-pong |
+| 14594 | `b800b16deb225457` | 2340 → 2335 | Last blur into 2335 |
+| 14611 | `15ec856fdd2eaa32` | 2335 → 2345 | **Shared fullscreen copy** (also 15277 / Pass #10) |
+
+### Decision
+
+1. Keep vanilla colour-grade + FILTERLUT. Do not reimplement the LUT.
+2. Do **not** replace `15ec856fdd2eaa32` — it copies other buffers too.
+3. First probe: bind-time black on extract `c852433179703ced` (also hits 14496). F9. **VERIFIED (human 2026-10-03):** worked (HUD `BLOOM ON` = ours = halo killed). Quality extract (threshold + 4× downsample) now uses that slot; unique blur hashes stay Fox until needed.
+4. No new RenderDoc capture unless in-game hash miss or graphic settings change.
+
+### Risks
+
+If `c852433179703ced` is also a general downsample, F9 may black more than bloom. Offline only. Rollback: F9 or `probe=0`.
+
+---
+
+## ADR-0016 — Bloom starts with a kill-composite probe
+
+**Status:** accepted (15293 kill **VERIFIED** no visual; grade `inBloom` loud probe **VERIFIED** glow map)  
+**Date:** 2026-10-03  
+**Phase:** 4
+
+### Context
+
+AO v1 works (F8). Next Tier 1 item is bloom. Extra High field frame: Colour Pass #19–#26 build a mip pyramid ending at 2402 (960×540 RGBA16). EID 15293 PS `7e121273c301f9d1` composites `inTexture0` 2402 + `inTexture1` 2259 (LDR copy) → 2146. Grade 15553 samples a separate `inBloom` 2345 (480×270).
+
+### Decision
+
+1. First probe: bind-time swap on 15293 to copy `inTexture1` only. `[bloom] probe=1`, **F9**.
+2. **VERIFIED (human 2026-10-03):** looking at the sun did nothing. Log still captured/compiled/swapped 15293. That pass is **not** the visible sun glow (almost certainly overwritten by 15553).
+3. Next probe: bind-time swap on grade `47d41359f6b415ce` to draw **only** `inBloom` (loud). Same F9. Do not guess mip hashes.
+
+### Risks
+
+Wrong slot = black or garbage. Offline only. Rollback: `probe=0` or F9 back to original.
+
+---
+
+## ADR-0015 — Screen-space shadows are Phase 5, not inside AO
+
+**Status:** accepted (parked; not started)  
+**Date:** 2026-10-03  
+**Phase:** 5 (later)
+
+### Context
+
+Human asked if we can add screen-space shadows. GTAO is ambient (all-around hiding). Screen-space shadows march toward the **sun** and fill contact the 8192² shadow maps still miss (feet, small rocks). Combine already has a lighting path; sun direction lives in a constant buffer we have **not** dumped (`cPSScene` 480 bytes — layout unknown).
+
+### Decision
+
+1. **Yes, later.** Do not put sun-ray marches into the SSAO generate slot. That would mix two effects and make F8 A/B meaningless.
+2. Wait until **Phase 5** (lighting / shadows), after Phase 4 AO is shipped, shelved, or blocked.
+3. Needs: sun vector (dump `cPSScene` or lighting CB), a toggle, and a bind site that is lighting or a small extra pass — not `5d24a5d512d7ed88`.
+
+### Consequences
+
+F8 architecture can host a second hotkey later. No work now.
+
+---
+
+## ADR-0014 — Spatial GTAO, not another SSAO
+
+**Status:** accepted (in-game **VERIFIED** 2026-10-03: F8 A/B shows extra contact; not claimed better than Fox SSAO)  
+**Date:** 2026-10-02  
+**Phase:** 4
+
+### Context
+
+Fox already ships SSAO that reads the normal map at Extra High (CGWorld 2015, **HYPOTHESIS** for this build; generate PS `5d24a5d512d7ed88` **VERIFIED**). Cloning “better SSAO” is a sidegrade. Combine only samples a scalar `inOcclusion` R8 (**VERIFIED** EID 13288). There is no velocity buffer (**VERIFIED** field frame, ADR-0011), so temporal GTAO cannot accumulate. F8 bind-time swap is **VERIFIED**. Occlusion **0 = fully dark** (**VERIFIED** zero probe).
+
+### Decision
+
+1. **Quality target is spatial GTAO** (horizon search in the generate slot). Keep Fox’s blur H/V + upsample as the denoiser. Do not zero the upsample CS when `enable=1`.
+2. **Not** full Jimenez GTAO: no temporal, no multi-bounce, no bent normals. Bent normals would need the combine shader (Phase 5).
+3. `[ao] enable=1` arms GTAO generate. `[ao] probe=1` still forces the black-world zeros (debug) and wins over enable. F8 toggles ours vs original.
+4. Texture slots come from `D3DReflect` of the original generate bytecode (`inDepthBuffer`, `inNormalBuffer`). FOV 60° and `zNear` 0.1, and D24 reversed-Z, are **HYPOTHESIS** until a capture proves them.
+
+### Consequences
+
+First shippable AO is a horizon pass writing RG16 visibility (1 = open). If it looks wrong, F8 restores vanilla. Next upgrades: radius/intensity from INI without restart, then (only if velocity appears) temporal.
+
+---
+
+## ADR-0013 — Bind-time AO probe + in-game F8 toggle
+
+**Status:** accepted (in-game **VERIFIED** 2026-10-02: black vs vanilla on F8; log bind-time swap + `ao live=`)  
+**Date:** 2026-10-02  
+**Phase:** 4
+
+### Context
+
+ADR-0012 swapped the SSAO generate pixel shader at `CreatePixelShader`. The log proved the hash match. The picture barely changed: constant RG **1,1** plus live blur/upsample/combine. Create-time replace also **cannot** toggle: the game keeps the probe object forever, and Fox records draws on deferred contexts.
+
+We cannot draw an on-screen ImGui checkbox: Present is banned with IHHook (ADR-0007/0008).
+
+### Decision
+
+1. Keep the original generate PS and upsample CS objects. Compile zero-write replacements (`5d24a5d512d7ed88` PS, `627c7dcb7f702d48` CS).
+2. Hook `PSSetShader` / `CSSetShader` on the immediate context **and** every deferred context (`CreateDeferredContext` / `CreateDeferredContext1` / `GetImmediateContext` / `GetImmediateContext1`). When the bound object is ours, choose probe vs original from `g_aoLive`.
+3. `[ao] probe=1` arms this. **F8** (INI `hotkey`) flips `g_aoLive` without restart. A beep confirms the key. Restart is still required after changing `probe` or `hotkey`.
+4. Same bind-time map is the future path for quality AO / bloom / grade replacements.
+
+### Risks
+
+Context vtable hooks can crash (same class of risk as Present). Offline only. Rollback: `probe=0` and restart, or `python tools/deploy.py --rollback`. Steam exe untouched.
+
+---
+
+## ADR-0012 — SSAO generate probe via CreatePixelShader hash swap
+
+**Status:** superseded for the in-game probe by **ADR-0013** (log still **VERIFIED**; create-time replace kept only as history)  
+**Date:** 2026-10-02  
+**Phase:** 4
+
+### Context
+
+SSAO generate is PS `5d24a5d512d7ed88` (EID 8657). Present is banned with IHHook. Magenta create-time swap is stable on small shaders (ADR-0009). We do not yet have a decompiled original, so we cannot ship a quality AO.
+
+### Decision
+
+If `[ao] probe = 1`, when `CreatePixelShader` sees that hash, return a tiny constant-RG pixel shader instead (runtime `D3DCompile`, same recursion guard as magenta). Default **0**. Not a visual upgrade — a hook proof. Rollback: `probe = 0` and restart.
+
+### Risks
+
+Signature mismatch can crash or black-screen AO. Offline only. Steam exe untouched.
+
+---
+
+## ADR-0011 — Freeze Phase 2A; TAA uses spatial fallback unless velocity appears
+
+**Status:** accepted (human chose freeze 2026-10-02)  
+**Date:** 2026-10-02  
+**Phase:** 2A → 3
+
+### Context
+
+One Extra High night field capture (1.0.15.4) named and hashed SSAO, deferred combine, bloom (LIKELY), FILTERLUT + grade, likely SSR, and the swapchain blit. Reversed-Z is VERIFIED. There is **no** 1920×1080 RG16 velocity buffer. Camera CB contents were not dumped (RenderDoc 1.46 API). FXAA was not found on this frame.
+
+Tier 1 still wants TAA (Phase 4.4). TAA needs motion vectors and (usually) projection jitter. We do not have those on this evidence.
+
+### Decision
+
+1. **Freeze Phase 2A.** Do not keep dumping this `.rdc` for new pass names. Open items (camera floats, FXAA hash, day/interior) wait for **Phase 2B** or a later capture.
+2. **Enter Phase 3** (shared HLSL + debug views). Then Phase 4 starts with **AO**, then bloom, then grading; TAA last.
+3. **TAA fallback:** unless a later capture shows a velocity map or jitter, Phase 4.4 ships **SMAA** (or similar spatial AA), not true TAA. Record a new ADR if velocity appears.
+4. Courrèges “FXAA + velocity from depth” stays **HYPOTHESIS** for other scenes.
+
+### Consequences
+
+We can replace SSAO generate `5d24a5d512d7ed88` and upsample CS `627c7dcb7f702d48` without waiting for TAA. We will not claim TAA works.
+
+---
+
+## ADR-0010 — Patched offline copy for RenderDoc (Route D)
+
+
+**Status:** accepted (human yes 2026-10-02; copy **VERIFIED**)  
+**Date:** 2026-10-02  
+**Phase:** 2A
+
+### Context
+
+Create-time dumps named buffers (D32, RGBA16F, three UAVs) but cannot bind a shader hash to a pass. Present is banned with IHHook (ADR-0008). Native RenderDoc injects `d3d11.dll` and needs the wiki CheckModuleHook bypass (ADR-0002 still forbids patching the Steam original).
+
+### Decision (if accepted)
+
+1. Leave `mgsvtpp.exe` **untouched**.
+2. Copy it to `mgsvtpp_offline.exe` in the same game folder (Fox loads data next to the exe).
+3. Apply **only** the wiki English 1.0.15.4 table edit on that copy: file `0x2B90AB`, `75 2D` → `EB 2D`. Never the six-byte JZ at `0x2BA642`.
+4. Launch that copy from RenderDoc, Steam **offline**, **no FOB**.
+5. For captures, temporarily rename IHHook `dinput8.dll` so RenderDoc is the only injector.
+6. Delete `mgsvtpp_offline.exe` when done (`python tools/prepare_offline_copy.py --remove`).
+
+Tool: `tools/prepare_offline_copy.py` (refuses to run without `--i-consent-offline-copy`).
+
+**VERIFIED (2026-10-02):** after `--i-consent-offline-copy`, `mgsvtpp.exe` still `75 2D` at `0x2B90AB`; `mgsvtpp_offline.exe` is `EB 2D` at the same offset. Same file size 166517760.
+
+**VERIFIED (human 2026-10-02):** RenderDoc 1.46 launched the copy and saved `captures/inbox/phase2a_field_exhigh.rdc` (field frame). IHHook was off for that session and restored after.
+
+### Why not patch Steam `mgsvtpp.exe`
+
+Rule 3 / 3b and ADR-0002. Steam verify still has a pristine file. Online/FOB stays on the original.
+
+### Risks
+
+Patched copy may still fail Steam, crash, or fail to start. Rollback is delete the extra exe; original is unchanged.
+
+---
+
+## ADR-0009 — Phase 1 tint without Present (create-time simple PS swap)
+
+**Status:** accepted (visual **VERIFIED** on/off 2026-10-02; default off)  
+**Date:** 2026-10-02  
+**Phase:** 1
+
+### Context
+
+Present is banned with IHHook (ADR-0007/0008). `CreatePixelShader` dump is stable. Phase 1 still wants a reversible tint.
+
+### Decision
+
+If `mgsvcs.ini` `tint_simple_ps = 1`, after the game creates a pixel shader we D3DReflect it. If it is a pixel shader with **exactly one** `SV_Target` (index 0), no extra color targets, no `SV_Depth` / coverage, and bytecode **under 4096 bytes**, we return our solid magenta PS instead (created via the original `CreatePixelShader`, not the hooked path). Toggle off = pass through.
+
+Does not hook Present. Default **0** until a human opts in.
+
+**Visual VERIFIED (human 2026-10-02):** `tint_simple_ps=1` → overlay pink. `tint_simple_ps=0` → overlay normal (human). Log of the off launch: `CreatePixelShader hook installed` only (no `tint_simple_ps=1`). LIKELY ImGui; Fox world shaders start ~68 KB and were not replaced. Default remains 0.
+
+---
+
+## ADR-0008 — No-op Present hook (crash isolation)
+
+**Status:** rejected (crashed)  
+**Date:** 2026-10-02  
+**Phase:** 1
+
+### Context
+
+ADR-0007 draw-in-Present crashed after `tint overlay shaders ready`. Dump-only launch then **worked** (human 2026-10-02). We still did not know if the vtable Present hook is lethal by itself.
+
+### Decision (experiment)
+
+Hook Present (same dummy swapchain scrape) but **do not draw**. INI `present_noop = 1`.
+
+**Result (human 2026-10-02):** game **crashes**. Log: `Present no-op hook installed` then `Present no-op called`. The hook ran at least once, then the process died. Forced off (`kPresentHookAllowed = 0`). Dump-only stays.
+
+**VERIFIED:** do **not** patch `IDXGISwapChain::Present` while IHHook already MinHooks it. Phase 1 tint must use another path (`CreatePixelShader` is stable).
+
+Evidence: `analysis/frames/present_noop_crash.md`.
+
+---
+
+## ADR-0007 — Phase 1 tint is an additive Present overlay (not a Fox PS swap)
+
+**Status:** rejected (crashed)  
+**Date:** 2026-10-02  
+**Phase:** 1
+
+### Context
+
+Dump works (ADR-0006, 720 hashes). Replacing an arbitrary Fox pixel shader with a 1-interpolator magenta program would mismatch vertex signatures and likely black-screen. Spec allows additive full-screen passes.
+
+### Decision (experiment)
+
+Hook `IDXGISwapChain::Present` (vtable slot 8) and draw a fullscreen magenta triangle before the original Present.
+
+**Result (human 2026-10-02):** game **crashes**. Log reached `Present hook installed` and `tint overlay shaders ready`, so the overlay ran at least once, then the process died. Overlay is compile-time disabled (`kTintOverlayAllowed = 0`). Dump-only recovery **VERIFIED** (human 2026-10-02): game runs; `mgsvcs_core.log` ended with `CreatePixelShader hook installed` and no Present line. Next: ADR-0008 no-op Present.
+
+HYPOTHESIS (ranked, **superseded**): no-op Present also crashed (ADR-0008). Do not hook Present with IHHook.
+
+Evidence: `analysis/frames/present_tint_crash.md`.
+
+### Not doing
+
+Re-enabling this overlay until a no-op Present hook is proven stable. Putting `d3d11.dll` in the game root.
+
+---
+
+## ADR-0006 — Pixel-shader dump via dummy-device vtable scrape
+
+**Status:** accepted (dump **VERIFIED** 2026-10-02 — 720 unique PS hashes)  
+**Date:** 2026-10-02  
+**Phase:** 1
+
+### Context
+
+ADR-0005 load is VERIFIED. Phase 1 still needs unique pixel-shader hashes, then a reversible tint. 3DMigoto-as-ASI is rejected (ADR-0004). MinHook source was not vendored yet (external download blocked in-session).
+
+### Decision
+
+From `mgsvcs_core.asi`, on a worker thread (not `DllMain`): create a throwaway D3D11 device, read `ID3D11Device` vtable slot **15** (`CreatePixelShader`, SDK `d3d11.h`), and swap that pointer for our function. Also QueryInterface Device1–Device5 and patch those vtables. Hash bytecode with **FNV-1a 64-bit**. Log unique hashes only to `mgsvcs_shaders.log`. Toggle: `mgsvcs.ini` `[core] dump_pixel_shaders`.
+
+Does **not** write shader bytecode to disk (that would be a game-asset dump).
+
+**Dump VERIFIED (2026-10-02).** 720 unique hashes. Evidence: `analysis/frames/mgsvcs_ps_dump.md`.
+
+### Fallback (not needed for dump)
+
+Vendor MinHook and hook the function prologue instead of the vtable slot if a later hook misses. Do not put `d3d11.dll` in the game root.
+
+---
+
+## ADR-0005 — First-party IHHook plugin (`mgsvcs_core.asi`) as shader-dump path
+
+**Status:** accepted (load VERIFIED; dump VERIFIED — see ADR-0006)  
+**Date:** 2026-10-02  
+**Phase:** 1
+
+### Context
+
+ADR-0004: renaming 3DMigoto to `.asi` fails with Win32 1114. ADR-0003: IHHook r25 is the development loader (`dinput8.dll`). We still need a plugin the loader can `LoadLibrary`.
+
+### Decision
+
+Compile our own tiny plugin (`src/plugin/mgsvcs_core.cpp`) as `mgsvcs_core.asi`. First version only writes `mgsvcs_core.log` on `DLL_PROCESS_ATTACH`.
+
+**Load probe VERIFIED (2026-10-02).** `ihhook_log.txt`: `Successfully loaded plugin 'mgsvcs_core.asi'`. `mgsvcs_core.log`: `mgsvcs_core: loaded`. No 1114. Evidence: `analysis/frames/mgsvcs_core_asi_load.md`.
+
+Build: `tools/build_plugin.bat` (VS Build Tools 2026). Deploy: `python tools/deploy.py` → `MGS_TPP\plugins\mgsvcs_core.asi`.
+
+### Not doing
+
+Retrying 3DMigoto as an ASI. Putting `d3d11.dll` in the game root while IHHook is installed.
+
+---
+
+## ADR-0004 — Shader dump experiment: 3DMigoto as IHHook plugin (not `d3d11.dll`)
+
+**Status:** rejected (2026-10-02)  
+**Date:** 2026-10-02  
+**Phase:** 1
+
+### Context
+
+IHHook r25 already hooks D3D11 Present. Its log shows it searches `MGS_TPP\plugins\` (folder was missing). `CreateD3DHook` **errors if an unknown `d3d11.dll` sits in the game folder**, so Route A wrapper is incompatible with the IHHook host.
+
+3DMigoto 1.3.16 (bo3b, GPLv3 tool) can hunt/dump/replace shaders. Stock `d3dx.ini` comments `hook=recommended` as **“Used in MGSV.”**
+
+### Decision (experiment)
+
+Keep IHHook `dinput8.dll`. Load 3DMigoto’s `d3d11.dll` as `plugins\3dmigoto.asi` (IHHook plugin loader). Put `d3dx.ini` next to the exe **and** next to the ASI. Settings we changed vs stock:
+
+- `hook=recommended` on
+- `load_library_redirect=0` (must not force a missing game-folder `d3d11.dll`)
+- `hunting=1`, `marking_mode=pink`, `calls=0`
+
+**Result:** IHHook found `3dmigoto.asi` and `LoadLibrary` failed with **Win32 1114** (`ERROR_DLL_INIT_FAILED`). No 3DMigoto overlay, no hunting keys, no `d3d11_log.txt`. 3DMigoto’s wrapper DllMain expects to be `d3d11.dll` (or its own Loader), not an ASI rename.
+
+Files removed from the game folder; IHHook `dinput8.dll` kept.
+
+**Next:** our own `.asi` under `plugins/` (`src/plugin/mgsvcs_core.cpp`). Compiled 2026-10-02 (VS Build Tools 2026); load still **UNVERIFIED**.
+
+### Not doing
+
+Placing `d3d11.dll` in the game root while IHHook is installed.
+
+---
+
+## ADR-0003 — Primary injection host (Phase 1, load proven; shader tint still open)
+
+**Status:** accepted — load, dump, and Phase 1 tint (overlay) **VERIFIED**  
+**Date:** 2026-10-02  
+**Phase:** 1
+
+### Context
+
+Route A (`d3d11.dll` wrapper) needs the wiki exe patch we declined. IHHook r25 loaded as `dinput8.dll` on unpatched 1.0.15.4: game runs, `Hooked D3D11`, ImGui draws.
+
+### Decision
+
+**Host:** `dinput8.dll` proxy + D3D11 Present (and later device/context) hooks, with runtime anti-hook handling if needed. Ship our graphics as our own plugin (or an `.asi` under `plugins/` once we write it). Do **not** install Infinite Heaven just to silence IHHook’s intro.
+
+IHHook stays as a **development loader** for now (rollback with `deploy.py --rollback`). We still write our own shader/pass code; we do not fork IH as the product.
+
+### Not decided yet
+
+Hash-targeted Fox shader replacement (later). Phase 1 visual uses an additive Present overlay (ADR-0007). RenderDoc on a patched *copy* remains analysis-only, not the Steam exe.
+
+---
+
+## ADR-0002 — Gate P hook-check method
+
+**Status:** accepted  
+**Date:** 2026-10-02  
+**Phase:** 1
+
+### Context
+
+Wiki: TPP runs `fox::gr::dg::CheckModuleHook` on `d3d11.dll` around D3D11 setup. RenderDoc / ReShade-style wrappers generally fail. Spec prefers a **runtime bypass inside our plugin (Route C)** over a **patched copy** of the exe (needed by Routes A, B, D unless IHHook already handles it).
+
+On this English 1.0.15.4 Steam exe the wiki **CheckModuleHook** signature is unique at file offset `0x2B90AB` with bytes `75 2D …` (`tools/verify_hookcheck.py`, `reference/prior_art/wiki_hook_check.md`). Vanilla install, no IHHook.
+
+### Options (human chooses before any write to an exe)
+
+1. **Runtime bypass / avoid `d3d11.dll` wrapper (preferred for anything we ship).** Load like IHHook (`dinput8` / ASI) and hook Present (and later device/context) without replacing `d3d11.dll`. If the check still trips, patch **in memory** of our process, never on disk. Nothing permanent in the Steam file.
+2. **Patched *copy* of `mgsvtpp.exe`** using the wiki table (`75 2D` → `EB 2D` at file `0x2B90AB` only after a second verification). Backup the pristine file first. Offline only. Never patch the only copy. Needed if we want native RenderDoc and a 3DMigoto wrapper (Route A / D) to even start.
+
+### Decision
+
+**Option 1 (runtime / no on-disk exe patch).** Human chose the spec-preferred path (2026-10-02). `mgsvtpp.exe` stays the Steam original. We will not apply the wiki `75 2D` → `EB 2D` edit unless a later ADR re-opens a **copy-only** patch for analysis (native RenderDoc / 3DMigoto wrapper).
+
+Injection follows IHHook’s shape: **`dinput8.dll` (or another non-`d3d11` proxy)** + MinHook on D3D11 Present/device, not a `d3d11.dll` wrapper. If `CheckModuleHook` still trips, we patch **in memory** inside our plugin, never the file on disk. IHHook **r25** changelog lists “Patched dx11 anti-hook measures” while shipping as `dinput8.dll`.
+
+**Load probe (2026-10-02): VERIFIED.** Human: game runs; ImGui overlay. Log: `Hooked D3D11` on exe 1.0.15.4 EN, no `d3d11.dll` wrapper. `IH mod folder not found` is Infinite Heaven missing, not a D3D failure.
+
+### Why this over a patched copy (for now)
+
+- Matches AGENTS.md preference for Route C.
+- Vanilla Steam file stays valid for verify / a future FOB copy.
+- Human independently found [IHHook on Nexus](https://www.nexusmods.com/metalgearsolidvtpp/mods/1226) — that project is the existence proof that a `dinput8` proxy can load without replacing DirectX. We still write our own graphics code (MIT study + attribution, no asset scrape).
+
+### Still allowed later (not now)
+
+A **backed-up copy** of the exe plus the wiki two-byte edit, offline only, if Route C cannot dump shaders or native RenderDoc is required for Phase 2. That would be a new ADR, never the only Steam file.
+
+### Notes
+
+- Do not apply the six-byte JZ patch at old file `0x2BA642` — bytes do not match this exe.
+- 3DMigoto `hook=recommended` (DarkStarSword) is Route A2, untested here.
+- IHHook MIT; 3DMigoto GPLv3 if shipped.
+
+---
+
 ## ADR-0001 — Phase 0 baseline
 
 **Status:** accepted  

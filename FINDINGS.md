@@ -2,23 +2,191 @@
 
 Verified engine knowledge only. Every claim needs evidence (frame-analysis log line, shader hash, RenderDoc event ID, wiki page + build). Otherwise it stays in `HYPOTHESIS` or out of this file.
 
-Game build this catalog applies to: **unconfirmed** (target 1.0.15.4 / title 1.15).
+Game build this catalog applies to: **1.0.15.4** (title 1.15). Steam `buildid` `24176213`. Evidence: `mgsvtpp.exe` PE FileVersion + `appmanifest_287700.acf`.
+
+**Phase 2A frozen (ADR-0011).** Further pass hunting is Phase 2B. TAA will use spatial AA unless a later capture shows velocity.
+
+## Capture conditions
+
+**Recon preset (human 2026-10-02):** Graphic Settings **maxed** (Extra High / all sliders). Display resolution **could not be changed** in the menu. Same session still created **1920×1080** gameplay buffers (VERIFIED `mgsvcs_views.log`). Freeze Graphic Settings here.
+
+Older unrecorded session used 1280×800 + 1024×576 (kept as `analysis/frames/mgsvcs_textures_1.0.15.4.txt`). Max-settings textures: `analysis/frames/mgsvcs_textures_max_1.0.15.4.txt`.
 
 ## G-buffer
 
-*Empty — Phase 2.*
+**VERIFIED (this field frame):** Colour Pass #2 writes three full-res BGRA8 targets (2177/2180/2183) + depth 2162. Combine 13288 names 2177 `inAlbedo`. 13240 names 2183 `inMaterialIDBuffer`. SSAO 8657 names 2180 `inNormalBuffer`.
+
+**VERIFIED views (2026-10-02 Extra High, `mgsvcs_views.log`):** at **1920×1080**: `R16G16B16A16_TYPELESS` → `R16G16B16A16_FLOAT` RTV; `R8_TYPELESS` → `R8_UNORM` RTV; `B8G8R8A8_TYPELESS` → both `B8G8R8A8_UNORM` and `B8G8R8A8_UNORM_SRGB`. Half-res `R16G16_TYPELESS` → `R16G16_FLOAT` at 960×540. Same types also at **1024×576** (LIKELY boot/menu).
+
+**VERIFIED (draw dump EID 13288 names):** Colour Pass #2’s 2177 is `inAlbedo` (BGRA8). 2192/2195 (Colour Pass #13 RGBA16) are `inLightDiffuse` / `inLightSpecular`, not G-buffer colour. R8 **2497** is `inOcclusion` (SSAO consumer). 1710 (512×256 RGBA16) is `g_tex_fog`.
+
+**VERIFIED:** RG16F 2503 is packed AO (`aoBuffer`). 2183 is material ID (`inMaterialIDBuffer` at 13240).
+
+## Post / UAV
+
+**VERIFIED (2026-10-02 Extra High):** three unique `CreateUnorderedAccessView` lines — 1920×1080 `R16G16B16A16_FLOAT`, 1920×1080 `R8_UNORM`, 960×540 `R16G16_FLOAT`. No UAV on BGRA8, depth, or shadow maps.
+
+**HYPOTHESIS:** `liaoBuffer` 2491 is an upsample of half-res BGRA 2269 (EID 8616 `inSourceBuffer`); temporal/history role unproven.
+
+**VERIFIED (Copies 13428, 13790, 15554):** 2149 is filled by `Copy` **2146 → 2149** (the action tree left Copy `outs=[]`, which is why it looked unwritten). Mid-frame that is this frame’s LDR working copy, not a dedicated velocity map. 15554 at the end may leave 2149 for the next frame (**LIKELY** history; not TAA by itself).
+
+**LIKELY SSR (EID 13719, `bdfd4a5c326018e2`):** fullscreen triangle, `inColorImage` 2149 + `inRefMapImage` 2332 (960×540 sRGB) + `inMaterialImage` 2183 → 2146. Colour Pass #10 (9184) is the same copy shader as 15277 (`15ec856fdd2eaa32`): `inImage` 2215 → 2477 half-res RGBA16 — not velocity.
+
+**Reversed-Z:** dump failed (`rd.ResourceId(int)` invalid in 1.46). Retry with texture `.resourceId`. Camera CB dump also failed (no `constantBuffers` on D3D11Shader).
+
+## RenderDoc (Route D)
+
+**VERIFIED (human 2026-10-02):** native RenderDoc 1.46 captured a night Afghanistan field frame via `mgsvtpp_offline.exe` (ADR-0010). Thumbnail shows Snake, HUD, terrain. Evidence: `analysis/frames/renderdoc_phase2a_field.md`.
+
+This frame: **1496** `DrawIndexed`, **5** `Dispatch`, **84** `ExecuteCommandList`, **17** `CreateDeferredContext`, **1** `Present`. Deferred contexts on 1.0.15.4 are **VERIFIED**.
+
+**VERIFIED (script `rdc_dump_dispatches.py`, same capture):**
+
+| EID | Dispatch groups | UAV | CS ResourceId |
+|---|---|---|---|
+| 8674 | 15×540×1 | 960×540 `R16G16_TYPELESS` | 1689 |
+| 8679 | 9×960×1 | 960×540 `R16G16_TYPELESS` | 1690 |
+| 8688 | 120×68×1 | 1920×1080 `R8_TYPELESS` | 1691 |
+| 13254 | 15×1080×1 | 1920×1080 `R16G16B16A16_TYPELESS` | 1669 |
+| 13261 | 9×1920×1 | 1920×1080 `R16G16B16A16_TYPELESS` | 1670 |
+
+**LIKELY:** 8674+8679 are a separable two-pass filter on half-res RG16 (64-wide then 64-tall groups). 8688 is a 16×16 tiled full-screen write to R8 (1920/120=16, ceil(1080/16)=68). 13254+13261 are the same separable pattern on full-res HDR, **later** in the frame (after a large EID gap).
+
+**VERIFIED (human Pipeline State, EID 8688, CS 1691):** shader resource names and views:
+
+| Slot | Shader name | Size | Viewed as |
+|---|---|---|---|
+| t0 | `aoBuffer` | 960×540 | `R16G16_FLOAT` |
+| t1 | `depthBuffer` | 1920×1080 | `D32S8` |
+| t2 | `liaoBuffer` | 1920×1080 | `B8G8R8A8` (truncated in UI) |
+| u0 | `resultBuffer` | 1920×1080 | `R8_UNORM` |
+
+Event Browser marker: **Compute Pass #1**. Constant buffer `Constants` (8 variables, 32 bytes).
+
+**VERIFIED (human Pipeline State, EID 8674, CS 1689):**
+
+| Slot | Shader name | Resource | Size | Viewed as |
+|---|---|---|---|---|
+| t0 | `aoBuffer` | RT 2503 | 960×540 | `R16G16_FLOAT` |
+| u0 | `resultBuffer` | RT 2506 | 960×540 | `R16G16_FLOAT` |
+
+Same `Constants` buffer 1692 (32 bytes). Sampler `SamplerLinearClamp`. Texture 2503 is the **same** `aoBuffer` 8688 reads. 8674 writes **2506**, not the R8.
+
+**VERIFIED (human Pipeline State, EID 8679, CS 1690, Dispatch(9, 960, 1)):**
+
+| Slot | Shader name | Resource | Size | Viewed as |
+|---|---|---|---|---|
+| t0 | `aoBuffer` | RT **2506** | 960×540 | `R16G16_FLOAT` |
+| u0 | `resultBuffer` | RT **2503** | 960×540 | `R16G16_FLOAT` |
+
+**VERIFIED ping-pong:** 8674 reads 2503 writes 2506; 8679 reads 2506 writes 2503. 8688 then reads 2503. Slot names `aoBuffer`/`resultBuffer` swap which texture they mean.
+
+**VERIFIED (export):** **Colour Pass #5** fills 2503: clears 8637/8639 then **draw 8657**. Raw half-res AO is a **pixel shader**, then Compute Pass #1 blurs and upsamples it.
+
+**VERIFIED (export `rdc_frame_export.txt`):** Fox **pass markers** on this frame include Colour Pass #1–#32, Copy/Clear, Depth-only, Compute Pass #1, then Present to 2523 (`R8G8B8A8_SRGB`).
+
+**VERIFIED (CS dump `rdc_cs_dump.txt`):**
+
+| EID | CS hash | Bytes | Names | Role |
+|---|---|---|---|---|
+| 8674 | `5608f1fe758e82ae` | 2948 | `aoBuffer` → `resultBuffer` | SSAO blur H |
+| 8679 | `5a2bfc0d4b77f337` | 2948 | same, ping-pong | SSAO blur V |
+| 8688 | `627c7dcb7f702d48` | 4132 | ao + depth + liao → R8 | SSAO upsample |
+| 13254 | `3f7a7aeb0804b67b` | 5868 | `lightBuffer` + depth + `normalBuffer` → 2486 | Lighting filter H |
+| 13261 | `d98bfc6a3d0993b4` | 6344 | plus `lightBufferOriginal` 2192 → 2483 | Lighting filter V |
+
+The late pair is **not** bloom. Shader names are lighting. Bloom stays the raster mip chain. Exact lighting-filter job (blur / SSDO / bent normals) is **HYPOTHESIS**.
+
+**VERIFIED (export, swapchain):** texture **2523** is `R8G8B8A8_SRGB` 1920×1080. Colour Pass #1 only **clears** it (EID 11). The only later write is **Drawcall 15989**, then Present. That draw is the final blit to the screen.
+
+**VERIFIED (draw dump, all five are 3-vertex fullscreen triangles; FNV matches `CreatePixelShader` catalog):**
+
+| EID | PS hash | Bytes | Shader names / IO | Role |
+|---|---|---|---|---|
+| 13240 | `6cb4a4283fde13de` | 61050 | `inLightBuffer` + `inMaterialIDBuffer` → 2483 RGBA16 | Lighting resolve to HDR |
+| 13288 | `b94d5406d4afc98b` | 173354 | albedo + light diff/spec + depth + fog + **occlusion 2497** → 2146 BGRA8 | Deferred combine to LDR |
+| 15277 | `15ec856fdd2eaa32` | 65905 | `inImage` 2146 → 2259 | Fullscreen copy |
+| 15293 | `7e121273c301f9d1` | 80517 | half-res 2402 + 2259 → 2146 | Mix onto 2146 (**not** visible sun bloom; see below) |
+| 15989 | `4ec0a8a72d2b4f2c` | 70403 | `inImage` 2146 → 2523 sRGB | Swapchain blit |
+
+13288 already writes 8-bit BGRA (HDR squeeze **LIKELY** inside the combine). Grading is a later pass:
+
+**VERIFIED (draw dump `rdc_draw_dump_ao_lut.txt`, 3-vertex triangles, FNV matches catalog):**
+
+| EID | PS hash | Bytes | Names / IO | Role |
+|---|---|---|---|---|
+| 8657 | `5d24a5d512d7ed88` | 502820 | `inDepthBuffer` D24 2500 + `inNormalBuffer` 2180 + `inReflectTex` 128² → 2503 RG16 | **SSAO generate** |
+| 8616 | `5c6a1e771eacf073` | 70886 | `inSourceBuffer` 2269 960×540 BGRA → 2491 | `liaoBuffer` upsample |
+| 15536 | `2cd8477fb4cf8914` | 122325 | `inBaseLut0` **16×16×16** 3381 → 1578 256×16 | FILTERLUT pack |
+| 15553 | `47d41359f6b415ce` | 104770 | `inImage` 2149 + `inColorLUT` 1578 + `inBloom` 2345 → 2146 | Colour grade + **visible bloom** |
+
+**VERIFIED (human 2026-10-03, F9 vs sun):** `[bloom] probe=1` scene-copy on `7e121273c301f9d1` ran (`bloom apply captured`, kill compiled, `bloom live=`). Looking at the sun did **not** change glow. 15293 is not the visible bloom path.
+
+**VERIFIED (human 2026-10-03, F9 grade `inBloom` only):** same cliff, two shots ~6 s apart. Probe **on** = full-screen smeared glow map (tree/cliff silhouettes, bright sky wedge, very dark ground); HUD pistol widget still sharp. Probe **off** = normal graded field. So `inBloom` **is** the visible bloom/flare. HUD is drawn **after** grade. 2345 is 480×270 BGRA8 (export); the map looks quarter-res, which matches.
+
+**VERIFIED (dump `rdc_dump_bloom.txt`, same Extra High night `.rdc`, no new capture):** 480×270 `inBloom` chain:
+
+| EID | PS hash | Bytes | IO | Role |
+|---|---|---|---|---|
+| 14480 | `c852433179703ced` | 70029 | `inImage` 2146 1920×1080 → 2335 | Bloom extract |
+| 14496 | `c852433179703ced` | 70029 | 2335 → 2340 | Same shader |
+| 14512 | `e0d3afb9baf01d49` | 70479 | 2340 → 2335 | Blur |
+| 14527 | `6630cf9525bb2503` | 86421 | 2335 → 2340 | Blur |
+| 14594 | `b800b16deb225457` | 68102 | 2340 → 2335 | Last blur |
+| 14611 | `15ec856fdd2eaa32` | 65905 | 2335 → 2345 | Copy (shared hash; do not hook) |
+
+**VERIFIED (human 2026-10-03):** status HUD on blit `4ec0a8a72d2b4f2c` — top-left `AO` / `BLOOM` ON|OFF. ON = our replacement, OFF = vanilla.
+
+**VERIFIED (human 2026-10-03):** extract kill on `c852433179703ced` (`BLOOM ON`) worked. Chain is the visible bloom path. Grade+LUT stay.
+
+**VERIFIED (human 2026-10-03, quieter luma-threshold convolution):** `BLOOM OFF` = vanilla, no disc on Snake. `BLOOM ON` = large milky oval over Snake/path, dark corners. Looks like a lens flare / veiling glare, not a tight glow. Extract source is **LDR 8-bit** (`B8G8R8A8` 2146 at 14480). Sky and sun both clip to 1, so threshold 0.85 still takes the whole sky; blur + upsample makes the disc. Next extract is local-peak (high-pass), not a luma cutoff.
+
+**VERIFIED (human 2026-10-03, local-peak extract):** `BLOOM ON` dimmed Fox’s hexagonal sun orbs and grass glow vs `BLOOM OFF`. Peak extract starved LDR 2335 (sky plateau has no local contrast, so the buffer went near-black). Those orbs **are** the original bloom/flare in the extract, not a separate pass. Quality path must **not** replace `c852433179703ced` until that shader is decompiled.
+
+**VERIFIED (human 2026-10-03, F10 skip-LUT + add inBloom):** horse A/B. `GRADE ON` still a bit more white in the sky; glow on Snake’s arm is **back** (was gone when bloom was skipped). Additive mix **LIKELY**. Remaining delta is the colour LUT. Next: sample FILTERLUT + add bloom (fidelity; F10 should nearly vanish).
+
+**Parked (human 2026-10-03):** quality bloom (convolution-only) “doesn’t look good.” ADR-0021. Vanilla bloom stays. Next is grade skip-LUT on `47d41359f6b415ce`.
+
+**VERIFIED (human 2026-10-02, `mgsvcs_core.log`):** `[ao] probe=1` ran. Lines `ao probe=1 (replace 5d24a5d512d7ed88)` and `ao probe replaced 5d24a5d512d7ed88`. Hash match at CreatePixelShader works on the field shader.
+
+**VERIFIED (human 2026-10-02, first create-time probe):** constant RG **1,1** on generate only was too subtle to see. Log still proved the hash match (`ao probe replaced 5d24a5d512d7ed88`).
+
+**VERIFIED (human 2026-10-02, louder bind-time probe + F8):** zeros on generate PS `5d24a5d512d7ed88` **and** upsample CS `627c7dcb7f702d48`. Field screenshots: probe **on** = terrain/Snake/horse nearly black, sky + HUD still lit; probe **off** = normal night. Log (`mgsvcs_core.log` lines 68–75): `ao generate captured`, `ao upsample captured`, `ao ps bind-time swap active`, `ao cs bind-time swap active`, then `ao live=0/1` four times.
+
+**Occlusion polarity (VERIFIED by that A/B):** writing **0** into AO/occlusion is treated as fully occluded (lighting gated off). The old **1,1** generate probe was close to “fully lit / no extra dirt,” which is why it looked like vanilla. Sky does not use the same multiply (stays visible).
+
+**AO algorithm (ADR-0014):** spatial GTAO in generate `5d24a5d512d7ed88`; Fox blur+upsample kept.
+
+**VERIFIED (human 2026-10-03, day field, F8):** GTAO generate compiled. Reflection: `inDepthBuffer` t0, `inNormalBuffer` t1, `inReflectTex` t2. Live toggle works. First look: extra contact in rock joints vs vanilla, grainy. Evidence: `mgsvcs_core.log` lines 78–95; shots 10:33:30 vs 10:33:33.
+
+**VERIFIED (human 2026-10-03, after noise-rotate deploy):** second session `ao gtao generate compiled` (log ~249). Pair 10:44:06 vs 10:44:16, same pose: GTAO darkens cliff strata and bush volume vs flatter vanilla; sun shadow and sky unchanged. Human: “I think GTAO is working.” Not claimed better than Extra High SSAO — only that the pass is live and A/B-able.
 
 ## Depth
 
-*Empty — Phase 2. Courrèges 2017 reports 32-bit reversed-Z; treat as HYPOTHESIS until we dump it.*
+**VERIFIED (2026-10-02 Extra High):** DSVs:
+
+| Size | Resource | View |
+|---|---|---|
+| 1920×1080, 1024×576, and /2 /4 | `R32G8X24_TYPELESS` | `D32_FLOAT_S8X24_UINT` (also `flags=1` read-only depth) |
+| 1920×1080, 1024×576 | `R24G8_TYPELESS` | `D24_UNORM_S8_UINT` |
+| 8192×8192, 4096×4096, 8192×4096 | `R24G8_TYPELESS` | `D24_UNORM_S8_UINT` |
+| 2048×2048 and smaller squares | `R24G8_TYPELESS` | `D24_UNORM_S8_UINT` |
+
+**32-bit float depth exists** (not only a typeless name). 8192² D24 is **LIKELY** Extra High shadow maps (was 2048² before maxing shadows).
+
+**VERIFIED reversed-Z (PickPixel on D32 2162 at EID 13288, `rdc_taa_depth.txt`):** sky/corners depth **0.0**; screen center **0.00024**; lower ground **0.0127**. Far is 0, nearer is larger (still ≪ 1 on this landscape). Conventional Z would put sky near 1. Stencil channel ~2/255 on geometry, 0 on sky.
+
+GetMinMax needs a 3rd argument in RenderDoc 1.46 (not retried). Picks are enough.
+
+Evidence: `analysis/frames/mgsvcs_views_dump.md`.
 
 ## Camera matrices
 
-*Empty — Phase 2.*
+**LIKELY:** `cPSScene` (480 bytes) on SSAO generate and deferred combine. Contents not dumped (RenderDoc `PipeState.GetConstantBuffer` missing in 1.46). Needed when we implement TAA jitter; not blocking AO/bloom/grade.
 
 ## Lighting model
 
-*Empty — Phase 2 / 5.*
+**VERIFIED (EID 13288):** deferred combine reads albedo (BGRA 2177), light diffuse + specular (RGBA16 2192/2195), depth, fog atlas, and SSAO, writes LDR 2146. Formula (Blinn-Phong vs GGX) not read yet.
 
 ## Sky / atmosphere
 
@@ -30,4 +198,33 @@ Game build this catalog applies to: **unconfirmed** (target 1.0.15.4 / title 1.1
 
 ## Hook check
 
-*Empty — Phase 1. Wiki documents `fox::gr::dg::CheckModuleHook`; not yet verified on this install.*
+**VERIFIED** on English Steam `mgsvtpp.exe` 1.0.15.4 (size 166517760), 2026-10-02.
+
+Wiki page: https://mgsvmoddingwiki.github.io/Attaching_graphics_debuggers/  
+Function name (wiki): `fox::gr::dg::CheckModuleHook`. Wiki: likely MGO anti-cheat; side effect blocks graphics debuggers and ReShade-style `d3d11` wrappers.
+
+| Evidence | Detail |
+|---|---|
+| Signature (wiki) | `75 2D FF 15 ?? ?? ?? ?? 49 8B 14 FF` |
+| Unique file hit | `0x2B90AB` |
+| Bytes there | `75 2D FF 15 05 37 DD 01 49 8B 14 FF` |
+| Wiki EN 1.0.15.4 table | file `0x2B90AB`, original `75 2D`, replace `EB 2D` (not applied) |
+| Initialize JZ signature (wiki) | unique at file `0x2B9A12`; **not** at old prose `0x2BA642` |
+
+Tool: `python tools/verify_hookcheck.py`. No exe patch applied to Steam `mgsvtpp.exe` (re-checked 2026-10-02 after IHHook deploy and after ADR-0010 copy). Gate P ship path = runtime (`ADR-0002`). Analysis copy = `mgsvtpp_offline.exe` (`EB 2D` at `0x2B90AB`, ADR-0010).
+
+**VERIFIED (human launch 2026-10-02):** IHHook r25 as `dinput8.dll` on this unpatched exe. Game runs. Log `ihhook_log.txt`: `detected mgsvtpp.exe version 1.0.15.4 (EN)`, `Hooked D3D11`, `Initializing ImGui D3D11`. Also `ERROR: IH mod folder not found` (Infinite Heaven not installed — expected). Overlay text matches that error and stays until Escape. See `analysis/frames/ihhook_r25_probe.md`.
+
+**VERIFIED (human launch 2026-10-02):** IHHook loaded our `plugins\mgsvcs_core.asi`. `ihhook_log.txt`: `Found plugin and loading: mgsvcs_core.asi`, `Successfully loaded plugin 'mgsvcs_core.asi'.`, `Plugin loading complete. 1 plugin(s) loaded.` `mgsvcs_core.log`: `mgsvcs_core: loaded`. No 1114. See `analysis/frames/mgsvcs_core_asi_load.md`.
+
+Replacing `d3d11.dll` is still expected to trip the wiki check; that path was not tested.
+
+**VERIFIED (human 2026-10-02):** patching `IDXGISwapChain::Present` while IHHook is installed **crashes**, even as a no-op (`Present no-op called` then die). Draw overlay also crashed. Dump-only `CreatePixelShader` hook is stable. See ADR-0007, ADR-0008.
+
+## Pixel shaders (create-time hashes)
+
+**VERIFIED (human launch 2026-10-02):** dummy-device vtable scrape of `ID3D11Device::CreatePixelShader` (slot 15) from `mgsvcs_core.asi`. FNV-1a 64-bit of bytecode only (no dumps of the programs). `mgsvcs_core.log`: `CreatePixelShader hook installed`. **720 unique** pixel shaders this session. Catalog: `analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt`. Notes: `analysis/frames/mgsvcs_ps_dump.md`.
+
+LIKELY: hashes with bytecode under ~2 KB are runtime/ImGui/helper shaders, not Fox world lighting. Unclassified.
+
+**VERIFIED (human 2026-10-02):** `tint_simple_ps=1` replaced some of those small single-target PS with magenta. Overlay (IHHook ImGui) appeared pink. Game did not crash. Fox passes were not obviously tinted (filter is &lt; 4 KB). Evidence: `mgsvcs_core.log` `replacing simple pixel shaders with magenta`. ADR-0009.

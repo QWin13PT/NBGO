@@ -1,0 +1,42 @@
+dispatch_count=5
+
+=== dispatch 1 EID=8674 dim=[15, 540, 1] name='' ===
+  CS resourceId=ResourceId::1689
+  CS entry=main
+  UAV/RW count=1
+  RW[0] resource=ResourceId::2506
+       960x540x1 mips=1 fmt=R16G16_TYPELESS
+  D3D11 CS resourceId=ResourceId::1689
+
+=== dispatch 2 EID=8679 dim=[9, 960, 1] name='' ===
+  CS resourceId=ResourceId::1690
+  CS entry=main
+  UAV/RW count=1
+  RW[0] resource=ResourceId::2503
+       960x540x1 mips=1 fmt=R16G16_TYPELESS
+  D3D11 CS resourceId=ResourceId::1690
+
+=== dispatch 3 EID=8688 dim=[120, 68, 1] name='' ===
+  CS resourceId=ResourceId::1691
+  CS entry=main
+  UAV/RW count=1
+  RW[0] resource=ResourceId::2497
+       1920x1080x1 mips=1 fmt=R8_TYPELESS
+  D3D11 CS resourceId=ResourceId::1691
+
+=== dispatch 4 EID=13254 dim=[15, 1080, 1] name='' ===
+  CS resourceId=ResourceId::1669
+  CS entry=main
+  UAV/RW count=1
+  RW[0] resource=ResourceId::2486
+       1920x1080x1 mips=1 fmt=R16G16B16A16_TYPELESS
+  D3D11 CS resourceId=ResourceId::1669
+
+=== dispatch 5 EID=13261 dim=[9, 1920, 1] name='' ===
+  CS resourceId=ResourceId::1670
+  CS entry=main
+  UAV/RW count=1
+  RW[0] resource=ResourceId::2192
+       1920x1080x1 mips=1 fmt=R16G16B16A16_TYPELESS
+  D3D11 CS resourceId=ResourceId::1670
+DONE_DISPATCH_DUMP

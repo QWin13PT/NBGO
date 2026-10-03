@@ -1,5 +1,113 @@
 {
-  "game_build": null,
-  "note": "Populate in Phase 2. Formats, sizes, producer pass, consumers.",
-  "resources": {}
+  "game_build": "1.0.15.4",
+  "preset": "graphic_settings_max_human_2026-10-02",
+  "note": "Typed views from CreateRenderTargetView/CreateDepthStencilView. Roles HYPOTHESIS unless stated.",
+  "evidence": "analysis/frames/mgsvcs_views_dump.md",
+  "resources": {
+    "depth_32bit_1920x1080": {
+      "width": 1920,
+      "height": 1080,
+      "resource_format": "R32G8X24_TYPELESS",
+      "view_format": "D32_FLOAT_S8X24_UINT",
+      "role": "scene_depth_stencil",
+      "confidence": "VERIFIED_type",
+      "notes": "Also read-only DSV flags=1. Sampled at EID 8688 t1 as depthBuffer D32S8. Reversed-Z VERIFIED: sky 0, nearer ground ~0.013 at EID 13288."
+    },
+    "depth_32bit_1024x576": {
+      "width": 1024,
+      "height": 576,
+      "resource_format": "R32G8X24_TYPELESS",
+      "view_format": "D32_FLOAT_S8X24_UINT",
+      "role": "boot_or_menu_depth",
+      "confidence": "LIKELY"
+    },
+    "depth_24bit_1920x1080": {
+      "width": 1920,
+      "height": 1080,
+      "resource_format": "R24G8_TYPELESS",
+      "view_format": "D24_UNORM_S8_UINT",
+      "role": "ssao_depth",
+      "confidence": "VERIFIED",
+      "notes": "inDepthBuffer at EID 8657 (not the D32 scene depth 2162)."
+    },
+    "shadow_8192": {
+      "width": 8192,
+      "height": 8192,
+      "resource_format": "R24G8_TYPELESS",
+      "view_format": "D24_UNORM_S8_UINT",
+      "role": "shadow_map_extra_high",
+      "confidence": "LIKELY"
+    },
+    "hdr_1920x1080": {
+      "width": 1920,
+      "height": 1080,
+      "resource_format": "R16G16B16A16_TYPELESS",
+      "view_format": "R16G16B16A16_FLOAT",
+      "role": "light_diffuse_and_specular",
+      "confidence": "VERIFIED",
+      "notes": "2192=inLightDiffuse 2195=inLightSpecular at EID 13288. 2483 filled from 2192 at 13240 then CS-filtered."
+    },
+    "rg16_half_960x540": {
+      "width": 960,
+      "height": 540,
+      "resource_format": "R16G16_TYPELESS",
+      "view_format": "R16G16_FLOAT",
+      "role": "ssao_halfres",
+      "confidence": "VERIFIED",
+      "notes": "aoBuffer. Filled by Colour Pass #5 draw 8657; ping-pong 8674/8679; 8688 upsamples to R8."
+    },
+    "swapchain_2523": {
+      "width": 1920,
+      "height": 1080,
+      "resource_format": "R8G8B8A8_SRGB",
+      "view_format": "R8G8B8A8_UNORM_SRGB",
+      "role": "swapchain",
+      "confidence": "VERIFIED",
+      "notes": "Cleared EID 11. Only later write Drawcall 15989. Present ResourceId 2523."
+    },
+    "ldr_2146": {
+      "width": 1920,
+      "height": 1080,
+      "resource_format": "B8G8R8A8_TYPELESS",
+      "view_format": "B8G8R8A8_UNORM",
+      "role": "ldr_scene_color",
+      "confidence": "VERIFIED",
+      "notes": "Written by deferred combine 13288, bloom 15293, grade 15553. Blit 15989 → swapchain."
+    },
+    "filterlut_1578": {
+      "width": 256,
+      "height": 16,
+      "resource_format": "B8G8R8A8_TYPELESS",
+      "view_format": "B8G8R8A8_UNORM",
+      "role": "filterlut_strip",
+      "confidence": "VERIFIED",
+      "notes": "Packed from 16×16×16 volume 3381 at EID 15536. Sampled as inColorLUT at EID 15553."
+    },
+    "ldr_2149": {
+      "width": 1920,
+      "height": 1080,
+      "resource_format": "B8G8R8A8_TYPELESS",
+      "view_format": "B8G8R8A8_UNORM",
+      "role": "ldr_pingpong",
+      "confidence": "VERIFIED",
+      "notes": "Copy 2146→2149 at EID 13428, 13790, 15554. Sampled as inColorImage (13719) and inImage (15553). End copy LIKELY next-frame history."
+    },
+    "r8_1920x1080": {
+      "width": 1920,
+      "height": 1080,
+      "resource_format": "R8_TYPELESS",
+      "view_format": "R8_UNORM",
+      "role": "ssao_occlusion",
+      "confidence": "VERIFIED",
+      "notes": "resultBuffer at EID 8688 u0. Consumed as inOcclusion at EID 13288 t-slot (res 2497)."
+    },
+    "bgra8_1920x1080": {
+      "width": 1920,
+      "height": 1080,
+      "resource_format": "B8G8R8A8_TYPELESS",
+      "view_format": "B8G8R8A8_UNORM+SRGB",
+      "role": "ldr_color_or_post",
+      "confidence": "HYPOTHESIS"
+    }
+  }
 }

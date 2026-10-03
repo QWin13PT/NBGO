@@ -27,6 +27,9 @@ _mgsvcs_backup/
 *.exe
 *.dll
 *.asi
+*.obj
+*.lib
+*.exp
 
 # Human screenshot drops (keep folder READMEs)
 captures/inbox/**

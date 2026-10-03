@@ -1,0 +1,79 @@
+rdc_cs_dump eids=[8674, 8679, 8688, 13254, 13261]
+
+--- EID 8674 dim=[15, 540, 1] ---
+  CS shader=ResourceId::1689
+  CS entry=main
+  CS bytes=2948 fnv1a64=5608f1fe758e82ae
+  CS RO name=aoBuffer
+  CS RW name=resultBuffer
+  CS CB name=Constants size=32
+  CS used   res=1692
+  CS used   res=None
+  CS used   res=2503 960x540x1 fmt=R16G16_TYPELESS
+  CS used   res=2506 960x540x1 fmt=R16G16_TYPELESS
+  D3D11 CS=ResourceId::1689
+
+--- EID 8679 dim=[9, 960, 1] ---
+  CS shader=ResourceId::1690
+  CS entry=main
+  CS bytes=2948 fnv1a64=5a2bfc0d4b77f337
+  CS RO name=aoBuffer
+  CS RW name=resultBuffer
+  CS CB name=Constants size=32
+  CS used   res=1692
+  CS used   res=None
+  CS used   res=2506 960x540x1 fmt=R16G16_TYPELESS
+  CS used   res=2503 960x540x1 fmt=R16G16_TYPELESS
+  D3D11 CS=ResourceId::1690
+
+--- EID 8688 dim=[120, 68, 1] ---
+  CS shader=ResourceId::1691
+  CS entry=main
+  CS bytes=4132 fnv1a64=627c7dcb7f702d48
+  CS RO name=aoBuffer
+  CS RO name=depthBuffer
+  CS RO name=liaoBuffer
+  CS RW name=resultBuffer
+  CS CB name=Constants size=32
+  CS used   res=1692
+  CS used   res=2503 960x540x1 fmt=R16G16_TYPELESS
+  CS used   res=2162 1920x1080x1 fmt=D32S8_TYPELESS
+  CS used   res=2491 1920x1080x1 fmt=B8G8R8A8_TYPELESS
+  CS used   res=2497 1920x1080x1 fmt=R8_TYPELESS
+  D3D11 CS=ResourceId::1691
+
+--- EID 13254 dim=[15, 1080, 1] ---
+  CS shader=ResourceId::1669
+  CS entry=main
+  CS bytes=5868 fnv1a64=3f7a7aeb0804b67b
+  CS RO name=lightBuffer
+  CS RO name=depthBuffer
+  CS RO name=normalBuffer
+  CS RW name=resultBuffer
+  CS CB name=Constants size=64
+  CS used   res=1671
+  CS used   res=2483 1920x1080x1 fmt=R16G16B16A16_TYPELESS
+  CS used   res=2162 1920x1080x1 fmt=D32S8_TYPELESS
+  CS used   res=2180 1920x1080x1 fmt=B8G8R8A8_TYPELESS
+  CS used   res=2486 1920x1080x1 fmt=R16G16B16A16_TYPELESS
+  D3D11 CS=ResourceId::1669
+
+--- EID 13261 dim=[9, 1920, 1] ---
+  CS shader=ResourceId::1670
+  CS entry=main
+  CS bytes=6344 fnv1a64=d98bfc6a3d0993b4
+  CS RO name=lightBuffer
+  CS RO name=depthBuffer
+  CS RO name=normalBuffer
+  CS RO name=lightBufferOriginal
+  CS RW name=resultBuffer
+  CS CB name=Constants size=64
+  CS used   res=1671
+  CS used   res=2486 1920x1080x1 fmt=R16G16B16A16_TYPELESS
+  CS used   res=2162 1920x1080x1 fmt=D32S8_TYPELESS
+  CS used   res=2180 1920x1080x1 fmt=B8G8R8A8_TYPELESS
+  CS used   res=2483 1920x1080x1 fmt=R16G16B16A16_TYPELESS
+  CS used   res=2192 1920x1080x1 fmt=R16G16B16A16_TYPELESS
+  D3D11 CS=ResourceId::1670
+
+DONE_CS_DUMP

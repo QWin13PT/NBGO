@@ -1,0 +1,148 @@
+rdc_draw_dump eids=[13240, 13288, 15277, 15293, 15989]
+
+--- EID 13240 ---
+  flags=2 name=''
+  numIndices=3
+  numInstances=0
+  baseVertex=0
+  vertexOffset=0
+  indexOffset=0
+  instanceOffset=0
+  outputs=[2483 1920x1080x1 fmt=R16G16B16A16_TYPELESS]
+  topology=Topology.TriangleList
+  VS shader=ResourceId::610
+  VS entry=main
+  VS bytes=54584 fnv1a64=69e4ed98e4f3f061
+  PS shader=ResourceId::611
+  PS entry=main
+  PS bytes=61050 fnv1a64=6cb4a4283fde13de
+  PS RO name=inLightBuffer bind=
+  PS RO name=inMaterialIDBuffer bind=
+  PS CB name=cPSSystem size=64
+  PS used   res=2514
+  PS used   res=None
+  PS used   res=2192 1920x1080x1 fmt=R16G16B16A16_TYPELESS
+  PS used   res=2183 1920x1080x1 fmt=B8G8R8A8_TYPELESS
+  D3D11 VS=ResourceId::610
+  D3D11 PS=ResourceId::611
+
+--- EID 13288 ---
+  flags=2 name=''
+  numIndices=3
+  numInstances=0
+  baseVertex=0
+  vertexOffset=0
+  indexOffset=0
+  instanceOffset=0
+  outputs=[2146 1920x1080x1 fmt=B8G8R8A8_TYPELESS]
+  depth=2156 1920x1080x1 fmt=D32S8_TYPELESS
+  topology=Topology.TriangleList
+  VS shader=ResourceId::2051
+  VS entry=main
+  VS bytes=79135 fnv1a64=f9766a0224a93e5e
+  PS shader=ResourceId::2052
+  PS entry=main
+  PS bytes=173354 fnv1a64=b94d5406d4afc98b
+  PS RO name=inAlbedo bind=
+  PS RO name=inLightDiffuse bind=
+  PS RO name=inLightSpecular bind=
+  PS RO name=inDepth bind=
+  PS RO name=g_tex_fog bind=
+  PS RO name=inOcclusion bind=
+  PS CB name=cPSScene size=480
+  PS CB name=cPSMaterial size=128
+  PS CB name=cPSSystem size=64
+  PS used   res=2516
+  PS used   res=2518
+  PS used   res=2514
+  PS used   res=None
+  PS used   res=None
+  PS used   res=None
+  PS used   res=None
+  PS used   res=2177 1920x1080x1 fmt=B8G8R8A8_TYPELESS
+  PS used   res=2192 1920x1080x1 fmt=R16G16B16A16_TYPELESS
+  PS used   res=2195 1920x1080x1 fmt=R16G16B16A16_TYPELESS
+  PS used   res=2162 1920x1080x1 fmt=D32S8_TYPELESS
+  PS used   res=1710 512x256x1 fmt=R16G16B16A16_TYPELESS
+  PS used   res=2497 1920x1080x1 fmt=R8_TYPELESS
+  D3D11 VS=ResourceId::2051
+  D3D11 PS=ResourceId::2052
+
+--- EID 15277 ---
+  flags=2 name=''
+  numIndices=3
+  numInstances=0
+  baseVertex=0
+  vertexOffset=0
+  indexOffset=0
+  instanceOffset=0
+  outputs=[2259 1920x1080x1 fmt=B8G8R8A8_TYPELESS]
+  topology=Topology.TriangleList
+  VS shader=ResourceId::584
+  VS entry=main
+  VS bytes=55714 fnv1a64=89e0f6baa7d6c9df
+  PS shader=ResourceId::585
+  PS entry=main
+  PS bytes=65905 fnv1a64=15ec856fdd2eaa32
+  PS RO name=inImage bind=
+  PS CB name=cPSObject size=208
+  PS used   res=2519
+  PS used   res=None
+  PS used   res=2146 1920x1080x1 fmt=B8G8R8A8_TYPELESS
+  D3D11 VS=ResourceId::584
+  D3D11 PS=ResourceId::585
+
+--- EID 15293 ---
+  flags=2 name=''
+  numIndices=3
+  numInstances=0
+  baseVertex=0
+  vertexOffset=0
+  indexOffset=0
+  instanceOffset=0
+  outputs=[2146 1920x1080x1 fmt=B8G8R8A8_TYPELESS]
+  depth=2156 1920x1080x1 fmt=D32S8_TYPELESS
+  topology=Topology.TriangleList
+  VS shader=ResourceId::524
+  VS entry=main
+  VS bytes=61276 fnv1a64=59f38b240cbeddf5
+  PS shader=ResourceId::525
+  PS entry=main
+  PS bytes=80517 fnv1a64=7e121273c301f9d1
+  PS RO name=inTexture0 bind=
+  PS RO name=inTexture1 bind=
+  PS CB name=cPSSystem size=64
+  PS used   res=2514
+  PS used   res=None
+  PS used   res=2402 960x540x1 fmt=R16G16B16A16_TYPELESS
+  PS used   res=2259 1920x1080x1 fmt=B8G8R8A8_TYPELESS
+  D3D11 VS=ResourceId::524
+  D3D11 PS=ResourceId::525
+
+--- EID 15989 ---
+  flags=2 name=''
+  numIndices=3
+  numInstances=0
+  baseVertex=0
+  vertexOffset=0
+  indexOffset=0
+  instanceOffset=0
+  outputs=[2523 1920x1080x1 fmt=R8G8B8A8_SRGB]
+  topology=Topology.TriangleList
+  VS shader=ResourceId::598
+  VS entry=main
+  VS bytes=55669 fnv1a64=36e428bd4f2a1235
+  PS shader=ResourceId::599
+  PS entry=main
+  PS bytes=70403 fnv1a64=4ec0a8a72d2b4f2c
+  PS RO name=inImage bind=
+  PS CB name=cPSObject size=208
+  PS CB name=cPSSystem size=64
+  PS used   res=2519
+  PS used   res=2514
+  PS used   res=None
+  PS used   res=2146 1920x1080x1 fmt=B8G8R8A8_TYPELESS
+  D3D11 VS=ResourceId::598
+  D3D11 PS=ResourceId::599
+
+DONE_DRAW_DUMP

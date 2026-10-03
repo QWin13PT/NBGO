@@ -1,0 +1,84 @@
+rdc_taa_depth
+
+--- EID 9184 ---
+  flags=2 name=''
+  numIndices=3
+  numInstances=0
+  copySource=ResourceId::0
+  copyDestination=ResourceId::0
+  outputs=[2477 960x540x1 fmt=R16G16B16A16_TYPELESS]
+  topology=Topology.TriangleList
+  PS shader=ResourceId::585
+  PS entry=main
+  PS bytes=65905 fnv1a64=15ec856fdd2eaa32
+  PS RO name=inImage
+  PS CB name=cPSObject size=208
+  PS used   res=2519
+  PS used   res=None
+  PS used   res=2215 960x540x1 fmt=R16G16B16A16_TYPELESS
+
+--- EID 13719 ---
+  flags=2 name=''
+  numIndices=3
+  numInstances=0
+  copySource=ResourceId::0
+  copyDestination=ResourceId::0
+  outputs=[2146 1920x1080x1 fmt=B8G8R8A8_TYPELESS]
+  topology=Topology.TriangleList
+  PS shader=ResourceId::553
+  PS entry=main
+  PS bytes=83038 fnv1a64=bdfd4a5c326018e2
+  PS RO name=inColorImage
+  PS RO name=inRefMapImage
+  PS RO name=inMaterialImage
+  PS CB name=cPSObject size=208
+  PS CB name=cPSSystem size=64
+  PS used   res=2519
+  PS used   res=2514
+  PS used   res=None
+  PS used   res=None
+  PS used   res=2149 1920x1080x1 fmt=B8G8R8A8_TYPELESS
+  PS used   res=2332 960x540x1 fmt=B8G8R8A8_SRGB
+  PS used   res=2183 1920x1080x1 fmt=B8G8R8A8_TYPELESS
+
+--- EID 13428 ---
+  flags=1024 name=''
+  numIndices=0
+  numInstances=0
+  copySource=ResourceId::2146
+  copyDestination=ResourceId::2149
+  outputs=[]
+
+--- EID 13790 ---
+  flags=1024 name=''
+  numIndices=0
+  numInstances=0
+  copySource=ResourceId::2146
+  copyDestination=ResourceId::2149
+  outputs=[]
+
+--- EID 15554 ---
+  flags=1024 name=''
+  numIndices=0
+  numInstances=0
+  copySource=ResourceId::2146
+  copyDestination=ResourceId::2149
+  outputs=[2146 1920x1080x1 fmt=B8G8R8A8_TYPELESS]
+
+=== DEPTH 2162 at EID 13288 ===
+  tex 1920x1080x1 fmt=D32S8_TYPELESS rid=ResourceId::2162
+  GetMinMax: ReplayController_GetMinMax expected 3 arguments, got 2
+Traceback (most recent call last):
+  File "C:/Users/Miguel/Desktop/MGSV Modding/tools/rdc_dump_taa_depth.py", line 136, in dump_depth
+    mn, mx = controller.GetMinMax(rid, sub)
+TypeError: ReplayController_GetMinMax expected 3 arguments, got 2
+  pick(16,16) float=[0.0, 0.0, 0.0, 1.0]
+  pick(960,80) float=[0.0, 0.0, 0.0, 1.0]
+  pick(960,540) float=[0.00024141209723893553, 0.007843137718737125, 0.0, 1.0]
+  pick(960,1000) float=[0.012692314572632313, 0.007843137718737125, 0.0, 1.0]
+  pick(1900,20) float=[0.0, 0.0, 0.0, 1.0]
+
+=== PS constant buffers at EID 13288 ===
+  GetConstantBuffer[0]: 'renderdoc.PipeState' object has no attribute 'GetConstantBuffer'
+
+DONE_TAA_DEPTH

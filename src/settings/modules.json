@@ -1,0 +1,11 @@
+{
+  "game_build": "1.0.15.4",
+  "note": "Module tunables. Plugin does not read these keys yet. Every module: enable, intensity, debug. Defaults off.",
+  "modules": {
+    "ao": { "enable": 0, "intensity": 1.0, "debug": 0, "probe": 0, "note": "ADR-0014 spatial GTAO when enable=1" },
+    "bloom": { "enable": 0, "intensity": 1.0, "debug": 0, "probe": 0, "note": "ADR-0021 parked. Vanilla bloom." },
+    "grade": { "enable": 0, "intensity": 1.0, "debug": 0, "probe": 1, "note": "ADR-0022 skip-LUT copy inImage, F10" },
+    "taa": { "enable": 0, "intensity": 1.0, "debug": 0, "note": "ADR-0011: spatial AA fallback until velocity exists" },
+    "debug_views": { "enable": 0, "mode": 0, "z_near": 0.1 }
+  }
+}

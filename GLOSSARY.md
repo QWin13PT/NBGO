@@ -2,6 +2,10 @@
 
 Plain-language definitions. Add a term the first time it is used.
 
+## RenderDoc
+
+A free graphics debugger. It records one frame as a list of draw calls and the textures each one wrote. We need it to see *order* (which shader is SSAO), not just *names* of buffers.
+
 ## Frame
 
 One still picture of the game, built 30–60+ times per second. Everything you see on screen in a given moment is one frame.
@@ -38,6 +42,22 @@ The graphics API MGSV uses on PC. Our tools talk to it by sitting in front of `d
 
 A texture the GPU is currently drawing *into* (the output), as opposed to a texture it is *reading*.
 
+## Render-target view (RTV)
+
+The typed "window" onto a texture that says "draw colour here." A typeless texture (for example `R16G16B16A16_TYPELESS`) becomes useful once an RTV names the real type (`R16G16B16A16_FLOAT`).
+
+## Depth-stencil view (DSV)
+
+Same idea as an RTV, but for depth (and optional stencil). `R32G8X24_TYPELESS` plus a DSV of `D32_FLOAT_S8X24_UINT` means "this is 32-bit depth + stencil."
+
+## Typeless format
+
+A DirectX texture type that can be used as depth *or* as colour later, depending on the view. The create log often shows these (for example `R32G8X24_TYPELESS`) instead of `D32_FLOAT`.
+
+## UAV
+
+Unordered Access View — a texture the GPU can read and write in any order (common for compute-style post passes).
+
 ## G-buffer
 
 In a deferred renderer, the scene is first drawn into several render targets that store facts (colour, normals, roughness) instead of the final lit image. Lighting happens in a later pass that reads those buffers.
@@ -66,17 +86,49 @@ Intercepting a function so our code runs first. How graphics mods see the frame.
 
 A small block of numbers the CPU sends to a shader each draw (camera matrices, sun colour, time, and so on).
 
+## sRGB
+
+A colour space that matches how ordinary 8-bit images are stored (darker mid-tones than linear). An `UNORM_SRGB` view means the GPU converts to/from that curve when you write or sample.
+
+## Read-only depth view
+
+A depth-stencil view created with `D3D11_DSV_READ_ONLY_DEPTH`. The GPU can still *test* against depth, but not *write* it — so another view can sample that depth texture in the same pass.
+
+## Debug view
+
+A false-colour picture of one buffer (depth, AO, luma, …) instead of the final shot. Used to check we hooked the right pass. Not on-screen yet in Phase 3.
+
 ## Reversed-Z
 
-A way of storing depth where "far" is 0 and "near" is 1 (the opposite of the old 0=near convention). Better precision at long range. Courrèges reported MGSV uses this; still a HYPOTHESIS for our build.
+A way of storing depth where "far" is 0 and "near" is 1 (the opposite of the old 0=near convention). Better precision at long range. **VERIFIED** on this 1.0.15.4 field frame (sky depth 0, nearer ground larger).
+
+## SSR
+
+Screen-space reflections: fake mirrors from what’s already on screen (and a small reflection buffer), not a real ray-traced world. EID 13719 names `inRefMapImage` — **LIKELY** this.
 
 ## TAA
 
 Temporal anti-aliasing: blend this frame with last frame, using motion vectors, to smooth jagged edges. Harder than it sounds. Phase 4.
 
+## SMAA
+
+A spatial anti-aliasing filter (smooths jagged edges using only this frame). ADR-0011: this is the TAA fallback if we never find motion vectors.
+
+## DLSS / DLAA
+
+NVIDIA-only anti-aliasing. **DLSS** draws the world smaller, then a neural network rebuilds a sharp full-size image. **DLAA** runs that same network at full size, so it smooths edges without a speed boost. Both need depth, per-pixel motion, and usually a sub-pixel camera wobble (jitter). RTX GPU. Not the same as frame generation.
+
+## Velocity map
+
+A texture of per-pixel motion (how far this pixel moved since last frame). TAA uses it to line up last frame with this one. Can be a dedicated RG16 buffer, or rebuilt from depth and the camera.
+
 ## SSAO / GTAO / HBAO
 
-Screen-space ambient occlusion: darken cracks and contact points using the depth (and often normals) already on screen. The game has SSAO; upgrading it is a Tier 1 goal.
+Screen-space ambient occlusion: darken cracks and contact points using the depth (and often normals) already on screen. **SSAO** is the classic random-sample version (what Fox already ships). **HBAO** / **GTAO** walk the horizon around each pixel instead — usually better contact, less “dirt fog.” We replace Fox SSAO generate with **spatial GTAO-lite** (ADR-0014). Temporal GTAO needs motion vectors we do not have.
+
+## Screen-space shadows
+
+A different trick: march toward the **sun** (or a lamp) in the depth buffer and ask “does nearby geometry block this light?” That adds extra contact on the sunny side. It is not AO. Our pass does not use a light direction, so it is not screen-space shadows. Fox already has real shadow maps for the sun.
 
 ## 3DMigoto
 
@@ -89,6 +141,146 @@ A plugin (`.asi`) loaded by a small loader DLL. Common in GTA-style mods. MGSVFi
 ## FOB
 
 Forward Operating Base — MGSV's online mode. **Do not use this mod while playing FOB.**
+
+## Hook check (`CheckModuleHook`)
+
+A function in the game that looks at `d3d11.dll` and asks “has something intercepted DirectX?” If it thinks yes, graphics mods and debuggers usually fail to start. Documented on the MGSV Modding Wiki; we verified the wiki’s byte signature on our 1.0.15.4 exe.
+
+## Wrapper vs hooking mode
+
+A **wrapper** (proxy DLL) replaces `d3d11.dll` in the game folder: the game loads us first. **Hooking mode** leaves the real `d3d11.dll` and intercepts selected D3D11 objects later (what 3DMigoto’s `hook=` setting does). The hook check is aimed at the wrapper shape; whether hooking mode still trips it is a HYPOTHESIS we must test.
+
+## Deferred context / command list
+
+DirectX lets the game record drawing commands on a side context and play them later. **VERIFIED** on 1.0.15.4 (RenderDoc field capture: 17 deferred contexts, 84 `ExecuteCommandList`). “What is bound right now?” on the main context is then untrustworthy.
+
+## Bind-time swap
+
+We keep the game’s original shader object and our replacement, then choose which one to bind when the game says “use this shader.” That lets a hotkey flip back to vanilla without restarting. Opposite of replacing the object at create time (which is permanent until restart).
+
+## Hotkey
+
+A keyboard shortcut while the game is running. F8 here flips the AO probe on/off. A Windows beep confirms the key was seen even if the picture change is small.
+
+## Bloom
+
+A glow around bright bits (sun, lamps, specular). Built from a pyramid of blurry copies of the picture, then added back. Not the same as AO (cracks) or tonemap (HDR squeeze).
+
+## Standard bloom
+
+The common game recipe: **bright-pass** (keep only bright pixels) → shrink → blur (Gaussian/Kawase, often a mip pyramid) → add back onto the picture. Cheap. That is what Fox already does, and what our first extract replacement is.
+
+## Convolution bloom
+
+A different recipe: smear the bright image with a **large kernel** (a 2D pattern, sometimes an FFT so a wide kernel is affordable). Can look more like a camera glare. Heavier.
+
+**What we ship now (ADR-0019):** a **separable Gaussian convolution** (horizontal pass, then vertical) in Fox’s existing 480×270 blur draws. That *is* convolution, just not FFT.
+
+**Parked:** Unreal-style FFT / spectral kernel. Needs extra buffers we do not have a free slot for.
+
+## inBloom
+
+The texture named `inBloom` on the colour-grade pixel shader (`47d41359f6b415ce`). Extra High field: 480×270 resource 2345. **VERIFIED** (F9 glow-map A/B 2026-10-03): this is the glow around the sun/sky, not the earlier 15293 composite.
+
+## Status HUD
+
+Tiny on-screen text (top-left) showing whether AO, bloom, and grade replacements are ON or OFF. Drawn in the last copy-to-screen shader, **not** during Present (that crash is proven with IHHook). ON = ours, OFF = vanilla.
+
+## Community Shaders menu
+
+Skyrim Community Shaders’ in-game panel: checkboxes, sliders, and a blurb per effect. We want that later (Phase 9). We cannot copy how they draw it (ImGui in Present) while IHHook owns Present. Today we use the INI file, F8/F9, and the status HUD.
+
+## Swapchain blit
+
+The last fullscreen copy that puts the finished picture onto the monitor (here: draw 15989, hash `4ec0a8a72d2b4f2c`). After this, the game presents the frame.
+
+## Bloom extract
+
+The first downsample that fills the bloom chain: full picture 2146 → 480×270 buffer 2335, shader `c852433179703ced` (EID 14480). Same program also runs 2335 → 2340 (14496). Later unique blurs, then a shared copy into `inBloom`. Source 2146 here is **LDR 8-bit**, so the sky is already white.
+
+## Bright-pass
+
+Keep only pixels brighter than a cutoff, then blur those. That is how many HDR blooms avoid turning the whole sky into fog. On Fox’s 8-bit extract that cutoff cannot tell the sun from the sky (both are 1). We use a **local peak** instead: brighter than the neighbors.
+
+## Lens flare
+
+Streaks, rings, or ghosts from the camera lens pointing at a bright light. Not the same as bloom. Our milky disc on Snake was **veiling glare**: the whole sky smeared into a foggy oval.
+
+## Veiling glare
+
+A washed, foggy disc over the picture when a large bright region (the sky) is blurred and added back. Looks like a cheap lens flare. Vanilla MGSV does not do this.
+
+## FILTERLUT
+
+A 3D colour-lookup texture the game uses for grading (16×16 tiles packed from a 16×16×16 volume). Changing look can mean editing this **data**, not only a shader.
+
+## Colour grade
+
+The late pass that restyles the already-tonemapped picture (LUT) and mixes in bloom. Extra High: shader `47d41359f6b415ce` (EID 15553). Not the same as tonemap (the earlier squeeze to 8-bit in the lighting combine).
+
+## Tonemap
+
+The squeeze from bright lighting values into 0–1 the monitor can show. On this build that **LIKELY** happens in the lighting combine (13288 → 8-bit 2146), *before* the colour-grade LUT. Not the same as bloom (glow) or TAA (stabilize edges).
+
+## Signature (byte pattern)
+
+A short unique sequence of bytes used to find a function in the exe even if we also have a numeric offset. We search first, then trust an offset only if it matches.
+
+## ImGui
+
+A small in-game menu library (windows and buttons drawn on top of the game). IHHook uses it for the overlay you saw.
+
+## Present
+
+The DirectX call that shows the finished frame on screen (`IDXGISwapChain::Present`). Overlay tints draw just before this.
+
+## Dispatch
+
+A compute-shader run: “process this grid of tiles,” not “draw these triangles.” RenderDoc lists them as `Dispatch`. The grid size plus the UAV size tells us how the pass covers the screen.
+
+## Event ID (EID)
+
+RenderDoc’s serial number for one call in the captured frame. EID 8688 is “this exact Dispatch in this `.rdc`,” not a shader hash.
+
+## Vtable
+
+The list of function pointers inside a DirectX/COM object. Changing one slot means: when the game calls that DirectX function, our code runs first. That is how this dump intercepts `CreatePixelShader` without replacing `d3d11.dll`.
+
+## Blinn-Phong
+
+An older formula for the bright spot on a surface. “Normalized” means that spot cannot reflect more light than arrived. The 2015 Fox interview describes MGSV’s specular this way. GGX is the newer shape we may swap in later. Still a HYPOTHESIS until we read the lighting shader.
+
+## Material ID
+
+A per-pixel number meaning “this surface is skin / metal / cloth / …”. Fox writes it while drawing, then the lighting pass (and the skin blur) branch on it.
+
+## Light probe
+
+A baked sample of bounce light at a point in the map. Fox stores these as 2nd-order spherical harmonics (a compact blur of the surrounding light), per time of day and weather.
+
+## Subsurface scattering (SSS)
+
+Light that enters a surface, scatters inside, and comes back out — why ears and skin look soft. Fox’s version is a screen-space blur of the diffuse light, only where the material ID says skin.
+
+## Shader bytecode
+
+The compiled GPU program the driver actually runs (not the HLSL text). We fingerprint it; we do not commit the bytes.
+
+## DXBC
+
+The file format of that compiled bytecode. `CreatePixelShader` receives DXBC. A decompiler turns it back into rough HLSL.
+
+## fxc
+
+Microsoft’s shader compiler (`fxc.exe`, from the Windows SDK). Turns our HLSL into DXBC for shader model 5.0. `tools/validate_hlsl.py` already calls it.
+
+## Shader decompiler
+
+A tool that turns DXBC back into readable HLSL. The usual one for this workflow is HLSLDecompiler (`cmd_Decompiler.exe -D`). Its output is a reference to rewrite, not a file we commit whole.
+
+## FNV-1a
+
+A simple hash. We use the 64-bit version on pixel-shader bytecode so each unique shader gets a stable hex name for this build.
 
 ## Steam verify
 

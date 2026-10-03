@@ -1,20 +1,39 @@
 # PRIOR_ART
 
-Filled in Phase 1. This stub exists so we do not start from a blank page, and so we remember **license + build + reuse + risk** for every item.
+License + build + reuse + risk. Ideas we rewrite ourselves unless the license clearly allows copying. No game assets in git.
 
-Do not copy code into this repo until the license is recorded as allowing it. When unsure: summarize the idea, write our own code, keep attribution.
+Wiki index: [mgsvmoddingwiki.github.io](https://mgsvmoddingwiki.github.io/). Notes: `reference/prior_art/`.
 
 | Item | License | Last-tested build | What it does | Reuse? | Risks |
 |---|---|---|---|---|---|
-| MGSV Modding Wiki (mgsvmoddingwiki.github.io) | *Phase 1* | documents 1.0.15.3 / 1.0.15.4 | Hook-check, file layout, FoxKit, Ghidra notes | Notes + documented patch offsets (never invent offsets) | Offsets are build-specific |
-| DarkStarSword 3d-fixes / Helix Mod MGSV_TPP | *Phase 1* | 2016-era — do not trust hashes | 3DMigoto on MGSV, shader-role hints | Ideas; re-verify hashes | Old build |
-| IHHook (TinManTex / kapuragu) | *Phase 1* | *Phase 1* | Proxy DLL, D3D11 hooks, ImGui, anti-hook handling | Study runtime bypass (Route C) | Conflicts with other `d3d11.dll` owners |
-| MGSVFix (Lyall / Codeberg) | *Phase 1* | *Phase 1* | ASI + safetyhook patches | How to find/patch code | Build-specific |
-| Ultimate ASI Loader (ThirteenAG) | *Phase 1* | n/a | Proxy names (`dinput8` / `winmm` / `d3d11`) | Route B chaining | Steam wrapper interaction |
-| V Framework (Yazed0071, Nexus 2486) | Nexus: no re-upload / no modification without permission | *Phase 1* | Lua bridge as Infinite Heaven module | Reference only | Nexus permissions |
-| MGSV DLSS mod (Nexus, 2026) | closed source | experimental | Native hooks reportedly reach depth/motion | Documentation only — do not decompile | Conflicts; closed source |
-| Beyond Ultra / Extra Extra High / ReShade presets | *Phase 1* | *Phase 1* | LOD, extra cascade, post presets | Compatibility list; do not duplicate | ReShade vs `d3d11.dll` ownership |
-| Courrèges, "MGSV Graphics Study" (2017-12-15) | article (read, do not scrape assets) | 2017 PC max, one prologue scene | Frame-order hypotheses — see AGENTS.md Appendix A | Hypothesis list only until Phase 2 | Build/settings may differ |
-| Courrèges ReShade fork (`acourreges/reshade`, branch `mgsv_tpp`) | *Phase 1 check license* | 2017-era | Custom hooks around anti-tamper | Study approach; rewrite if license unclear | Anti-tamper; license |
+| MGSV Modding Wiki — [Attaching graphics debuggers](https://mgsvmoddingwiki.github.io/Attaching_graphics_debuggers/) | wiki text | documents 1.0.15.3 / 1.0.15.4 EN+JP | `CheckModuleHook` on `d3d11.dll`; signatures + jump patch | **Follow the page.** Offsets copied into `reference/prior_art/wiki_hook_check.md`. Our English 1.0.15.4 exe **matches** table file `0x2B90AB` / `75 2D` | Wiki page mixes a 2-byte and a 6-byte recipe. Old file `0x2BA642` does **not** match this exe |
+| Wiki — [IHHook](https://mgsvmoddingwiki.github.io/IHHook/), Ghidra, File Formats, FILTERLUT, FoxKit lights/water, Unsolved problems, useful repos | wiki | mixed | Data layout, LUT grading, probes, water entities | Notes only; open in Phase 2 | — |
+| DarkStarSword `3d-fixes` / Helix MGSV_TPP | 3DMigoto **GPLv3**; fix shaders are **not** 3DMigoto-licensed | 2016-era + 3DMigoto 1.2.50 | `hook=recommended`, stereo fixes (shadows, specular, haze, heat) | Ideas + INI knobs. **Do not copy ShaderFixes.** Re-hash on 1.0.15.4 | Wrapper vs check; old hashes; GPL if we ship 3DMigoto |
+| 3DMigoto (bo3b) | GPLv3 | current releases untested here | Hash hunt, dump, replace, frame analysis | Test tool for Route A/A2/B | Owns `d3d11.dll` unless hooking mode works |
+| IHHook TinManTex / kapuragu | **MIT** | wiki lists exe 1.0.15.3 | `dinput8.dll` proxy, MinHook Present, ImGui | Study runtime D3D hook (Route C). Rewrite graphics | Fights `d3d11.dll` in folder; our exe is 1.0.15.4 |
+| MGSVFix (Lyall / Codeberg) | MIT (confirm LICENSE before copy) | TPP + GZ | ASI: FPS, resolution, ultrawide, LOD | safetyhook + ASI pattern | `winmm`/`dinput8` ownership |
+| Ultimate ASI Loader (ThirteenAG) | (see repo LICENSE) | n/a | Proxy names load `*.asi` | Route B chaining | One owner per DLL name; Steam overlay |
+| V Framework (Yazed0071, Nexus 2486) | Nexus: no re-upload / no asset reuse without permission | IH + version_info.txt | Lua↔exe MinHook bridge | Reference only | Nexus permissions |
+| MGSV DLSS (Nexus, 2026) | closed source | experimental | Native hooks; docs mention depth/motion | Documentation only. **Do not decompile** | Conflicts; closed source |
+| Beyond Ultra Settings (Nexus 1011) | author assets; SnakeBite | Extra High data | LOD, extra shadow cascade | Compatibility; do not duplicate blindly | Zeta graphics options conflict |
+| ReShade presets / DXVK+ReShade recipes | ReShade license; DXVK MIT-like | mixed; often not 1.0.15.4 | Post FX | Comparison only | `d3d11`/`dxgi` vs hook check |
+| Courrèges 2017 study | article (do not scrape assets) | 2017 PC max, prologue | Frame-order hypotheses — Appendix A | Hypothesis list until Phase 2 | Build/settings differ |
+| CGWORLD 2015-10 MGSV special (Chinese translation on cnblogs) | magazine; do not copy the text | 2015, all platforms; PC Extra High described | Fox shading intent: Blinn-Phong specular, material ID, probes, exposure, water, Extra High | Notes in `reference/prior_art/cgworld_2015.md`. HYPOTHESIS until a dump | Translation; not our 1.0.15.4 capture |
+| Courrèges `acourreges/reshade` `mgsv_tpp` | **BSD-3-Clause** | recommended **1.10**, `dxgi.dll` | RT/shader dump, deferred-context tracking | Study approach; rewrite | Wrong game version |
 
-Detailed notes go in `reference/prior_art/` during Phase 1.
+## Injection map (for Gate P / 1B)
+
+```text
+Steam overlay
+    -> mgsvtpp.exe
+        -> CheckModuleHook on d3d11.dll   (wiki; signature VERIFIED on this exe)
+        -> D3D11 device / deferred contexts / command lists  (Courrèges fork README)
+
+Route A:  3DMigoto as d3d11.dll          needs check bypass (patched copy unless A2 works)
+Route A2: 3DMigoto hook=recommended      HYPOTHESIS; DarkStarSword used this
+Route B:  ASI loader proxy + chained DLL one name per proxy; ReShade/IHHook/3DMigoto fight
+Route C:  our ASI/dinput8 + MinHook      preferred for shipping; runtime bypass if check still trips
+Route D:  RenderDoc (analysis only)      wiki: native needs the check ignored; DXVK+RenderDoc is fallback
+```
+
+Vanilla install on this machine: **no** IH, IHHook, ReShade, or 3DMigoto (human 2026-10-02).

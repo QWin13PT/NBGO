@@ -1,0 +1,3168 @@
+// GAME_BUILD: 1.0.15.4
+// IHHook plugin: CreatePixelShader hash dump + optional Present tint overlay.
+// See tools/build_plugin.bat. Does not replace d3d11.dll.
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <d3d11.h>
+#include <d3d11_4.h>
+#include <d3d11shader.h>
+#include <d3dcompiler.h>
+#include <dxgi.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "d3dcompiler.lib")
+#pragma comment(lib, "user32.lib")
+
+// ID3D11DeviceVtbl — SDK 10.0.28000.0 um/d3d11.h (IUnknown 0–2, then device)
+static const UINT kCreateTexture2DSlot = 5;
+static const UINT kCreateUnorderedAccessViewSlot = 8;
+static const UINT kCreateRenderTargetViewSlot = 9;
+static const UINT kCreateDepthStencilViewSlot = 10;
+static const UINT kCreatePixelShaderSlot = 15;
+static const UINT kCreateComputeShaderSlot = 18;
+static const UINT kCreateDeferredContextSlot = 27;
+static const UINT kGetImmediateContextSlot = 40;
+// ID3D11Device1Vtbl extras (same header family)
+static const UINT kGetImmediateContext1Slot = 43;
+static const UINT kCreateDeferredContext1Slot = 44;
+// ID3D11DeviceContextVtbl
+static const UINT kPSSetShaderSlot = 9;
+static const UINT kCSSetShaderSlot = 69;
+// IDXGISwapChainVtbl Present (after DXGI IUnknown + IDXGIObject + IDXGIDeviceSubObject)
+static const UINT kPresentSlot = 8;
+static const size_t kMaxUniquePs = 4096;
+
+typedef HRESULT(STDMETHODCALLTYPE* CreatePixelShaderFn)(
+    ID3D11Device* self,
+    const void* bytecode,
+    SIZE_T length,
+    ID3D11ClassLinkage* linkage,
+    ID3D11PixelShader** out_shader);
+
+typedef HRESULT(STDMETHODCALLTYPE* PresentFn)(
+    IDXGISwapChain* self,
+    UINT sync_interval,
+    UINT flags);
+
+typedef HRESULT(STDMETHODCALLTYPE* CreateTexture2DFn)(
+    ID3D11Device* self,
+    const D3D11_TEXTURE2D_DESC* desc,
+    const D3D11_SUBRESOURCE_DATA* initial,
+    ID3D11Texture2D** out_tex);
+
+typedef HRESULT(STDMETHODCALLTYPE* CreateRenderTargetViewFn)(
+    ID3D11Device* self,
+    ID3D11Resource* resource,
+    const D3D11_RENDER_TARGET_VIEW_DESC* desc,
+    ID3D11RenderTargetView** out_view);
+
+typedef HRESULT(STDMETHODCALLTYPE* CreateDepthStencilViewFn)(
+    ID3D11Device* self,
+    ID3D11Resource* resource,
+    const D3D11_DEPTH_STENCIL_VIEW_DESC* desc,
+    ID3D11DepthStencilView** out_view);
+
+typedef HRESULT(STDMETHODCALLTYPE* CreateUnorderedAccessViewFn)(
+    ID3D11Device* self,
+    ID3D11Resource* resource,
+    const D3D11_UNORDERED_ACCESS_VIEW_DESC* desc,
+    ID3D11UnorderedAccessView** out_view);
+
+typedef HRESULT(STDMETHODCALLTYPE* CreateComputeShaderFn)(
+    ID3D11Device* self,
+    const void* bytecode,
+    SIZE_T length,
+    ID3D11ClassLinkage* linkage,
+    ID3D11ComputeShader** out_shader);
+
+typedef HRESULT(STDMETHODCALLTYPE* CreateDeferredContextFn)(
+    ID3D11Device* self,
+    UINT flags,
+    ID3D11DeviceContext** out_ctx);
+
+typedef HRESULT(STDMETHODCALLTYPE* CreateDeferredContext1Fn)(
+    ID3D11Device* self,
+    UINT flags,
+    ID3D11DeviceContext1** out_ctx);
+
+typedef void(STDMETHODCALLTYPE* GetImmediateContextFn)(
+    ID3D11Device* self,
+    ID3D11DeviceContext** out_ctx);
+
+typedef void(STDMETHODCALLTYPE* GetImmediateContext1Fn)(
+    ID3D11Device* self,
+    ID3D11DeviceContext1** out_ctx);
+
+typedef void(STDMETHODCALLTYPE* PSSetShaderFn)(
+    ID3D11DeviceContext* self,
+    ID3D11PixelShader* shader,
+    ID3D11ClassInstance* const* instances,
+    UINT num_instances);
+
+typedef void(STDMETHODCALLTYPE* CSSetShaderFn)(
+    ID3D11DeviceContext* self,
+    ID3D11ComputeShader* shader,
+    ID3D11ClassInstance* const* instances,
+    UINT num_instances);
+
+static CreatePixelShaderFn g_origCreatePs = NULL;
+static CreateComputeShaderFn g_origCreateCs = NULL;
+static CreateDeferredContextFn g_origCreateDef = NULL;
+static CreateDeferredContext1Fn g_origCreateDef1 = NULL;
+static GetImmediateContextFn g_origGetImm = NULL;
+static GetImmediateContext1Fn g_origGetImm1 = NULL;
+static PSSetShaderFn g_origPSSet = NULL;
+static CSSetShaderFn g_origCSSet = NULL;
+static CreateTexture2DFn g_origCreateTex2D = NULL;
+static CreateRenderTargetViewFn g_origCreateRtv = NULL;
+static CreateDepthStencilViewFn g_origCreateDsv = NULL;
+static CreateUnorderedAccessViewFn g_origCreateUav = NULL;
+static PresentFn g_origPresent = NULL;
+static CRITICAL_SECTION g_logCs;
+static int g_csReady = 0;
+static uint64_t g_seen[kMaxUniquePs];
+static size_t g_seenCount = 0;
+static int g_dumpEnabled = 1;
+static int g_dumpTextures = 1;
+static int g_dumpViews = 1;
+static const size_t kMaxUniqueTex = 2048;
+static const size_t kMaxUniqueView = 2048;
+
+struct UniqueTex
+{
+    UINT width;
+    UINT height;
+    UINT mips;
+    UINT samples;
+    UINT bind;
+    DXGI_FORMAT format;
+};
+
+static UniqueTex g_seenTex[kMaxUniqueTex];
+static size_t g_seenTexCount = 0;
+
+struct UniqueView
+{
+    UINT width;
+    UINT height;
+    UINT depth;
+    UINT array_size;
+    UINT mip;
+    UINT flags;
+    UINT kind;
+    UINT dim;
+    DXGI_FORMAT res_fmt;
+    DXGI_FORMAT view_fmt;
+};
+
+static UniqueView g_seenView[kMaxUniqueView];
+static size_t g_seenViewCount = 0;
+static int g_tintEnabled = 0;
+static int g_presentHookEnabled = 0;
+// Draw and Present vtable hooks both crashed (ADR-0007, ADR-0008).
+static const int kTintOverlayAllowed = 0;
+static const int kPresentHookAllowed = 0;
+static float g_tintAlpha = 0.28f;
+static int g_tintReadyLogged = 0;
+static int g_presentNoopLogged = 0;
+static int g_tintSimplePs = 0;
+static int g_statusHud = 1;
+static int g_blitCapturedLogged = 0;
+static int g_blitPsBindLogged = 0;
+static int g_blitBindsLogged = 0;
+static UINT g_blitImageSlot = 0;
+static ID3D11PixelShader* g_blitOrigPs = NULL;
+static ID3D11PixelShader* g_blitHudPs[8] = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+static ID3D11Device* g_blitHudDevice = NULL;
+static int g_aoProbe = 0;
+static int g_aoEnable = 0;
+static float g_aoIntensity = 1.0f;
+static volatile int g_aoLive = 0;
+static int g_aoHotkey = VK_F8;
+static int g_bloomProbe = 0;
+static int g_bloomEnable = 0;
+static float g_bloomIntensity = 1.0f;
+static float g_bloomThreshold = 0.12f;
+static volatile int g_bloomLive = 0;
+static int g_bloomHotkey = VK_F9;
+static int g_gradeProbe = 0;
+static int g_gradeEnable = 0;
+static volatile int g_gradeLive = 0;
+static int g_gradeHotkey = VK_F10;
+static int g_bloomCapturedLogged = 0;
+static int g_bloomPsBindLogged = 0;
+static int g_bloomExtractBindsLogged = 0;
+static UINT g_bloomExtractSlot = 0;
+static UINT g_bloomTexSlot = 2;
+static UINT g_bloomImageSlot = 0;
+static UINT g_gradeLutSlot = 1;
+static UINT g_gradeSamplerSlot = 0;
+static int g_bloomGradeBindsLogged = 0;
+static int g_bloomGradeCapturedLogged = 0;
+static int g_bloomGradePsBindLogged = 0;
+static ID3D11PixelShader* g_bloomOrigPs = NULL;
+static ID3D11PixelShader* g_bloomAltPs = NULL;
+static ID3D11Device* g_bloomAltDevice = NULL;
+static int g_bloomBlurHCapturedLogged = 0;
+static int g_bloomBlurVCapturedLogged = 0;
+static int g_bloomBlurHBindLogged = 0;
+static int g_bloomBlurVBindLogged = 0;
+static UINT g_bloomBlurSlot = 0;
+static ID3D11PixelShader* g_bloomBlurHOrigPs = NULL;
+static ID3D11PixelShader* g_bloomBlurHAltPs = NULL;
+static ID3D11PixelShader* g_bloomBlurVOrigPs = NULL;
+static ID3D11PixelShader* g_bloomBlurVAltPs = NULL;
+static ID3D11Device* g_bloomBlurDevice = NULL;
+static ID3D11PixelShader* g_bloomGradeOrigPs = NULL;
+static ID3D11PixelShader* g_bloomGradeAltPs = NULL;
+static ID3D11Device* g_bloomGradeDevice = NULL;
+static int g_aoBindsLogged = 0;
+static UINT g_aoDepthSlot = 0;
+static UINT g_aoNormalSlot = 1;
+static UINT g_aoReflectSlot = 2;
+static int g_aoSlotsOk = 0;
+static int g_inCreateMagenta = 0;
+static ID3D11PixelShader* g_magentaPs = NULL;
+static ID3D11Device* g_magentaDevice = NULL;
+static ID3D11PixelShader* g_aoProbePs = NULL;
+static ID3D11PixelShader* g_aoOrigPs = NULL;
+static ID3D11Device* g_aoProbeDevice = NULL;
+static ID3D11ComputeShader* g_aoProbeCs = NULL;
+static ID3D11ComputeShader* g_aoOrigCs = NULL;
+static ID3D11Device* g_aoCsDevice = NULL;
+static int g_simpleReplaceCount = 0;
+static int g_aoGenerateCapturedLogged = 0;
+static int g_aoUpsampleCapturedLogged = 0;
+static int g_aoPsBindLogged = 0;
+static int g_aoCsBindLogged = 0;
+static const SIZE_T kSimplePsMaxBytes = 4096;
+static const uint64_t kAoGeneratePsHash = 0x5d24a5d512d7ed88ull;
+static const uint64_t kAoUpsampleCsHash = 0x627c7dcb7f702d48ull;
+static const uint64_t kBloomExtractPsHash = 0xc852433179703cedull;
+static const uint64_t kBloomBlurHPsHash = 0xe0d3afb9baf01d49ull;
+static const uint64_t kBloomBlurVPsHash = 0x6630cf9525bb2503ull;
+static const uint64_t kBloomGradePsHash = 0x47d41359f6b415ceull;
+static const uint64_t kBlitPsHash = 0x4ec0a8a72d2b4f2cull;
+
+static int ao_armed(void)
+{
+    return g_aoProbe || g_aoEnable;
+}
+
+static int bloom_armed(void)
+{
+    return g_bloomProbe || g_bloomEnable;
+}
+
+static int grade_armed(void)
+{
+    return g_gradeProbe || g_gradeEnable;
+}
+
+static int hud_armed(void)
+{
+    return g_statusHud;
+}
+
+static int replacements_armed(void)
+{
+    return ao_armed() || bloom_armed() || grade_armed() || hud_armed();
+}
+
+static void log_core(const char* line);
+
+static const char kMagentaPsSrc[] =
+    "float4 main(float4 position : SV_Position) : SV_Target\n"
+    "{\n"
+    "    return float4(1.0, 0.0, 1.0, 1.0 * saturate(position.w));\n"
+    "}\n";
+
+// Keep in sync with src/shaders/replacements/5d24a5d512d7ed88-ps_replace.hlsl
+static const char kAoProbePsSrc[] =
+    "float4 main(float4 position : SV_Position) : SV_Target\n"
+    "{\n"
+    "    return float4(0.0, 0.0, 0.0, saturate(position.w));\n"
+    "}\n";
+
+// Keep in sync with src/shaders/replacements/627c7dcb7f702d48-cs_replace.hlsl
+static const char kAoProbeCsSrc[] =
+    "RWTexture2D<float> resultBuffer : register(u0);\n"
+    "[numthreads(16, 16, 1)]\n"
+    "void main(uint3 id : SV_DispatchThreadID)\n"
+    "{\n"
+    "    resultBuffer[id.xy] = 0.0;\n"
+    "}\n";
+
+static int is_simple_small_ps(const void* bytecode, SIZE_T length)
+{
+    ID3D11ShaderReflection* refl = NULL;
+    D3D11_SHADER_DESC desc = {};
+    UINT i;
+    UINT type;
+    int color0 = 0;
+
+    if (bytecode == NULL || length == 0 || length >= kSimplePsMaxBytes)
+    {
+        return 0;
+    }
+    if (FAILED(D3DReflect(bytecode, length, __uuidof(ID3D11ShaderReflection), (void**)&refl)) || refl == NULL)
+    {
+        return 0;
+    }
+    if (FAILED(refl->GetDesc(&desc)))
+    {
+        refl->Release();
+        return 0;
+    }
+    type = D3D11_SHVER_GET_TYPE(desc.Version);
+    if (type != D3D11_SHVER_PIXEL_SHADER)
+    {
+        refl->Release();
+        return 0;
+    }
+    for (i = 0; i < desc.OutputParameters; ++i)
+    {
+        D3D11_SIGNATURE_PARAMETER_DESC p = {};
+        if (FAILED(refl->GetOutputParameterDesc(i, &p)))
+        {
+            refl->Release();
+            return 0;
+        }
+        if (p.SystemValueType == D3D_NAME_DEPTH ||
+            p.SystemValueType == D3D_NAME_COVERAGE ||
+            p.SystemValueType == D3D_NAME_DEPTH_GREATER_EQUAL ||
+            p.SystemValueType == D3D_NAME_DEPTH_LESS_EQUAL)
+        {
+            refl->Release();
+            return 0;
+        }
+        if (p.SystemValueType == D3D_NAME_TARGET)
+        {
+            if (p.SemanticIndex != 0)
+            {
+                refl->Release();
+                return 0;
+            }
+            color0 = 1;
+        }
+    }
+    refl->Release();
+    return color0;
+}
+
+static ID3D11PixelShader* magenta_ps_for_device(ID3D11Device* device)
+{
+    ID3DBlob* blob = NULL;
+    ID3DBlob* err = NULL;
+    ID3D11PixelShader* ps = NULL;
+
+    if (device == NULL || g_origCreatePs == NULL)
+    {
+        return NULL;
+    }
+    if (g_magentaPs != NULL && g_magentaDevice == device)
+    {
+        return g_magentaPs;
+    }
+    if (g_magentaPs != NULL)
+    {
+        g_magentaPs->Release();
+        g_magentaPs = NULL;
+        g_magentaDevice = NULL;
+    }
+    if (FAILED(D3DCompile(kMagentaPsSrc, strlen(kMagentaPsSrc), NULL, NULL, NULL, "main",
+            "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err)))
+    {
+        if (err)
+        {
+            err->Release();
+        }
+        log_core("mgsvcs_core: magenta PS compile failed");
+        return NULL;
+    }
+    if (err)
+    {
+        err->Release();
+    }
+    g_inCreateMagenta = 1;
+    if (FAILED(g_origCreatePs(device, blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &ps)) || ps == NULL)
+    {
+        blob->Release();
+        g_inCreateMagenta = 0;
+        log_core("mgsvcs_core: magenta PS create failed");
+        return NULL;
+    }
+    g_inCreateMagenta = 0;
+    blob->Release();
+    g_magentaPs = ps;
+    g_magentaDevice = device;
+    return g_magentaPs;
+}
+
+static ID3D11PixelShader* ao_probe_ps_for_device(ID3D11Device* device)
+{
+    ID3DBlob* blob = NULL;
+    ID3DBlob* err = NULL;
+    ID3D11PixelShader* ps = NULL;
+
+    if (device == NULL || g_origCreatePs == NULL)
+    {
+        return NULL;
+    }
+    if (g_aoProbePs != NULL && g_aoProbeDevice == device)
+    {
+        return g_aoProbePs;
+    }
+    if (g_aoProbePs != NULL)
+    {
+        g_aoProbePs->Release();
+        g_aoProbePs = NULL;
+        g_aoProbeDevice = NULL;
+    }
+    if (FAILED(D3DCompile(kAoProbePsSrc, strlen(kAoProbePsSrc), NULL, NULL, NULL, "main",
+            "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err)))
+    {
+        if (err)
+        {
+            err->Release();
+        }
+        log_core("mgsvcs_core: ao probe PS compile failed");
+        return NULL;
+    }
+    if (err)
+    {
+        err->Release();
+    }
+    g_inCreateMagenta = 1;
+    if (FAILED(g_origCreatePs(device, blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &ps)) || ps == NULL)
+    {
+        blob->Release();
+        g_inCreateMagenta = 0;
+        log_core("mgsvcs_core: ao probe PS create failed");
+        return NULL;
+    }
+    g_inCreateMagenta = 0;
+    blob->Release();
+    g_aoProbePs = ps;
+    g_aoProbeDevice = device;
+    return g_aoProbePs;
+}
+
+static ID3D11ComputeShader* ao_probe_cs_for_device(ID3D11Device* device)
+{
+    ID3DBlob* blob = NULL;
+    ID3DBlob* err = NULL;
+    ID3D11ComputeShader* cs = NULL;
+
+    if (device == NULL || g_origCreateCs == NULL)
+    {
+        return NULL;
+    }
+    if (g_aoProbeCs != NULL && g_aoCsDevice == device)
+    {
+        return g_aoProbeCs;
+    }
+    if (g_aoProbeCs != NULL)
+    {
+        g_aoProbeCs->Release();
+        g_aoProbeCs = NULL;
+        g_aoCsDevice = NULL;
+    }
+    if (FAILED(D3DCompile(kAoProbeCsSrc, strlen(kAoProbeCsSrc), NULL, NULL, NULL, "main",
+            "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err)))
+    {
+        if (err)
+        {
+            err->Release();
+        }
+        log_core("mgsvcs_core: ao probe CS compile failed");
+        return NULL;
+    }
+    if (err)
+    {
+        err->Release();
+    }
+    g_inCreateMagenta = 1;
+    if (FAILED(g_origCreateCs(device, blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &cs)) || cs == NULL)
+    {
+        blob->Release();
+        g_inCreateMagenta = 0;
+        log_core("mgsvcs_core: ao probe CS create failed");
+        return NULL;
+    }
+    g_inCreateMagenta = 0;
+    blob->Release();
+    g_aoProbeCs = cs;
+    g_aoCsDevice = device;
+    return g_aoProbeCs;
+}
+
+static void log_ao_generate_binds(const void* bytecode, SIZE_T length)
+{
+    ID3D11ShaderReflection* refl = NULL;
+    D3D11_SHADER_DESC desc = {};
+    UINT i;
+    char line[192];
+
+    if (g_aoBindsLogged || bytecode == NULL || length == 0)
+    {
+        return;
+    }
+    g_aoBindsLogged = 1;
+    if (FAILED(D3DReflect(bytecode, length, __uuidof(ID3D11ShaderReflection), (void**)&refl)) || refl == NULL)
+    {
+        log_core("mgsvcs_core: ao generate reflect failed");
+        return;
+    }
+    if (FAILED(refl->GetDesc(&desc)))
+    {
+        refl->Release();
+        log_core("mgsvcs_core: ao generate reflect desc failed");
+        return;
+    }
+    for (i = 0; i < desc.BoundResources; ++i)
+    {
+        D3D11_SHADER_INPUT_BIND_DESC b = {};
+        if (FAILED(refl->GetResourceBindingDesc(i, &b)))
+        {
+            continue;
+        }
+        sprintf_s(line, sizeof(line), "mgsvcs_core: ao gen bind %s type=%u slot=%u",
+            b.Name ? b.Name : "?", (unsigned)b.Type, (unsigned)b.BindPoint);
+        log_core(line);
+        if (b.Name != NULL && _stricmp(b.Name, "inDepthBuffer") == 0)
+        {
+            g_aoDepthSlot = b.BindPoint;
+            g_aoSlotsOk |= 1;
+        }
+        if (b.Name != NULL && _stricmp(b.Name, "inNormalBuffer") == 0)
+        {
+            g_aoNormalSlot = b.BindPoint;
+            g_aoSlotsOk |= 2;
+        }
+        if (b.Name != NULL && _stricmp(b.Name, "inReflectTex") == 0)
+        {
+            g_aoReflectSlot = b.BindPoint;
+        }
+    }
+    refl->Release();
+}
+
+static char* read_whole_file(const char* path)
+{
+    HANDLE h;
+    DWORD size = 0;
+    DWORD nread = 0;
+    char* buf;
+
+    h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+    {
+        return NULL;
+    }
+    size = GetFileSize(h, NULL);
+    if (size == INVALID_FILE_SIZE || size == 0 || size > 256 * 1024)
+    {
+        CloseHandle(h);
+        return NULL;
+    }
+    buf = (char*)malloc((size_t)size + 1);
+    if (buf == NULL)
+    {
+        CloseHandle(h);
+        return NULL;
+    }
+    if (!ReadFile(h, buf, size, &nread, NULL) || nread != size)
+    {
+        free(buf);
+        CloseHandle(h);
+        return NULL;
+    }
+    CloseHandle(h);
+    buf[size] = 0;
+    return buf;
+}
+
+static ID3D11PixelShader* ao_gtao_ps_for_device(ID3D11Device* device)
+{
+    ID3DBlob* blob = NULL;
+    ID3DBlob* err = NULL;
+    ID3D11PixelShader* ps = NULL;
+    char* src = NULL;
+    char depth_slot[16];
+    char normal_slot[16];
+    char reflect_slot[16];
+    char intensity[32];
+    D3D_SHADER_MACRO macros[7];
+
+    if (device == NULL || g_origCreatePs == NULL)
+    {
+        return NULL;
+    }
+    if (g_aoProbePs != NULL && g_aoProbeDevice == device && !g_aoProbe)
+    {
+        return g_aoProbePs;
+    }
+    if (g_aoProbePs != NULL)
+    {
+        g_aoProbePs->Release();
+        g_aoProbePs = NULL;
+        g_aoProbeDevice = NULL;
+    }
+    src = read_whole_file("mgsvcs_shaders\\5d24a5d512d7ed88-ps_replace.hlsl");
+    if (src == NULL)
+    {
+        log_core("mgsvcs_core: ao gtao hlsl missing (mgsvcs_shaders\\5d24a5d512d7ed88-ps_replace.hlsl)");
+        return NULL;
+    }
+    sprintf_s(depth_slot, sizeof(depth_slot), "%u", (unsigned)g_aoDepthSlot);
+    sprintf_s(normal_slot, sizeof(normal_slot), "%u", (unsigned)g_aoNormalSlot);
+    sprintf_s(reflect_slot, sizeof(reflect_slot), "%u", (unsigned)g_aoReflectSlot);
+    sprintf_s(intensity, sizeof(intensity), "%f", g_aoIntensity);
+    macros[0].Name = "MGSVCS_DEPTH_SLOT";
+    macros[0].Definition = depth_slot;
+    macros[1].Name = "MGSVCS_NORMAL_SLOT";
+    macros[1].Definition = normal_slot;
+    macros[2].Name = "MGSVCS_REFLECT_SLOT";
+    macros[2].Definition = reflect_slot;
+    macros[3].Name = "MGSVCS_AO_INTENSITY";
+    macros[3].Definition = intensity;
+    macros[4].Name = "MGSVCS_ZNEAR";
+    macros[4].Definition = "0.1";
+    macros[5].Name = "MGSVCS_FOV_DEG";
+    macros[5].Definition = "60.0";
+    macros[6].Name = NULL;
+    macros[6].Definition = NULL;
+    if (FAILED(D3DCompile(src, strlen(src), "5d24a5d512d7ed88-ps_replace.hlsl", macros, NULL, "main",
+            "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err)))
+    {
+        log_core("mgsvcs_core: ao gtao compile failed");
+        if (err)
+        {
+            log_core((const char*)err->GetBufferPointer());
+            err->Release();
+        }
+        free(src);
+        return NULL;
+    }
+    free(src);
+    if (err)
+    {
+        err->Release();
+    }
+    g_inCreateMagenta = 1;
+    if (FAILED(g_origCreatePs(device, blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &ps)) || ps == NULL)
+    {
+        blob->Release();
+        g_inCreateMagenta = 0;
+        log_core("mgsvcs_core: ao gtao create failed");
+        return NULL;
+    }
+    g_inCreateMagenta = 0;
+    blob->Release();
+    g_aoProbePs = ps;
+    g_aoProbeDevice = device;
+    log_core("mgsvcs_core: ao gtao generate compiled");
+    return g_aoProbePs;
+}
+
+static void log_bloom_extract_binds(const void* bytecode, SIZE_T length)
+{
+    ID3D11ShaderReflection* refl = NULL;
+    D3D11_SHADER_DESC desc = {};
+    UINT i;
+    char line[192];
+
+    if (g_bloomExtractBindsLogged || bytecode == NULL || length == 0)
+    {
+        return;
+    }
+    g_bloomExtractBindsLogged = 1;
+    if (FAILED(D3DReflect(bytecode, length, __uuidof(ID3D11ShaderReflection), (void**)&refl)) || refl == NULL)
+    {
+        log_core("mgsvcs_core: bloom extract reflect failed");
+        return;
+    }
+    if (FAILED(refl->GetDesc(&desc)))
+    {
+        refl->Release();
+        return;
+    }
+    for (i = 0; i < desc.BoundResources; ++i)
+    {
+        D3D11_SHADER_INPUT_BIND_DESC b = {};
+        if (FAILED(refl->GetResourceBindingDesc(i, &b)))
+        {
+            continue;
+        }
+        sprintf_s(line, sizeof(line), "mgsvcs_core: bloom extract bind %s type=%u slot=%u",
+            b.Name ? b.Name : "?", (unsigned)b.Type, (unsigned)b.BindPoint);
+        log_core(line);
+        if (b.Name != NULL && _stricmp(b.Name, "inImage") == 0)
+        {
+            g_bloomExtractSlot = b.BindPoint;
+        }
+    }
+    refl->Release();
+}
+
+static ID3D11PixelShader* bloom_extract_ps_for_device(ID3D11Device* device, int kill)
+{
+    ID3DBlob* blob = NULL;
+    ID3DBlob* err = NULL;
+    ID3D11PixelShader* ps = NULL;
+    char* src = NULL;
+    char kill_def[4];
+    char slot_def[16];
+    char intensity_def[16];
+    char threshold_def[16];
+    D3D_SHADER_MACRO macros[5];
+
+    if (device == NULL || g_origCreatePs == NULL)
+    {
+        return NULL;
+    }
+    if (g_bloomAltPs != NULL && g_bloomAltDevice == device)
+    {
+        return g_bloomAltPs;
+    }
+    if (g_bloomAltPs != NULL)
+    {
+        g_bloomAltPs->Release();
+        g_bloomAltPs = NULL;
+        g_bloomAltDevice = NULL;
+    }
+    src = read_whole_file("mgsvcs_shaders\\c852433179703ced-ps_replace.hlsl");
+    if (src == NULL)
+    {
+        log_core("mgsvcs_core: bloom hlsl missing (mgsvcs_shaders\\c852433179703ced-ps_replace.hlsl)");
+        return NULL;
+    }
+    sprintf_s(kill_def, sizeof(kill_def), "%d", kill ? 1 : 0);
+    sprintf_s(slot_def, sizeof(slot_def), "%u", (unsigned)g_bloomExtractSlot);
+    sprintf_s(intensity_def, sizeof(intensity_def), "%.3f", (double)g_bloomIntensity);
+    sprintf_s(threshold_def, sizeof(threshold_def), "%.3f", (double)g_bloomThreshold);
+    macros[0].Name = "MGSVCS_BLOOM_KILL";
+    macros[0].Definition = kill_def;
+    macros[1].Name = "MGSVCS_IMAGE_SLOT";
+    macros[1].Definition = slot_def;
+    macros[2].Name = "MGSVCS_BLOOM_INTENSITY";
+    macros[2].Definition = intensity_def;
+    macros[3].Name = "MGSVCS_BLOOM_THRESHOLD";
+    macros[3].Definition = threshold_def;
+    macros[4].Name = NULL;
+    macros[4].Definition = NULL;
+    if (FAILED(D3DCompile(src, strlen(src), "c852433179703ced-ps_replace.hlsl", macros, NULL, "main",
+            "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err)))
+    {
+        log_core("mgsvcs_core: bloom extract compile failed");
+        if (err)
+        {
+            log_core((const char*)err->GetBufferPointer());
+            err->Release();
+        }
+        free(src);
+        return NULL;
+    }
+    free(src);
+    if (err)
+    {
+        err->Release();
+    }
+    g_inCreateMagenta = 1;
+    if (FAILED(g_origCreatePs(device, blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &ps)) || ps == NULL)
+    {
+        blob->Release();
+        g_inCreateMagenta = 0;
+        log_core("mgsvcs_core: bloom extract create failed");
+        return NULL;
+    }
+    g_inCreateMagenta = 0;
+    blob->Release();
+    g_bloomAltPs = ps;
+    g_bloomAltDevice = device;
+    log_core(kill ? "mgsvcs_core: bloom extract kill compiled" : "mgsvcs_core: bloom extract quality compiled");
+    return g_bloomAltPs;
+}
+
+static void release_bloom_blur(void)
+{
+    if (g_bloomBlurHAltPs != NULL)
+    {
+        g_bloomBlurHAltPs->Release();
+        g_bloomBlurHAltPs = NULL;
+    }
+    if (g_bloomBlurVAltPs != NULL)
+    {
+        g_bloomBlurVAltPs->Release();
+        g_bloomBlurVAltPs = NULL;
+    }
+    g_bloomBlurDevice = NULL;
+}
+
+static int bloom_blur_compile_all(ID3D11Device* device)
+{
+    char* src = NULL;
+    char slot_def[16];
+    char intensity_def[16];
+    int axis;
+    int ok = 1;
+
+    if (device == NULL || g_origCreatePs == NULL)
+    {
+        return 0;
+    }
+    if (g_bloomBlurHAltPs != NULL && g_bloomBlurVAltPs != NULL && g_bloomBlurDevice == device)
+    {
+        return 1;
+    }
+    release_bloom_blur();
+    src = read_whole_file("mgsvcs_shaders\\bloom_separable_ps.hlsl");
+    if (src == NULL)
+    {
+        log_core("mgsvcs_core: bloom hlsl missing (mgsvcs_shaders\\bloom_separable_ps.hlsl)");
+        return 0;
+    }
+    sprintf_s(slot_def, sizeof(slot_def), "%u", (unsigned)g_bloomBlurSlot);
+    sprintf_s(intensity_def, sizeof(intensity_def), "%.3f", (double)g_bloomIntensity);
+    for (axis = 0; axis < 2 && ok; ++axis)
+    {
+        ID3DBlob* blob = NULL;
+        ID3DBlob* err = NULL;
+        ID3D11PixelShader* ps = NULL;
+        D3D_SHADER_MACRO macros[4];
+        char axis_def[4];
+
+        sprintf_s(axis_def, sizeof(axis_def), "%d", axis);
+        macros[0].Name = "MGSVCS_IMAGE_SLOT";
+        macros[0].Definition = slot_def;
+        macros[1].Name = "MGSVCS_BLOOM_AXIS";
+        macros[1].Definition = axis_def;
+        macros[2].Name = "MGSVCS_BLOOM_INTENSITY";
+        macros[2].Definition = intensity_def;
+        macros[3].Name = NULL;
+        macros[3].Definition = NULL;
+        if (FAILED(D3DCompile(src, strlen(src), "bloom_separable_ps.hlsl", macros, NULL, "main",
+                "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err)))
+        {
+            log_core("mgsvcs_core: bloom convolution compile failed");
+            if (err)
+            {
+                log_core((const char*)err->GetBufferPointer());
+                err->Release();
+            }
+            ok = 0;
+            break;
+        }
+        if (err)
+        {
+            err->Release();
+        }
+        g_inCreateMagenta = 1;
+        if (FAILED(g_origCreatePs(device, blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &ps)) || ps == NULL)
+        {
+            blob->Release();
+            g_inCreateMagenta = 0;
+            log_core("mgsvcs_core: bloom convolution create failed");
+            ok = 0;
+            break;
+        }
+        g_inCreateMagenta = 0;
+        blob->Release();
+        if (axis == 0)
+        {
+            g_bloomBlurHAltPs = ps;
+        }
+        else
+        {
+            g_bloomBlurVAltPs = ps;
+        }
+    }
+    free(src);
+    if (!ok)
+    {
+        release_bloom_blur();
+        return 0;
+    }
+    g_bloomBlurDevice = device;
+    log_core("mgsvcs_core: bloom separable convolution compiled");
+    return 1;
+}
+
+static void log_blit_binds(const void* bytecode, SIZE_T length)
+{
+    ID3D11ShaderReflection* refl = NULL;
+    D3D11_SHADER_DESC desc = {};
+    UINT i;
+    char line[192];
+
+    if (g_blitBindsLogged || bytecode == NULL || length == 0)
+    {
+        return;
+    }
+    g_blitBindsLogged = 1;
+    if (FAILED(D3DReflect(bytecode, length, __uuidof(ID3D11ShaderReflection), (void**)&refl)) || refl == NULL)
+    {
+        log_core("mgsvcs_core: blit reflect failed");
+        return;
+    }
+    if (FAILED(refl->GetDesc(&desc)))
+    {
+        refl->Release();
+        return;
+    }
+    for (i = 0; i < desc.BoundResources; ++i)
+    {
+        D3D11_SHADER_INPUT_BIND_DESC b = {};
+        if (FAILED(refl->GetResourceBindingDesc(i, &b)))
+        {
+            continue;
+        }
+        sprintf_s(line, sizeof(line), "mgsvcs_core: blit bind %s type=%u slot=%u",
+            b.Name ? b.Name : "?", (unsigned)b.Type, (unsigned)b.BindPoint);
+        log_core(line);
+        if (b.Name != NULL && _stricmp(b.Name, "inImage") == 0)
+        {
+            g_blitImageSlot = b.BindPoint;
+        }
+    }
+    refl->Release();
+}
+
+static void release_blit_hud(void)
+{
+    int i;
+    for (i = 0; i < 8; ++i)
+    {
+        if (g_blitHudPs[i] != NULL)
+        {
+            g_blitHudPs[i]->Release();
+            g_blitHudPs[i] = NULL;
+        }
+    }
+    g_blitHudDevice = NULL;
+}
+
+static int blit_hud_compile_all(ID3D11Device* device)
+{
+    char* src = NULL;
+    char image_slot[16];
+    int ao;
+    int bloom;
+    int grade;
+    int ok = 1;
+
+    if (device == NULL || g_origCreatePs == NULL)
+    {
+        return 0;
+    }
+    if (g_blitHudPs[0] != NULL && g_blitHudDevice == device)
+    {
+        return 1;
+    }
+    release_blit_hud();
+    src = read_whole_file("mgsvcs_shaders\\4ec0a8a72d2b4f2c-ps_replace.hlsl");
+    if (src == NULL)
+    {
+        log_core("mgsvcs_core: hud hlsl missing (mgsvcs_shaders\\4ec0a8a72d2b4f2c-ps_replace.hlsl)");
+        return 0;
+    }
+    sprintf_s(image_slot, sizeof(image_slot), "%u", (unsigned)g_blitImageSlot);
+    for (ao = 0; ao < 2 && ok; ++ao)
+    {
+        for (bloom = 0; bloom < 2 && ok; ++bloom)
+        {
+            for (grade = 0; grade < 2; ++grade)
+            {
+            ID3DBlob* blob = NULL;
+            ID3DBlob* err = NULL;
+            ID3D11PixelShader* ps = NULL;
+            D3D_SHADER_MACRO macros[5];
+            char ao_def[4];
+            char bloom_def[4];
+            char grade_def[4];
+            int idx = ao * 4 + bloom * 2 + grade;
+
+            sprintf_s(ao_def, sizeof(ao_def), "%d", ao);
+            sprintf_s(bloom_def, sizeof(bloom_def), "%d", bloom);
+            sprintf_s(grade_def, sizeof(grade_def), "%d", grade);
+            macros[0].Name = "MGSVCS_IMAGE_SLOT";
+            macros[0].Definition = image_slot;
+            macros[1].Name = "MGSVCS_AO_ON";
+            macros[1].Definition = ao_def;
+            macros[2].Name = "MGSVCS_BLOOM_ON";
+            macros[2].Definition = bloom_def;
+            macros[3].Name = "MGSVCS_GRADE_ON";
+            macros[3].Definition = grade_def;
+            macros[4].Name = NULL;
+            macros[4].Definition = NULL;
+            if (FAILED(D3DCompile(src, strlen(src), "4ec0a8a72d2b4f2c-ps_replace.hlsl", macros, NULL, "main",
+                    "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err)))
+            {
+                log_core("mgsvcs_core: hud compile failed");
+                if (err)
+                {
+                    log_core((const char*)err->GetBufferPointer());
+                    err->Release();
+                }
+                ok = 0;
+                break;
+            }
+            if (err)
+            {
+                err->Release();
+            }
+            g_inCreateMagenta = 1;
+            if (FAILED(g_origCreatePs(device, blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &ps)) || ps == NULL)
+            {
+                blob->Release();
+                g_inCreateMagenta = 0;
+                log_core("mgsvcs_core: hud create failed");
+                ok = 0;
+                break;
+            }
+            g_inCreateMagenta = 0;
+            blob->Release();
+            g_blitHudPs[idx] = ps;
+            }
+        }
+    }
+    free(src);
+    if (!ok)
+    {
+        release_blit_hud();
+        return 0;
+    }
+    g_blitHudDevice = device;
+    log_core("mgsvcs_core: status hud compiled (blit 4ec0a8a72d2b4f2c)");
+    return 1;
+}
+
+static void log_bloom_grade_binds(const void* bytecode, SIZE_T length)
+{
+    ID3D11ShaderReflection* refl = NULL;
+    D3D11_SHADER_DESC desc = {};
+    UINT i;
+    char line[192];
+
+    if (g_bloomGradeBindsLogged || bytecode == NULL || length == 0)
+    {
+        return;
+    }
+    g_bloomGradeBindsLogged = 1;
+    if (FAILED(D3DReflect(bytecode, length, __uuidof(ID3D11ShaderReflection), (void**)&refl)) || refl == NULL)
+    {
+        log_core("mgsvcs_core: bloom grade reflect failed");
+        return;
+    }
+    if (FAILED(refl->GetDesc(&desc)))
+    {
+        refl->Release();
+        return;
+    }
+    for (i = 0; i < desc.BoundResources; ++i)
+    {
+        D3D11_SHADER_INPUT_BIND_DESC b = {};
+        if (FAILED(refl->GetResourceBindingDesc(i, &b)))
+        {
+            continue;
+        }
+        sprintf_s(line, sizeof(line), "mgsvcs_core: grade bind %s type=%u slot=%u",
+            b.Name ? b.Name : "?", (unsigned)b.Type, (unsigned)b.BindPoint);
+        log_core(line);
+        if (b.Name != NULL && _stricmp(b.Name, "inBloom") == 0)
+        {
+            g_bloomTexSlot = b.BindPoint;
+        }
+        if (b.Name != NULL && _stricmp(b.Name, "inImage") == 0)
+        {
+            g_bloomImageSlot = b.BindPoint;
+        }
+        if (b.Name != NULL && (_stricmp(b.Name, "inColorLUT") == 0 || _stricmp(b.Name, "inColorLut") == 0))
+        {
+            g_gradeLutSlot = b.BindPoint;
+        }
+        if (b.Type == D3D_SIT_SAMPLER)
+        {
+            g_gradeSamplerSlot = b.BindPoint;
+        }
+    }
+    refl->Release();
+}
+
+static ID3D11PixelShader* grade_ps_for_device(ID3D11Device* device)
+{
+    ID3DBlob* blob = NULL;
+    ID3DBlob* err = NULL;
+    ID3D11PixelShader* ps = NULL;
+    char* src = NULL;
+    char slot_def[16];
+    char bloom_slot_def[16];
+    char lut_slot_def[16];
+    char samp_slot_def[16];
+    D3D_SHADER_MACRO macros[5];
+
+    if (device == NULL || g_origCreatePs == NULL)
+    {
+        return NULL;
+    }
+    if (g_bloomGradeAltPs != NULL && g_bloomGradeDevice == device)
+    {
+        return g_bloomGradeAltPs;
+    }
+    if (g_bloomGradeAltPs != NULL)
+    {
+        g_bloomGradeAltPs->Release();
+        g_bloomGradeAltPs = NULL;
+        g_bloomGradeDevice = NULL;
+    }
+    src = read_whole_file("mgsvcs_shaders\\47d41359f6b415ce-ps_replace.hlsl");
+    if (src == NULL)
+    {
+        log_core("mgsvcs_core: grade hlsl missing (mgsvcs_shaders\\47d41359f6b415ce-ps_replace.hlsl)");
+        return NULL;
+    }
+    sprintf_s(slot_def, sizeof(slot_def), "%u", (unsigned)g_bloomImageSlot);
+    sprintf_s(bloom_slot_def, sizeof(bloom_slot_def), "%u", (unsigned)g_bloomTexSlot);
+    sprintf_s(lut_slot_def, sizeof(lut_slot_def), "%u", (unsigned)g_gradeLutSlot);
+    sprintf_s(samp_slot_def, sizeof(samp_slot_def), "%u", (unsigned)g_gradeSamplerSlot);
+    macros[0].Name = "MGSVCS_IMAGE_SLOT";
+    macros[0].Definition = slot_def;
+    macros[1].Name = "MGSVCS_BLOOM_SLOT";
+    macros[1].Definition = bloom_slot_def;
+    macros[2].Name = "MGSVCS_LUT_SLOT";
+    macros[2].Definition = lut_slot_def;
+    macros[3].Name = "MGSVCS_SAMPLER_SLOT";
+    macros[3].Definition = samp_slot_def;
+    macros[4].Name = NULL;
+    macros[4].Definition = NULL;
+    if (FAILED(D3DCompile(src, strlen(src), "47d41359f6b415ce-ps_replace.hlsl", macros, NULL, "main",
+            "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err)))
+    {
+        log_core("mgsvcs_core: grade skip-LUT compile failed");
+        if (err)
+        {
+            log_core((const char*)err->GetBufferPointer());
+            err->Release();
+        }
+        free(src);
+        return NULL;
+    }
+    free(src);
+    if (err)
+    {
+        err->Release();
+    }
+    g_inCreateMagenta = 1;
+    if (FAILED(g_origCreatePs(device, blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &ps)) || ps == NULL)
+    {
+        blob->Release();
+        g_inCreateMagenta = 0;
+        log_core("mgsvcs_core: grade skip-LUT create failed");
+        return NULL;
+    }
+    g_inCreateMagenta = 0;
+    blob->Release();
+    g_bloomGradeAltPs = ps;
+    g_bloomGradeDevice = device;
+    log_core("mgsvcs_core: grade LUT+bloom fidelity compiled");
+    return g_bloomGradeAltPs;
+}
+
+static const char kVsSrc[] =
+    "float4 main(uint vid : SV_VertexID) : SV_Position\n"
+    "{\n"
+    "    float2 uv = float2((vid << 1) & 2, vid & 2);\n"
+    "    return float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);\n"
+    "}\n";
+
+static const char kPsSrc[] =
+    "cbuffer TintParams : register(b0) { float4 g_Tint; };\n"
+    "float4 main(float4 position : SV_Position) : SV_Target\n"
+    "{\n"
+    "    return float4(saturate(g_Tint.rgb), saturate(g_Tint.a) * saturate(position.w));\n"
+    "}\n";
+
+struct OverlayResources
+{
+    ID3D11Device* device;
+    ID3D11VertexShader* vs;
+    ID3D11PixelShader* ps;
+    ID3D11BlendState* blend;
+    ID3D11DepthStencilState* depth;
+    ID3D11RasterizerState* raster;
+    ID3D11Buffer* cb;
+};
+
+static OverlayResources g_overlay = {};
+
+static void log_line(const char* path, const char* line)
+{
+    FILE* f = NULL;
+    if (fopen_s(&f, path, "a") != 0 || f == NULL)
+    {
+        return;
+    }
+    fputs(line, f);
+    fputc('\n', f);
+    fclose(f);
+}
+
+static void log_core(const char* line)
+{
+    log_line("mgsvcs_core.log", line);
+}
+
+static uint64_t fnv1a64(const void* data, size_t n)
+{
+    const unsigned char* p = (const unsigned char*)data;
+    uint64_t h = 14695981039346656037ull;
+    size_t i;
+    for (i = 0; i < n; ++i)
+    {
+        h ^= p[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+static void record_pixel_shader(const void* bytecode, SIZE_T length)
+{
+    char line[160];
+    uint64_t hash;
+    size_t i;
+    int is_new = 1;
+
+    if (!g_dumpEnabled || bytecode == NULL || length == 0)
+    {
+        return;
+    }
+
+    hash = fnv1a64(bytecode, (size_t)length);
+
+    if (g_csReady)
+    {
+        EnterCriticalSection(&g_logCs);
+    }
+
+    for (i = 0; i < g_seenCount; ++i)
+    {
+        if (g_seen[i] == hash)
+        {
+            is_new = 0;
+            break;
+        }
+    }
+    if (is_new)
+    {
+        if (g_seenCount < kMaxUniquePs)
+        {
+            g_seen[g_seenCount++] = hash;
+        }
+        sprintf_s(line, sizeof(line), "ps %016llx bytes=%llu unique=%llu",
+            (unsigned long long)hash,
+            (unsigned long long)length,
+            (unsigned long long)g_seenCount);
+        log_line("mgsvcs_shaders.log", line);
+    }
+
+    if (g_csReady)
+    {
+        LeaveCriticalSection(&g_logCs);
+    }
+}
+
+static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
+    ID3D11Device* self,
+    const void* bytecode,
+    SIZE_T length,
+    ID3D11ClassLinkage* linkage,
+    ID3D11PixelShader** out_shader)
+{
+    HRESULT hr;
+    if (g_origCreatePs == NULL)
+    {
+        return E_FAIL;
+    }
+    hr = g_origCreatePs(self, bytecode, length, linkage, out_shader);
+    if (SUCCEEDED(hr))
+    {
+        record_pixel_shader(bytecode, length);
+        if (!g_inCreateMagenta && ao_armed() && bytecode != NULL && length != 0 &&
+            out_shader != NULL && *out_shader != NULL &&
+            fnv1a64(bytecode, (size_t)length) == kAoGeneratePsHash)
+        {
+            if (g_aoOrigPs != NULL && g_aoOrigPs != *out_shader)
+            {
+                g_aoOrigPs->Release();
+                g_aoOrigPs = NULL;
+            }
+            if (g_aoOrigPs == NULL)
+            {
+                g_aoOrigPs = *out_shader;
+                g_aoOrigPs->AddRef();
+            }
+            log_ao_generate_binds(bytecode, length);
+            if (g_aoProbe)
+            {
+                ao_probe_ps_for_device(self);
+            }
+            else
+            {
+                ao_gtao_ps_for_device(self);
+            }
+            if (!g_aoGenerateCapturedLogged)
+            {
+                g_aoGenerateCapturedLogged = 1;
+                log_core("mgsvcs_core: ao generate captured 5d24a5d512d7ed88");
+            }
+        }
+        else if (!g_inCreateMagenta && bloom_armed() && bytecode != NULL && length != 0 &&
+            out_shader != NULL && *out_shader != NULL &&
+            fnv1a64(bytecode, (size_t)length) == kBloomExtractPsHash)
+        {
+            if (g_bloomOrigPs != NULL && g_bloomOrigPs != *out_shader)
+            {
+                g_bloomOrigPs->Release();
+                g_bloomOrigPs = NULL;
+            }
+            if (g_bloomOrigPs == NULL)
+            {
+                g_bloomOrigPs = *out_shader;
+                g_bloomOrigPs->AddRef();
+            }
+            log_bloom_extract_binds(bytecode, length);
+            if (g_bloomProbe)
+            {
+                bloom_extract_ps_for_device(self, 1);
+            }
+            if (!g_bloomCapturedLogged)
+            {
+                g_bloomCapturedLogged = 1;
+                log_core("mgsvcs_core: bloom extract captured c852433179703ced");
+            }
+        }
+        else if (!g_inCreateMagenta && bloom_armed() && bytecode != NULL && length != 0 &&
+            out_shader != NULL && *out_shader != NULL &&
+            fnv1a64(bytecode, (size_t)length) == kBloomBlurHPsHash)
+        {
+            if (g_bloomBlurHOrigPs != NULL && g_bloomBlurHOrigPs != *out_shader)
+            {
+                g_bloomBlurHOrigPs->Release();
+                g_bloomBlurHOrigPs = NULL;
+            }
+            if (g_bloomBlurHOrigPs == NULL)
+            {
+                g_bloomBlurHOrigPs = *out_shader;
+                g_bloomBlurHOrigPs->AddRef();
+            }
+            g_bloomBlurSlot = g_bloomExtractSlot;
+            if (g_bloomEnable && !g_bloomProbe)
+            {
+                bloom_blur_compile_all(self);
+            }
+            if (!g_bloomBlurHCapturedLogged)
+            {
+                g_bloomBlurHCapturedLogged = 1;
+                log_core("mgsvcs_core: bloom blur H captured e0d3afb9baf01d49");
+            }
+        }
+        else if (!g_inCreateMagenta && bloom_armed() && bytecode != NULL && length != 0 &&
+            out_shader != NULL && *out_shader != NULL &&
+            fnv1a64(bytecode, (size_t)length) == kBloomBlurVPsHash)
+        {
+            if (g_bloomBlurVOrigPs != NULL && g_bloomBlurVOrigPs != *out_shader)
+            {
+                g_bloomBlurVOrigPs->Release();
+                g_bloomBlurVOrigPs = NULL;
+            }
+            if (g_bloomBlurVOrigPs == NULL)
+            {
+                g_bloomBlurVOrigPs = *out_shader;
+                g_bloomBlurVOrigPs->AddRef();
+            }
+            g_bloomBlurSlot = g_bloomExtractSlot;
+            if (g_bloomEnable && !g_bloomProbe)
+            {
+                bloom_blur_compile_all(self);
+            }
+            if (!g_bloomBlurVCapturedLogged)
+            {
+                g_bloomBlurVCapturedLogged = 1;
+                log_core("mgsvcs_core: bloom blur V captured 6630cf9525bb2503");
+            }
+        }
+        else if (!g_inCreateMagenta && grade_armed() && bytecode != NULL && length != 0 &&
+            out_shader != NULL && *out_shader != NULL &&
+            fnv1a64(bytecode, (size_t)length) == kBloomGradePsHash)
+        {
+            if (g_bloomGradeOrigPs != NULL && g_bloomGradeOrigPs != *out_shader)
+            {
+                g_bloomGradeOrigPs->Release();
+                g_bloomGradeOrigPs = NULL;
+            }
+            if (g_bloomGradeOrigPs == NULL)
+            {
+                g_bloomGradeOrigPs = *out_shader;
+                g_bloomGradeOrigPs->AddRef();
+            }
+            log_bloom_grade_binds(bytecode, length);
+            if (g_gradeProbe)
+            {
+                grade_ps_for_device(self);
+            }
+            if (!g_bloomGradeCapturedLogged)
+            {
+                g_bloomGradeCapturedLogged = 1;
+                log_core("mgsvcs_core: grade captured 47d41359f6b415ce");
+            }
+        }
+        else if (!g_inCreateMagenta && hud_armed() && bytecode != NULL && length != 0 &&
+            out_shader != NULL && *out_shader != NULL &&
+            fnv1a64(bytecode, (size_t)length) == kBlitPsHash)
+        {
+            if (g_blitOrigPs != NULL && g_blitOrigPs != *out_shader)
+            {
+                g_blitOrigPs->Release();
+                g_blitOrigPs = NULL;
+            }
+            if (g_blitOrigPs == NULL)
+            {
+                g_blitOrigPs = *out_shader;
+                g_blitOrigPs->AddRef();
+            }
+            log_blit_binds(bytecode, length);
+            blit_hud_compile_all(self);
+            if (!g_blitCapturedLogged)
+            {
+                g_blitCapturedLogged = 1;
+                log_core("mgsvcs_core: blit captured 4ec0a8a72d2b4f2c");
+            }
+        }
+        else if (!g_inCreateMagenta && g_tintSimplePs && out_shader != NULL && *out_shader != NULL &&
+            is_simple_small_ps(bytecode, length))
+        {
+            ID3D11PixelShader* magenta = magenta_ps_for_device(self);
+            if (magenta != NULL)
+            {
+                (*out_shader)->Release();
+                magenta->AddRef();
+                *out_shader = magenta;
+                g_simpleReplaceCount += 1;
+                if (g_simpleReplaceCount == 1)
+                {
+                    log_core("mgsvcs_core: replacing simple pixel shaders with magenta");
+                }
+            }
+        }
+    }
+    return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE HookCreateComputeShader(
+    ID3D11Device* self,
+    const void* bytecode,
+    SIZE_T length,
+    ID3D11ClassLinkage* linkage,
+    ID3D11ComputeShader** out_shader)
+{
+    HRESULT hr;
+    if (g_origCreateCs == NULL)
+    {
+        return E_FAIL;
+    }
+    hr = g_origCreateCs(self, bytecode, length, linkage, out_shader);
+    if (SUCCEEDED(hr) && !g_inCreateMagenta && g_aoProbe && bytecode != NULL && length != 0 &&
+        out_shader != NULL && *out_shader != NULL &&
+        fnv1a64(bytecode, (size_t)length) == kAoUpsampleCsHash)
+    {
+        if (g_aoOrigCs != NULL && g_aoOrigCs != *out_shader)
+        {
+            g_aoOrigCs->Release();
+            g_aoOrigCs = NULL;
+        }
+        if (g_aoOrigCs == NULL)
+        {
+            g_aoOrigCs = *out_shader;
+            g_aoOrigCs->AddRef();
+        }
+        ao_probe_cs_for_device(self);
+        if (!g_aoUpsampleCapturedLogged)
+        {
+            g_aoUpsampleCapturedLogged = 1;
+            log_core("mgsvcs_core: ao upsample captured 627c7dcb7f702d48");
+        }
+    }
+    return hr;
+}
+
+static void STDMETHODCALLTYPE HookPSSetShader(
+    ID3D11DeviceContext* self,
+    ID3D11PixelShader* shader,
+    ID3D11ClassInstance* const* instances,
+    UINT num_instances)
+{
+    ID3D11PixelShader* bind = shader;
+    if (g_aoOrigPs != NULL && g_aoProbePs != NULL &&
+        (shader == g_aoOrigPs || shader == g_aoProbePs))
+    {
+        bind = g_aoLive ? g_aoProbePs : g_aoOrigPs;
+        if (!g_aoPsBindLogged)
+        {
+            g_aoPsBindLogged = 1;
+            log_core("mgsvcs_core: ao ps bind-time swap active");
+        }
+    }
+    if (g_bloomOrigPs != NULL && g_bloomAltPs != NULL &&
+        (shader == g_bloomOrigPs || shader == g_bloomAltPs))
+    {
+        bind = g_bloomLive ? g_bloomAltPs : g_bloomOrigPs;
+        if (!g_bloomPsBindLogged)
+        {
+            g_bloomPsBindLogged = 1;
+            log_core("mgsvcs_core: bloom ps bind-time swap active");
+        }
+    }
+    if (g_bloomBlurHOrigPs != NULL && g_bloomBlurHAltPs != NULL &&
+        (shader == g_bloomBlurHOrigPs || shader == g_bloomBlurHAltPs))
+    {
+        bind = g_bloomLive ? g_bloomBlurHAltPs : g_bloomBlurHOrigPs;
+        if (!g_bloomBlurHBindLogged)
+        {
+            g_bloomBlurHBindLogged = 1;
+            log_core("mgsvcs_core: bloom conv H bind-time swap active");
+        }
+    }
+    if (g_bloomBlurVOrigPs != NULL && g_bloomBlurVAltPs != NULL &&
+        (shader == g_bloomBlurVOrigPs || shader == g_bloomBlurVAltPs))
+    {
+        bind = g_bloomLive ? g_bloomBlurVAltPs : g_bloomBlurVOrigPs;
+        if (!g_bloomBlurVBindLogged)
+        {
+            g_bloomBlurVBindLogged = 1;
+            log_core("mgsvcs_core: bloom conv V bind-time swap active");
+        }
+    }
+    if (g_bloomGradeOrigPs != NULL && g_bloomGradeAltPs != NULL &&
+        (shader == g_bloomGradeOrigPs || shader == g_bloomGradeAltPs))
+    {
+        bind = g_gradeLive ? g_bloomGradeAltPs : g_bloomGradeOrigPs;
+        if (!g_bloomGradePsBindLogged)
+        {
+            g_bloomGradePsBindLogged = 1;
+            log_core("mgsvcs_core: grade bind-time swap active");
+        }
+    }
+    if (g_statusHud && g_blitOrigPs != NULL)
+    {
+        int i;
+        int family = shader == g_blitOrigPs ? 1 : 0;
+        for (i = 0; i < 8; ++i)
+        {
+            if (shader == g_blitHudPs[i])
+            {
+                family = 1;
+            }
+        }
+        if (family)
+        {
+            int idx = (g_aoLive ? 4 : 0) + (g_bloomLive ? 2 : 0) + (g_gradeLive ? 1 : 0);
+            if (g_blitHudPs[idx] != NULL)
+            {
+                bind = g_blitHudPs[idx];
+            }
+            else
+            {
+                bind = g_blitOrigPs;
+            }
+            if (!g_blitPsBindLogged)
+            {
+                g_blitPsBindLogged = 1;
+                log_core("mgsvcs_core: status hud bind-time swap active");
+            }
+        }
+    }
+    if (g_origPSSet != NULL)
+    {
+        g_origPSSet(self, bind, instances, num_instances);
+    }
+}
+
+static void STDMETHODCALLTYPE HookCSSetShader(
+    ID3D11DeviceContext* self,
+    ID3D11ComputeShader* shader,
+    ID3D11ClassInstance* const* instances,
+    UINT num_instances)
+{
+    ID3D11ComputeShader* bind = shader;
+    if (g_aoOrigCs != NULL && g_aoProbeCs != NULL &&
+        (shader == g_aoOrigCs || shader == g_aoProbeCs))
+    {
+        bind = g_aoLive ? g_aoProbeCs : g_aoOrigCs;
+        if (!g_aoCsBindLogged)
+        {
+            g_aoCsBindLogged = 1;
+            log_core("mgsvcs_core: ao cs bind-time swap active");
+        }
+    }
+    if (g_origCSSet != NULL)
+    {
+        g_origCSSet(self, bind, instances, num_instances);
+    }
+}
+
+static void patch_context(ID3D11DeviceContext* ctx);
+
+static HRESULT STDMETHODCALLTYPE HookCreateDeferredContext(
+    ID3D11Device* self,
+    UINT flags,
+    ID3D11DeviceContext** out_ctx)
+{
+    HRESULT hr;
+    if (g_origCreateDef == NULL)
+    {
+        return E_FAIL;
+    }
+    hr = g_origCreateDef(self, flags, out_ctx);
+    if (SUCCEEDED(hr) && out_ctx != NULL)
+    {
+        patch_context(*out_ctx);
+    }
+    return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE HookCreateDeferredContext1(
+    ID3D11Device* self,
+    UINT flags,
+    ID3D11DeviceContext1** out_ctx)
+{
+    HRESULT hr;
+    if (g_origCreateDef1 == NULL)
+    {
+        return E_FAIL;
+    }
+    hr = g_origCreateDef1(self, flags, out_ctx);
+    if (SUCCEEDED(hr) && out_ctx != NULL)
+    {
+        patch_context(*out_ctx);
+    }
+    return hr;
+}
+
+static void STDMETHODCALLTYPE HookGetImmediateContext(
+    ID3D11Device* self,
+    ID3D11DeviceContext** out_ctx)
+{
+    if (g_origGetImm == NULL)
+    {
+        return;
+    }
+    g_origGetImm(self, out_ctx);
+    if (out_ctx != NULL)
+    {
+        patch_context(*out_ctx);
+    }
+}
+
+static void STDMETHODCALLTYPE HookGetImmediateContext1(
+    ID3D11Device* self,
+    ID3D11DeviceContext1** out_ctx)
+{
+    if (g_origGetImm1 == NULL)
+    {
+        return;
+    }
+    g_origGetImm1(self, out_ctx);
+    if (out_ctx != NULL)
+    {
+        patch_context(*out_ctx);
+    }
+}
+
+static const char* dxgi_format_name(DXGI_FORMAT format)
+{
+    switch (format)
+    {
+    case DXGI_FORMAT_R16G16B16A16_TYPELESS: return "R16G16B16A16_TYPELESS";
+    case DXGI_FORMAT_R16G16B16A16_FLOAT: return "R16G16B16A16_FLOAT";
+    case DXGI_FORMAT_R16G16_TYPELESS: return "R16G16_TYPELESS";
+    case DXGI_FORMAT_R16G16_FLOAT: return "R16G16_FLOAT";
+    case DXGI_FORMAT_R16G16_UNORM: return "R16G16_UNORM";
+    case DXGI_FORMAT_R32_TYPELESS: return "R32_TYPELESS";
+    case DXGI_FORMAT_R32_FLOAT: return "R32_FLOAT";
+    case DXGI_FORMAT_R32_UINT: return "R32_UINT";
+    case DXGI_FORMAT_R32_SINT: return "R32_SINT";
+    case DXGI_FORMAT_R24G8_TYPELESS: return "R24G8_TYPELESS";
+    case DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS: return "R32_FLOAT_X8X24_TYPELESS";
+    case DXGI_FORMAT_X32_TYPELESS_G8X24_UINT: return "X32_TYPELESS_G8X24_UINT";
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS: return "R8G8B8A8_TYPELESS";
+    case DXGI_FORMAT_R8G8B8A8_UNORM: return "R8G8B8A8_UNORM";
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: return "R8G8B8A8_UNORM_SRGB";
+    case DXGI_FORMAT_R24_UNORM_X8_TYPELESS: return "R24_UNORM_X8_TYPELESS";
+    case DXGI_FORMAT_X24_TYPELESS_G8_UINT: return "X24_TYPELESS_G8_UINT";
+    case DXGI_FORMAT_R8_TYPELESS: return "R8_TYPELESS";
+    case DXGI_FORMAT_R8_UNORM: return "R8_UNORM";
+    case DXGI_FORMAT_A8_UNORM: return "A8_UNORM";
+    case DXGI_FORMAT_R16_UNORM: return "R16_UNORM";
+    case DXGI_FORMAT_BC1_UNORM: return "BC1_UNORM";
+    case DXGI_FORMAT_BC1_UNORM_SRGB: return "BC1_UNORM_SRGB";
+    case DXGI_FORMAT_BC3_UNORM: return "BC3_UNORM";
+    case DXGI_FORMAT_B8G8R8A8_UNORM: return "B8G8R8A8_UNORM";
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS: return "B8G8R8A8_TYPELESS";
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: return "B8G8R8A8_UNORM_SRGB";
+    case DXGI_FORMAT_R32G8X24_TYPELESS: return "R32G8X24_TYPELESS";
+    case DXGI_FORMAT_D32_FLOAT: return "D32_FLOAT";
+    case DXGI_FORMAT_D24_UNORM_S8_UINT: return "D24_UNORM_S8_UINT";
+    case DXGI_FORMAT_D32_FLOAT_S8X24_UINT: return "D32_FLOAT_S8X24_UINT";
+    default: return NULL;
+    }
+}
+
+static void record_texture2d(const D3D11_TEXTURE2D_DESC* desc)
+{
+    char line[256];
+    char bind[48];
+    const char* fmt;
+    size_t i;
+    int is_new = 1;
+
+    if (!g_dumpTextures || desc == NULL)
+    {
+        return;
+    }
+
+    bind[0] = '\0';
+    if (desc->BindFlags & D3D11_BIND_RENDER_TARGET)
+    {
+        strcat_s(bind, "RT+");
+    }
+    if (desc->BindFlags & D3D11_BIND_DEPTH_STENCIL)
+    {
+        strcat_s(bind, "DS+");
+    }
+    if (desc->BindFlags & D3D11_BIND_SHADER_RESOURCE)
+    {
+        strcat_s(bind, "SRV+");
+    }
+    if (desc->BindFlags & D3D11_BIND_UNORDERED_ACCESS)
+    {
+        strcat_s(bind, "UAV+");
+    }
+    if (bind[0] == '\0')
+    {
+        strcat_s(bind, "none+");
+    }
+    bind[strlen(bind) - 1] = '\0';
+
+    if (g_csReady)
+    {
+        EnterCriticalSection(&g_logCs);
+    }
+    for (i = 0; i < g_seenTexCount; ++i)
+    {
+        if (g_seenTex[i].width == desc->Width &&
+            g_seenTex[i].height == desc->Height &&
+            g_seenTex[i].mips == desc->MipLevels &&
+            g_seenTex[i].samples == desc->SampleDesc.Count &&
+            g_seenTex[i].bind == desc->BindFlags &&
+            g_seenTex[i].format == desc->Format)
+        {
+            is_new = 0;
+            break;
+        }
+    }
+    if (is_new && g_seenTexCount < kMaxUniqueTex)
+    {
+        g_seenTex[g_seenTexCount].width = desc->Width;
+        g_seenTex[g_seenTexCount].height = desc->Height;
+        g_seenTex[g_seenTexCount].mips = desc->MipLevels;
+        g_seenTex[g_seenTexCount].samples = desc->SampleDesc.Count;
+        g_seenTex[g_seenTexCount].bind = desc->BindFlags;
+        g_seenTex[g_seenTexCount].format = desc->Format;
+        g_seenTexCount += 1;
+        fmt = dxgi_format_name(desc->Format);
+        if (fmt != NULL)
+        {
+            sprintf_s(line, sizeof(line), "tex2d %ux%u fmt=%s bind=%s mips=%u samples=%u unique=%llu",
+                desc->Width, desc->Height, fmt, bind, desc->MipLevels, desc->SampleDesc.Count,
+                (unsigned long long)g_seenTexCount);
+        }
+        else
+        {
+            sprintf_s(line, sizeof(line), "tex2d %ux%u fmt=%u bind=%s mips=%u samples=%u unique=%llu",
+                desc->Width, desc->Height, (unsigned)desc->Format, bind, desc->MipLevels,
+                desc->SampleDesc.Count, (unsigned long long)g_seenTexCount);
+        }
+        log_line("mgsvcs_textures.log", line);
+    }
+    if (g_csReady)
+    {
+        LeaveCriticalSection(&g_logCs);
+    }
+}
+
+static HRESULT STDMETHODCALLTYPE HookCreateTexture2D(
+    ID3D11Device* self,
+    const D3D11_TEXTURE2D_DESC* desc,
+    const D3D11_SUBRESOURCE_DATA* initial,
+    ID3D11Texture2D** out_tex)
+{
+    HRESULT hr;
+    if (g_origCreateTex2D == NULL)
+    {
+        return E_FAIL;
+    }
+    hr = g_origCreateTex2D(self, desc, initial, out_tex);
+    if (SUCCEEDED(hr))
+    {
+        record_texture2d(desc);
+    }
+    return hr;
+}
+
+static void format_token(DXGI_FORMAT format, char* out, size_t out_size)
+{
+    const char* name = dxgi_format_name(format);
+    if (name != NULL)
+    {
+        sprintf_s(out, out_size, "%s", name);
+        return;
+    }
+    if (format == DXGI_FORMAT_UNKNOWN)
+    {
+        sprintf_s(out, out_size, "inherit");
+        return;
+    }
+    sprintf_s(out, out_size, "%u", (unsigned)format);
+}
+
+static const char* rtv_dim_name(D3D11_RTV_DIMENSION dim)
+{
+    switch (dim)
+    {
+    case D3D11_RTV_DIMENSION_TEXTURE2D: return "TEX2D";
+    case D3D11_RTV_DIMENSION_TEXTURE2DARRAY: return "TEX2DARRAY";
+    case D3D11_RTV_DIMENSION_TEXTURE2DMS: return "TEX2DMS";
+    case D3D11_RTV_DIMENSION_TEXTURE3D: return "TEX3D";
+    case D3D11_RTV_DIMENSION_UNKNOWN: return "DEFAULT";
+    default: return "OTHER";
+    }
+}
+
+static const char* dsv_dim_name(D3D11_DSV_DIMENSION dim)
+{
+    switch (dim)
+    {
+    case D3D11_DSV_DIMENSION_TEXTURE2D: return "TEX2D";
+    case D3D11_DSV_DIMENSION_TEXTURE2DARRAY: return "TEX2DARRAY";
+    case D3D11_DSV_DIMENSION_TEXTURE2DMS: return "TEX2DMS";
+    case D3D11_DSV_DIMENSION_UNKNOWN: return "DEFAULT";
+    default: return "OTHER";
+    }
+}
+
+static const char* uav_dim_name(D3D11_UAV_DIMENSION dim)
+{
+    switch (dim)
+    {
+    case D3D11_UAV_DIMENSION_TEXTURE2D: return "TEX2D";
+    case D3D11_UAV_DIMENSION_TEXTURE2DARRAY: return "TEX2DARRAY";
+    case D3D11_UAV_DIMENSION_TEXTURE3D: return "TEX3D";
+    case D3D11_UAV_DIMENSION_BUFFER: return "BUFFER";
+    case D3D11_UAV_DIMENSION_UNKNOWN: return "DEFAULT";
+    default: return "OTHER";
+    }
+}
+
+static int resource_extent(
+    ID3D11Resource* resource,
+    UINT* width,
+    UINT* height,
+    UINT* depth,
+    UINT* array_size,
+    DXGI_FORMAT* format)
+{
+    ID3D11Texture2D* tex2 = NULL;
+    ID3D11Texture3D* tex3 = NULL;
+    D3D11_TEXTURE2D_DESC d2 = {};
+    D3D11_TEXTURE3D_DESC d3 = {};
+
+    if (resource == NULL)
+    {
+        return 0;
+    }
+    if (SUCCEEDED(resource->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&tex2))) && tex2 != NULL)
+    {
+        tex2->GetDesc(&d2);
+        tex2->Release();
+        *width = d2.Width;
+        *height = d2.Height;
+        *depth = 1;
+        *array_size = d2.ArraySize;
+        *format = d2.Format;
+        return 2;
+    }
+    if (SUCCEEDED(resource->QueryInterface(__uuidof(ID3D11Texture3D), reinterpret_cast<void**>(&tex3))) && tex3 != NULL)
+    {
+        tex3->GetDesc(&d3);
+        tex3->Release();
+        *width = d3.Width;
+        *height = d3.Height;
+        *depth = d3.Depth;
+        *array_size = 1;
+        *format = d3.Format;
+        return 3;
+    }
+    return 0;
+}
+
+static void record_view(
+    const char* kind_name,
+    UINT kind,
+    UINT width,
+    UINT height,
+    UINT depth,
+    UINT array_size,
+    DXGI_FORMAT res_fmt,
+    DXGI_FORMAT view_fmt,
+    UINT dim,
+    UINT mip,
+    UINT flags,
+    const char* dim_name)
+{
+    UniqueView row;
+    char line[320];
+    char res_name[48];
+    char view_name[48];
+    size_t i;
+    int is_new = 1;
+
+    if (!g_dumpViews)
+    {
+        return;
+    }
+
+    row.width = width;
+    row.height = height;
+    row.depth = depth;
+    row.array_size = array_size;
+    row.mip = mip;
+    row.flags = flags;
+    row.kind = kind;
+    row.dim = dim;
+    row.res_fmt = res_fmt;
+    row.view_fmt = view_fmt;
+
+    if (g_csReady)
+    {
+        EnterCriticalSection(&g_logCs);
+    }
+    for (i = 0; i < g_seenViewCount; ++i)
+    {
+        if (g_seenView[i].width == row.width &&
+            g_seenView[i].height == row.height &&
+            g_seenView[i].depth == row.depth &&
+            g_seenView[i].array_size == row.array_size &&
+            g_seenView[i].mip == row.mip &&
+            g_seenView[i].flags == row.flags &&
+            g_seenView[i].kind == row.kind &&
+            g_seenView[i].dim == row.dim &&
+            g_seenView[i].res_fmt == row.res_fmt &&
+            g_seenView[i].view_fmt == row.view_fmt)
+        {
+            is_new = 0;
+            break;
+        }
+    }
+    if (is_new && g_seenViewCount < kMaxUniqueView)
+    {
+        g_seenView[g_seenViewCount] = row;
+        g_seenViewCount += 1;
+        format_token(res_fmt, res_name, sizeof(res_name));
+        format_token(view_fmt, view_name, sizeof(view_name));
+        sprintf_s(line, sizeof(line),
+            "%s %ux%ux%u arr=%u res=%s view=%s dim=%s mip=%u flags=%u unique=%llu",
+            kind_name, width, height, depth, array_size, res_name, view_name, dim_name, mip, flags,
+            (unsigned long long)g_seenViewCount);
+        log_line("mgsvcs_views.log", line);
+    }
+    if (g_csReady)
+    {
+        LeaveCriticalSection(&g_logCs);
+    }
+}
+
+static HRESULT STDMETHODCALLTYPE HookCreateRenderTargetView(
+    ID3D11Device* self,
+    ID3D11Resource* resource,
+    const D3D11_RENDER_TARGET_VIEW_DESC* desc,
+    ID3D11RenderTargetView** out_view)
+{
+    HRESULT hr;
+    UINT width = 0;
+    UINT height = 0;
+    UINT depth = 0;
+    UINT array_size = 1;
+    DXGI_FORMAT res_fmt = DXGI_FORMAT_UNKNOWN;
+    DXGI_FORMAT view_fmt = DXGI_FORMAT_UNKNOWN;
+    UINT dim = (UINT)D3D11_RTV_DIMENSION_UNKNOWN;
+    UINT mip = 0;
+
+    if (g_origCreateRtv == NULL)
+    {
+        return E_FAIL;
+    }
+    hr = g_origCreateRtv(self, resource, desc, out_view);
+    if (SUCCEEDED(hr) && resource_extent(resource, &width, &height, &depth, &array_size, &res_fmt))
+    {
+        if (desc != NULL)
+        {
+            view_fmt = desc->Format;
+            dim = (UINT)desc->ViewDimension;
+            if (desc->ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D)
+            {
+                mip = desc->Texture2D.MipSlice;
+            }
+            else if (desc->ViewDimension == D3D11_RTV_DIMENSION_TEXTURE3D)
+            {
+                mip = desc->Texture3D.MipSlice;
+            }
+        }
+        record_view("rtv", 1, width, height, depth, array_size, res_fmt, view_fmt, dim, mip, 0,
+            rtv_dim_name(desc != NULL ? desc->ViewDimension : D3D11_RTV_DIMENSION_UNKNOWN));
+    }
+    return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE HookCreateDepthStencilView(
+    ID3D11Device* self,
+    ID3D11Resource* resource,
+    const D3D11_DEPTH_STENCIL_VIEW_DESC* desc,
+    ID3D11DepthStencilView** out_view)
+{
+    HRESULT hr;
+    UINT width = 0;
+    UINT height = 0;
+    UINT depth = 0;
+    UINT array_size = 1;
+    DXGI_FORMAT res_fmt = DXGI_FORMAT_UNKNOWN;
+    DXGI_FORMAT view_fmt = DXGI_FORMAT_UNKNOWN;
+    UINT dim = (UINT)D3D11_DSV_DIMENSION_UNKNOWN;
+    UINT mip = 0;
+    UINT flags = 0;
+
+    if (g_origCreateDsv == NULL)
+    {
+        return E_FAIL;
+    }
+    hr = g_origCreateDsv(self, resource, desc, out_view);
+    if (SUCCEEDED(hr) && resource_extent(resource, &width, &height, &depth, &array_size, &res_fmt))
+    {
+        if (desc != NULL)
+        {
+            view_fmt = desc->Format;
+            dim = (UINT)desc->ViewDimension;
+            flags = desc->Flags;
+            if (desc->ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2D)
+            {
+                mip = desc->Texture2D.MipSlice;
+            }
+        }
+        record_view("dsv", 2, width, height, depth, array_size, res_fmt, view_fmt, dim, mip, flags,
+            dsv_dim_name(desc != NULL ? desc->ViewDimension : D3D11_DSV_DIMENSION_UNKNOWN));
+    }
+    return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE HookCreateUnorderedAccessView(
+    ID3D11Device* self,
+    ID3D11Resource* resource,
+    const D3D11_UNORDERED_ACCESS_VIEW_DESC* desc,
+    ID3D11UnorderedAccessView** out_view)
+{
+    HRESULT hr;
+    UINT width = 0;
+    UINT height = 0;
+    UINT depth = 0;
+    UINT array_size = 1;
+    DXGI_FORMAT res_fmt = DXGI_FORMAT_UNKNOWN;
+    DXGI_FORMAT view_fmt = DXGI_FORMAT_UNKNOWN;
+    UINT dim = (UINT)D3D11_UAV_DIMENSION_UNKNOWN;
+    UINT mip = 0;
+    UINT flags = 0;
+    ID3D11Buffer* buf = NULL;
+    D3D11_BUFFER_DESC bd = {};
+
+    if (g_origCreateUav == NULL)
+    {
+        return E_FAIL;
+    }
+    hr = g_origCreateUav(self, resource, desc, out_view);
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+    if (desc != NULL)
+    {
+        view_fmt = desc->Format;
+        dim = (UINT)desc->ViewDimension;
+        if (desc->ViewDimension == D3D11_UAV_DIMENSION_TEXTURE2D)
+        {
+            mip = desc->Texture2D.MipSlice;
+        }
+        else if (desc->ViewDimension == D3D11_UAV_DIMENSION_TEXTURE3D)
+        {
+            mip = desc->Texture3D.MipSlice;
+        }
+        else if (desc->ViewDimension == D3D11_UAV_DIMENSION_BUFFER)
+        {
+            flags = desc->Buffer.Flags;
+        }
+    }
+    if (resource_extent(resource, &width, &height, &depth, &array_size, &res_fmt))
+    {
+        record_view("uav", 3, width, height, depth, array_size, res_fmt, view_fmt, dim, mip, flags,
+            uav_dim_name(desc != NULL ? desc->ViewDimension : D3D11_UAV_DIMENSION_UNKNOWN));
+    }
+    else if (resource != NULL &&
+        SUCCEEDED(resource->QueryInterface(__uuidof(ID3D11Buffer), reinterpret_cast<void**>(&buf))) &&
+        buf != NULL)
+    {
+        buf->GetDesc(&bd);
+        buf->Release();
+        record_view("uav", 3, bd.ByteWidth, 0, 0, 1, DXGI_FORMAT_UNKNOWN, view_fmt, dim, 0, flags,
+            uav_dim_name(desc != NULL ? desc->ViewDimension : D3D11_UAV_DIMENSION_BUFFER));
+    }
+    return hr;
+}
+
+static int patch_slot(void* com_object, UINT slot, void* hook, void** orig_storage)
+{
+    void** vtable;
+    DWORD old_protect = 0;
+    DWORD tmp = 0;
+    void* current;
+
+    if (com_object == NULL)
+    {
+        return 0;
+    }
+
+    vtable = *reinterpret_cast<void***>(com_object);
+    current = vtable[slot];
+    if (current == hook)
+    {
+        return 1;
+    }
+    if (orig_storage != NULL && *orig_storage == NULL)
+    {
+        *orig_storage = current;
+    }
+
+    if (!VirtualProtect(&vtable[slot], sizeof(void*), PAGE_EXECUTE_READWRITE, &old_protect))
+    {
+        log_core("mgsvcs_core: VirtualProtect on vtable failed");
+        return 0;
+    }
+    vtable[slot] = hook;
+    VirtualProtect(&vtable[slot], sizeof(void*), old_protect, &tmp);
+    return 1;
+}
+
+static void patch_context(ID3D11DeviceContext* ctx)
+{
+    ID3D11DeviceContext1* ctx1 = NULL;
+    ID3D11DeviceContext2* ctx2 = NULL;
+    ID3D11DeviceContext3* ctx3 = NULL;
+    ID3D11DeviceContext4* ctx4 = NULL;
+
+    if (ctx == NULL || !replacements_armed())
+    {
+        return;
+    }
+    patch_slot(ctx, kPSSetShaderSlot, reinterpret_cast<void*>(&HookPSSetShader),
+        reinterpret_cast<void**>(&g_origPSSet));
+    patch_slot(ctx, kCSSetShaderSlot, reinterpret_cast<void*>(&HookCSSetShader),
+        reinterpret_cast<void**>(&g_origCSSet));
+    if (SUCCEEDED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&ctx1))) && ctx1)
+    {
+        patch_slot(ctx1, kPSSetShaderSlot, reinterpret_cast<void*>(&HookPSSetShader),
+            reinterpret_cast<void**>(&g_origPSSet));
+        patch_slot(ctx1, kCSSetShaderSlot, reinterpret_cast<void*>(&HookCSSetShader),
+            reinterpret_cast<void**>(&g_origCSSet));
+        ctx1->Release();
+    }
+    if (SUCCEEDED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext2), reinterpret_cast<void**>(&ctx2))) && ctx2)
+    {
+        patch_slot(ctx2, kPSSetShaderSlot, reinterpret_cast<void*>(&HookPSSetShader),
+            reinterpret_cast<void**>(&g_origPSSet));
+        patch_slot(ctx2, kCSSetShaderSlot, reinterpret_cast<void*>(&HookCSSetShader),
+            reinterpret_cast<void**>(&g_origCSSet));
+        ctx2->Release();
+    }
+    if (SUCCEEDED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext3), reinterpret_cast<void**>(&ctx3))) && ctx3)
+    {
+        patch_slot(ctx3, kPSSetShaderSlot, reinterpret_cast<void*>(&HookPSSetShader),
+            reinterpret_cast<void**>(&g_origPSSet));
+        patch_slot(ctx3, kCSSetShaderSlot, reinterpret_cast<void*>(&HookCSSetShader),
+            reinterpret_cast<void**>(&g_origCSSet));
+        ctx3->Release();
+    }
+    if (SUCCEEDED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext4), reinterpret_cast<void**>(&ctx4))) && ctx4)
+    {
+        patch_slot(ctx4, kPSSetShaderSlot, reinterpret_cast<void*>(&HookPSSetShader),
+            reinterpret_cast<void**>(&g_origPSSet));
+        patch_slot(ctx4, kCSSetShaderSlot, reinterpret_cast<void*>(&HookCSSetShader),
+            reinterpret_cast<void**>(&g_origCSSet));
+        ctx4->Release();
+    }
+}
+
+static void patch_ao_device_slots(void* obj, int device1_plus)
+{
+    if (!replacements_armed())
+    {
+        return;
+    }
+    if (g_aoProbe)
+    {
+        patch_slot(obj, kCreateComputeShaderSlot, reinterpret_cast<void*>(&HookCreateComputeShader),
+            reinterpret_cast<void**>(&g_origCreateCs));
+    }
+    patch_slot(obj, kCreateDeferredContextSlot, reinterpret_cast<void*>(&HookCreateDeferredContext),
+        reinterpret_cast<void**>(&g_origCreateDef));
+    patch_slot(obj, kGetImmediateContextSlot, reinterpret_cast<void*>(&HookGetImmediateContext),
+        reinterpret_cast<void**>(&g_origGetImm));
+    if (device1_plus)
+    {
+        patch_slot(obj, kGetImmediateContext1Slot, reinterpret_cast<void*>(&HookGetImmediateContext1),
+            reinterpret_cast<void**>(&g_origGetImm1));
+        patch_slot(obj, kCreateDeferredContext1Slot, reinterpret_cast<void*>(&HookCreateDeferredContext1),
+            reinterpret_cast<void**>(&g_origCreateDef1));
+    }
+}
+
+template <typename T>
+static void patch_qi_device(ID3D11Device* device, int device1_plus)
+{
+    T* extra = NULL;
+    if (SUCCEEDED(device->QueryInterface(__uuidof(T), reinterpret_cast<void**>(&extra))) && extra)
+    {
+        if (g_dumpEnabled || replacements_armed() || g_tintSimplePs)
+        {
+            patch_slot(extra, kCreatePixelShaderSlot, reinterpret_cast<void*>(&HookCreatePixelShader),
+                reinterpret_cast<void**>(&g_origCreatePs));
+        }
+        if (g_dumpTextures)
+        {
+            patch_slot(extra, kCreateTexture2DSlot, reinterpret_cast<void*>(&HookCreateTexture2D),
+                reinterpret_cast<void**>(&g_origCreateTex2D));
+        }
+        if (g_dumpViews)
+        {
+            patch_slot(extra, kCreateRenderTargetViewSlot, reinterpret_cast<void*>(&HookCreateRenderTargetView),
+                reinterpret_cast<void**>(&g_origCreateRtv));
+            patch_slot(extra, kCreateDepthStencilViewSlot, reinterpret_cast<void*>(&HookCreateDepthStencilView),
+                reinterpret_cast<void**>(&g_origCreateDsv));
+            patch_slot(extra, kCreateUnorderedAccessViewSlot, reinterpret_cast<void*>(&HookCreateUnorderedAccessView),
+                reinterpret_cast<void**>(&g_origCreateUav));
+        }
+        patch_ao_device_slots(extra, device1_plus);
+        extra->Release();
+    }
+}
+
+static void patch_device_family(ID3D11Device* device)
+{
+    if (g_dumpEnabled || replacements_armed() || g_tintSimplePs)
+    {
+        patch_slot(device, kCreatePixelShaderSlot, reinterpret_cast<void*>(&HookCreatePixelShader),
+            reinterpret_cast<void**>(&g_origCreatePs));
+    }
+    if (g_dumpTextures)
+    {
+        patch_slot(device, kCreateTexture2DSlot, reinterpret_cast<void*>(&HookCreateTexture2D),
+            reinterpret_cast<void**>(&g_origCreateTex2D));
+    }
+    if (g_dumpViews)
+    {
+        patch_slot(device, kCreateRenderTargetViewSlot, reinterpret_cast<void*>(&HookCreateRenderTargetView),
+            reinterpret_cast<void**>(&g_origCreateRtv));
+        patch_slot(device, kCreateDepthStencilViewSlot, reinterpret_cast<void*>(&HookCreateDepthStencilView),
+            reinterpret_cast<void**>(&g_origCreateDsv));
+        patch_slot(device, kCreateUnorderedAccessViewSlot, reinterpret_cast<void*>(&HookCreateUnorderedAccessView),
+            reinterpret_cast<void**>(&g_origCreateUav));
+    }
+    patch_ao_device_slots(device, 0);
+    patch_qi_device<ID3D11Device1>(device, 1);
+    patch_qi_device<ID3D11Device2>(device, 1);
+    patch_qi_device<ID3D11Device3>(device, 1);
+    patch_qi_device<ID3D11Device4>(device, 1);
+    patch_qi_device<ID3D11Device5>(device, 1);
+}
+
+static void release_overlay(void)
+{
+    if (g_overlay.cb)
+    {
+        g_overlay.cb->Release();
+    }
+    if (g_overlay.raster)
+    {
+        g_overlay.raster->Release();
+    }
+    if (g_overlay.depth)
+    {
+        g_overlay.depth->Release();
+    }
+    if (g_overlay.blend)
+    {
+        g_overlay.blend->Release();
+    }
+    if (g_overlay.ps)
+    {
+        g_overlay.ps->Release();
+    }
+    if (g_overlay.vs)
+    {
+        g_overlay.vs->Release();
+    }
+    memset(&g_overlay, 0, sizeof(g_overlay));
+}
+
+static int compile_shader(ID3D11Device* device, const char* src, const char* target, ID3DBlob** blob)
+{
+    ID3DBlob* err = NULL;
+    HRESULT hr = D3DCompile(src, strlen(src), NULL, NULL, NULL, "main", target,
+        D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, blob, &err);
+    if (FAILED(hr))
+    {
+        log_core("mgsvcs_core: D3DCompile failed");
+        if (err)
+        {
+            err->Release();
+        }
+        return 0;
+    }
+    if (err)
+    {
+        err->Release();
+    }
+    (void)device;
+    return 1;
+}
+
+static int ensure_overlay(ID3D11Device* device)
+{
+    ID3DBlob* vs_blob = NULL;
+    ID3DBlob* ps_blob = NULL;
+    D3D11_BLEND_DESC blend = {};
+    D3D11_DEPTH_STENCIL_DESC depth = {};
+    D3D11_RASTERIZER_DESC raster = {};
+    D3D11_BUFFER_DESC cb = {};
+    HRESULT hr;
+
+    if (g_overlay.device == device && g_overlay.ps != NULL && g_overlay.vs != NULL)
+    {
+        return 1;
+    }
+    release_overlay();
+
+    if (!compile_shader(device, kVsSrc, "vs_5_0", &vs_blob))
+    {
+        return 0;
+    }
+    if (!compile_shader(device, kPsSrc, "ps_5_0", &ps_blob))
+    {
+        vs_blob->Release();
+        return 0;
+    }
+
+    hr = device->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), NULL, &g_overlay.vs);
+    vs_blob->Release();
+    if (FAILED(hr))
+    {
+        ps_blob->Release();
+        log_core("mgsvcs_core: CreateVertexShader (tint) failed");
+        return 0;
+    }
+    hr = device->CreatePixelShader(ps_blob->GetBufferPointer(), ps_blob->GetBufferSize(), NULL, &g_overlay.ps);
+    ps_blob->Release();
+    if (FAILED(hr))
+    {
+        release_overlay();
+        log_core("mgsvcs_core: CreatePixelShader (tint) failed");
+        return 0;
+    }
+
+    blend.RenderTarget[0].BlendEnable = TRUE;
+    blend.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+    blend.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+    blend.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+    blend.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+    blend.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+    blend.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    if (FAILED(device->CreateBlendState(&blend, &g_overlay.blend)))
+    {
+        release_overlay();
+        return 0;
+    }
+
+    depth.DepthEnable = FALSE;
+    depth.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+    if (FAILED(device->CreateDepthStencilState(&depth, &g_overlay.depth)))
+    {
+        release_overlay();
+        return 0;
+    }
+
+    raster.FillMode = D3D11_FILL_SOLID;
+    raster.CullMode = D3D11_CULL_NONE;
+    raster.DepthClipEnable = TRUE;
+    if (FAILED(device->CreateRasterizerState(&raster, &g_overlay.raster)))
+    {
+        release_overlay();
+        return 0;
+    }
+
+    cb.ByteWidth = 16;
+    cb.Usage = D3D11_USAGE_DYNAMIC;
+    cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    cb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(device->CreateBuffer(&cb, NULL, &g_overlay.cb)))
+    {
+        release_overlay();
+        return 0;
+    }
+
+    g_overlay.device = device;
+    if (!g_tintReadyLogged)
+    {
+        g_tintReadyLogged = 1;
+        log_core("mgsvcs_core: tint overlay shaders ready");
+    }
+    return 1;
+}
+
+static void draw_tint(IDXGISwapChain* swap)
+{
+    ID3D11Device* device = NULL;
+    ID3D11DeviceContext* ctx = NULL;
+    ID3D11Texture2D* back = NULL;
+    ID3D11RenderTargetView* rtv = NULL;
+    D3D11_TEXTURE2D_DESC td = {};
+    D3D11_VIEWPORT vp = {};
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    float tint[4];
+    FLOAT factor[4] = { 0, 0, 0, 0 };
+
+    ID3D11RenderTargetView* old_rtv = NULL;
+    ID3D11DepthStencilView* old_dsv = NULL;
+    UINT nvp = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+    D3D11_VIEWPORT old_vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
+    ID3D11BlendState* old_blend = NULL;
+    FLOAT old_factor[4];
+    UINT old_mask = 0;
+    ID3D11DepthStencilState* old_depth = NULL;
+    UINT old_stencil = 0;
+    ID3D11RasterizerState* old_rs = NULL;
+    ID3D11VertexShader* old_vs = NULL;
+    ID3D11PixelShader* old_ps = NULL;
+    ID3D11InputLayout* old_layout = NULL;
+    D3D11_PRIMITIVE_TOPOLOGY old_topo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    ID3D11Buffer* old_cb = NULL;
+
+    if (FAILED(swap->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&device))) || device == NULL)
+    {
+        return;
+    }
+    if (!ensure_overlay(device))
+    {
+        device->Release();
+        return;
+    }
+
+    device->GetImmediateContext(&ctx);
+    if (ctx == NULL)
+    {
+        device->Release();
+        return;
+    }
+
+    if (FAILED(swap->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back))) || back == NULL)
+    {
+        ctx->Release();
+        device->Release();
+        return;
+    }
+    if (FAILED(device->CreateRenderTargetView(back, NULL, &rtv)) || rtv == NULL)
+    {
+        back->Release();
+        ctx->Release();
+        device->Release();
+        return;
+    }
+    back->GetDesc(&td);
+
+    tint[0] = 1.0f;
+    tint[1] = 0.0f;
+    tint[2] = 1.0f;
+    tint[3] = g_tintAlpha;
+    if (SUCCEEDED(ctx->Map(g_overlay.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)) && mapped.pData)
+    {
+        memcpy(mapped.pData, tint, sizeof(tint));
+        ctx->Unmap(g_overlay.cb, 0);
+    }
+
+    ctx->OMGetRenderTargets(1, &old_rtv, &old_dsv);
+    ctx->RSGetViewports(&nvp, old_vp);
+    ctx->OMGetBlendState(&old_blend, old_factor, &old_mask);
+    ctx->OMGetDepthStencilState(&old_depth, &old_stencil);
+    ctx->RSGetState(&old_rs);
+    ctx->VSGetShader(&old_vs, NULL, NULL);
+    ctx->PSGetShader(&old_ps, NULL, NULL);
+    ctx->IAGetInputLayout(&old_layout);
+    ctx->IAGetPrimitiveTopology(&old_topo);
+    ctx->PSGetConstantBuffers(0, 1, &old_cb);
+
+    vp.Width = (float)td.Width;
+    vp.Height = (float)td.Height;
+    vp.MinDepth = 0.0f;
+    vp.MaxDepth = 1.0f;
+
+    ctx->OMSetRenderTargets(1, &rtv, NULL);
+    ctx->RSSetViewports(1, &vp);
+    ctx->OMSetBlendState(g_overlay.blend, factor, 0xffffffff);
+    ctx->OMSetDepthStencilState(g_overlay.depth, 0);
+    ctx->RSSetState(g_overlay.raster);
+    ctx->IASetInputLayout(NULL);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->VSSetShader(g_overlay.vs, NULL, 0);
+    ctx->PSSetShader(g_overlay.ps, NULL, 0);
+    ctx->PSSetConstantBuffers(0, 1, &g_overlay.cb);
+    ctx->Draw(3, 0);
+
+    ctx->OMSetRenderTargets(1, &old_rtv, old_dsv);
+    ctx->RSSetViewports(nvp, old_vp);
+    ctx->OMSetBlendState(old_blend, old_factor, old_mask);
+    ctx->OMSetDepthStencilState(old_depth, old_stencil);
+    ctx->RSSetState(old_rs);
+    ctx->IASetInputLayout(old_layout);
+    ctx->IASetPrimitiveTopology(old_topo);
+    ctx->VSSetShader(old_vs, NULL, 0);
+    ctx->PSSetShader(old_ps, NULL, 0);
+    ctx->PSSetConstantBuffers(0, 1, &old_cb);
+
+    if (old_cb)
+    {
+        old_cb->Release();
+    }
+    if (old_layout)
+    {
+        old_layout->Release();
+    }
+    if (old_vs)
+    {
+        old_vs->Release();
+    }
+    if (old_ps)
+    {
+        old_ps->Release();
+    }
+    if (old_rs)
+    {
+        old_rs->Release();
+    }
+    if (old_depth)
+    {
+        old_depth->Release();
+    }
+    if (old_blend)
+    {
+        old_blend->Release();
+    }
+    if (old_dsv)
+    {
+        old_dsv->Release();
+    }
+    if (old_rtv)
+    {
+        old_rtv->Release();
+    }
+    rtv->Release();
+    back->Release();
+    ctx->Release();
+    device->Release();
+}
+
+static HRESULT STDMETHODCALLTYPE HookPresent(IDXGISwapChain* self, UINT sync_interval, UINT flags)
+{
+    if (g_origPresent == NULL)
+    {
+        return E_FAIL;
+    }
+    if (g_tintEnabled && kTintOverlayAllowed && (flags & DXGI_PRESENT_TEST) == 0)
+    {
+        draw_tint(self);
+    }
+    else if (g_presentHookEnabled && !g_presentNoopLogged)
+    {
+        g_presentNoopLogged = 1;
+        log_core("mgsvcs_core: Present no-op called");
+    }
+    return g_origPresent(self, sync_interval, flags);
+}
+
+static int parse_hotkey(const char* s)
+{
+    char buf[32];
+    size_t n = 0;
+    int f;
+
+    while (*s == ' ' || *s == '\t')
+    {
+        s++;
+    }
+    while (*s != 0 && *s != ';' && *s != '\n' && *s != '\r' && n < sizeof(buf) - 1)
+    {
+        buf[n++] = *s++;
+    }
+    buf[n] = 0;
+    while (n > 0 && (buf[n - 1] == ' ' || buf[n - 1] == '\t'))
+    {
+        buf[--n] = 0;
+    }
+    if ((buf[0] == 'F' || buf[0] == 'f') && buf[1] >= '1' && buf[1] <= '9')
+    {
+        f = atoi(buf + 1);
+        if (f >= 1 && f <= 12)
+        {
+            return VK_F1 + (f - 1);
+        }
+    }
+    return VK_F8;
+}
+
+static DWORD WINAPI ao_toggle_thread(LPVOID param)
+{
+    int prev_ao = 0;
+    int prev_bloom = 0;
+    int prev_grade = 0;
+    (void)param;
+    for (;;)
+    {
+        int down;
+        Sleep(50);
+        if (ao_armed())
+        {
+            down = (GetAsyncKeyState(g_aoHotkey) & 0x8000) != 0;
+            if (down && !prev_ao)
+            {
+                char line[96];
+                g_aoLive = g_aoLive ? 0 : 1;
+                sprintf_s(line, sizeof(line), "mgsvcs_core: ao live=%d (hotkey)", g_aoLive);
+                log_core(line);
+                MessageBeep(g_aoLive ? MB_ICONASTERISK : MB_OK);
+            }
+            prev_ao = down ? 1 : 0;
+        }
+        if (bloom_armed())
+        {
+            down = (GetAsyncKeyState(g_bloomHotkey) & 0x8000) != 0;
+            if (down && !prev_bloom)
+            {
+                char line[96];
+                g_bloomLive = g_bloomLive ? 0 : 1;
+                sprintf_s(line, sizeof(line), "mgsvcs_core: bloom live=%d (hotkey)", g_bloomLive);
+                log_core(line);
+                MessageBeep(g_bloomLive ? MB_ICONEXCLAMATION : MB_OK);
+            }
+            prev_bloom = down ? 1 : 0;
+        }
+        if (grade_armed())
+        {
+            down = (GetAsyncKeyState(g_gradeHotkey) & 0x8000) != 0;
+            if (down && !prev_grade)
+            {
+                char line[96];
+                g_gradeLive = g_gradeLive ? 0 : 1;
+                sprintf_s(line, sizeof(line), "mgsvcs_core: grade live=%d (hotkey)", g_gradeLive);
+                log_core(line);
+                MessageBeep(g_gradeLive ? MB_ICONEXCLAMATION : MB_OK);
+            }
+            prev_grade = down ? 1 : 0;
+        }
+    }
+}
+
+static void read_ini(void)
+{
+    FILE* f = NULL;
+    char line[256];
+    g_dumpEnabled = 1;
+    g_dumpTextures = 1;
+    g_dumpViews = 1;
+    g_tintEnabled = 0;
+    g_presentHookEnabled = 0;
+    g_tintSimplePs = 0;
+    g_statusHud = 1;
+    g_aoProbe = 0;
+    g_aoEnable = 0;
+    g_aoIntensity = 1.0f;
+    g_aoLive = 0;
+    g_aoHotkey = VK_F8;
+    g_bloomProbe = 0;
+    g_bloomEnable = 0;
+    g_bloomIntensity = 1.0f;
+    g_bloomThreshold = 0.12f;
+    g_bloomLive = 0;
+    g_bloomHotkey = VK_F9;
+    g_gradeProbe = 0;
+    g_gradeEnable = 0;
+    g_gradeLive = 0;
+    g_gradeHotkey = VK_F10;
+    g_tintAlpha = 0.28f;
+    if (fopen_s(&f, "mgsvcs.ini", "r") != 0 || f == NULL)
+    {
+        return;
+    }
+    {
+        char section[64] = "";
+        while (fgets(line, sizeof(line), f))
+        {
+            char* eq;
+            if (line[0] == ';' || line[0] == '#' )
+            {
+                continue;
+            }
+            if (line[0] == '[')
+            {
+                size_t n = 0;
+                const char* start = line + 1;
+                while (start[n] != 0 && start[n] != ']' && n < sizeof(section) - 1)
+                {
+                    section[n] = start[n];
+                    n++;
+                }
+                section[n] = 0;
+                continue;
+            }
+            eq = strchr(line, '=');
+            if (eq == NULL)
+            {
+                continue;
+            }
+            if (strstr(line, "dump_pixel_shaders"))
+            {
+                g_dumpEnabled = atoi(eq + 1) != 0;
+            }
+            else if (strstr(line, "dump_textures"))
+            {
+                g_dumpTextures = atoi(eq + 1) != 0;
+            }
+            else if (strstr(line, "dump_views"))
+            {
+                g_dumpViews = atoi(eq + 1) != 0;
+            }
+            else if (strstr(line, "status_hud"))
+            {
+                g_statusHud = atoi(eq + 1) != 0;
+            }
+            else if (strstr(line, "tint_simple_ps"))
+            {
+                g_tintSimplePs = atoi(eq + 1) != 0;
+            }
+            else if (strstr(line, "present_noop"))
+            {
+                g_presentHookEnabled = atoi(eq + 1) != 0;
+            }
+            else if (strstr(line, "tint_overlay"))
+            {
+                g_tintEnabled = atoi(eq + 1) != 0;
+            }
+            else if (strstr(line, "tint_alpha"))
+            {
+                g_tintAlpha = (float)atof(eq + 1);
+                if (g_tintAlpha < 0.0f)
+                {
+                    g_tintAlpha = 0.0f;
+                }
+                if (g_tintAlpha > 1.0f)
+                {
+                    g_tintAlpha = 1.0f;
+                }
+            }
+            else if (_stricmp(section, "ao") == 0 && strstr(line, "hotkey"))
+            {
+                g_aoHotkey = parse_hotkey(eq + 1);
+            }
+            else if (_stricmp(section, "ao") == 0 && strstr(line, "probe"))
+            {
+                g_aoProbe = atoi(eq + 1) != 0;
+            }
+            else if (_stricmp(section, "ao") == 0 && strstr(line, "enable"))
+            {
+                g_aoEnable = atoi(eq + 1) != 0;
+            }
+            else if (_stricmp(section, "ao") == 0 && strstr(line, "intensity"))
+            {
+                g_aoIntensity = (float)atof(eq + 1);
+                if (g_aoIntensity < 0.0f)
+                {
+                    g_aoIntensity = 0.0f;
+                }
+                if (g_aoIntensity > 4.0f)
+                {
+                    g_aoIntensity = 4.0f;
+                }
+            }
+            else if (_stricmp(section, "bloom") == 0 && strstr(line, "intensity"))
+            {
+                g_bloomIntensity = (float)atof(eq + 1);
+                if (g_bloomIntensity < 0.0f)
+                {
+                    g_bloomIntensity = 0.0f;
+                }
+                if (g_bloomIntensity > 4.0f)
+                {
+                    g_bloomIntensity = 4.0f;
+                }
+            }
+            else if (_stricmp(section, "bloom") == 0 && strstr(line, "threshold"))
+            {
+                g_bloomThreshold = (float)atof(eq + 1);
+                if (g_bloomThreshold < 0.02f)
+                {
+                    g_bloomThreshold = 0.02f;
+                }
+                if (g_bloomThreshold > 1.0f)
+                {
+                    g_bloomThreshold = 1.0f;
+                }
+            }
+            else if (_stricmp(section, "bloom") == 0 && strstr(line, "hotkey"))
+            {
+                g_bloomHotkey = parse_hotkey(eq + 1);
+            }
+            else if (_stricmp(section, "bloom") == 0 && strstr(line, "probe"))
+            {
+                g_bloomProbe = atoi(eq + 1) != 0;
+            }
+            else if (_stricmp(section, "bloom") == 0 && strstr(line, "enable"))
+            {
+                g_bloomEnable = atoi(eq + 1) != 0;
+            }
+            else if (_stricmp(section, "grade") == 0 && strstr(line, "hotkey"))
+            {
+                g_gradeHotkey = parse_hotkey(eq + 1);
+            }
+            else if (_stricmp(section, "grade") == 0 && strstr(line, "probe"))
+            {
+                g_gradeProbe = atoi(eq + 1) != 0;
+            }
+            else if (_stricmp(section, "grade") == 0 && strstr(line, "enable"))
+            {
+                g_gradeEnable = atoi(eq + 1) != 0;
+            }
+        }
+    }
+    fclose(f);
+    g_aoLive = ao_armed();
+    g_bloomLive = bloom_armed();
+    g_gradeLive = grade_armed();
+}
+
+static HWND create_dummy_window(HINSTANCE inst)
+{
+    WNDCLASSW wc = {};
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = inst;
+    wc.lpszClassName = L"mgsvcs_dummy_swc";
+    if (RegisterClassW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+    {
+        return NULL;
+    }
+    return CreateWindowExW(0, L"mgsvcs_dummy_swc", L"", WS_OVERLAPPED,
+        0, 0, 8, 8, NULL, NULL, inst, NULL);
+}
+
+static DWORD WINAPI init_hooks_thread(LPVOID param)
+{
+    ID3D11Device* device = NULL;
+    ID3D11DeviceContext* context = NULL;
+    IDXGISwapChain* swap = NULL;
+    HWND dummy_wnd = NULL;
+    HRESULT hr = E_FAIL;
+    HINSTANCE inst = GetModuleHandleW(NULL);
+    (void)param;
+
+    read_ini();
+    if (g_tintEnabled && !kTintOverlayAllowed)
+    {
+        g_tintEnabled = 0;
+        log_core("mgsvcs_core: tint draw disabled (Present overlay crashed)");
+    }
+    if (g_presentHookEnabled && !kPresentHookAllowed)
+    {
+        g_presentHookEnabled = 0;
+        log_core("mgsvcs_core: Present hook disabled (no-op also crashed)");
+    }
+    if (!g_dumpEnabled && !g_dumpTextures && !g_dumpViews && !g_tintEnabled &&
+        !g_presentHookEnabled && !replacements_armed() && !g_tintSimplePs)
+    {
+        log_core("mgsvcs_core: dump and Present hooks off");
+        return 0;
+    }
+
+    if (g_tintEnabled || g_presentHookEnabled)
+    {
+        DXGI_SWAP_CHAIN_DESC sd = {};
+        dummy_wnd = create_dummy_window(inst);
+        if (dummy_wnd == NULL)
+        {
+            log_core("mgsvcs_core: dummy window failed");
+            return 0;
+        }
+        sd.BufferCount = 1;
+        sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        sd.OutputWindow = dummy_wnd;
+        sd.SampleDesc.Count = 1;
+        sd.Windowed = TRUE;
+        hr = D3D11CreateDeviceAndSwapChain(
+            NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION,
+            &sd, &swap, &device, NULL, &context);
+        if (FAILED(hr))
+        {
+            hr = D3D11CreateDeviceAndSwapChain(
+                NULL, D3D_DRIVER_TYPE_WARP, NULL, 0, NULL, 0, D3D11_SDK_VERSION,
+                &sd, &swap, &device, NULL, &context);
+        }
+    }
+    else
+    {
+        const D3D_DRIVER_TYPE drivers[2] = { D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP };
+        int i;
+        for (i = 0; i < 2; ++i)
+        {
+            hr = D3D11CreateDevice(NULL, drivers[i], NULL, 0, NULL, 0, D3D11_SDK_VERSION,
+                &device, NULL, &context);
+            if (SUCCEEDED(hr) && device != NULL)
+            {
+                break;
+            }
+            device = NULL;
+            context = NULL;
+        }
+    }
+
+    if (FAILED(hr) || device == NULL)
+    {
+        log_core("mgsvcs_core: dummy D3D11 device failed");
+        if (dummy_wnd)
+        {
+            DestroyWindow(dummy_wnd);
+        }
+        return 0;
+    }
+
+    InitializeCriticalSection(&g_logCs);
+    g_csReady = 1;
+
+    if (g_dumpEnabled || g_dumpTextures || g_dumpViews || replacements_armed() || g_tintSimplePs)
+    {
+        FILE* f = NULL;
+        if (g_dumpEnabled)
+        {
+            if (fopen_s(&f, "mgsvcs_shaders.log", "w") == 0 && f != NULL)
+            {
+                fputs("# fnv1a64 of CreatePixelShader bytecode; exe 1.0.15.4\n", f);
+                fclose(f);
+            }
+        }
+        if (g_dumpTextures)
+        {
+            if (fopen_s(&f, "mgsvcs_textures.log", "w") == 0 && f != NULL)
+            {
+                fputs("# unique CreateTexture2D desc; exe 1.0.15.4\n", f);
+                fclose(f);
+            }
+        }
+        if (g_dumpViews)
+        {
+            if (fopen_s(&f, "mgsvcs_views.log", "w") == 0 && f != NULL)
+            {
+                fputs("# unique CreateRenderTargetView / CreateDepthStencilView / CreateUnorderedAccessView; exe 1.0.15.4\n", f);
+                fclose(f);
+            }
+        }
+        patch_device_family(device);
+        if (replacements_armed() && context != NULL)
+        {
+            patch_context(context);
+        }
+        if (g_dumpEnabled || replacements_armed() || g_tintSimplePs)
+        {
+            if (g_origCreatePs)
+            {
+                log_core("mgsvcs_core: CreatePixelShader hook installed");
+                if (g_statusHud)
+                {
+                    log_core("mgsvcs_core: status_hud=1 (blit corner AO/BLOOM/GRADE ON|OFF)");
+                }
+                if (g_tintSimplePs)
+                {
+                    log_core("mgsvcs_core: tint_simple_ps=1 (magenta replace on)");
+                }
+                if (ao_armed())
+                {
+                    if (g_aoProbe)
+                    {
+                        log_core("mgsvcs_core: ao probe=1 (bind-time zeros; F8 toggles live)");
+                    }
+                    if (g_aoEnable && !g_aoProbe)
+                    {
+                        log_core("mgsvcs_core: ao enable=1 (spatial GTAO generate; F8 toggles)");
+                    }
+                    if (g_origCreateCs)
+                    {
+                        log_core("mgsvcs_core: CreateComputeShader hook installed");
+                    }
+                    else if (g_aoProbe)
+                    {
+                        log_core("mgsvcs_core: CreateComputeShader original missing");
+                    }
+                }
+                if (bloom_armed())
+                {
+                    if (g_bloomProbe)
+                    {
+                        log_core("mgsvcs_core: bloom probe=1 (F9: extract kill c852433179703ced)");
+                    }
+                    if (g_bloomEnable && !g_bloomProbe)
+                    {
+                        log_core("mgsvcs_core: bloom enable=1 (Fox extract + separable convolution; F9 toggles)");
+                    }
+                }
+                if (grade_armed())
+                {
+                    if (g_gradeProbe)
+                    {
+                        log_core("mgsvcs_core: grade probe=1 (F10: LUT+bloom fidelity 47d41359f6b415ce)");
+                    }
+                }
+                if (replacements_armed())
+                {
+                    if (g_origPSSet)
+                    {
+                        log_core("mgsvcs_core: PSSetShader hook installed");
+                    }
+                    else
+                    {
+                        log_core("mgsvcs_core: context shader original missing");
+                    }
+                    if (g_origCreateDef)
+                    {
+                        log_core("mgsvcs_core: CreateDeferredContext hook installed");
+                    }
+                    {
+                        HANDLE toggle = CreateThread(NULL, 0, ao_toggle_thread, NULL, 0, NULL);
+                        if (toggle == NULL)
+                        {
+                            log_core("mgsvcs_core: ao toggle thread failed");
+                        }
+                        else
+                        {
+                            CloseHandle(toggle);
+                            log_core("mgsvcs_core: feature toggle thread started");
+                        }
+                    }
+                }
+            }
+            else
+            {
+                log_core("mgsvcs_core: CreatePixelShader original missing");
+            }
+        }
+        if (g_dumpTextures)
+        {
+            if (g_origCreateTex2D)
+            {
+                log_core("mgsvcs_core: CreateTexture2D hook installed");
+            }
+            else
+            {
+                log_core("mgsvcs_core: CreateTexture2D original missing");
+            }
+        }
+        if (g_dumpViews)
+        {
+            if (g_origCreateRtv && g_origCreateDsv && g_origCreateUav)
+            {
+                log_core("mgsvcs_core: RTV+DSV+UAV view hooks installed");
+            }
+            else
+            {
+                log_core("mgsvcs_core: view original missing");
+            }
+        }
+    }
+
+    if ((g_tintEnabled || g_presentHookEnabled) && swap != NULL)
+    {
+        patch_slot(swap, kPresentSlot, reinterpret_cast<void*>(&HookPresent),
+            reinterpret_cast<void**>(&g_origPresent));
+        if (g_origPresent)
+        {
+            log_core(g_tintEnabled
+                ? "mgsvcs_core: Present hook installed"
+                : "mgsvcs_core: Present no-op hook installed");
+        }
+        else
+        {
+            log_core("mgsvcs_core: Present original missing");
+        }
+    }
+
+    if (context)
+    {
+        context->Release();
+    }
+    if (swap)
+    {
+        swap->Release();
+    }
+    device->Release();
+    if (dummy_wnd)
+    {
+        DestroyWindow(dummy_wnd);
+    }
+    return 0;
+}
+
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved)
+{
+    (void)reserved;
+    if (reason == DLL_PROCESS_ATTACH)
+    {
+        DisableThreadLibraryCalls(module);
+        log_core("mgsvcs_core: loaded");
+        HANDLE thread = CreateThread(NULL, 0, init_hooks_thread, NULL, 0, NULL);
+        if (thread == NULL)
+        {
+            log_core("mgsvcs_core: CreateThread failed");
+        }
+        else
+        {
+            CloseHandle(thread);
+        }
+    }
+    return TRUE;
+}

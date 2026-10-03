@@ -1,5 +1,5086 @@
 {
-  "game_build": null,
-  "note": "Populate in Phase 2. Invalidate this table if STATE.md game version changes.",
-  "shaders": {}
+  "game_build": "1.0.15.4",
+  "hash_algo": "fnv1a64 of CreatePixelShader bytecode",
+  "note": "Roles empty until Phase 2A evidence. Invalidate if STATE.md game version changes.",
+  "count": 720,
+  "shaders": {
+    "70cc55834536d145": {
+      "stage": "ps",
+      "bytecode_bytes": 596,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "7c7b242ea1bc521d": {
+      "stage": "ps",
+      "bytecode_bytes": 584,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "2e09e2dda81decfe": {
+      "stage": "ps",
+      "bytecode_bytes": 1124,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e28003caf609d1cc": {
+      "stage": "ps",
+      "bytecode_bytes": 68839,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "fb54ea372020ff1a": {
+      "stage": "ps",
+      "bytecode_bytes": 157012,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "194a8c02df0ee052": {
+      "stage": "ps",
+      "bytecode_bytes": 57962,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d3703b2da5510576": {
+      "stage": "ps",
+      "bytecode_bytes": 92091,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "6fd5167f5468da90": {
+      "stage": "ps",
+      "bytecode_bytes": 69796,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "5136024fd03638c3": {
+      "stage": "ps",
+      "bytecode_bytes": 115109,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "6c6a226d926435d6": {
+      "stage": "ps",
+      "bytecode_bytes": 115208,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "765a09ba639463e3": {
+      "stage": "ps",
+      "bytecode_bytes": 116567,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b29fed84c609ca4e": {
+      "stage": "ps",
+      "bytecode_bytes": 116573,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ecc964d988f248ba": {
+      "stage": "ps",
+      "bytecode_bytes": 115171,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d7f0ff9cec9920e1": {
+      "stage": "ps",
+      "bytecode_bytes": 115272,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "5ff4c5dec4d836c2": {
+      "stage": "ps",
+      "bytecode_bytes": 116631,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "02596920be10ed33": {
+      "stage": "ps",
+      "bytecode_bytes": 116637,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "467655ccd60e86cc": {
+      "stage": "ps",
+      "bytecode_bytes": 104069,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "7ffdbcbad826e4ac": {
+      "stage": "ps",
+      "bytecode_bytes": 116661,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e311ed5dbe075626": {
+      "stage": "ps",
+      "bytecode_bytes": 94393,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "342ae0c6ed13ce12": {
+      "stage": "ps",
+      "bytecode_bytes": 95752,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4dbdf1fbfb510f35": {
+      "stage": "ps",
+      "bytecode_bytes": 95758,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b6b55035d4042b88": {
+      "stage": "ps",
+      "bytecode_bytes": 110938,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "5ff931988e40ee94": {
+      "stage": "ps",
+      "bytecode_bytes": 112297,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b649e919e02bf449": {
+      "stage": "ps",
+      "bytecode_bytes": 112303,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f1a3b39dc183993a": {
+      "stage": "ps",
+      "bytecode_bytes": 107843,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "2f90bccdf4ba6340": {
+      "stage": "ps",
+      "bytecode_bytes": 86733,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "210d6092797e8e6a": {
+      "stage": "ps",
+      "bytecode_bytes": 103282,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e9b38381742e59f0": {
+      "stage": "ps",
+      "bytecode_bytes": 81125,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "1e59e75e7f3cac8d": {
+      "stage": "ps",
+      "bytecode_bytes": 83131,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "41309bfcd7f4b120": {
+      "stage": "ps",
+      "bytecode_bytes": 66821,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ac9765bdbee9f7af": {
+      "stage": "ps",
+      "bytecode_bytes": 61342,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "63e0defbe3289f4c": {
+      "stage": "ps",
+      "bytecode_bytes": 57054,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "88de2ee2675e41cc": {
+      "stage": "ps",
+      "bytecode_bytes": 61890,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4eb2dfd9cc37bf44": {
+      "stage": "ps",
+      "bytecode_bytes": 79650,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d587a29619d49e72": {
+      "stage": "ps",
+      "bytecode_bytes": 79875,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c852433179703ced": {
+      "stage": "ps",
+      "bytecode_bytes": 70029,
+      "role": "bloom_extract",
+      "confidence": "VERIFIED",
+      "evidence": "analysis/frames/rdc_dump_bloom.txt EID 14480 inImage 2146→2335; also 14496 2335→2340"
+    },
+    "6630cf9525bb2503": {
+      "stage": "ps",
+      "bytecode_bytes": 86421,
+      "role": "bloom_blur",
+      "confidence": "VERIFIED",
+      "evidence": "analysis/frames/rdc_dump_bloom.txt EID 14527 2335→2340"
+    },
+    "6857c97db8ef0be3": {
+      "stage": "ps",
+      "bytecode_bytes": 85700,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c5e965468cf6ecc0": {
+      "stage": "ps",
+      "bytecode_bytes": 79405,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b35f1309958fb7ac": {
+      "stage": "ps",
+      "bytecode_bytes": 92599,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "40e08859fbe9f6bf": {
+      "stage": "ps",
+      "bytecode_bytes": 67305,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b728ad3ba40157d9": {
+      "stage": "ps",
+      "bytecode_bytes": 366045,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "3b519cd2a5d05a13": {
+      "stage": "ps",
+      "bytecode_bytes": 116930,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "32da32effb4b8362": {
+      "stage": "ps",
+      "bytecode_bytes": 117218,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "5c363c3d0a383466": {
+      "stage": "ps",
+      "bytecode_bytes": 184108,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "5c6a1e771eacf073": {
+      "stage": "ps",
+      "bytecode_bytes": 70886,
+      "role": "liao_upsample",
+      "confidence": "VERIFIED_bindings",
+      "evidence": "analysis/frames/rdc_draw_dump_ao_lut.txt EID 8616; inSourceBuffer 2269 960x540 BGRA → 2491 (liaoBuffer)"
+    },
+    "a47b0b056b0ecab3": {
+      "stage": "ps",
+      "bytecode_bytes": 74625,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b800b16deb225457": {
+      "stage": "ps",
+      "bytecode_bytes": 68102,
+      "role": "bloom_blur",
+      "confidence": "VERIFIED",
+      "evidence": "analysis/frames/rdc_dump_bloom.txt EID 14594 2340→2335 last blur before copy"
+    },
+    "d3187e888c09d3fd": {
+      "stage": "ps",
+      "bytecode_bytes": 62570,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e0d3afb9baf01d49": {
+      "stage": "ps",
+      "bytecode_bytes": 70479,
+      "role": "bloom_blur",
+      "confidence": "VERIFIED",
+      "evidence": "analysis/frames/rdc_dump_bloom.txt EID 14512 2340→2335"
+    },
+    "47d41359f6b415ce": {
+      "stage": "ps",
+      "bytecode_bytes": 104770,
+      "role": "color_grade_bloom",
+      "confidence": "VERIFIED_bindings",
+      "evidence": "analysis/frames/rdc_draw_dump_ao_lut.txt EID 15553; inImage+inColorLUT+inBloom → 2146; LUT=1578 256x16; F9 inBloom-only glow map VERIFIED 2026-10-03"
+    },
+    "5d21d2f1771b061c": {
+      "stage": "ps",
+      "bytecode_bytes": 89718,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d7b5cd79981997b1": {
+      "stage": "ps",
+      "bytecode_bytes": 108777,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b15e58ec5fa56a43": {
+      "stage": "ps",
+      "bytecode_bytes": 74081,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "442aab9ca4a20541": {
+      "stage": "ps",
+      "bytecode_bytes": 83812,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "33489d07dda8b126": {
+      "stage": "ps",
+      "bytecode_bytes": 87811,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ffcaff0139e9a975": {
+      "stage": "ps",
+      "bytecode_bytes": 89139,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "87397261f8e4058b": {
+      "stage": "ps",
+      "bytecode_bytes": 89310,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "be56800959ea9697": {
+      "stage": "ps",
+      "bytecode_bytes": 114053,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "2cd8477fb4cf8914": {
+      "stage": "ps",
+      "bytecode_bytes": 122325,
+      "role": "filterlut_pack",
+      "confidence": "VERIFIED",
+      "evidence": "analysis/frames/rdc_draw_dump_ao_lut.txt EID 15536; inBaseLut0 16x16x16 → 1578 256x16"
+    },
+    "eea7a0a1ab07ee87": {
+      "stage": "ps",
+      "bytecode_bytes": 119468,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "a4cc73f29a69b274": {
+      "stage": "ps",
+      "bytecode_bytes": 82893,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "bed4b174bcaf26a3": {
+      "stage": "ps",
+      "bytecode_bytes": 73104,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "223322ed5a0638a2": {
+      "stage": "ps",
+      "bytecode_bytes": 86425,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "10e1127f00335085": {
+      "stage": "ps",
+      "bytecode_bytes": 78030,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "5153e7fdb7a8f13a": {
+      "stage": "ps",
+      "bytecode_bytes": 121636,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "6e9478cc40a8a66b": {
+      "stage": "ps",
+      "bytecode_bytes": 90974,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4f2ac8991644324c": {
+      "stage": "ps",
+      "bytecode_bytes": 91239,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "49de27c168d68a01": {
+      "stage": "ps",
+      "bytecode_bytes": 85318,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "6dcb18aac1280972": {
+      "stage": "ps",
+      "bytecode_bytes": 69538,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "fe5e9c5421b009b5": {
+      "stage": "ps",
+      "bytecode_bytes": 84944,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f623e3bd234f147a": {
+      "stage": "ps",
+      "bytecode_bytes": 60063,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "111c61d78aac2a83": {
+      "stage": "ps",
+      "bytecode_bytes": 58356,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e13e853e1584bd4b": {
+      "stage": "ps",
+      "bytecode_bytes": 61022,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d9f86b3ca6bb57a5": {
+      "stage": "ps",
+      "bytecode_bytes": 84109,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "271706ac8b4059a2": {
+      "stage": "ps",
+      "bytecode_bytes": 73827,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "95a8b93ff408435b": {
+      "stage": "ps",
+      "bytecode_bytes": 64336,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "a528d682e4272d5b": {
+      "stage": "ps",
+      "bytecode_bytes": 102347,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e9252a1d29b277d8": {
+      "stage": "ps",
+      "bytecode_bytes": 383932,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "3e1b5a115d8bb9c3": {
+      "stage": "ps",
+      "bytecode_bytes": 143460,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "15a86fa147be1df9": {
+      "stage": "ps",
+      "bytecode_bytes": 73195,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "9fe6640c0ac2c3ef": {
+      "stage": "ps",
+      "bytecode_bytes": 75398,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c7b01d0b15817cb9": {
+      "stage": "ps",
+      "bytecode_bytes": 89937,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "62425b1a5740a8d9": {
+      "stage": "ps",
+      "bytecode_bytes": 71732,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d4096754c6b278a6": {
+      "stage": "ps",
+      "bytecode_bytes": 398669,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c324c7fd4bbb38d1": {
+      "stage": "ps",
+      "bytecode_bytes": 430895,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "25c040bf27e72f97": {
+      "stage": "ps",
+      "bytecode_bytes": 100552,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "8e643e9c155bdf5f": {
+      "stage": "ps",
+      "bytecode_bytes": 229950,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f2ebca4a78c7eca1": {
+      "stage": "ps",
+      "bytecode_bytes": 576070,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "de8361c9145ed42c": {
+      "stage": "ps",
+      "bytecode_bytes": 151783,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "695ed42addc56023": {
+      "stage": "ps",
+      "bytecode_bytes": 53174,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "a31f0ae587cefaaf": {
+      "stage": "ps",
+      "bytecode_bytes": 159838,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "09d54a5b88b5100e": {
+      "stage": "ps",
+      "bytecode_bytes": 188327,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "57e87782be69c3a2": {
+      "stage": "ps",
+      "bytecode_bytes": 70002,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "fc9e66d84a27e6f9": {
+      "stage": "ps",
+      "bytecode_bytes": 69544,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "482f94a9759d8c5e": {
+      "stage": "ps",
+      "bytecode_bytes": 69548,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "0b6ce6b8f38a1ba7": {
+      "stage": "ps",
+      "bytecode_bytes": 65914,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "971f77fd83bf5c66": {
+      "stage": "ps",
+      "bytecode_bytes": 194321,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "37300a69322ca4fa": {
+      "stage": "ps",
+      "bytecode_bytes": 127762,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "9b1b6badce717641": {
+      "stage": "ps",
+      "bytecode_bytes": 66928,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ac02eb0e69b5c8b9": {
+      "stage": "ps",
+      "bytecode_bytes": 115861,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "1195ae967e2dff6c": {
+      "stage": "ps",
+      "bytecode_bytes": 117870,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "7e121273c301f9d1": {
+      "stage": "ps",
+      "bytecode_bytes": 80517,
+      "role": "bloom_composite",
+      "confidence": "LIKELY",
+      "evidence": "analysis/frames/rdc_draw_dump.txt EID 15293; inTexture0=2402 half-res RGBA16 + inTexture1=2259 → 2146"
+    },
+    "14e4d2dad36cdcf4": {
+      "stage": "ps",
+      "bytecode_bytes": 81721,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e9cb518a3ec4180c": {
+      "stage": "ps",
+      "bytecode_bytes": 103030,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "265467aa5316ec45": {
+      "stage": "ps",
+      "bytecode_bytes": 103197,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "223bb2e388349ad1": {
+      "stage": "ps",
+      "bytecode_bytes": 115225,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "6f101119acbe618f": {
+      "stage": "ps",
+      "bytecode_bytes": 69744,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "3345c074730adcce": {
+      "stage": "ps",
+      "bytecode_bytes": 199409,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "fc3cd781a62af361": {
+      "stage": "ps",
+      "bytecode_bytes": 111098,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "8bfc81451ede0cdf": {
+      "stage": "ps",
+      "bytecode_bytes": 100660,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "cdd86017d3631df2": {
+      "stage": "ps",
+      "bytecode_bytes": 257138,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "42412c53126a026f": {
+      "stage": "ps",
+      "bytecode_bytes": 256087,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ad003240579a4790": {
+      "stage": "ps",
+      "bytecode_bytes": 256089,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d923e2a6ac1e468c": {
+      "stage": "ps",
+      "bytecode_bytes": 256089,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "afd95c4f47966ad7": {
+      "stage": "ps",
+      "bytecode_bytes": 76092,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "bdfd4a5c326018e2": {
+      "stage": "ps",
+      "bytecode_bytes": 83038,
+      "role": "ssr_composite",
+      "confidence": "LIKELY",
+      "evidence": "analysis/frames/rdc_taa_depth.txt EID 13719; inColorImage 2149 + inRefMapImage 2332 + inMaterialImage 2183 → 2146"
+    },
+    "03632d5d0148505c": {
+      "stage": "ps",
+      "bytecode_bytes": 82446,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ed59a1ba011bead4": {
+      "stage": "ps",
+      "bytecode_bytes": 131640,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "69ad6933e93a2969": {
+      "stage": "ps",
+      "bytecode_bytes": 119033,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b9ed7ccf17b03fff": {
+      "stage": "ps",
+      "bytecode_bytes": 122512,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "6c3754e98c3381c0": {
+      "stage": "ps",
+      "bytecode_bytes": 108282,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "5803f92f93db6710": {
+      "stage": "ps",
+      "bytecode_bytes": 298820,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "871525373c3218b5": {
+      "stage": "ps",
+      "bytecode_bytes": 270774,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e024234eaa37aae4": {
+      "stage": "ps",
+      "bytecode_bytes": 299650,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d0c61890d3af83fc": {
+      "stage": "ps",
+      "bytecode_bytes": 61682,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "fb62c6449e873eac": {
+      "stage": "ps",
+      "bytecode_bytes": 89911,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c1dd672f936ad3a1": {
+      "stage": "ps",
+      "bytecode_bytes": 123429,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "404ba9066a74d176": {
+      "stage": "ps",
+      "bytecode_bytes": 82763,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "debc5c5ee0cd067b": {
+      "stage": "ps",
+      "bytecode_bytes": 64765,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "6f7013d4527bd509": {
+      "stage": "ps",
+      "bytecode_bytes": 49601,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c142a59e2e1a2cf5": {
+      "stage": "ps",
+      "bytecode_bytes": 49606,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "15ec856fdd2eaa32": {
+      "stage": "ps",
+      "bytecode_bytes": 65905,
+      "role": "fullscreen_copy",
+      "confidence": "VERIFIED",
+      "evidence": "analysis/frames/rdc_draw_dump.txt EID 15277; Colour Pass #10 EID 9184; also bloom resolve EID 14611 2335→2345 (do not hash-replace globally)"
+    },
+    "a20c55f8e842619d": {
+      "stage": "ps",
+      "bytecode_bytes": 69501,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "0ed0c26e2772f89f": {
+      "stage": "ps",
+      "bytecode_bytes": 62571,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b1166eebe7b5d0a2": {
+      "stage": "ps",
+      "bytecode_bytes": 61211,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "865a6180420c2892": {
+      "stage": "ps",
+      "bytecode_bytes": 65073,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "42063c4e849cb997": {
+      "stage": "ps",
+      "bytecode_bytes": 77681,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "6fae854ac69c9837": {
+      "stage": "ps",
+      "bytecode_bytes": 81174,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4ec0a8a72d2b4f2c": {
+      "stage": "ps",
+      "bytecode_bytes": 70403,
+      "role": "swapchain_blit",
+      "confidence": "VERIFIED",
+      "evidence": "analysis/frames/rdc_draw_dump.txt EID 15989; inImage 2146 → 2523 sRGB; 3 verts; status HUD replacement ADR-0018"
+    },
+    "9e28215baae82da9": {
+      "stage": "ps",
+      "bytecode_bytes": 73622,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "71b9cca6d1e70734": {
+      "stage": "ps",
+      "bytecode_bytes": 78510,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "21753ba508632260": {
+      "stage": "ps",
+      "bytecode_bytes": 113213,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "54e231dac33b5965": {
+      "stage": "ps",
+      "bytecode_bytes": 113218,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "557bfb449acedfec": {
+      "stage": "ps",
+      "bytecode_bytes": 126192,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "6cb4a4283fde13de": {
+      "stage": "ps",
+      "bytecode_bytes": 61050,
+      "role": "lighting_resolve_hdr",
+      "confidence": "VERIFIED_bindings",
+      "evidence": "analysis/frames/rdc_draw_dump.txt EID 13240; inLightBuffer+inMaterialIDBuffer → 2483 RGBA16; 3 verts"
+    },
+    "690ae62e787ccbb1": {
+      "stage": "ps",
+      "bytecode_bytes": 197398,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "5d24a5d512d7ed88": {
+      "stage": "ps",
+      "bytecode_bytes": 502820,
+      "role": "ssao_generate",
+      "confidence": "VERIFIED",
+      "evidence": "analysis/frames/rdc_draw_dump_ao_lut.txt EID 8657; inDepthBuffer+inNormalBuffer+inReflectTex → 2503 960x540 RG16; 3 verts"
+    },
+    "6b29f663aae77a20": {
+      "stage": "ps",
+      "bytecode_bytes": 192690,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ac77b815ca815d0b": {
+      "stage": "ps",
+      "bytecode_bytes": 108644,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "0c1f34f2e5bc32bd": {
+      "stage": "ps",
+      "bytecode_bytes": 128834,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "5a478190c272f1f5": {
+      "stage": "ps",
+      "bytecode_bytes": 154005,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "755714d18139f63c": {
+      "stage": "ps",
+      "bytecode_bytes": 56933,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "23acf2fe6df577f3": {
+      "stage": "ps",
+      "bytecode_bytes": 86346,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "3254e85bd75d3835": {
+      "stage": "ps",
+      "bytecode_bytes": 88919,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "1986906efa4941a3": {
+      "stage": "ps",
+      "bytecode_bytes": 434447,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "32359aa798e8ef69": {
+      "stage": "ps",
+      "bytecode_bytes": 182047,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "877a6c04c398d77d": {
+      "stage": "ps",
+      "bytecode_bytes": 118544,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "32f181648bf3168f": {
+      "stage": "ps",
+      "bytecode_bytes": 170520,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "21b7e0b38c3aca1c": {
+      "stage": "ps",
+      "bytecode_bytes": 120476,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "cd22e30fe1d7bf5f": {
+      "stage": "ps",
+      "bytecode_bytes": 65593,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b3e55c5ea2782239": {
+      "stage": "ps",
+      "bytecode_bytes": 153455,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "0199f3553d81ce74": {
+      "stage": "ps",
+      "bytecode_bytes": 153456,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "2816917a8a906472": {
+      "stage": "ps",
+      "bytecode_bytes": 90558,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "af584845482421e8": {
+      "stage": "ps",
+      "bytecode_bytes": 104456,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "45fcdcd701568215": {
+      "stage": "ps",
+      "bytecode_bytes": 137131,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c570d448052b1297": {
+      "stage": "ps",
+      "bytecode_bytes": 107283,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c017a037de7960cc": {
+      "stage": "ps",
+      "bytecode_bytes": 116649,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "094115fdba29a672": {
+      "stage": "ps",
+      "bytecode_bytes": 123691,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ae962f2ede1fca41": {
+      "stage": "ps",
+      "bytecode_bytes": 103887,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "cbee275370cc29d4": {
+      "stage": "ps",
+      "bytecode_bytes": 98999,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "268a5ef056d2baae": {
+      "stage": "ps",
+      "bytecode_bytes": 123692,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4d2c9401ddde0591": {
+      "stage": "ps",
+      "bytecode_bytes": 103888,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "0add5f6b8f2385a3": {
+      "stage": "ps",
+      "bytecode_bytes": 99000,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b604358c817c57bd": {
+      "stage": "ps",
+      "bytecode_bytes": 122152,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c80ba71440c40644": {
+      "stage": "ps",
+      "bytecode_bytes": 123695,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "13b5c04799b2b535": {
+      "stage": "ps",
+      "bytecode_bytes": 103891,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "370450add854a331": {
+      "stage": "ps",
+      "bytecode_bytes": 99003,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c1532af4740442e0": {
+      "stage": "ps",
+      "bytecode_bytes": 98779,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "75161faa06ca66d1": {
+      "stage": "ps",
+      "bytecode_bytes": 126597,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "7820a4a3a8e08109": {
+      "stage": "ps",
+      "bytecode_bytes": 121094,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "9ce87aebefc479b5": {
+      "stage": "ps",
+      "bytecode_bytes": 128830,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e7ca08e6325673d2": {
+      "stage": "ps",
+      "bytecode_bytes": 153149,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "16808f7ca014e722": {
+      "stage": "ps",
+      "bytecode_bytes": 155624,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4d43dad1ae9cbf68": {
+      "stage": "ps",
+      "bytecode_bytes": 179927,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "88bb7688e2536007": {
+      "stage": "ps",
+      "bytecode_bytes": 402509,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "94ebfbaef8847e35": {
+      "stage": "ps",
+      "bytecode_bytes": 434750,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "5be2263f291b5ed3": {
+      "stage": "ps",
+      "bytecode_bytes": 262736,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ed19abbea3709f3e": {
+      "stage": "ps",
+      "bytecode_bytes": 294825,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f6df33a5ec09128b": {
+      "stage": "ps",
+      "bytecode_bytes": 233813,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "226e94c143753ba4": {
+      "stage": "ps",
+      "bytecode_bytes": 362522,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ba4c81e1f2d4e250": {
+      "stage": "ps",
+      "bytecode_bytes": 282525,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "90d6a51cc47a279a": {
+      "stage": "ps",
+      "bytecode_bytes": 302882,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "248ad7509db8e272": {
+      "stage": "ps",
+      "bytecode_bytes": 226195,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "9cc3e1a202c8a662": {
+      "stage": "ps",
+      "bytecode_bytes": 352657,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "7b3761800ce2fc48": {
+      "stage": "ps",
+      "bytecode_bytes": 294803,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "9014d0655d284dae": {
+      "stage": "ps",
+      "bytecode_bytes": 291464,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "7014cf235ab58128": {
+      "stage": "ps",
+      "bytecode_bytes": 236522,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b28d2b0fe44ebcf9": {
+      "stage": "ps",
+      "bytecode_bytes": 362392,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "a8e8289d31c10a74": {
+      "stage": "ps",
+      "bytecode_bytes": 305418,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4f47087b69d730fe": {
+      "stage": "ps",
+      "bytecode_bytes": 301178,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "a95128365799f615": {
+      "stage": "ps",
+      "bytecode_bytes": 247288,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "6720d9da39765bfd": {
+      "stage": "ps",
+      "bytecode_bytes": 364802,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "9b7f1bf39b1d1722": {
+      "stage": "ps",
+      "bytecode_bytes": 284706,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "26154544974ab6e1": {
+      "stage": "ps",
+      "bytecode_bytes": 305222,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "6c4aa332454bc972": {
+      "stage": "ps",
+      "bytecode_bytes": 228532,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "fd5e07cb10796392": {
+      "stage": "ps",
+      "bytecode_bytes": 355093,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "065315bdfd82a2fc": {
+      "stage": "ps",
+      "bytecode_bytes": 297120,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "971aad2b9e58dd70": {
+      "stage": "ps",
+      "bytecode_bytes": 293932,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "78d90160d0da0360": {
+      "stage": "ps",
+      "bytecode_bytes": 238987,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ce6fc7d286d2d724": {
+      "stage": "ps",
+      "bytecode_bytes": 364840,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "2b5bb473a1619ce6": {
+      "stage": "ps",
+      "bytecode_bytes": 307886,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "8450ebd980631a89": {
+      "stage": "ps",
+      "bytecode_bytes": 303646,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "a78ca16e8880d8fa": {
+      "stage": "ps",
+      "bytecode_bytes": 249756,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "fae7df54884b6754": {
+      "stage": "ps",
+      "bytecode_bytes": 182767,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "3a82fed9e911c9a3": {
+      "stage": "ps",
+      "bytecode_bytes": 186735,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e3c7d5ecde9abf03": {
+      "stage": "ps",
+      "bytecode_bytes": 187365,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "bf9a80a342cd6116": {
+      "stage": "ps",
+      "bytecode_bytes": 184345,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "0e9ee951836c5a19": {
+      "stage": "ps",
+      "bytecode_bytes": 164887,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f5486d42386871c6": {
+      "stage": "ps",
+      "bytecode_bytes": 159078,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "0f6eb3a4259495b6": {
+      "stage": "ps",
+      "bytecode_bytes": 163046,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "791c4921d2594da9": {
+      "stage": "ps",
+      "bytecode_bytes": 163676,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ae6765a9c575d557": {
+      "stage": "ps",
+      "bytecode_bytes": 160656,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "53695f14e265f8db": {
+      "stage": "ps",
+      "bytecode_bytes": 108637,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "bfb0d813282ff8b5": {
+      "stage": "ps",
+      "bytecode_bytes": 120356,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "27d495d68ff52a38": {
+      "stage": "ps",
+      "bytecode_bytes": 50145,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4715bb956e42b6fb": {
+      "stage": "ps",
+      "bytecode_bytes": 50078,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4ee9adc038d68116": {
+      "stage": "ps",
+      "bytecode_bytes": 214812,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b712a123bdfffa62": {
+      "stage": "ps",
+      "bytecode_bytes": 203833,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f8cd8ae4c72bd212": {
+      "stage": "ps",
+      "bytecode_bytes": 61117,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "82d2e5555e600a59": {
+      "stage": "ps",
+      "bytecode_bytes": 61961,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c0083949156c6f00": {
+      "stage": "ps",
+      "bytecode_bytes": 134085,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "375663097f33f17b": {
+      "stage": "ps",
+      "bytecode_bytes": 128508,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ee03a170f30535bf": {
+      "stage": "ps",
+      "bytecode_bytes": 200951,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "74e00dc7f7ad5808": {
+      "stage": "ps",
+      "bytecode_bytes": 189954,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d7fa03ae2c5a2ef9": {
+      "stage": "ps",
+      "bytecode_bytes": 133436,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "1a480f42aa487148": {
+      "stage": "ps",
+      "bytecode_bytes": 60494,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "0ff201c0ff9ef67b": {
+      "stage": "ps",
+      "bytecode_bytes": 152126,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "7e778833052d0eed": {
+      "stage": "ps",
+      "bytecode_bytes": 204205,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ef7f8f786fcb5a86": {
+      "stage": "ps",
+      "bytecode_bytes": 193226,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "0d30b85c7d85c143": {
+      "stage": "ps",
+      "bytecode_bytes": 133216,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "0a39d10974920420": {
+      "stage": "ps",
+      "bytecode_bytes": 60897,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "febab063ec7c00e2": {
+      "stage": "ps",
+      "bytecode_bytes": 61741,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "19998351088ae179": {
+      "stage": "ps",
+      "bytecode_bytes": 128582,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "bef1de1cd5330e5c": {
+      "stage": "ps",
+      "bytecode_bytes": 123005,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "1eab3631a4c0640d": {
+      "stage": "ps",
+      "bytecode_bytes": 190344,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "af9252e6b7cdb014": {
+      "stage": "ps",
+      "bytecode_bytes": 179347,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "0d5d5834ec613827": {
+      "stage": "ps",
+      "bytecode_bytes": 60274,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4e2f2fc53e365f13": {
+      "stage": "ps",
+      "bytecode_bytes": 151906,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "48327cbd3e93c69b": {
+      "stage": "ps",
+      "bytecode_bytes": 158837,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e107cb77ba2ee84f": {
+      "stage": "ps",
+      "bytecode_bytes": 152682,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ad512b5a5fac8b34": {
+      "stage": "ps",
+      "bytecode_bytes": 130309,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e533339291857e87": {
+      "stage": "ps",
+      "bytecode_bytes": 129726,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c2e37f2ede78d147": {
+      "stage": "ps",
+      "bytecode_bytes": 93853,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "6c77cb80a0d37d3f": {
+      "stage": "ps",
+      "bytecode_bytes": 143857,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "3159fcb171bef445": {
+      "stage": "ps",
+      "bytecode_bytes": 452208,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "8265127419a061ee": {
+      "stage": "ps",
+      "bytecode_bytes": 104999,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "29e94a77eb1318c0": {
+      "stage": "ps",
+      "bytecode_bytes": 89479,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e32814c9a94af525": {
+      "stage": "ps",
+      "bytecode_bytes": 89484,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e98118beb7d8d191": {
+      "stage": "ps",
+      "bytecode_bytes": 106267,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "216ecb4da0982682": {
+      "stage": "ps",
+      "bytecode_bytes": 221550,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "862a443e01f9c536": {
+      "stage": "ps",
+      "bytecode_bytes": 279529,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "a37b94bf24228ece": {
+      "stage": "ps",
+      "bytecode_bytes": 221571,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "3b23bea11d78ae66": {
+      "stage": "ps",
+      "bytecode_bytes": 279550,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "dcf053eddda7772b": {
+      "stage": "ps",
+      "bytecode_bytes": 226233,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "1bc51da860ce2a53": {
+      "stage": "ps",
+      "bytecode_bytes": 284216,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b1e1d2449c564087": {
+      "stage": "ps",
+      "bytecode_bytes": 226254,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "7843d0b728e22f5c": {
+      "stage": "ps",
+      "bytecode_bytes": 233604,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4f6b2adf6660bc06": {
+      "stage": "ps",
+      "bytecode_bytes": 291583,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "acd9336bf051728d": {
+      "stage": "ps",
+      "bytecode_bytes": 230359,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ace87975f2009d61": {
+      "stage": "ps",
+      "bytecode_bytes": 288254,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "26f3e9a9276d8add": {
+      "stage": "ps",
+      "bytecode_bytes": 234958,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "292540d05e71264a": {
+      "stage": "ps",
+      "bytecode_bytes": 292941,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d8d6eefdb5566f59": {
+      "stage": "ps",
+      "bytecode_bytes": 230380,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "201cb0130c9882f8": {
+      "stage": "ps",
+      "bytecode_bytes": 226705,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f421f5c5bce62fb3": {
+      "stage": "ps",
+      "bytecode_bytes": 284684,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "1eee52afd3b7399b": {
+      "stage": "ps",
+      "bytecode_bytes": 231388,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e02c94641ab2be48": {
+      "stage": "ps",
+      "bytecode_bytes": 289371,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4170a6c1734cdbb9": {
+      "stage": "ps",
+      "bytecode_bytes": 226726,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "207be4e26ed3e0ff": {
+      "stage": "ps",
+      "bytecode_bytes": 284705,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "3e68e4739c410e76": {
+      "stage": "ps",
+      "bytecode_bytes": 239114,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e79e9cf355ecdbb4": {
+      "stage": "ps",
+      "bytecode_bytes": 297093,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "47a3710029508468": {
+      "stage": "ps",
+      "bytecode_bytes": 236764,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ba36433dad8c17ac": {
+      "stage": "ps",
+      "bytecode_bytes": 294743,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "45310fa75389736e": {
+      "stage": "ps",
+      "bytecode_bytes": 244341,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "097831490338f9ae": {
+      "stage": "ps",
+      "bytecode_bytes": 302248,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "5cb94cd58edf2655": {
+      "stage": "ps",
+      "bytecode_bytes": 241991,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "25d6456f87b7799f": {
+      "stage": "ps",
+      "bytecode_bytes": 236765,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "2905e23a1be909ee": {
+      "stage": "ps",
+      "bytecode_bytes": 241444,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e4e1d45f6bf43398": {
+      "stage": "ps",
+      "bytecode_bytes": 244943,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e78be66107921341": {
+      "stage": "ps",
+      "bytecode_bytes": 250094,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ae32ca21f650ae0c": {
+      "stage": "ps",
+      "bytecode_bytes": 251185,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "cd1dfccb44660194": {
+      "stage": "ps",
+      "bytecode_bytes": 247924,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c9eaf9fc65715b0d": {
+      "stage": "ps",
+      "bytecode_bytes": 244363,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "cce73e9916bd36c3": {
+      "stage": "ps",
+      "bytecode_bytes": 302258,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "029d3b3f05ff2a4c": {
+      "stage": "ps",
+      "bytecode_bytes": 242013,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "37bd6259dd59fcd8": {
+      "stage": "ps",
+      "bytecode_bytes": 261880,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "184906a4a6dd258d": {
+      "stage": "ps",
+      "bytecode_bytes": 238415,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e5b3cfd062f48714": {
+      "stage": "ps",
+      "bytecode_bytes": 238796,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b83b9e1b296646cb": {
+      "stage": "ps",
+      "bytecode_bytes": 261924,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "38cfdb73d09a0b48": {
+      "stage": "ps",
+      "bytecode_bytes": 261964,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ec485e607e11735b": {
+      "stage": "ps",
+      "bytecode_bytes": 238459,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "dd185a4f5ab53074": {
+      "stage": "ps",
+      "bytecode_bytes": 296378,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "7bd4efcca6a78e9e": {
+      "stage": "ps",
+      "bytecode_bytes": 278693,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "fb8d3783b52ed540": {
+      "stage": "ps",
+      "bytecode_bytes": 255240,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e90051490ece2088": {
+      "stage": "ps",
+      "bytecode_bytes": 276369,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "709aad56cac3109a": {
+      "stage": "ps",
+      "bytecode_bytes": 252913,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "cd752defe5255c12": {
+      "stage": "ps",
+      "bytecode_bytes": 255073,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "16ef38a4f90a3956": {
+      "stage": "ps",
+      "bytecode_bytes": 252745,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "37df845f62670a7e": {
+      "stage": "ps",
+      "bytecode_bytes": 278576,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "31eb7258b444c0bd": {
+      "stage": "ps",
+      "bytecode_bytes": 255035,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "006496ed73d3f239": {
+      "stage": "ps",
+      "bytecode_bytes": 313108,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4fe2fcadbccfee81": {
+      "stage": "ps",
+      "bytecode_bytes": 278330,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "41aaad9f4ca3c59b": {
+      "stage": "ps",
+      "bytecode_bytes": 254873,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "cd436c8eb75169ea": {
+      "stage": "ps",
+      "bytecode_bytes": 254818,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "2991862e1c43320d": {
+      "stage": "ps",
+      "bytecode_bytes": 270627,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c24eb66e76591acc": {
+      "stage": "ps",
+      "bytecode_bytes": 270671,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "404dd9efc995ba00": {
+      "stage": "ps",
+      "bytecode_bytes": 250667,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "00d934df0abd4bbd": {
+      "stage": "ps",
+      "bytecode_bytes": 308650,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "56889070fb40fd00": {
+      "stage": "ps",
+      "bytecode_bytes": 247499,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "bcc754e7102c0a6f": {
+      "stage": "ps",
+      "bytecode_bytes": 305314,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "10cb6cbe6d7ea296": {
+      "stage": "ps",
+      "bytecode_bytes": 243761,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "915d8372cc5772b9": {
+      "stage": "ps",
+      "bytecode_bytes": 301744,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b8c2be8faec8e647": {
+      "stage": "ps",
+      "bytecode_bytes": 231286,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "3d5e903d4a720b9c": {
+      "stage": "ps",
+      "bytecode_bytes": 286554,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d763c75a0af2c464": {
+      "stage": "ps",
+      "bytecode_bytes": 231314,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "a0b09ac81d5b3d60": {
+      "stage": "ps",
+      "bytecode_bytes": 261046,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "8c77a3e07921ea62": {
+      "stage": "ps",
+      "bytecode_bytes": 316299,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "8919c1149e81f0ae": {
+      "stage": "ps",
+      "bytecode_bytes": 233169,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "0f10b83d6497998b": {
+      "stage": "ps",
+      "bytecode_bytes": 265350,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b1bca2c6ca46ffd9": {
+      "stage": "ps",
+      "bytecode_bytes": 270501,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "0d1b1fe1299cf4a7": {
+      "stage": "ps",
+      "bytecode_bytes": 251363,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e45caf1cc4473d09": {
+      "stage": "ps",
+      "bytecode_bytes": 309334,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "cb2fc786504d947d": {
+      "stage": "ps",
+      "bytecode_bytes": 263676,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "1f50cdb142c7114a": {
+      "stage": "ps",
+      "bytecode_bytes": 321651,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "a3735456753358c8": {
+      "stage": "ps",
+      "bytecode_bytes": 260424,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "04ebc51f10641a30": {
+      "stage": "ps",
+      "bytecode_bytes": 318315,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "81cf2abb6133c6c3": {
+      "stage": "ps",
+      "bytecode_bytes": 256770,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c5047dc27ee752f3": {
+      "stage": "ps",
+      "bytecode_bytes": 314745,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e6fb7e8d720cfbc6": {
+      "stage": "ps",
+      "bytecode_bytes": 268746,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c98d997cc9cf2304": {
+      "stage": "ps",
+      "bytecode_bytes": 313558,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "5ac5d8583cbf4732": {
+      "stage": "ps",
+      "bytecode_bytes": 290212,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "1ad8e8a82838934e": {
+      "stage": "ps",
+      "bytecode_bytes": 345519,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "af367fdb478eae53": {
+      "stage": "ps",
+      "bytecode_bytes": 286876,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "69344803e387e21e": {
+      "stage": "ps",
+      "bytecode_bytes": 342183,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4781c76bb58e327e": {
+      "stage": "ps",
+      "bytecode_bytes": 290680,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ab1bb2f6df43ddcd": {
+      "stage": "ps",
+      "bytecode_bytes": 345933,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e189ea271895da3b": {
+      "stage": "ps",
+      "bytecode_bytes": 287343,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "6e4dbe2fb3c35a18": {
+      "stage": "ps",
+      "bytecode_bytes": 283774,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4f3361b9a58d1b24": {
+      "stage": "ps",
+      "bytecode_bytes": 322392,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "27fd1aa6e5146a68": {
+      "stage": "ps",
+      "bytecode_bytes": 375862,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "270df92729e03487": {
+      "stage": "ps",
+      "bytecode_bytes": 269058,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "7730efc1dd5b924c": {
+      "stage": "ps",
+      "bytecode_bytes": 326953,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "58ad6c5529053fd0": {
+      "stage": "ps",
+      "bytecode_bytes": 295168,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e64f598f4847d2e5": {
+      "stage": "ps",
+      "bytecode_bytes": 300319,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "bdb2eb2b5d4a1e07": {
+      "stage": "ps",
+      "bytecode_bytes": 225028,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b0a08463429dabf4": {
+      "stage": "ps",
+      "bytecode_bytes": 283007,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "1f8345d5773de1c5": {
+      "stage": "ps",
+      "bytecode_bytes": 229711,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f645145ce4d06de6": {
+      "stage": "ps",
+      "bytecode_bytes": 287694,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e184a05dc6395b65": {
+      "stage": "ps",
+      "bytecode_bytes": 235918,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b1da67215a52196c": {
+      "stage": "ps",
+      "bytecode_bytes": 247505,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "9eb0160f77826c1a": {
+      "stage": "ps",
+      "bytecode_bytes": 245621,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ebcfd0e10163faed": {
+      "stage": "ps",
+      "bytecode_bytes": 285770,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "323ad89588cd9f94": {
+      "stage": "ps",
+      "bytecode_bytes": 295462,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d5e8cbe4ed6207cf": {
+      "stage": "ps",
+      "bytecode_bytes": 253326,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "bc2a1cf786c3ea1e": {
+      "stage": "ps",
+      "bytecode_bytes": 258013,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "994368840080bd22": {
+      "stage": "ps",
+      "bytecode_bytes": 238926,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c89a4b3074a07c3e": {
+      "stage": "ps",
+      "bytecode_bytes": 294118,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b0517673b54b346d": {
+      "stage": "ps",
+      "bytecode_bytes": 238954,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f6b181350ee8318c": {
+      "stage": "ps",
+      "bytecode_bytes": 294139,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f7a7349cb005e882": {
+      "stage": "ps",
+      "bytecode_bytes": 256479,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f584c2d64814d826": {
+      "stage": "ps",
+      "bytecode_bytes": 234710,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "087e8d5322d850be": {
+      "stage": "ps",
+      "bytecode_bytes": 289971,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "0e90a20170ae1c35": {
+      "stage": "ps",
+      "bytecode_bytes": 264522,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "505b89269e960ccb": {
+      "stage": "ps",
+      "bytecode_bytes": 319775,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "383dea6b53d9bf9b": {
+      "stage": "ps",
+      "bytecode_bytes": 280763,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "fc3b1c2cc8614aa5": {
+      "stage": "ps",
+      "bytecode_bytes": 251261,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e0ba3fa76b7406b4": {
+      "stage": "ps",
+      "bytecode_bytes": 276794,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "915970440b0807f8": {
+      "stage": "ps",
+      "bytecode_bytes": 276841,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d63e557f91e20ddd": {
+      "stage": "ps",
+      "bytecode_bytes": 246089,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d0d56994bd2ac2ef": {
+      "stage": "ps",
+      "bytecode_bytes": 304176,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "3b4f7dc5f523145c": {
+      "stage": "ps",
+      "bytecode_bytes": 251634,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e87727122b002a7f": {
+      "stage": "ps",
+      "bytecode_bytes": 227646,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "17a23c4ecdf96a01": {
+      "stage": "ps",
+      "bytecode_bytes": 282907,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b9aa44a4343bb716": {
+      "stage": "ps",
+      "bytecode_bytes": 256981,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "6537cdffc64cf061": {
+      "stage": "ps",
+      "bytecode_bytes": 306751,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f4ef7129436c276b": {
+      "stage": "ps",
+      "bytecode_bytes": 215723,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "563260f391c79db0": {
+      "stage": "ps",
+      "bytecode_bytes": 234289,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "221ccccf39f95d84": {
+      "stage": "ps",
+      "bytecode_bytes": 222113,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b6099577e2016298": {
+      "stage": "ps",
+      "bytecode_bytes": 280092,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "80d1b3dfdedc3ee9": {
+      "stage": "ps",
+      "bytecode_bytes": 226796,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d84658435e223107": {
+      "stage": "ps",
+      "bytecode_bytes": 284890,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "1e4a0469156410b6": {
+      "stage": "ps",
+      "bytecode_bytes": 209565,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "6910aa19d4de79af": {
+      "stage": "ps",
+      "bytecode_bytes": 202700,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "3e40bd0d965808b4": {
+      "stage": "ps",
+      "bytecode_bytes": 215473,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c26550d5997cc535": {
+      "stage": "ps",
+      "bytecode_bytes": 228667,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "7bdf734bb74313c2": {
+      "stage": "ps",
+      "bytecode_bytes": 234191,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "35cd4989ab754e69": {
+      "stage": "ps",
+      "bytecode_bytes": 225634,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "db78ef9aa4212dab": {
+      "stage": "ps",
+      "bytecode_bytes": 230317,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "dd3c164ce2eb7e04": {
+      "stage": "ps",
+      "bytecode_bytes": 236532,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f35dbee02ba20683": {
+      "stage": "ps",
+      "bytecode_bytes": 223037,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "2bd7ec9e4104fd41": {
+      "stage": "ps",
+      "bytecode_bytes": 223059,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d7393e360de0d508": {
+      "stage": "ps",
+      "bytecode_bytes": 240248,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "1673399aeb02663c": {
+      "stage": "ps",
+      "bytecode_bytes": 129327,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "13bc517f61062af3": {
+      "stage": "ps",
+      "bytecode_bytes": 120615,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c54ae962b5eb0df7": {
+      "stage": "ps",
+      "bytecode_bytes": 208922,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "28435923c582ab05": {
+      "stage": "ps",
+      "bytecode_bytes": 201958,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "5fcaad95f734e477": {
+      "stage": "ps",
+      "bytecode_bytes": 214990,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "521c5b657f537f17": {
+      "stage": "ps",
+      "bytecode_bytes": 228100,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "196fad317f840aed": {
+      "stage": "ps",
+      "bytecode_bytes": 233540,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "118124d47b087662": {
+      "stage": "ps",
+      "bytecode_bytes": 547624,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "6c8ad3b03948d7bd": {
+      "stage": "ps",
+      "bytecode_bytes": 547723,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "6685f11775921ac9": {
+      "stage": "ps",
+      "bytecode_bytes": 447540,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "81e8d83402a2630a": {
+      "stage": "ps",
+      "bytecode_bytes": 137487,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "053f09c3441d6202": {
+      "stage": "ps",
+      "bytecode_bytes": 138115,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ee66f59232956114": {
+      "stage": "ps",
+      "bytecode_bytes": 145957,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "8d007519e3c3d5cf": {
+      "stage": "ps",
+      "bytecode_bytes": 146590,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "24a29e92c1c43ded": {
+      "stage": "ps",
+      "bytecode_bytes": 131628,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "0d3eb8568eb39fd0": {
+      "stage": "ps",
+      "bytecode_bytes": 143010,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "98f530cb6530fb3d": {
+      "stage": "ps",
+      "bytecode_bytes": 136457,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "7d593da976eb3cb7": {
+      "stage": "ps",
+      "bytecode_bytes": 144299,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "75a80d3154672c8b": {
+      "stage": "ps",
+      "bytecode_bytes": 144932,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "a000a720bbe3e010": {
+      "stage": "ps",
+      "bytecode_bytes": 129970,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "49d04d7648c5ba41": {
+      "stage": "ps",
+      "bytecode_bytes": 148970,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "caa63faa59dc29a6": {
+      "stage": "ps",
+      "bytecode_bytes": 524677,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4f5649d224acaacc": {
+      "stage": "ps",
+      "bytecode_bytes": 526421,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "12816c9e4a2633ff": {
+      "stage": "ps",
+      "bytecode_bytes": 524687,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f23356add62bf0e5": {
+      "stage": "ps",
+      "bytecode_bytes": 525896,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ffb6ee165c26f1ee": {
+      "stage": "ps",
+      "bytecode_bytes": 555493,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "8686082503f9f789": {
+      "stage": "ps",
+      "bytecode_bytes": 477965,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "78d3b39b29a30b41": {
+      "stage": "ps",
+      "bytecode_bytes": 555273,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "17e3684ad18b4270": {
+      "stage": "ps",
+      "bytecode_bytes": 557017,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4e5d2f60e92dbec0": {
+      "stage": "ps",
+      "bytecode_bytes": 555283,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "383926b81618d730": {
+      "stage": "ps",
+      "bytecode_bytes": 556492,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "0e1d3f8e68523792": {
+      "stage": "ps",
+      "bytecode_bytes": 174780,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f2de7f63609ded0c": {
+      "stage": "ps",
+      "bytecode_bytes": 159920,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "7ac7eb53747a530c": {
+      "stage": "ps",
+      "bytecode_bytes": 173122,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "1944ba249feee3bc": {
+      "stage": "ps",
+      "bytecode_bytes": 158254,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b01a560480768987": {
+      "stage": "ps",
+      "bytecode_bytes": 177375,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ddb2b61f654fd8e9": {
+      "stage": "ps",
+      "bytecode_bytes": 368060,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "5a3cf1e0b2f769e1": {
+      "stage": "ps",
+      "bytecode_bytes": 216608,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "42faea689ed5bcb5": {
+      "stage": "ps",
+      "bytecode_bytes": 480562,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "074dc7277434337b": {
+      "stage": "ps",
+      "bytecode_bytes": 146594,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c9f433b362a0079e": {
+      "stage": "ps",
+      "bytecode_bytes": 217657,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "a62f13b76f1887e0": {
+      "stage": "ps",
+      "bytecode_bytes": 189009,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "cd8ff00194b59fad": {
+      "stage": "ps",
+      "bytecode_bytes": 226039,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "61a1d56467583849": {
+      "stage": "ps",
+      "bytecode_bytes": 223808,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "127550e7ebd1bc67": {
+      "stage": "ps",
+      "bytecode_bytes": 224587,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "8c490c6aca365b3f": {
+      "stage": "ps",
+      "bytecode_bytes": 197183,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "8f3c3724c125a31e": {
+      "stage": "ps",
+      "bytecode_bytes": 194260,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "05265923a24ea1c0": {
+      "stage": "ps",
+      "bytecode_bytes": 198056,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "aec1ee8e029f2539": {
+      "stage": "ps",
+      "bytecode_bytes": 211387,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "021a13d194d5d78e": {
+      "stage": "ps",
+      "bytecode_bytes": 191473,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "3fa4f8674792091a": {
+      "stage": "ps",
+      "bytecode_bytes": 190131,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "58c1a4d275dc46c0": {
+      "stage": "ps",
+      "bytecode_bytes": 198305,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "3a12a278a219bdec": {
+      "stage": "ps",
+      "bytecode_bytes": 199178,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "173462acf3fb6a47": {
+      "stage": "ps",
+      "bytecode_bytes": 334408,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "24562f3026a66da5": {
+      "stage": "ps",
+      "bytecode_bytes": 330250,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c77452fb4fbf72e2": {
+      "stage": "ps",
+      "bytecode_bytes": 335214,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "9a9bae494fcd4655": {
+      "stage": "ps",
+      "bytecode_bytes": 346178,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d2a887cc1d723de8": {
+      "stage": "ps",
+      "bytecode_bytes": 351142,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "fff5d41177755092": {
+      "stage": "ps",
+      "bytecode_bytes": 362382,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b31b321f2b2d8671": {
+      "stage": "ps",
+      "bytecode_bytes": 367346,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "8fbf6265f93fe480": {
+      "stage": "ps",
+      "bytecode_bytes": 246062,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "a144ca7035038dd1": {
+      "stage": "ps",
+      "bytecode_bytes": 251026,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "79baf1ae0c88da35": {
+      "stage": "ps",
+      "bytecode_bytes": 262218,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "38bc91bfaba17aa2": {
+      "stage": "ps",
+      "bytecode_bytes": 267182,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "afdc6e0ea0517113": {
+      "stage": "ps",
+      "bytecode_bytes": 278122,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f3ec07bd1a1fe328": {
+      "stage": "ps",
+      "bytecode_bytes": 283110,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "084e541ed7b67eab": {
+      "stage": "ps",
+      "bytecode_bytes": 236898,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "5bc2513b424475b6": {
+      "stage": "ps",
+      "bytecode_bytes": 223924,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "5a2b67efa0678583": {
+      "stage": "ps",
+      "bytecode_bytes": 200743,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "cbe7d33efc5949b0": {
+      "stage": "ps",
+      "bytecode_bytes": 300127,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c0a251b9330a7dd0": {
+      "stage": "ps",
+      "bytecode_bytes": 216001,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "968f52a8ecaee768": {
+      "stage": "ps",
+      "bytecode_bytes": 197592,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "a297490484b89c07": {
+      "stage": "ps",
+      "bytecode_bytes": 198714,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "645378caec63f764": {
+      "stage": "ps",
+      "bytecode_bytes": 260199,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "a0480233fe8b8f6d": {
+      "stage": "ps",
+      "bytecode_bytes": 268761,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "8d8f7b201cbd5b51": {
+      "stage": "ps",
+      "bytecode_bytes": 380809,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b3c146be7b7374a8": {
+      "stage": "ps",
+      "bytecode_bytes": 369453,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "0756a293c17e64af": {
+      "stage": "ps",
+      "bytecode_bytes": 250833,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "70b904074d5fe183": {
+      "stage": "ps",
+      "bytecode_bytes": 515187,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f0bb97976c32296d": {
+      "stage": "ps",
+      "bytecode_bytes": 147895,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "7aaf6de8d39e2b2f": {
+      "stage": "ps",
+      "bytecode_bytes": 250536,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4e42a8621d264fa0": {
+      "stage": "ps",
+      "bytecode_bytes": 241892,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f3d4cb80124d3044": {
+      "stage": "ps",
+      "bytecode_bytes": 279362,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ab2c3138296259c0": {
+      "stage": "ps",
+      "bytecode_bytes": 277862,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d71c276429eb84c0": {
+      "stage": "ps",
+      "bytecode_bytes": 250046,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "2a462de8d35c9bdd": {
+      "stage": "ps",
+      "bytecode_bytes": 248639,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b069dd4705072701": {
+      "stage": "ps",
+      "bytecode_bytes": 250632,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "27c724839a642242": {
+      "stage": "ps",
+      "bytecode_bytes": 264717,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b874faa1c5e8a0cf": {
+      "stage": "ps",
+      "bytecode_bytes": 244328,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "5bdd8598d620c2fd": {
+      "stage": "ps",
+      "bytecode_bytes": 243014,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d2b66fecc37f5cd7": {
+      "stage": "ps",
+      "bytecode_bytes": 251168,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "143062ecd5173cb5": {
+      "stage": "ps",
+      "bytecode_bytes": 251754,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "7b0f3933b286bda9": {
+      "stage": "ps",
+      "bytecode_bytes": 380838,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "3fde3c1f4f9c837c": {
+      "stage": "ps",
+      "bytecode_bytes": 383123,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "7d7c897920f1b4a8": {
+      "stage": "ps",
+      "bytecode_bytes": 388082,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "449f5fb2b46f679b": {
+      "stage": "ps",
+      "bytecode_bytes": 399171,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "17b728cba138a51d": {
+      "stage": "ps",
+      "bytecode_bytes": 404142,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "669a6d6ba2869981": {
+      "stage": "ps",
+      "bytecode_bytes": 415267,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "21cb0d233ac0a4fc": {
+      "stage": "ps",
+      "bytecode_bytes": 420226,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "efc6e22534d65822": {
+      "stage": "ps",
+      "bytecode_bytes": 298855,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "976ad5b7d4eda026": {
+      "stage": "ps",
+      "bytecode_bytes": 303814,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "dd5cdc6d584477a7": {
+      "stage": "ps",
+      "bytecode_bytes": 314983,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ff634e056397bb59": {
+      "stage": "ps",
+      "bytecode_bytes": 319982,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b4a5efdf100e627c": {
+      "stage": "ps",
+      "bytecode_bytes": 331007,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "8595106b1e3a3507": {
+      "stage": "ps",
+      "bytecode_bytes": 335966,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "cfeb9fca71109958": {
+      "stage": "ps",
+      "bytecode_bytes": 289775,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "9bbc91adfb128cf6": {
+      "stage": "ps",
+      "bytecode_bytes": 276801,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f319c5f3834300e7": {
+      "stage": "ps",
+      "bytecode_bytes": 202136,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b58fcef619b1feb6": {
+      "stage": "ps",
+      "bytecode_bytes": 352972,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d445c759caab2112": {
+      "stage": "ps",
+      "bytecode_bytes": 268878,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "7d8d467db44dd507": {
+      "stage": "ps",
+      "bytecode_bytes": 250455,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f8b16bbbe466869b": {
+      "stage": "ps",
+      "bytecode_bytes": 251577,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "7d3a36b709fbd6b3": {
+      "stage": "ps",
+      "bytecode_bytes": 289454,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c45dff8f554f9f40": {
+      "stage": "ps",
+      "bytecode_bytes": 339250,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "92c2fa0e7bd96c22": {
+      "stage": "ps",
+      "bytecode_bytes": 408900,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e59743e74aace9d1": {
+      "stage": "ps",
+      "bytecode_bytes": 413731,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "5ea7c323a6b7a4c2": {
+      "stage": "ps",
+      "bytecode_bytes": 418696,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "68540db82fa0611f": {
+      "stage": "ps",
+      "bytecode_bytes": 429763,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "9ddb3b894ef54c9f": {
+      "stage": "ps",
+      "bytecode_bytes": 434740,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "06b0b5f3d4a7c04a": {
+      "stage": "ps",
+      "bytecode_bytes": 445859,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "a73e850a8cefbcaf": {
+      "stage": "ps",
+      "bytecode_bytes": 450836,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "57c1b8156d0e9633": {
+      "stage": "ps",
+      "bytecode_bytes": 393033,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c947c83a1eb45920": {
+      "stage": "ps",
+      "bytecode_bytes": 326418,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "a7a8dc1baf0f5760": {
+      "stage": "ps",
+      "bytecode_bytes": 381547,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "1762304cb0e28b13": {
+      "stage": "ps",
+      "bytecode_bytes": 329664,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "0cfdf9186e08124d": {
+      "stage": "ps",
+      "bytecode_bytes": 284342,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4f2cc1e802517994": {
+      "stage": "ps",
+      "bytecode_bytes": 340796,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4c8d362cac3501ab": {
+      "stage": "ps",
+      "bytecode_bytes": 280163,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "122ba796f6c12b40": {
+      "stage": "ps",
+      "bytecode_bytes": 340670,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4762d3356e2c218f": {
+      "stage": "ps",
+      "bytecode_bytes": 329005,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "775a2478bdba75fa": {
+      "stage": "ps",
+      "bytecode_bytes": 264760,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "285de20ab46db6d2": {
+      "stage": "ps",
+      "bytecode_bytes": 321177,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "5ed519c7382fa417": {
+      "stage": "ps",
+      "bytecode_bytes": 257818,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "cdf47f6f497a6066": {
+      "stage": "ps",
+      "bytecode_bytes": 260378,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "01054848d3ebbdfb": {
+      "stage": "ps",
+      "bytecode_bytes": 301041,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "0e51bb377b265f13": {
+      "stage": "ps",
+      "bytecode_bytes": 259982,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b40dbed45ec026a8": {
+      "stage": "ps",
+      "bytecode_bytes": 318231,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "cd4a4c88bbc13de8": {
+      "stage": "ps",
+      "bytecode_bytes": 265567,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "1e1e86b9e2da298e": {
+      "stage": "ps",
+      "bytecode_bytes": 323736,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "fc1eebd7cc2bd56a": {
+      "stage": "ps",
+      "bytecode_bytes": 261463,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "93ac88d3d894136a": {
+      "stage": "ps",
+      "bytecode_bytes": 322919,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "db522ced3ca71270": {
+      "stage": "ps",
+      "bytecode_bytes": 261484,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "63d0ab8d794d6f85": {
+      "stage": "ps",
+      "bytecode_bytes": 322940,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d034f644f3f57f20": {
+      "stage": "ps",
+      "bytecode_bytes": 277898,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "0b95ff991ac0c5d1": {
+      "stage": "ps",
+      "bytecode_bytes": 295223,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "442bef675bfc9989": {
+      "stage": "ps",
+      "bytecode_bytes": 345229,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "1283a5a31554c91d": {
+      "stage": "ps",
+      "bytecode_bytes": 295879,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e3159de9df663abf": {
+      "stage": "ps",
+      "bytecode_bytes": 216778,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "da8f17a4ea5efb96": {
+      "stage": "ps",
+      "bytecode_bytes": 274323,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "636968e0f4e3cf1f": {
+      "stage": "ps",
+      "bytecode_bytes": 265924,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c9d5becdcb65851a": {
+      "stage": "ps",
+      "bytecode_bytes": 269320,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d734e0d5fe05d3e6": {
+      "stage": "ps",
+      "bytecode_bytes": 269335,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d6c8e66ea3a44335": {
+      "stage": "ps",
+      "bytecode_bytes": 302641,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "34119b565df608e9": {
+      "stage": "ps",
+      "bytecode_bytes": 253868,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "8431dbaec1eba81e": {
+      "stage": "ps",
+      "bytecode_bytes": 255296,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "21337dc3f4883447": {
+      "stage": "ps",
+      "bytecode_bytes": 605470,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "45ec74eb8f255b9c": {
+      "stage": "ps",
+      "bytecode_bytes": 636405,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c92322db62966226": {
+      "stage": "ps",
+      "bytecode_bytes": 295717,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "23f811e842645068": {
+      "stage": "ps",
+      "bytecode_bytes": 300404,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "af33cc2688c2b521": {
+      "stage": "ps",
+      "bytecode_bytes": 338322,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c944c821d02c2f6f": {
+      "stage": "ps",
+      "bytecode_bytes": 347378,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d0203e7dd2aa296a": {
+      "stage": "ps",
+      "bytecode_bytes": 320264,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "14b400c7acdffb18": {
+      "stage": "ps",
+      "bytecode_bytes": 320660,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "65a54f3098822293": {
+      "stage": "ps",
+      "bytecode_bytes": 323125,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e8be66520d659da8": {
+      "stage": "ps",
+      "bytecode_bytes": 343530,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f0fbb5d2d122c2dd": {
+      "stage": "ps",
+      "bytecode_bytes": 212754,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "7334e2d02da10ec4": {
+      "stage": "ps",
+      "bytecode_bytes": 169742,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "7ccd77994743ee90": {
+      "stage": "ps",
+      "bytecode_bytes": 255787,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "2631e89609a3938a": {
+      "stage": "ps",
+      "bytecode_bytes": 244540,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "790ed1a71367f1f5": {
+      "stage": "ps",
+      "bytecode_bytes": 239129,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e13b80314ba35104": {
+      "stage": "ps",
+      "bytecode_bytes": 239636,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e21aabd91fe660d1": {
+      "stage": "ps",
+      "bytecode_bytes": 150797,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "7e8e97ceb177a44a": {
+      "stage": "ps",
+      "bytecode_bytes": 343042,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e1fc2619bbe0f39b": {
+      "stage": "ps",
+      "bytecode_bytes": 186668,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e59ca8c2a19e29c5": {
+      "stage": "ps",
+      "bytecode_bytes": 154395,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "260111b3925f0a42": {
+      "stage": "ps",
+      "bytecode_bytes": 162834,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "db2a1fade4639cab": {
+      "stage": "ps",
+      "bytecode_bytes": 173341,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4ba8b53aea51ee29": {
+      "stage": "ps",
+      "bytecode_bytes": 150967,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "6cc4a330896d6515": {
+      "stage": "ps",
+      "bytecode_bytes": 184395,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "87130d26361210aa": {
+      "stage": "ps",
+      "bytecode_bytes": 157173,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "8204268b9579e4a8": {
+      "stage": "ps",
+      "bytecode_bytes": 161404,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f3849e590849ccb8": {
+      "stage": "ps",
+      "bytecode_bytes": 148926,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "050822f0c3c3abba": {
+      "stage": "ps",
+      "bytecode_bytes": 185633,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "37c8819ee82b3f15": {
+      "stage": "ps",
+      "bytecode_bytes": 157587,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "dfd5fec8df222237": {
+      "stage": "ps",
+      "bytecode_bytes": 162642,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e5819acfa0d2ab6a": {
+      "stage": "ps",
+      "bytecode_bytes": 149340,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e1ba6f2b1556f233": {
+      "stage": "ps",
+      "bytecode_bytes": 155041,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "3379f7166596c927": {
+      "stage": "ps",
+      "bytecode_bytes": 153826,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "73b8be90eab084e8": {
+      "stage": "ps",
+      "bytecode_bytes": 159446,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "5777dec25481682b": {
+      "stage": "ps",
+      "bytecode_bytes": 421076,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "1355fc39e90136af": {
+      "stage": "ps",
+      "bytecode_bytes": 484374,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e556cbd253a3aa21": {
+      "stage": "ps",
+      "bytecode_bytes": 564343,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d43c5f3b2ba4311e": {
+      "stage": "ps",
+      "bytecode_bytes": 656300,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "3edcc3d893db7d9e": {
+      "stage": "ps",
+      "bytecode_bytes": 635846,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "6a68efc8a47617d2": {
+      "stage": "ps",
+      "bytecode_bytes": 645541,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "9d04e034e21417c4": {
+      "stage": "ps",
+      "bytecode_bytes": 625208,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "8b4c56640bbdec9b": {
+      "stage": "ps",
+      "bytecode_bytes": 637011,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "433e697ab06b3eaa": {
+      "stage": "ps",
+      "bytecode_bytes": 617195,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "97e330fb3ae11302": {
+      "stage": "ps",
+      "bytecode_bytes": 174413,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "8047b2ea963c177d": {
+      "stage": "ps",
+      "bytecode_bytes": 405907,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "9313e79a1790690a": {
+      "stage": "ps",
+      "bytecode_bytes": 355230,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "7c395b3e8a113511": {
+      "stage": "ps",
+      "bytecode_bytes": 183132,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "36ae6d1c7c1a9135": {
+      "stage": "ps",
+      "bytecode_bytes": 183135,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "fa762567567f248b": {
+      "stage": "ps",
+      "bytecode_bytes": 208615,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d1e4f44b11a36505": {
+      "stage": "ps",
+      "bytecode_bytes": 208618,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "334470241ea6d5c1": {
+      "stage": "ps",
+      "bytecode_bytes": 318013,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "2fe67b538da2dd95": {
+      "stage": "ps",
+      "bytecode_bytes": 223743,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "83e7b7e3f88fa4d6": {
+      "stage": "ps",
+      "bytecode_bytes": 505118,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d0439147d2444e49": {
+      "stage": "ps",
+      "bytecode_bytes": 639332,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "a7f926bb5a2ec8a6": {
+      "stage": "ps",
+      "bytecode_bytes": 666483,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "14fce022f2506642": {
+      "stage": "ps",
+      "bytecode_bytes": 681278,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ac5ca67fc05aac36": {
+      "stage": "ps",
+      "bytecode_bytes": 708761,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e6fc5fe20701a7cc": {
+      "stage": "ps",
+      "bytecode_bytes": 586415,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4405c4f6df517ae9": {
+      "stage": "ps",
+      "bytecode_bytes": 581930,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "eb99c64dcc8765b4": {
+      "stage": "ps",
+      "bytecode_bytes": 236947,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "8df928ec905a11c6": {
+      "stage": "ps",
+      "bytecode_bytes": 199160,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "30388e2f7888e558": {
+      "stage": "ps",
+      "bytecode_bytes": 205532,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e0bc309afc56077c": {
+      "stage": "ps",
+      "bytecode_bytes": 181265,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "add22c438727754d": {
+      "stage": "ps",
+      "bytecode_bytes": 147736,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "da6adc5b6c373956": {
+      "stage": "ps",
+      "bytecode_bytes": 544440,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "c498e8da2b6673c2": {
+      "stage": "ps",
+      "bytecode_bytes": 545647,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "59080b11ef560168": {
+      "stage": "ps",
+      "bytecode_bytes": 544442,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4b74e79c258b79a0": {
+      "stage": "ps",
+      "bytecode_bytes": 545654,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "14ca3dde46d26218": {
+      "stage": "ps",
+      "bytecode_bytes": 165365,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "a73df69622c24520": {
+      "stage": "ps",
+      "bytecode_bytes": 231869,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "af898e2b87945b31": {
+      "stage": "ps",
+      "bytecode_bytes": 466211,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "54b69e6649753ab9": {
+      "stage": "ps",
+      "bytecode_bytes": 475711,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "cc207ff15d350257": {
+      "stage": "ps",
+      "bytecode_bytes": 279959,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "6114c9f88d5079f7": {
+      "stage": "ps",
+      "bytecode_bytes": 147352,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "84ea5b84372b9850": {
+      "stage": "ps",
+      "bytecode_bytes": 173012,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "66f89517e2f06227": {
+      "stage": "ps",
+      "bytecode_bytes": 159283,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "7f6b5b3656942067": {
+      "stage": "ps",
+      "bytecode_bytes": 171531,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "7bf29c483c940eed": {
+      "stage": "ps",
+      "bytecode_bytes": 180343,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ea3f025bf82e6d5a": {
+      "stage": "ps",
+      "bytecode_bytes": 434494,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "780a796267f1afa2": {
+      "stage": "ps",
+      "bytecode_bytes": 183865,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ba3c83b9e448411b": {
+      "stage": "ps",
+      "bytecode_bytes": 186662,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "158d1bb7ee497c21": {
+      "stage": "ps",
+      "bytecode_bytes": 111835,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "3b629f3663e4dd9a": {
+      "stage": "ps",
+      "bytecode_bytes": 323253,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "6d46930de8685ab0": {
+      "stage": "ps",
+      "bytecode_bytes": 319090,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "e9082ef5cf5f3692": {
+      "stage": "ps",
+      "bytecode_bytes": 143562,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "bc9390bbd3264df1": {
+      "stage": "ps",
+      "bytecode_bytes": 337710,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "a0f7776719426909": {
+      "stage": "ps",
+      "bytecode_bytes": 559837,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "30a362a39da5b301": {
+      "stage": "ps",
+      "bytecode_bytes": 422802,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "8012656cc580e881": {
+      "stage": "ps",
+      "bytecode_bytes": 385806,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "56f2995ddb776df5": {
+      "stage": "ps",
+      "bytecode_bytes": 186569,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "9202aa6346f204be": {
+      "stage": "ps",
+      "bytecode_bytes": 163009,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "00e918faf761883e": {
+      "stage": "ps",
+      "bytecode_bytes": 168598,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "6d45458404e61567": {
+      "stage": "ps",
+      "bytecode_bytes": 110195,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "95ee5f2f5fea7121": {
+      "stage": "ps",
+      "bytecode_bytes": 110198,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "407b70f25311dad1": {
+      "stage": "ps",
+      "bytecode_bytes": 100271,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4a4eda7bb30d935e": {
+      "stage": "ps",
+      "bytecode_bytes": 98365,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "2d35bbfb00639e18": {
+      "stage": "ps",
+      "bytecode_bytes": 96911,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f79f8b847c6fb743": {
+      "stage": "ps",
+      "bytecode_bytes": 103969,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ddcd44d2153e092d": {
+      "stage": "ps",
+      "bytecode_bytes": 91923,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "29cd96e8b3cb5c58": {
+      "stage": "ps",
+      "bytecode_bytes": 80896,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "1a539ad5e0743d01": {
+      "stage": "ps",
+      "bytecode_bytes": 123115,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "bcc84c9847041d7b": {
+      "stage": "ps",
+      "bytecode_bytes": 100391,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "7e59f5c7f0a16de8": {
+      "stage": "ps",
+      "bytecode_bytes": 135698,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "2945c628d73d2d9f": {
+      "stage": "ps",
+      "bytecode_bytes": 137867,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "de2e4b661398ad05": {
+      "stage": "ps",
+      "bytecode_bytes": 224852,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f6223663f46a3f1c": {
+      "stage": "ps",
+      "bytecode_bytes": 125409,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "55224d23bf5545d7": {
+      "stage": "ps",
+      "bytecode_bytes": 153617,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "59f05c030e1e20e4": {
+      "stage": "ps",
+      "bytecode_bytes": 79218,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b640e0095dcb6ec7": {
+      "stage": "ps",
+      "bytecode_bytes": 118846,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "98d249f0a8e645c5": {
+      "stage": "ps",
+      "bytecode_bytes": 118541,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b870973c16ffd002": {
+      "stage": "ps",
+      "bytecode_bytes": 118183,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "82dfb313aa2ac889": {
+      "stage": "ps",
+      "bytecode_bytes": 117876,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f68e9b39a2962c01": {
+      "stage": "ps",
+      "bytecode_bytes": 96295,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "6772200609d951f9": {
+      "stage": "ps",
+      "bytecode_bytes": 111304,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4bcb5b3b497036ab": {
+      "stage": "ps",
+      "bytecode_bytes": 91216,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "59ccee4b2c750ccb": {
+      "stage": "ps",
+      "bytecode_bytes": 79722,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "718f7f197589b867": {
+      "stage": "ps",
+      "bytecode_bytes": 114900,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "2639fbdc640656dc": {
+      "stage": "ps",
+      "bytecode_bytes": 67014,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b25070c9eb6e5f3c": {
+      "stage": "ps",
+      "bytecode_bytes": 95702,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "1994ff3154420cd0": {
+      "stage": "ps",
+      "bytecode_bytes": 133687,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "285f775571783ba7": {
+      "stage": "ps",
+      "bytecode_bytes": 149225,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ff88181b8a3a3961": {
+      "stage": "ps",
+      "bytecode_bytes": 151695,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "6ce745d7183fa8dc": {
+      "stage": "ps",
+      "bytecode_bytes": 167255,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "df074c5632bf31cb": {
+      "stage": "ps",
+      "bytecode_bytes": 77944,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "828301e4ade6b5d8": {
+      "stage": "ps",
+      "bytecode_bytes": 84473,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "9203e1ddb1678c37": {
+      "stage": "ps",
+      "bytecode_bytes": 98288,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f61b5ec63ae7e67a": {
+      "stage": "ps",
+      "bytecode_bytes": 126781,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d387fe8d18be4fe0": {
+      "stage": "ps",
+      "bytecode_bytes": 285244,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "60910bc8c8b9650b": {
+      "stage": "ps",
+      "bytecode_bytes": 92793,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "aab6c6a9484922f0": {
+      "stage": "ps",
+      "bytecode_bytes": 156556,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "4c849a1181167098": {
+      "stage": "ps",
+      "bytecode_bytes": 133666,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "0793e7bd735f7a03": {
+      "stage": "ps",
+      "bytecode_bytes": 75513,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f5c774b136f54119": {
+      "stage": "ps",
+      "bytecode_bytes": 302445,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "050f90052bbd59ea": {
+      "stage": "ps",
+      "bytecode_bytes": 293724,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "0ea5bc7ea5379ee0": {
+      "stage": "ps",
+      "bytecode_bytes": 198302,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b94d5406d4afc98b": {
+      "stage": "ps",
+      "bytecode_bytes": 173354,
+      "role": "deferred_combine_ldr",
+      "confidence": "VERIFIED_bindings",
+      "evidence": "analysis/frames/rdc_draw_dump.txt EID 13288; albedo+lightDiffuse+lightSpecular+depth+fog+occlusion → 2146 BGRA8; 3 verts. Tonemap LIKELY inside (8-bit out)."
+    },
+    "76a4e45a9da774f9": {
+      "stage": "ps",
+      "bytecode_bytes": 176494,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d7138b85de8a18b7": {
+      "stage": "ps",
+      "bytecode_bytes": 283107,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ecc2ed5838132f1a": {
+      "stage": "ps",
+      "bytecode_bytes": 263502,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "0746c12361cd0635": {
+      "stage": "ps",
+      "bytecode_bytes": 215967,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "aa67a01aef7715ed": {
+      "stage": "ps",
+      "bytecode_bytes": 98959,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "411e6abe90e1e6c5": {
+      "stage": "ps",
+      "bytecode_bytes": 175646,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "3294590e58d169bb": {
+      "stage": "ps",
+      "bytecode_bytes": 183996,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "64f472e7845858b4": {
+      "stage": "ps",
+      "bytecode_bytes": 209476,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "ad166fca8db7eabc": {
+      "stage": "ps",
+      "bytecode_bytes": 209479,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d9f92f8601c85e07": {
+      "stage": "ps",
+      "bytecode_bytes": 395078,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "5554d5158161b1fe": {
+      "stage": "ps",
+      "bytecode_bytes": 523966,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f4baec2765397422": {
+      "stage": "ps",
+      "bytecode_bytes": 88191,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "abe5cd16cb3c4772": {
+      "stage": "ps",
+      "bytecode_bytes": 81251,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "02c7b1a35e99cdab": {
+      "stage": "ps",
+      "bytecode_bytes": 487962,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "3f1382f695e69a73": {
+      "stage": "ps",
+      "bytecode_bytes": 622190,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "063aedda718a9b49": {
+      "stage": "ps",
+      "bytecode_bytes": 649366,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "f6eec3b1d0aefa41": {
+      "stage": "ps",
+      "bytecode_bytes": 664189,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b1c7dd688928e3c6": {
+      "stage": "ps",
+      "bytecode_bytes": 691410,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "88af33e9d8d49984": {
+      "stage": "ps",
+      "bytecode_bytes": 569297,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "442ec0183fbaa93f": {
+      "stage": "ps",
+      "bytecode_bytes": 564803,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "2d68d4789ea6e1d9": {
+      "stage": "ps",
+      "bytecode_bytes": 438488,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "29b744f0d0b1fd29": {
+      "stage": "ps",
+      "bytecode_bytes": 660,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "6a6a02a691017f83": {
+      "stage": "ps",
+      "bytecode_bytes": 816,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "499e6f30a4fe864f": {
+      "stage": "ps",
+      "bytecode_bytes": 1532,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "b9653c7b37f7c98e": {
+      "stage": "ps",
+      "bytecode_bytes": 1900,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    },
+    "d55db06b3cf7b560": {
+      "stage": "ps",
+      "bytecode_bytes": 2500,
+      "role": null,
+      "confidence": null,
+      "evidence": "analysis/frames/mgsvcs_ps_hashes_1.0.15.4.txt"
+    }
+  },
+  "compute_hash_algo": "fnv1a64 of RenderDoc ShaderReflection.rawBytes (same FNV as PS; not a CreateComputeShader hook)",
+  "compute_shaders": {
+    "5608f1fe758e82ae": {
+      "stage": "cs",
+      "bytecode_bytes": 2948,
+      "role": "ssao_blur_h",
+      "confidence": "VERIFIED",
+      "evidence": "analysis/frames/rdc_cs_dump.txt EID 8674; aoBuffer 2503 → resultBuffer 2506"
+    },
+    "5a2bfc0d4b77f337": {
+      "stage": "cs",
+      "bytecode_bytes": 2948,
+      "role": "ssao_blur_v",
+      "confidence": "VERIFIED",
+      "evidence": "analysis/frames/rdc_cs_dump.txt EID 8679; aoBuffer 2506 → resultBuffer 2503"
+    },
+    "627c7dcb7f702d48": {
+      "stage": "cs",
+      "bytecode_bytes": 4132,
+      "role": "ssao_upsample",
+      "confidence": "VERIFIED",
+      "evidence": "analysis/frames/rdc_cs_dump.txt EID 8688; ao+depth+liao → R8 2497"
+    },
+    "3f7a7aeb0804b67b": {
+      "stage": "cs",
+      "bytecode_bytes": 5868,
+      "role": "lightbuffer_filter_h",
+      "confidence": "VERIFIED_bindings",
+      "evidence": "analysis/frames/rdc_cs_dump.txt EID 13254; lightBuffer+depth+normalBuffer → 2486"
+    },
+    "d98bfc6a3d0993b4": {
+      "stage": "cs",
+      "bytecode_bytes": 6344,
+      "role": "lightbuffer_filter_v",
+      "confidence": "VERIFIED_bindings",
+      "evidence": "analysis/frames/rdc_cs_dump.txt EID 13261; also reads lightBufferOriginal 2192 → 2483"
+    }
+  }
 }

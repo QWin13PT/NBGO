@@ -1,0 +1,151 @@
+rdc_bloom_dump eids=[14480, 14496, 14512, 14527, 14594, 14611]
+
+--- EID 14480 ---
+  flags=2 name=''
+  numIndices=3
+  numInstances=0
+  baseVertex=0
+  vertexOffset=0
+  indexOffset=0
+  instanceOffset=0
+  outputs=[2335 480x270x1 fmt=B8G8R8A8_TYPELESS]
+  topology=Topology.TriangleList
+  VS shader=ResourceId::390
+  VS entry=main
+  VS bytes=55874 fnv1a64=a037d5ba631cc691
+  PS shader=ResourceId::391
+  PS entry=main
+  PS bytes=70029 fnv1a64=c852433179703ced
+  PS RO name=inImage bind=
+  PS CB name=cPSObject size=208
+  PS used   res=2519
+  PS used   res=None
+  PS used   res=2146 1920x1080x1 fmt=B8G8R8A8_TYPELESS
+  D3D11 VS=ResourceId::390
+  D3D11 PS=ResourceId::391
+
+--- EID 14496 ---
+  flags=2 name=''
+  numIndices=3
+  numInstances=0
+  baseVertex=0
+  vertexOffset=0
+  indexOffset=0
+  instanceOffset=0
+  outputs=[2340 480x270x1 fmt=B8G8R8A8_TYPELESS]
+  topology=Topology.TriangleList
+  VS shader=ResourceId::390
+  VS entry=main
+  VS bytes=55874 fnv1a64=a037d5ba631cc691
+  PS shader=ResourceId::391
+  PS entry=main
+  PS bytes=70029 fnv1a64=c852433179703ced
+  PS RO name=inImage bind=
+  PS CB name=cPSObject size=208
+  PS used   res=2519
+  PS used   res=None
+  PS used   res=2335 480x270x1 fmt=B8G8R8A8_TYPELESS
+  D3D11 VS=ResourceId::390
+  D3D11 PS=ResourceId::391
+
+--- EID 14512 ---
+  flags=2 name=''
+  numIndices=3
+  numInstances=0
+  baseVertex=0
+  vertexOffset=0
+  indexOffset=0
+  instanceOffset=0
+  outputs=[2335 480x270x1 fmt=B8G8R8A8_TYPELESS]
+  topology=Topology.TriangleList
+  VS shader=ResourceId::418
+  VS entry=main
+  VS bytes=56892 fnv1a64=811f7dd91b6c5ffa
+  PS shader=ResourceId::419
+  PS entry=main
+  PS bytes=70479 fnv1a64=e0d3afb9baf01d49
+  PS RO name=inImage bind=
+  PS CB name=cPSObject size=208
+  PS CB name=cPSSystem size=64
+  PS used   res=2519
+  PS used   res=2514
+  PS used   res=None
+  PS used   res=2340 480x270x1 fmt=B8G8R8A8_TYPELESS
+  D3D11 VS=ResourceId::418
+  D3D11 PS=ResourceId::419
+
+--- EID 14527 ---
+  flags=2 name=''
+  numIndices=3
+  numInstances=0
+  baseVertex=0
+  vertexOffset=0
+  indexOffset=0
+  instanceOffset=0
+  outputs=[2340 480x270x1 fmt=B8G8R8A8_TYPELESS]
+  topology=Topology.TriangleList
+  VS shader=ResourceId::392
+  VS entry=main
+  VS bytes=55729 fnv1a64=3e31531de1c498c7
+  PS shader=ResourceId::393
+  PS entry=main
+  PS bytes=86421 fnv1a64=6630cf9525bb2503
+  PS RO name=inImage bind=
+  PS CB name=cPSObject size=208
+  PS CB name=cPSSystem size=64
+  PS used   res=2519
+  PS used   res=2514
+  PS used   res=None
+  PS used   res=2335 480x270x1 fmt=B8G8R8A8_TYPELESS
+  D3D11 VS=ResourceId::392
+  D3D11 PS=ResourceId::393
+
+--- EID 14594 ---
+  flags=2 name=''
+  numIndices=3
+  numInstances=0
+  baseVertex=0
+  vertexOffset=0
+  indexOffset=0
+  instanceOffset=0
+  outputs=[2335 480x270x1 fmt=B8G8R8A8_TYPELESS]
+  topology=Topology.TriangleList
+  VS shader=ResourceId::414
+  VS entry=main
+  VS bytes=55544 fnv1a64=d470fab1d5437575
+  PS shader=ResourceId::415
+  PS entry=main
+  PS bytes=68102 fnv1a64=b800b16deb225457
+  PS RO name=inImage bind=
+  PS CB name=cPSObject size=208
+  PS used   res=2519
+  PS used   res=None
+  PS used   res=2340 480x270x1 fmt=B8G8R8A8_TYPELESS
+  D3D11 VS=ResourceId::414
+  D3D11 PS=ResourceId::415
+
+--- EID 14611 ---
+  flags=2 name=''
+  numIndices=3
+  numInstances=0
+  baseVertex=0
+  vertexOffset=0
+  indexOffset=0
+  instanceOffset=0
+  outputs=[2345 480x270x1 fmt=B8G8R8A8_TYPELESS]
+  topology=Topology.TriangleList
+  VS shader=ResourceId::584
+  VS entry=main
+  VS bytes=55714 fnv1a64=89e0f6baa7d6c9df
+  PS shader=ResourceId::585
+  PS entry=main
+  PS bytes=65905 fnv1a64=15ec856fdd2eaa32
+  PS RO name=inImage bind=
+  PS CB name=cPSObject size=208
+  PS used   res=2519
+  PS used   res=None
+  PS used   res=2335 480x270x1 fmt=B8G8R8A8_TYPELESS
+  D3D11 VS=ResourceId::584
+  D3D11 PS=ResourceId::585
+
+DONE_BLOOM_DUMP
