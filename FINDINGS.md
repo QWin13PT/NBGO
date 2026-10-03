@@ -310,3 +310,5 @@ Constant-buffer sizes cb0/cb2/cb5 match the Nexus 2615 source exactly. Render si
 
 **Human report:** standing still shows subtle crawling trails; less visible when moving. **HYPOTHESIS:** UNORM8 cannot store 0.5, so still pixels decode to ±0.25 px constant motion and DLAA drifts its history. Fix: `[dlaa] motion_deadzone = 1` (bytes 127/128 → 0). Awaiting test.
 
+**Human 2026-10-04 (dead-zone build):** trails "much better"; still a very subtle trail on Snake when standing still, and DLAA not as sharp as expected. **HYPOTHESIS:** (1) input was FXAA's already-blurred output and there is no jitter; (2) idle camera sway (~0.3 in cPSScene rows when still) and Snake's idle animation are < 0.5 px, so 8-bit motion + dead zone records them as zero → slight ghosting. Next build feeds FXAA's input t0 (`[dlaa] input = 1`); (2) needs float camera motion (step e).
+

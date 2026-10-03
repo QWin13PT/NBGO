@@ -120,9 +120,11 @@ public:
     bool Failed() const { return failed_; }
     unsigned long long Evaluations() const { return evaluations_; }
 
-    // colorRtv: the game's FXAA render-target view (its format decides sRGB handling).
-    bool Evaluate(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* colorRtv, ID3D11Resource* depth,
-        ID3D11Resource* motion, bool reset, float frameMs)
+    // colorRtv: the game's FXAA render-target view; DLAA's result is written through it.
+    // colorSrv: optional colour input view (the game's own, e.g. FXAA's input t0). When null,
+    // the FXAA output itself is read back through a view in the RTV's format.
+    bool Evaluate(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* colorSrv, ID3D11RenderTargetView* colorRtv,
+        ID3D11Resource* depth, ID3D11Resource* motion, bool reset, float frameMs)
     {
         if (failed_)
         {
@@ -154,7 +156,7 @@ public:
             reset = true;
         }
         ID3D11ShaderResourceView* srvs[3] = {
-            color_in_.Get(device_, color, rd.Format),
+            colorSrv ? colorSrv : color_in_.Get(device_, color, rd.Format),
             depth_in_.Get(device_, depth, DepthSrvFormat(dd.Format)),
             motion_in_.Get(device_, motion, DXGI_FORMAT_B8G8R8A8_UNORM),
         };

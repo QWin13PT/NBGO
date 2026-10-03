@@ -32,7 +32,8 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] DLAA (b) velocity debug view (F7) — objects light up (human 2026-10-03)
 - [x] DLAA (c) cPSScene rows decoded; rt0 = full motion (human 2026-10-03)
 - [x] DLAA (f-lite) runs: NGX after FXAA, rt0 motion, no jitter (human 2026-10-03)
-- [ ] DLAA still-camera trails: motion dead-zone fix built, **deploy after game closes**, awaiting test
+- [x] DLAA still-camera trails: dead zone → much better (human 2026-10-04)
+- [ ] DLAA input = FXAA t0 (sharper) — built + deployed, awaiting test
 - [ ] DLAA (d) jitter
 - [ ] DLAA (e) float camera motion
 

@@ -290,6 +290,8 @@ static int g_dlaaEnable = 0;
 static volatile int g_dlaaLive = 0;
 static volatile int g_dlaaResetNext = 1;
 static int g_dlaaToggleKey = VK_F6;
+// 1 = feed DLAA FXAA's input (sharper, FXAA effectively replaced); 0 = FXAA's output.
+static int g_dlaaInput = 1;
 static ID3D11PixelShader* g_dlaaDebugPs = NULL;
 static ID3D11Device* g_dlaaDebugDevice = NULL;
 static ID3D11PixelShader* g_dlaaVelPs = NULL;
@@ -3160,11 +3162,13 @@ static volatile int g_dlaaCutFailLogged = 0;
 // Everything the immediate-context action needs, kept alive until the list runs or dies.
 struct DlaaJob
 {
+    ID3D11ShaderResourceView* input = nullptr;  // FXAA's t0 when [dlaa] input = 1
     ID3D11RenderTargetView* rtv = nullptr;
     ID3D11Resource* depth = nullptr;
     ID3D11Resource* motion = nullptr;
     ~DlaaJob()
     {
+        mgsvcs_dlaa::SafeRelease(input);
         mgsvcs_dlaa::SafeRelease(rtv);
         mgsvcs_dlaa::SafeRelease(depth);
         mgsvcs_dlaa::SafeRelease(motion);
@@ -3183,7 +3187,7 @@ static void dlaa_run(ID3D11DeviceContext* imm, const DlaaJob& job)
     {
         frame_ms = 16.667f;
     }
-    if (g_dlaaRuntime.Evaluate(imm, job.rtv, job.depth, job.motion, reset, frame_ms))
+    if (g_dlaaRuntime.Evaluate(imm, job.input, job.rtv, job.depth, job.motion, reset, frame_ms))
     {
         unsigned long long n = g_dlaaRuntime.Evaluations();
         if (n == 1 || n % 3600 == 0)
@@ -3193,6 +3197,29 @@ static void dlaa_run(ID3D11DeviceContext* imm, const DlaaJob& job)
             log_core(line);
         }
     }
+}
+
+static void dlaa_log_formats_once(ID3D11ShaderResourceView* srv, ID3D11RenderTargetView* rtv)
+{
+    static volatile LONG logged = 0;
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+    D3D11_RENDER_TARGET_VIEW_DESC rd = {};
+    char line[192];
+    if (InterlockedExchange(&logged, 1) != 0)
+    {
+        return;
+    }
+    if (srv != NULL)
+    {
+        srv->GetDesc(&sd);
+    }
+    if (rtv != NULL)
+    {
+        rtv->GetDesc(&rd);
+    }
+    sprintf_s(line, sizeof(line), "mgsvcs_core: dlaa input = FXAA t0 (%s), output = FXAA rt0 (%s)",
+        srv ? dxgi_format_name(sd.Format) : "none", rtv ? dxgi_format_name(rd.Format) : "none");
+    log_core(line);
 }
 
 // Called on the deferred context right after Fox's FXAA draw.
@@ -3222,6 +3249,12 @@ static void dlaa_schedule(ID3D11DeviceContext* ctx)
     }
     job->motion = g_dlaaMotionRes;
     job->motion->AddRef();
+    if (g_dlaaInput == 1)
+    {
+        // FXAA's own input (before its edge blur); DLAA output then replaces FXAA's result.
+        ctx->PSGetShaderResources(0, 1, &job->input);
+        dlaa_log_formats_once(job->input, job->rtv);
+    }
     if (job->rtv == NULL || job->depth == NULL)
     {
         return;
@@ -3901,6 +3934,7 @@ static void read_ini(void)
     g_dlaaEnable = 0;
     g_dlaaLive = 0;
     g_dlaaToggleKey = VK_F6;
+    g_dlaaInput = 1;
     g_dlaaDebugLive = 0;
     g_dlaaHotkey = VK_F7;
     g_tintAlpha = 0.28f;
@@ -3997,6 +4031,10 @@ static void read_ini(void)
                     log_core("mgsvcs_core: dlaa enable=1 ignored: built without the DLSS SDK");
                 }
 #endif
+            }
+            else if (_stricmp(section, "dlaa") == 0 && strstr(line, "input"))
+            {
+                g_dlaaInput = atoi(eq + 1) != 0;
             }
             else if (_stricmp(section, "dlaa") == 0 && strstr(line, "motion_deadzone"))
             {
