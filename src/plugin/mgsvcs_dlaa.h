@@ -24,7 +24,7 @@ static const char kPackCs[] =
     "Texture2D<float> inDepth : register(t1);\n"
     "Texture2D<float4> inMotion : register(t2);\n"
     "Texture2D<float4> inObject : register(t3);\n"
-    "cbuffer Params : register(b0) { float4 reproj[4]; float4 params; };\n"
+    "cbuffer Params : register(b0) { float4 reproj[4]; float4 params; float4 jitter; };\n"
     "RWTexture2D<float4> outColor : register(u0);\n"
     "RWTexture2D<float> outDepth : register(u1);\n"
     "RWTexture2D<float2> outMotion : register(u2);\n"
@@ -39,11 +39,13 @@ static const char kPackCs[] =
     "    outColor[id.xy] = float4(inColor.Load(p).rgb, 1.0);\n"
     "    float depth = inDepth.Load(p);\n"
     "    outDepth[id.xy] = depth;\n"
-    "    float2 motion = DecodeMotion(inMotion.Load(p).ba, params.z);\n"
+    "    float2 fix = jitter.xy * jitter.z;\n"
+    "    float2 motion = DecodeMotion(inMotion.Load(p).ba, params.z) + fix;\n"
     "    outBias[id.xy] = 0.0;\n"
     "    if (params.x > 0.5)\n"
     "    {\n"
     "        float2 ndc = float2((id.x + 0.5) / w * 2.0 - 1.0, 1.0 - (id.y + 0.5) / h * 2.0);\n"
+    "        ndc -= float2(2.0 * jitter.x / w, -2.0 * jitter.y / h);\n"
     "        float4 c = float4(ndc, depth, 1.0);\n"
     "        float4 q = float4(dot(reproj[0], c), dot(reproj[1], c), dot(reproj[2], c), dot(reproj[3], c));\n"
     "        float2 cam = 0.0;\n"
@@ -54,7 +56,7 @@ static const char kPackCs[] =
     "        }\n"
     "        float4 ov = inObject.Load(p);\n"
     "        outBias[id.xy] = params.y * saturate(ov.r);\n"
-    "        motion = lerp(cam, DecodeMotion(ov.ba, params.w), saturate(ov.r));\n"
+    "        motion = lerp(cam, DecodeMotion(ov.ba, params.w) + fix, saturate(ov.r));\n"
     "        motion = all(isfinite(motion)) ? motion : 0.0;\n"
     "    }\n"
     "    outMotion[id.xy] = motion;\n"
@@ -156,7 +158,7 @@ public:
     // reproj (16 floats, row-major) + objectVel enable float camera motion; null = Fox's 8-bit rt0.
     bool Evaluate(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* colorSrv, ID3D11RenderTargetView* colorRtv,
         ID3D11Resource* depth, ID3D11Resource* motion, const float* reproj, ID3D11ShaderResourceView* objectVel,
-        bool reset, float frameMs)
+        float jitterX, float jitterY, bool jitterObjectFix, bool reset, float frameMs)
     {
         if (failed_)
         {
@@ -202,7 +204,17 @@ public:
         // Float velocity build: Fox's textures are RGBA16F, so no 8-bit dead zone / bias needed.
         const bool motion_exact = IsFloat(motion);
         const bool object_exact = precise && IsFloatView(objectVel);
-        float cb[20] = {};
+        float cb[24] = {};
+        const bool jittered = jitterX != 0.0f || jitterY != 0.0f;
+        cb[20] = jitterX;
+        cb[21] = jitterY;
+        cb[22] = jitterObjectFix ? 1.0f : 0.0f;
+        if (jittered != last_jittered_)
+        {
+            reset = true;
+            last_jittered_ = jittered;
+            Log(jittered ? "mgsvcs_core: dlaa jitter on" : "mgsvcs_core: dlaa jitter off");
+        }
         if (precise)
         {
             memcpy(cb, reproj, sizeof(float) * 16);
@@ -263,6 +275,8 @@ public:
         ep.InRenderSubrectDimensions.Width = w_;
         ep.InRenderSubrectDimensions.Height = h_;
         ep.InReset = reset ? 1 : 0;
+        ep.InJitterOffsetX = jitterX;  // pixels, same convention as the clip offset (x right, y down)
+        ep.InJitterOffsetY = jitterY;
         ep.InMVScaleX = 1.0f;
         ep.InMVScaleY = 1.0f;
         ep.InPreExposure = 1.0f;
@@ -410,7 +424,7 @@ private:
         SafeRelease(vs);
         SafeRelease(ps);
         D3D11_BUFFER_DESC bd = {};
-        bd.ByteWidth = 80;
+        bd.ByteWidth = 96;
         bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         ok = ok && SUCCEEDED(device_->CreateBuffer(&bd, nullptr, &params_cb_));
         return ok ? true : Fail("shader compile/create failed");
@@ -511,6 +525,7 @@ private:
     ID3D11Buffer* params_cb_ = nullptr;
     bool last_precise_ = false;
     int last_exact_ = -1;
+    bool last_jittered_ = false;
     ID3D11VertexShader* blit_vs_ = nullptr;
     ID3D11PixelShader* blit_ps_ = nullptr;
     UINT w_ = 0, h_ = 0;

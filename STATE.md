@@ -34,12 +34,12 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] DLAA (f-lite) runs: NGX after FXAA, rt0 motion, no jitter (human 2026-10-03)
 - [x] DLAA still-camera trails: dead zone → much better (human 2026-10-04)
 - [x] DLAA input = FXAA t0: sharper, now *too* sharp (human 2026-10-04) → needs jitter
-- [ ] DLAA (d) jitter
+- [ ] DLAA (d) jitter — built + deployed, awaiting test
 - [x] DLAA (e) float camera motion runs (log 2026-10-04); Snake still smears slightly
 - [x] DLAA object_bias: 1 = shimmer on Snake (human 2026-10-04); stopgap only, default 0.5
 - [x] Velocity textures = creation #6 (t3) / #7 (rt0), stable over 2 launches
 - [x] Float velocity #6+#7 (all sizes): hung on level load (human 2026-10-04)
-- [ ] Float velocity #6 only, width ≥ 1024 — built + deployed, awaiting test
+- [x] Float velocity #6 only, width ≥ 1024: loads fine (human 2026-10-04); face still jittery
 - [ ] Foliage dots under DLAA: read Fox foliage PS, confirm dither (HYPOTHESIS)
 - [ ] (parked) float object velocity: re-target Fox's t3 writers
 

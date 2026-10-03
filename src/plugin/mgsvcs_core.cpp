@@ -299,6 +299,15 @@ static int g_dlaaMotionPrecise = 1;
 // Float velocity: create Fox's velocity textures (creation numbers, VERIFIED stable #6/#7 at
 // 2560x1440 over two launches 2026-10-04) as RGBA16F instead of BGRA8, and remap their views.
 static int g_dlaaFloatVel = 0;
+// Step (d): sub-pixel camera jitter (Halton 2,3, 16 phases) written into the main-camera cPSScene
+// uploads; DLAA is told the offset. jitter_object_fix adds the offset back to Fox's object motion.
+static int g_dlaaJitter = 1;
+static int g_dlaaJitterObjFix = 1;
+static volatile LONG g_jitterIndex = 1;
+static volatile LONG g_frameJitterIdx = 0;
+static volatile int g_dlaaJitterOk = 1;
+static volatile LONG g_screenW = 0;
+static volatile LONG g_screenH = 0;
 // Default: only #6 (object velocity t3). #7 (rt0) also feeds Fox's motion blur; our float camera
 // motion already covers the static world, so it stays 8-bit. -1 = unused slot.
 static LONG g_dlaaFloatVelNumbers[2] = { 6, -1 };
@@ -2986,6 +2995,7 @@ struct SceneUpload
 {
     ID3D11DeviceContext* ctx;
     ID3D11Resource* buffer;
+    LONG jitter;  // jitter index applied to the GPU copy (0 = none); bytes are unjittered
     unsigned char bytes[480];
 };
 static VtableOrig g_mapOrig[kMaxDrawVtables];
@@ -3021,7 +3031,7 @@ static int is_scene_cb(ID3D11Resource* res)
     return bd.ByteWidth == kSceneCbBytes && (bd.BindFlags & D3D11_BIND_CONSTANT_BUFFER) != 0;
 }
 
-static void store_scene_upload(ID3D11DeviceContext* ctx, ID3D11Resource* res, const void* data)
+static void store_scene_upload(ID3D11DeviceContext* ctx, ID3D11Resource* res, const void* data, LONG jitter)
 {
     size_t i;
     AcquireSRWLockExclusive(&g_sceneLock);
@@ -3041,10 +3051,11 @@ static void store_scene_upload(ID3D11DeviceContext* ctx, ID3D11Resource* res, co
         g_sceneUploads[i].ctx = ctx;
     }
     memcpy(g_sceneUploads[i].bytes, data, kSceneCbBytes);
+    g_sceneUploads[i].jitter = jitter;
     ReleaseSRWLockExclusive(&g_sceneLock);
 }
 
-static int load_scene_upload(ID3D11DeviceContext* ctx, ID3D11Resource* res, float* out)
+static int load_scene_upload(ID3D11DeviceContext* ctx, ID3D11Resource* res, float* out, LONG* jitter = NULL)
 {
     size_t i;
     int found = 0;
@@ -3054,12 +3065,76 @@ static int load_scene_upload(ID3D11DeviceContext* ctx, ID3D11Resource* res, floa
         if (g_sceneUploads[i].buffer == res && g_sceneUploads[i].ctx == ctx)
         {
             memcpy(out, g_sceneUploads[i].bytes, kSceneCbBytes);
+            if (jitter != NULL)
+            {
+                *jitter = g_sceneUploads[i].jitter;
+            }
             found = 1;
             break;
         }
     }
     ReleaseSRWLockShared(&g_sceneLock);
     return found;
+}
+
+static float halton(LONG index, LONG base)
+{
+    float f = 1.0f;
+    float r = 0.0f;
+    while (index > 0)
+    {
+        f /= (float)base;
+        r += f * (float)(index % base);
+        index /= base;
+    }
+    return r;
+}
+
+// Pixel offset in [-0.5, 0.5); x right, y down. Index 0 = no jitter.
+static void jitter_sample(LONG index, float* jx, float* jy)
+{
+    LONG i = index <= 0 ? 0 : ((index - 1) % 16) + 1;
+    *jx = i ? halton(i, 2) - 0.5f : 0.0f;
+    *jy = i ? halton(i, 3) - 0.5f : 0.0f;
+}
+
+static int jitter_wanted(void)
+{
+    return g_dlaaEnable && g_dlaaJitter && g_dlaaLive && !g_dlaaDebugLive && g_dlaaJitterOk && g_screenW > 0;
+}
+
+// Main camera = viewport (row 22) equals the screen and a perspective projection (row 7 = 0 0 1 0).
+// Shadow/probe cameras differ in viewport or are orthographic. Layout VERIFIED (FINDINGS).
+static int is_main_camera(const float* r)
+{
+    return r[88] == (float)g_screenW && r[89] == (float)g_screenH && r[16] != 0.0f &&
+        r[28] == 0.0f && r[29] == 0.0f && r[30] == 1.0f && r[31] == 0.0f;
+}
+
+// Shift rows 0-3 (proj*view) and 4-7 (proj) by the jitter in clip space: row0 += ox*row3,
+// row1 += oy*row3 (adds offset * clip.w). Returns the jitter index used, 0 if untouched.
+static LONG maybe_jitter_scene(float* r)
+{
+    LONG idx;
+    float jx, jy, ox, oy;
+    int base, c;
+    if (!jitter_wanted() || !is_main_camera(r))
+    {
+        return 0;
+    }
+    idx = g_jitterIndex;
+    jitter_sample(idx, &jx, &jy);
+    ox = 2.0f * jx / (float)g_screenW;
+    oy = -2.0f * jy / (float)g_screenH;
+    for (base = 0; base <= 16; base += 16)
+    {
+        for (c = 0; c < 4; ++c)
+        {
+            r[base + c] += ox * r[base + 12 + c];
+            r[base + 4 + c] += oy * r[base + 12 + c];
+        }
+    }
+    return idx;
 }
 
 static HRESULT STDMETHODCALLTYPE HookMap(ID3D11DeviceContext* self, ID3D11Resource* res, UINT sub,
@@ -3082,8 +3157,13 @@ static void STDMETHODCALLTYPE HookUnmap(ID3D11DeviceContext* self, ID3D11Resourc
     UnmapFn orig = reinterpret_cast<UnmapFn>(find_vtable_orig(g_unmapOrig, self));
     if (t_mapRes != NULL && t_mapRes == res && t_mapCtx == self)
     {
-        // Copy before Unmap: the pointer is invalid afterwards.
-        store_scene_upload(self, res, t_mapData);
+        // Copy before Unmap: the pointer is invalid afterwards. Keep the unjittered bytes for
+        // our own camera math, then jitter the game's copy in place.
+        float clean[120];
+        LONG idx;
+        memcpy(clean, t_mapData, kSceneCbBytes);
+        idx = maybe_jitter_scene(static_cast<float*>(t_mapData));
+        store_scene_upload(self, res, clean, idx);
         t_mapRes = NULL;
         t_mapCtx = NULL;
         t_mapData = NULL;
@@ -3098,9 +3178,17 @@ static void STDMETHODCALLTYPE HookUpdateSubresource(ID3D11DeviceContext* self, I
     const D3D11_BOX* box, const void* data, UINT row, UINT depth)
 {
     UpdateSubresourceFn orig = reinterpret_cast<UpdateSubresourceFn>(find_vtable_orig(g_updateOrig, self));
+    float jittered[120];
     if ((g_dlaaCamera || g_dlaaEnable) && box == NULL && data != NULL && is_scene_cb(res))
     {
-        store_scene_upload(self, res, data);
+        LONG idx;
+        memcpy(jittered, data, kSceneCbBytes);
+        idx = maybe_jitter_scene(jittered);
+        store_scene_upload(self, res, data, idx);
+        if (idx != 0)
+        {
+            data = jittered;
+        }
     }
     if (orig != NULL)
     {
@@ -3268,7 +3356,8 @@ static void dlaa_track_camera(ID3D11DeviceContext* ctx)
     {
         return;
     }
-    if (!load_scene_upload(ctx, cb, r))
+    LONG jitter_idx = 0;
+    if (!load_scene_upload(ctx, cb, r, &jitter_idx))
     {
         cb->Release();
         AcquireSRWLockExclusive(&g_camLock);
@@ -3278,6 +3367,9 @@ static void dlaa_track_camera(ID3D11DeviceContext* ctx)
         return;
     }
     cb->Release();
+    g_screenW = (LONG)r[88];
+    g_screenH = (LONG)r[89];
+    g_frameJitterIdx = jitter_idx;
     for (i = 0; i < 16; ++i)
     {
         cur[i] = r[i];
@@ -3556,6 +3648,8 @@ struct DlaaJob
     ID3D11ShaderResourceView* object = nullptr;
     float reproj[16] = {};
     bool precise = false;
+    float jitter_x = 0.0f;
+    float jitter_y = 0.0f;
     ~DlaaJob()
     {
         mgsvcs_dlaa::SafeRelease(object);
@@ -3579,15 +3673,21 @@ static void dlaa_run(ID3D11DeviceContext* imm, const DlaaJob& job)
         frame_ms = 16.667f;
     }
     if (g_dlaaRuntime.Evaluate(imm, job.input, job.rtv, job.depth, job.motion,
-            job.precise ? job.reproj : nullptr, job.precise ? job.object : nullptr, reset, frame_ms))
+            job.precise ? job.reproj : nullptr, job.precise ? job.object : nullptr,
+            job.jitter_x, job.jitter_y, g_dlaaJitterObjFix != 0, reset, frame_ms))
     {
         unsigned long long n = g_dlaaRuntime.Evaluations();
         if (n == 1 || n % 3600 == 0)
         {
-            char line[96];
-            sprintf_s(line, sizeof(line), "mgsvcs_core: dlaa evaluations=%llu", n);
+            char line[128];
+            sprintf_s(line, sizeof(line), "mgsvcs_core: dlaa evaluations=%llu jitter=(%.3f, %.3f)", n,
+                job.jitter_x, job.jitter_y);
             log_core(line);
         }
+    }
+    else
+    {
+        g_dlaaJitterOk = 0;  // never leave the image jittering without DLAA to resolve it
     }
 }
 
@@ -3641,6 +3741,11 @@ static void dlaa_schedule(ID3D11DeviceContext* ctx)
     }
     job->motion = g_dlaaMotionRes;
     job->motion->AddRef();
+    if (g_frameJitterIdx != 0)
+    {
+        jitter_sample(g_frameJitterIdx, &job->jitter_x, &job->jitter_y);
+    }
+    InterlockedIncrement(&g_jitterIndex);
     if (g_dlaaMotionPrecise && g_dlaaVelSrv != NULL && dlaa_read_reproj(job->reproj))
     {
         job->object = g_dlaaVelSrv;
@@ -4345,6 +4450,8 @@ static void read_ini(void)
     g_dlaaInput = 1;
     g_dlaaMotionPrecise = 1;
     g_dlaaFloatVel = 0;
+    g_dlaaJitter = 1;
+    g_dlaaJitterObjFix = 1;
     g_dlaaDebugLive = 0;
     g_dlaaHotkey = VK_F7;
     g_tintAlpha = 0.28f;
@@ -4441,6 +4548,14 @@ static void read_ini(void)
                     log_core("mgsvcs_core: dlaa enable=1 ignored: built without the DLSS SDK");
                 }
 #endif
+            }
+            else if (_stricmp(section, "dlaa") == 0 && strstr(line, "jitter_object_fix"))
+            {
+                g_dlaaJitterObjFix = atoi(eq + 1) != 0;
+            }
+            else if (_stricmp(section, "dlaa") == 0 && strstr(line, "jitter"))
+            {
+                g_dlaaJitter = atoi(eq + 1) != 0;
             }
             else if (_stricmp(section, "dlaa") == 0 && strstr(line, "float_velocity"))
             {
