@@ -1294,30 +1294,47 @@ static void record_pixel_shader(const void* bytecode, SIZE_T length)
     }
 }
 
-// One-time disassembly of selected Fox PS (grade, lighting combine, any "Tonemap" source).
+// One-time disassembly of selected Fox PS: grade, plus every lighting-combine permutation
+// (identified by binding both inAlbedo and inLightDiffuse, VERIFIED names at EID 13288).
 // Output is a game shader listing: local only, copy to analysis/raw/ (gitignored).
 static const uint64_t kLightCombinePsHash = 0xb94d5406d4afc98bull;
-static const size_t kMaxAsmDumps = 16;
+static const size_t kMaxAsmDumps = 32;
 static uint64_t g_asmDumped[kMaxAsmDumps];
 static size_t g_asmDumpedCount = 0;
 
-static int bytes_contain(const void* data, size_t n, const char* needle)
+static int binds_light_combine_inputs(const void* bytecode, SIZE_T length)
 {
-    const unsigned char* p = (const unsigned char*)data;
-    size_t m = strlen(needle);
-    size_t i;
-    if (m == 0 || n < m)
+    ID3D11ShaderReflection* refl = NULL;
+    D3D11_SHADER_DESC desc = {};
+    UINT i;
+    int albedo = 0;
+    int diffuse = 0;
+
+    if (FAILED(D3DReflect(bytecode, length, __uuidof(ID3D11ShaderReflection), (void**)&refl)) || refl == NULL)
     {
         return 0;
     }
-    for (i = 0; i + m <= n; ++i)
+    if (SUCCEEDED(refl->GetDesc(&desc)))
     {
-        if (p[i] == (unsigned char)needle[0] && memcmp(p + i, needle, m) == 0)
+        for (i = 0; i < desc.BoundResources; ++i)
         {
-            return 1;
+            D3D11_SHADER_INPUT_BIND_DESC bd = {};
+            if (FAILED(refl->GetResourceBindingDesc(i, &bd)) || bd.Name == NULL)
+            {
+                continue;
+            }
+            if (_stricmp(bd.Name, "inAlbedo") == 0)
+            {
+                albedo = 1;
+            }
+            else if (_stricmp(bd.Name, "inLightDiffuse") == 0)
+            {
+                diffuse = 1;
+            }
         }
     }
-    return 0;
+    refl->Release();
+    return albedo && diffuse;
 }
 
 static void dump_ps_asm(const void* bytecode, SIZE_T length, uint64_t hash, const char* why)
@@ -1373,10 +1390,9 @@ static void maybe_dump_ps_asm(const void* bytecode, SIZE_T length)
     {
         dump_ps_asm(bytecode, length, hash, "light combine");
     }
-    else if (bytes_contain(bytecode, (size_t)length, "Tonemap") ||
-        bytes_contain(bytecode, (size_t)length, "tonemap"))
+    else if (binds_light_combine_inputs(bytecode, length))
     {
-        dump_ps_asm(bytecode, length, hash, "tonemap name");
+        dump_ps_asm(bytecode, length, hash, "light combine permutation");
     }
 }
 

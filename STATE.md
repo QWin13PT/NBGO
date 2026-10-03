@@ -28,10 +28,10 @@ Exe 1.0.15.4. IHHook on. **Never FOB.**
 
 ## HUMAN ACTION REQUIRED
 
-Deploy. F10 A/B at the cliff (sky gradient). Then quit and copy every `mgsvcs_asm_*.txt` from the game folder to `analysis/raw/`.
+(1) Grade v1 opinion + F10 pair (not received yet). (2) Deploy the rebuilt dumper, launch to free roam, copy new `mgsvcs_asm_*.txt` (combine permutations) to `analysis/raw/`.
 
 ## Next
 
-Tune grade v1 from human feedback. Read combine asm: find the tonemap curve, count Tonemap permutations, decide route A (edit curve) vs C (16-bit buffers) in an ADR. Then 4.4 TAA/SMAA.
+Tune grade v1 from human feedback. Read combine asm: find the tonemap curve and the alpha = sqrt(L/32) write (LIKELY), count Tonemap permutations, decide route A (edit curve) vs C (16-bit buffers) in an ADR. Then 4.4 TAA/SMAA.
 
 **Parked (Phase 4):** quality bloom (ADR-0021). **Parked (Phase 5):** screen-space sun shadows (ADR-0015). **Parked (Phase 9):** Community Shaders–style menu (ADR-0020).

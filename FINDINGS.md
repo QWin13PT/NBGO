@@ -154,6 +154,19 @@ Our previous probe added raw bloom after the LUT with alpha=1 → explains the b
 
 **VERIFIED (human 2026-10-03, F10 cliff A/B):** rewritten grade (Fox `Tonemap_ps` order) is **indistinguishable** from vanilla. Fidelity baseline for all colour work on `47d41359f6b415ce`.
 
+**VERIFIED (disassembly, `analysis/raw/mgsvcs_asm_*.txt`, local only): Fox post family names.**
+
+| PS hash | Fox source | Inputs | What it does |
+|---|---|---|---|
+| `b15e58ec5fa56a43` | `Tonemap_Lum_ps` | inImage | `lum = max(a²·32, dot(rgb, Rec.709))`, floor 0.001 |
+| `5d21d2f1771b061c` | `Tonemap_Lum_Lacc_ps` | inImage, inDepth | Rec.709 luma; depth == 0 (sky, reversed-Z) → constant `cb5[11].x`, so sky is masked out of the exposure average |
+| `e0d3afb9baf01d49` | `TonemapBrightpass_ps` | inImage | `L = max(a²·32, luma)`; weight = `dot(cb5[9], (L, L², L³, L⁴))` (each capped at 32) × rgb: bloom threshold curve |
+| `d7b5cd79981997b1` | `Tonemap_1DLUT_ps` | inImage, inColorLUT, inBloom | Grade variant with a 1D LUT (not read yet) |
+| `b728ad3ba40157d9` | `Fxaa.hlsl` | g_Image | FXAA (the reason grade writes alpha = luma) |
+
+**LIKELY:** the lit scene image's **alpha stores HDR luminance**, encoded `alpha = sqrt(L / 32)` (range 0..32, 8-bit). Fox's exposure and bright-pass read it back as `a²·32`. Which texture they read (2146 vs 2149) is not yet tied to an EID. If true, highlights clipped to 255 in RGB still carry their real brightness in alpha → partial highlight recovery is possible after the combine (AGENTS §4.3 option B, with ~4 % luminance steps near L=1 and ~1 % near L=16).
+The 10 other dumps are `Sky_*` atmosphere precompute (Bruneton-style transmittance/inscatter), caught by an over-broad name scan; the dumper now matches combine permutations by `inAlbedo` + `inLightDiffuse` bindings instead. `b94d5406d4afc98b` was not dumped (cap hit).
+
 **Parked (human 2026-10-03):** quality bloom (convolution-only) “doesn’t look good.” ADR-0021. Vanilla bloom stays. Next is grade skip-LUT on `47d41359f6b415ce`.
 
 **VERIFIED (human 2026-10-02, `mgsvcs_core.log`):** `[ao] probe=1` ran. Lines `ao probe=1 (replace 5d24a5d512d7ed88)` and `ao probe replaced 5d24a5d512d7ed88`. Hash match at CreatePixelShader works on the field shader.
