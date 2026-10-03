@@ -148,6 +148,10 @@ The late pair is **not** bloom. Shader names are lighting. Bloom stays the raste
 **VERIFIED (human 2026-10-03, F10 LUT+bloom fidelity, `captures` horse+cliff A/B):** near match. Cliff pair (same framing) region means, ON−OFF in 0–255: mid sky +1.3/+1.4/+1.9, rock ±0.5, ground ≤0.6, **bright sky near sun +6.3/+6.7/+8.1**. So LUT sampling is right; the residual is in bloom-heavy areas, slightly too strong and cool (blue gains most). Horse pair differs in framing, so not used.
 **HYPOTHESIS:** Fox puts bloom through the LUT (or scales/tints it with `cPSSystem`) instead of adding raw bloom after the LUT. Fox PS is 104770 bytes, far more than LUT+add. Next: read disassembly (one-time dump `mgsvcs_grade_47d41359.asm.txt`, local only → `analysis/raw/`).
 
+**VERIFIED (disassembly `analysis/raw/mgsvcs_grade_47d41359.asm.txt`, local only):** `47d41359f6b415ce` is Fox `Tonemap_ps.hlsl` (debug info explains 104 KB; 76 instructions). Binds: `inImage` t0 (point wrap s8), `inColorLUT` t6, `inBloom` t7 (linear clamp s11), `cPSSystem` b0 (`m_renderBuffer.zw` = pixel size). Order:
+1. `c0 = image²` (image is gamma-2 encoded). 2. `c1 = min(bloom, 0.5)`, bilinear, UV + 2 full-res pixels. 3. **Screen blend** `saturate(c0 + c1 − c0·c1)`. 4. `c·rsqrt(max(c, 1/512))` (≈ sqrt). 5. FILTERLUT: `saturate·15/16`, slice = floor(b·16)/16, +0.5 texel offsets, lerp. 6. **alpha = Rec.601 luma** (0.299, 0.587, 0.114).
+Our previous probe added raw bloom after the LUT with alpha=1 → explains the brighter, cooler sky. Probe rewritten to this order.
+
 **Parked (human 2026-10-03):** quality bloom (convolution-only) “doesn’t look good.” ADR-0021. Vanilla bloom stays. Next is grade skip-LUT on `47d41359f6b415ce`.
 
 **VERIFIED (human 2026-10-02, `mgsvcs_core.log`):** `[ao] probe=1` ran. Lines `ao probe=1 (replace 5d24a5d512d7ed88)` and `ao probe replaced 5d24a5d512d7ed88`. Hash match at CreatePixelShader works on the field shader.

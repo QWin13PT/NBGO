@@ -4,7 +4,7 @@ Last updated: 2026-10-03
 
 ## Current phase
 
-**Phase 4 — grade/tonemap.** LUT+bloom fidelity **near match** (human 2026-10-03). Residual: bright sky ~+7/255, slightly cool. Next: read Fox grade disassembly to get the exact bloom mix.
+**Phase 4 — grade/tonemap.** LUT+bloom fidelity **near match** (human 2026-10-03). Residual: bright sky ~+7/255, slightly cool. Fox grade order **VERIFIED** from disassembly; probe rewritten to match exactly. Awaiting F10 A/B.
 
 ## Game / environment
 
@@ -27,10 +27,10 @@ Exe 1.0.15.4. IHHook on. **Never FOB.**
 
 ## HUMAN ACTION REQUIRED
 
-Deploy, launch once to free roam, quit. Send `mgsvcs_grade_47d41359.asm.txt` (game folder) → I move it to `analysis/raw/` (never committed).
+Deploy, F10 A/B on the cliff spot. `GRADE ON` should be indistinguishable from `GRADE OFF`.
 
 ## Next
 
-Read Fox grade asm: bloom before/after LUT, `cPSSystem` scale/tint, any extra steps (vignette, grain, dither). Fix probe → F10 should be indistinguishable. Then small colour tweak or TAA/SMAA.
+If identical: fidelity gate passed → small colour tweak on top (contrast/saturation, INI) or TAA/SMAA. If not: compare `m_renderBuffer.zw` vs our GetDimensions pixel size.
 
 **Parked (Phase 4):** quality bloom (ADR-0021). **Parked (Phase 5):** screen-space sun shadows (ADR-0015). **Parked (Phase 9):** Community Shaders–style menu (ADR-0020).

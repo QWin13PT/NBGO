@@ -289,3 +289,11 @@ Steam → game → Properties → Installed Files → "Verify integrity of game 
 ## Disassembly
 
 Turning compiled shader bytecode back into readable GPU instructions (not the original source code). It shows what the shader actually does, step by step.
+
+## Screen blend
+
+Mixing two images as `a + b − a·b`. Like stacking two projector beams: it always brightens, but never goes past white. Fox uses it to add bloom.
+
+## Gamma encoding
+
+Storing colours bent (here: square-rooted) so dark tones get more precision in 8 bits. Square the value to undo it before doing light maths.
