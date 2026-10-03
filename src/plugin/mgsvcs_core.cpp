@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -292,6 +293,8 @@ static volatile int g_dlaaResetNext = 1;
 static int g_dlaaToggleKey = VK_F6;
 // 1 = feed DLAA FXAA's input (sharper, FXAA effectively replaced); 0 = FXAA's output.
 static int g_dlaaInput = 1;
+// 1 = float camera motion from cPSScene (step e); 0 = Fox's 8-bit rt0 motion only.
+static int g_dlaaMotionPrecise = 1;
 static ID3D11PixelShader* g_dlaaDebugPs = NULL;
 static ID3D11Device* g_dlaaDebugDevice = NULL;
 static ID3D11PixelShader* g_dlaaVelPs = NULL;
@@ -2793,6 +2796,7 @@ static const UINT kSceneCbBytes = 480;
 static const size_t kMaxSceneUploads = 64;
 struct SceneUpload
 {
+    ID3D11DeviceContext* ctx;
     ID3D11Resource* buffer;
     unsigned char bytes[480];
 };
@@ -2829,13 +2833,13 @@ static int is_scene_cb(ID3D11Resource* res)
     return bd.ByteWidth == kSceneCbBytes && (bd.BindFlags & D3D11_BIND_CONSTANT_BUFFER) != 0;
 }
 
-static void store_scene_upload(ID3D11Resource* res, const void* data)
+static void store_scene_upload(ID3D11DeviceContext* ctx, ID3D11Resource* res, const void* data)
 {
     size_t i;
     AcquireSRWLockExclusive(&g_sceneLock);
     for (i = 0; i < kMaxSceneUploads; ++i)
     {
-        if (g_sceneUploads[i].buffer == res)
+        if (g_sceneUploads[i].buffer == res && g_sceneUploads[i].ctx == ctx)
         {
             break;
         }
@@ -2846,19 +2850,20 @@ static void store_scene_upload(ID3D11Resource* res, const void* data)
         i = g_sceneNext;
         g_sceneNext = (g_sceneNext + 1) % kMaxSceneUploads;
         g_sceneUploads[i].buffer = res;
+        g_sceneUploads[i].ctx = ctx;
     }
     memcpy(g_sceneUploads[i].bytes, data, kSceneCbBytes);
     ReleaseSRWLockExclusive(&g_sceneLock);
 }
 
-static int load_scene_upload(ID3D11Resource* res, float* out)
+static int load_scene_upload(ID3D11DeviceContext* ctx, ID3D11Resource* res, float* out)
 {
     size_t i;
     int found = 0;
     AcquireSRWLockShared(&g_sceneLock);
     for (i = 0; i < kMaxSceneUploads; ++i)
     {
-        if (g_sceneUploads[i].buffer == res)
+        if (g_sceneUploads[i].buffer == res && g_sceneUploads[i].ctx == ctx)
         {
             memcpy(out, g_sceneUploads[i].bytes, kSceneCbBytes);
             found = 1;
@@ -2874,7 +2879,7 @@ static HRESULT STDMETHODCALLTYPE HookMap(ID3D11DeviceContext* self, ID3D11Resour
 {
     MapFn orig = reinterpret_cast<MapFn>(find_vtable_orig(g_mapOrig, self));
     HRESULT hr = orig != NULL ? orig(self, res, sub, type, flags, mapped) : E_FAIL;
-    if (SUCCEEDED(hr) && g_dlaaCamera && type != D3D11_MAP_READ && mapped != NULL && mapped->pData != NULL &&
+    if (SUCCEEDED(hr) && (g_dlaaCamera || g_dlaaEnable) && type != D3D11_MAP_READ && mapped != NULL && mapped->pData != NULL &&
         is_scene_cb(res))
     {
         t_mapCtx = self;
@@ -2890,7 +2895,7 @@ static void STDMETHODCALLTYPE HookUnmap(ID3D11DeviceContext* self, ID3D11Resourc
     if (t_mapRes != NULL && t_mapRes == res && t_mapCtx == self)
     {
         // Copy before Unmap: the pointer is invalid afterwards.
-        store_scene_upload(res, t_mapData);
+        store_scene_upload(self, res, t_mapData);
         t_mapRes = NULL;
         t_mapCtx = NULL;
         t_mapData = NULL;
@@ -2905,9 +2910,9 @@ static void STDMETHODCALLTYPE HookUpdateSubresource(ID3D11DeviceContext* self, I
     const D3D11_BOX* box, const void* data, UINT row, UINT depth)
 {
     UpdateSubresourceFn orig = reinterpret_cast<UpdateSubresourceFn>(find_vtable_orig(g_updateOrig, self));
-    if (g_dlaaCamera && box == NULL && data != NULL && is_scene_cb(res))
+    if ((g_dlaaCamera || g_dlaaEnable) && box == NULL && data != NULL && is_scene_cb(res))
     {
-        store_scene_upload(res, data);
+        store_scene_upload(self, res, data);
     }
     if (orig != NULL)
     {
@@ -2938,7 +2943,7 @@ static void dlaa_log_camera(ID3D11DeviceContext* ctx)
     {
         return;
     }
-    if (!load_scene_upload(cb, r))
+    if (!load_scene_upload(ctx, cb, r))
     {
         cb->Release();
         if (!g_dlaaCamMissLogged)
@@ -2981,6 +2986,150 @@ static void dlaa_log_camera(ID3D11DeviceContext* ctx)
         dlaa_log_cam_row(r, kRows[i], "");
     }
     g_dlaaCamLines += 12;
+}
+
+// ---- step (e): camera history for float reprojection ----
+// clip = A * world with A[i][j] = cPSScene row i, component j (shader does dp4(v, cb2[row])).
+// reproj = Aprev * inverse(Acur): current clip -> previous clip. Built in double so the large
+// world translation (~400 units) cancels without float error.
+static SRWLOCK g_camLock = SRWLOCK_INIT;
+static double g_camPrevA[16];
+static int g_camHavePrev = 0;
+static float g_camPrevW = 0.0f;
+static float g_camPrevH = 0.0f;
+static float g_camReproj[16];
+static int g_camReprojValid = 0;
+
+static int invert4(const double* m, double* out)
+{
+    double a[4][8];
+    int i, j, k;
+    for (i = 0; i < 4; ++i)
+    {
+        for (j = 0; j < 4; ++j)
+        {
+            a[i][j] = m[i * 4 + j];
+            a[i][j + 4] = i == j ? 1.0 : 0.0;
+        }
+    }
+    for (i = 0; i < 4; ++i)
+    {
+        int pivot = i;
+        double best = fabs(a[i][i]);
+        for (k = i + 1; k < 4; ++k)
+        {
+            if (fabs(a[k][i]) > best)
+            {
+                best = fabs(a[k][i]);
+                pivot = k;
+            }
+        }
+        if (best < 1e-30)
+        {
+            return 0;
+        }
+        if (pivot != i)
+        {
+            for (j = 0; j < 8; ++j)
+            {
+                double t = a[i][j];
+                a[i][j] = a[pivot][j];
+                a[pivot][j] = t;
+            }
+        }
+        for (j = 0; j < 8; ++j)
+        {
+            if (j != i)
+            {
+                a[i][j] /= a[i][i];
+            }
+        }
+        a[i][i] = 1.0;
+        for (k = 0; k < 4; ++k)
+        {
+            if (k != i && a[k][i] != 0.0)
+            {
+                double f = a[k][i];
+                for (j = 0; j < 8; ++j)
+                {
+                    a[k][j] -= f * a[i][j];
+                }
+            }
+        }
+    }
+    for (i = 0; i < 4; ++i)
+    {
+        for (j = 0; j < 4; ++j)
+        {
+            out[i * 4 + j] = a[i][j + 4];
+        }
+    }
+    return 1;
+}
+
+// Called at the velocity draw (once per frame), with that draw's cb2 still bound.
+static void dlaa_track_camera(ID3D11DeviceContext* ctx)
+{
+    ID3D11Buffer* cb = NULL;
+    float r[120];
+    double cur[16];
+    double inv[16];
+    int i, j, k;
+    ctx->PSGetConstantBuffers(2, 1, &cb);
+    if (cb == NULL)
+    {
+        return;
+    }
+    if (!load_scene_upload(ctx, cb, r))
+    {
+        cb->Release();
+        AcquireSRWLockExclusive(&g_camLock);
+        g_camHavePrev = 0;
+        g_camReprojValid = 0;
+        ReleaseSRWLockExclusive(&g_camLock);
+        return;
+    }
+    cb->Release();
+    for (i = 0; i < 16; ++i)
+    {
+        cur[i] = r[i];
+    }
+    AcquireSRWLockExclusive(&g_camLock);
+    g_camReprojValid = 0;
+    if (g_camHavePrev && g_camPrevW == r[88] && g_camPrevH == r[89] && invert4(cur, inv))
+    {
+        for (i = 0; i < 4; ++i)
+        {
+            for (j = 0; j < 4; ++j)
+            {
+                double sum = 0.0;
+                for (k = 0; k < 4; ++k)
+                {
+                    sum += g_camPrevA[i * 4 + k] * inv[k * 4 + j];
+                }
+                g_camReproj[i * 4 + j] = (float)sum;
+            }
+        }
+        g_camReprojValid = 1;
+    }
+    memcpy(g_camPrevA, cur, sizeof(cur));
+    g_camPrevW = r[88];
+    g_camPrevH = r[89];
+    g_camHavePrev = 1;
+    ReleaseSRWLockExclusive(&g_camLock);
+}
+
+static int dlaa_read_reproj(float* out)
+{
+    int ok;
+    AcquireSRWLockShared(&g_camLock);
+    ok = g_camReprojValid;
+    if (ok)
+    {
+        memcpy(out, g_camReproj, sizeof(g_camReproj));
+    }
+    ReleaseSRWLockShared(&g_camLock);
+    return ok;
 }
 
 // Keep a reference to the velocity SRV Fox binds at t3 so the FXAA draw can show it.
@@ -3097,9 +3246,13 @@ static void dlaa_observe_draw(ID3D11DeviceContext* ctx, int indexed, UINT count)
     ps = t_lastPsCtx == ctx ? t_lastPs : NULL;
     if (ps != NULL && ps == g_dlaaVelPs)
     {
-        if (g_dlaaDebugView)
+        if (g_dlaaDebugView || g_dlaaEnable)
         {
             dlaa_grab_velocity(ctx);
+        }
+        if (g_dlaaEnable && g_dlaaMotionPrecise)
+        {
+            dlaa_track_camera(ctx);
         }
         if (g_dlaaDebugView || g_dlaaEnable)
         {
@@ -3166,8 +3319,12 @@ struct DlaaJob
     ID3D11RenderTargetView* rtv = nullptr;
     ID3D11Resource* depth = nullptr;
     ID3D11Resource* motion = nullptr;
+    ID3D11ShaderResourceView* object = nullptr;
+    float reproj[16] = {};
+    bool precise = false;
     ~DlaaJob()
     {
+        mgsvcs_dlaa::SafeRelease(object);
         mgsvcs_dlaa::SafeRelease(input);
         mgsvcs_dlaa::SafeRelease(rtv);
         mgsvcs_dlaa::SafeRelease(depth);
@@ -3187,7 +3344,8 @@ static void dlaa_run(ID3D11DeviceContext* imm, const DlaaJob& job)
     {
         frame_ms = 16.667f;
     }
-    if (g_dlaaRuntime.Evaluate(imm, job.input, job.rtv, job.depth, job.motion, reset, frame_ms))
+    if (g_dlaaRuntime.Evaluate(imm, job.input, job.rtv, job.depth, job.motion,
+            job.precise ? job.reproj : nullptr, job.precise ? job.object : nullptr, reset, frame_ms))
     {
         unsigned long long n = g_dlaaRuntime.Evaluations();
         if (n == 1 || n % 3600 == 0)
@@ -3249,6 +3407,12 @@ static void dlaa_schedule(ID3D11DeviceContext* ctx)
     }
     job->motion = g_dlaaMotionRes;
     job->motion->AddRef();
+    if (g_dlaaMotionPrecise && g_dlaaVelSrv != NULL && dlaa_read_reproj(job->reproj))
+    {
+        job->object = g_dlaaVelSrv;
+        job->object->AddRef();
+        job->precise = true;
+    }
     if (g_dlaaInput == 1)
     {
         // FXAA's own input (before its edge blur); DLAA output then replaces FXAA's result.
@@ -3332,7 +3496,7 @@ static void patch_context_draws(void* ctx)
             g_executeOrig, "ExecuteCommandList");
     }
 #endif
-    if (g_dlaaCamera)
+    if (g_dlaaCamera || g_dlaaEnable)
     {
         patch_slot_per_vtable(ctx, kMapSlot, reinterpret_cast<void*>(&HookMap), g_mapOrig, "Map");
         patch_slot_per_vtable(ctx, kUnmapSlot, reinterpret_cast<void*>(&HookUnmap), g_unmapOrig, "Unmap");
@@ -3935,6 +4099,7 @@ static void read_ini(void)
     g_dlaaLive = 0;
     g_dlaaToggleKey = VK_F6;
     g_dlaaInput = 1;
+    g_dlaaMotionPrecise = 1;
     g_dlaaDebugLive = 0;
     g_dlaaHotkey = VK_F7;
     g_tintAlpha = 0.28f;
@@ -4031,6 +4196,10 @@ static void read_ini(void)
                     log_core("mgsvcs_core: dlaa enable=1 ignored: built without the DLSS SDK");
                 }
 #endif
+            }
+            else if (_stricmp(section, "dlaa") == 0 && strstr(line, "camera_motion"))
+            {
+                g_dlaaMotionPrecise = atoi(eq + 1) != 0;
             }
             else if (_stricmp(section, "dlaa") == 0 && strstr(line, "input"))
             {

@@ -33,9 +33,10 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] DLAA (c) cPSScene rows decoded; rt0 = full motion (human 2026-10-03)
 - [x] DLAA (f-lite) runs: NGX after FXAA, rt0 motion, no jitter (human 2026-10-03)
 - [x] DLAA still-camera trails: dead zone → much better (human 2026-10-04)
-- [ ] DLAA input = FXAA t0 (sharper) — built + deployed, awaiting test
+- [x] DLAA input = FXAA t0: sharper, now *too* sharp (human 2026-10-04) → needs jitter
 - [ ] DLAA (d) jitter
-- [ ] DLAA (e) float camera motion
+- [ ] DLAA (e) float camera motion — built, **deploy after game closes**, awaiting test
+- [ ] (parked) float object velocity: re-target Fox's t3 writers
 
 ## HUMAN ACTION REQUIRED
 

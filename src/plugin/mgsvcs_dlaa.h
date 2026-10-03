@@ -14,12 +14,17 @@ namespace mgsvcs_dlaa {
 
 typedef void (*LogFn)(const char*);
 
+// Step (e): float camera motion. reproj = prevViewProj * inverse(curViewProj) (row-major, CPU, double),
+// built from cPSScene rows 0-3 (VERIFIED layout). Static world uses it; pixels Fox marks as moving
+// objects (object-velocity r > 0, 8-bit) keep Fox's per-object motion.
 // Packs inputs into DLSS-friendly textures. Motion decode: -(ba - 0.5) * 128 px
 // (Fox BGRA8 velocity, Nexus 2615 fused path; LIKELY). Depth: reversed-Z (VERIFIED).
 static const char kPackCs[] =
     "Texture2D<float4> inColor : register(t0);\n"
     "Texture2D<float> inDepth : register(t1);\n"
     "Texture2D<float4> inMotion : register(t2);\n"
+    "Texture2D<float4> inObject : register(t3);\n"
+    "cbuffer Params : register(b0) { float4 reproj[4]; float4 params; };\n"
     "RWTexture2D<float4> outColor : register(u0);\n"
     "RWTexture2D<float> outDepth : register(u1);\n"
     "RWTexture2D<float2> outMotion : register(u2);\n"
@@ -31,8 +36,25 @@ static const char kPackCs[] =
     "    if (id.x >= w || id.y >= h) return;\n"
     "    int3 p = int3(id.xy, 0);\n"
     "    outColor[id.xy] = float4(inColor.Load(p).rgb, 1.0);\n"
-    "    outDepth[id.xy] = inDepth.Load(p);\n"
-    "    outMotion[id.xy] = DecodeMotion(inMotion.Load(p).ba);\n"
+    "    float depth = inDepth.Load(p);\n"
+    "    outDepth[id.xy] = depth;\n"
+    "    float2 motion = DecodeMotion(inMotion.Load(p).ba);\n"
+    "    if (params.x > 0.5)\n"
+    "    {\n"
+    "        float2 ndc = float2((id.x + 0.5) / w * 2.0 - 1.0, 1.0 - (id.y + 0.5) / h * 2.0);\n"
+    "        float4 c = float4(ndc, depth, 1.0);\n"
+    "        float4 q = float4(dot(reproj[0], c), dot(reproj[1], c), dot(reproj[2], c), dot(reproj[3], c));\n"
+    "        float2 cam = 0.0;\n"
+    "        if (abs(q.w) > 1e-20)\n"
+    "        {\n"
+    "            float2 prev = q.xy / q.w;\n"
+    "            cam = float2((prev.x - ndc.x) * 0.5 * w, (ndc.y - prev.y) * 0.5 * h);\n"
+    "        }\n"
+    "        float4 ov = inObject.Load(p);\n"
+    "        motion = lerp(cam, DecodeMotion(ov.ba), saturate(ov.r));\n"
+    "        motion = all(isfinite(motion)) ? motion : 0.0;\n"
+    "    }\n"
+    "    outMotion[id.xy] = motion;\n"
     "}\n";
 
 // 0.5 is not representable in UNORM8: a still pixel stores 127 or 128 and the plain decode
@@ -123,8 +145,10 @@ public:
     // colorRtv: the game's FXAA render-target view; DLAA's result is written through it.
     // colorSrv: optional colour input view (the game's own, e.g. FXAA's input t0). When null,
     // the FXAA output itself is read back through a view in the RTV's format.
+    // reproj (16 floats, row-major) + objectVel enable float camera motion; null = Fox's 8-bit rt0.
     bool Evaluate(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* colorSrv, ID3D11RenderTargetView* colorRtv,
-        ID3D11Resource* depth, ID3D11Resource* motion, bool reset, float frameMs)
+        ID3D11Resource* depth, ID3D11Resource* motion, const float* reproj, ID3D11ShaderResourceView* objectVel,
+        bool reset, float frameMs)
     {
         if (failed_)
         {
@@ -166,7 +190,25 @@ public:
             return Fail("input view creation failed");
         }
         ID3D11UnorderedAccessView* uavs[3] = { color_uav_, depth_uav_, motion_uav_ };
+        const bool precise = reproj != nullptr && objectVel != nullptr;
+        float cb[20] = {};
+        if (precise)
+        {
+            memcpy(cb, reproj, sizeof(float) * 16);
+            cb[16] = 1.0f;
+        }
+        if (precise != last_precise_)
+        {
+            reset = true;  // switching motion source invalidates DLAA's history
+            last_precise_ = precise;
+            Log(precise ? "mgsvcs_core: dlaa motion = float camera + Fox objects"
+                        : "mgsvcs_core: dlaa motion = Fox 8-bit rt0");
+        }
+        ctx->UpdateSubresource(params_cb_, 0, nullptr, cb, 0, 0);
+        ID3D11ShaderResourceView* object = precise ? objectVel : nullptr;
         ctx->CSSetShader(pack_, nullptr, 0);
+        ctx->CSSetConstantBuffers(0, 1, &params_cb_);
+        ctx->CSSetShaderResources(3, 1, &object);
         ctx->CSSetShaderResources(0, 3, srvs);
         ctx->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
         ctx->Dispatch((w_ + 7) / 8, (h_ + 7) / 8, 1);
@@ -323,6 +365,10 @@ private:
         SafeRelease(cs);
         SafeRelease(vs);
         SafeRelease(ps);
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = 80;
+        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        ok = ok && SUCCEEDED(device_->CreateBuffer(&bd, nullptr, &params_cb_));
         return ok ? true : Fail("shader compile/create failed");
     }
 
@@ -415,6 +461,8 @@ private:
     NVSDK_NGX_Parameter* params_ = nullptr;
     NVSDK_NGX_Handle* feature_ = nullptr;
     ID3D11ComputeShader* pack_ = nullptr;
+    ID3D11Buffer* params_cb_ = nullptr;
+    bool last_precise_ = false;
     ID3D11VertexShader* blit_vs_ = nullptr;
     ID3D11PixelShader* blit_ps_ = nullptr;
     UINT w_ = 0, h_ = 0;
