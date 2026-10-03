@@ -4,6 +4,35 @@ Architecture Decision Records. Newest first.
 
 ---
 
+## ADR-0025 — Tonemap: replace the live combine with a vanilla-exact copy, then edit the shoulder
+
+**Status:** accepted  
+**Date:** 2026-10-04  
+**Phase:** 4
+
+### Context
+
+Combine census (5 s bind counts): free roam binds **only** `b94d5406d4afc98b` = `DR_VolFog_TppTonemap_ps` once per frame; `9ce87aebefc479b5` and `d7138b85de8a18b7` appear briefly (**VERIFIED** `mgsvcs_core.log`). Its disassembly is 139 instructions: `AO·(spec + diffuse·albedo)`, VolFog atlas, alpha = `sqrt(L709/32)`, then TppTonemap per channel with params `cPSMaterial[0].xyz` (a, T, b). The curve parameters are live cbuffer values we do not know yet.
+
+AGENTS §4.3 options: A edit the curve in the combine (preferred), B undo/redo after it, C 16-bit buffers.
+
+### Decision
+
+Option **A**, in two steps, same pattern as the grade (ADR-0022/0023):
+
+1. Replace `b94d5406d4afc98b` at create time with our HLSL (same maths, same bindings, same output incl. alpha). Bind-time swap on **F11** (`[tonemap] probe`). Gate: F11 A/B shows no difference with `hue = 0`, `debug = 0`.
+2. Tonemap options on top, all reading Fox's own (a, T, b) so mid-tones and the grade LUT stay valid:
+   - `hue` (0..1): blend to a hue-preserving shoulder (curve on max channel, rgb scaled by one factor).
+   - `debug`: magenta = pixel on the shoulder, cyan = channel ≥ 0.99. Shows how much of the frame the curve actually touches and whether the white sky comes from this pass at all (**HYPOTHESIS**: the sky is drawn by a later sky pass, not by the combine).
+
+Only `b94d…` is replaced; other permutations (interiors, rain) stay Fox until the census shows them in use.
+
+### Consequences
+
+Any later curve change is one shader edit. If `debug` shows the sky is not from this pass, sky clipping is a separate item (sky shader), not a tonemap change.
+
+---
+
 ## ADR-0024 — Phase 4.4 targets DLAA by porting the DLAA subset of Nexus 2615
 
 **Status:** accepted (human yes 2026-10-03: "DLAA next")  

@@ -183,6 +183,8 @@ The 10 other dumps are `Sky_*` atmosphere precompute (Bruneton-style transmittan
 All read variants write **alpha = sqrt(L / 32)**, L = Rec.709 luminance **before** the curve. This confirms the alpha-HDR-luminance encoding at the source (previously LIKELY). The combine writes no gamma on rgb; the grade's `image²` is then **LIKELY** an approximate decode of an sRGB-view write (2146 has dual UNORM/SRGB views).
 **Open:** field-frame combine `b94d5406d4afc98b` was not created in this session, so which curve runs in normal free-roam is **unknown**. Curve constants are cbuffer values, not baked in.
 
+**VERIFIED (combine census, `mgsvcs_core.log`, free roam):** `b94d5406d4afc98b` (`DR_VolFog_TppTonemap_ps`) is bound once per frame (≈300 per 5 s at 60 fps) in all 140 windows; `9ce87aebefc479b5` and `d7138b85de8a18b7` in 5 windows each. Bindings: albedo t8, diffuse t9, specular t10, depth t11 (point clamp), fog atlas t12 (linear clamp), AO t13; cbuffers b0 cPSSystem, b2 cPSScene (`[21]` projectionParam, `[25].xy` fog), b4 cPSMaterial (`[0].xyz` = TppTonemap a, T, b). Input signature SV_Position + TEXCOORD0 (clip xy). No dither noise in this permutation (unlike `_MD`).
+
 **Parked (human 2026-10-03):** quality bloom (convolution-only) “doesn’t look good.” ADR-0021. Vanilla bloom stays. Next is grade skip-LUT on `47d41359f6b415ce`.
 
 **VERIFIED (human 2026-10-02, `mgsvcs_core.log`):** `[ao] probe=1` ran. Lines `ao probe=1 (replace 5d24a5d512d7ed88)` and `ao probe replaced 5d24a5d512d7ed88`. Hash match at CreatePixelShader works on the field shader.

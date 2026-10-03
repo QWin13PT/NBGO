@@ -1,0 +1,116 @@
+// ORIGINAL_HASH: b94d5406d4afc98b
+// GAME_BUILD: 1.0.15.4
+// Deferred lighting combine + tonemap. Fox source name: DR_VolFog_TppTonemap_ps.hlsl
+// (VERIFIED, disassembly 2026-10-04). Live in free roam every frame (VERIFIED, combine census).
+// Our code, same maths as Fox:
+//   hdr  = AO * (specular + diffuse * albedo)
+//   hdr  = hdr * fog.a + fog.rgb * normalizeFactor     (VolFog atlas, 128 depth slices)
+//   a    = sqrt(luma709(hdr) / 32)                      (HDR luminance for exposure / bright-pass)
+//   rgb  = TppTonemap(hdr) per channel: x <= T ? x : T + b - 1 / (a * (x - T + b))
+// MGSVCS_TONE_HUE = 0 and MGSVCS_TONE_DEBUG = 0 must be identical to vanilla.
+
+#ifndef MGSVCS_TONE_HUE
+#define MGSVCS_TONE_HUE 0.0
+#endif
+#ifndef MGSVCS_TONE_DEBUG
+#define MGSVCS_TONE_DEBUG 0
+#endif
+
+cbuffer cPSSystem : register(b0)
+{
+    float4 g_sys[3];        // [2].zw = pixel size
+};
+cbuffer cPSScene : register(b2)
+{
+    float4 g_scene[26];     // [21] = m_projectionParam, [25].x = invLogFarDistance, [25].y = fog normalize
+};
+cbuffer cPSMaterial : register(b4)
+{
+    float4 g_mat[1];        // [0].xyz = TppTonemap (a, T, b)
+};
+
+SamplerState g_samplerPoint_Wrap : register(s8);
+SamplerState g_samplerPoint_Clamp : register(s9);
+SamplerState g_samplerLinear_Wrap : register(s10);
+SamplerState g_samplerLinear_Clamp : register(s11);
+
+Texture2D inAlbedo : register(t8);
+Texture2D inLightDiffuse : register(t9);
+Texture2D inLightSpecular : register(t10);
+Texture2D inDepth : register(t11);
+Texture2D g_tex_fog : register(t12);
+Texture2D inOcclusion : register(t13);
+
+static const float3 kLuma709 = float3(0.2125, 0.7154, 0.0721);
+
+// Fox TppTonemap, written in the same multiply-by-mask form so edge cases match.
+float3 tpp_tonemap(float3 x, float3 p)
+{
+    float3 lin = (x <= p.y) ? 1.0 : 0.0;
+    float3 shoulder = (p.z + p.y) + (-1.0 / ((x + p.z - p.y) * p.x));
+    return shoulder * (1.0 - lin) + x * lin;
+}
+
+float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Target
+{
+    float2 uv = (position.xy - 0.5 + (127.0 / 256.0)) * g_sys[2].zw;
+
+    float depth = inDepth.Sample(g_samplerPoint_Clamp, uv).x;
+    float viewZ = g_scene[21].z / (depth - g_scene[21].w);
+
+    float3 spec = inLightSpecular.Sample(g_samplerPoint_Wrap, uv).xyz;
+    float3 diff = inLightDiffuse.Sample(g_samplerPoint_Wrap, uv).xyz;
+    float3 albedo = inAlbedo.Sample(g_samplerLinear_Wrap, uv).xyz;
+    float ao = inOcclusion.Sample(g_samplerLinear_Wrap, uv).x;
+    float3 hdr = ao * (spec + diff * albedo);
+
+    // Volumetric fog: 128 depth slices packed 32 x 4 in one atlas, log-depth indexed.
+    float zEnc = saturate(log2(viewZ) * g_scene[25].x) * 127.0;
+    float4 fuv = clipPos.xyxy * float4(15.0 / 1024.0, 63.0 / 512.0, 15.0 / 1024.0, 63.0 / 512.0)
+        + float4(1.0 / 64.0, 1.0 / 8.0, 1.0 / 64.0, 1.0 / 8.0);
+    float2 zInt = floor(float2(zEnc, min(max(zEnc + 1.0, 0.0), 127.0)));
+    float2 zSlice = zInt / 32.0;
+    float4 layer = float4(frac(zSlice.x) * 32.0, floor(zSlice.x), frac(zSlice.y) * 32.0, floor(zSlice.y));
+    fuv += layer * float4(1.0 / 32.0, 0.25, 1.0 / 32.0, 0.25);
+    float zBlend = frac(zEnc);
+    float4 f0 = g_tex_fog.Sample(g_samplerLinear_Clamp, fuv.xy);
+    float4 f1 = g_tex_fog.Sample(g_samplerLinear_Clamp, fuv.zw);
+    float4 fog = f0 * (1.0 - zBlend) + f1 * zBlend;
+    fog.rgb *= g_scene[25].y;
+    hdr = hdr * fog.a + fog.rgb;
+
+    float lum = dot(hdr, kLuma709) * (1.0 / 32.0);
+    float alpha = lum * rsqrt(max(lum, 1.0 / 512.0));
+
+    float3 p = g_mat[0].xyz;
+    float3 rgb = tpp_tonemap(hdr, p);
+
+    if (MGSVCS_TONE_HUE > 0.0)
+    {
+        // Hue-preserving shoulder: run the same curve on the brightest channel and scale
+        // all three by the same factor, so a bright orange stays orange instead of
+        // sliding toward yellow/white. Mid-tones below T are untouched either way.
+        float m = max(max(hdr.r, hdr.g), hdr.b);
+        if (m > p.y)
+        {
+            float3 huePreserved = hdr * (tpp_tonemap(m.xxx, p).x / m);
+            rgb = lerp(rgb, huePreserved, MGSVCS_TONE_HUE);
+        }
+    }
+
+#if MGSVCS_TONE_DEBUG
+    // Debug: magenta = pixel reached Fox's shoulder (max channel above T);
+    // cyan = an output channel is within 1% of white (would clip in 8-bit).
+    float mx = max(max(hdr.r, hdr.g), hdr.b);
+    if (max(max(rgb.r, rgb.g), rgb.b) >= 0.99)
+    {
+        rgb = lerp(rgb, float3(0.0, 1.0, 1.0), 0.6);
+    }
+    else if (mx > p.y)
+    {
+        rgb = lerp(rgb, float3(1.0, 0.0, 1.0), 0.5);
+    }
+#endif
+
+    return float4(rgb, alpha);
+}

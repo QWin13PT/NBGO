@@ -215,6 +215,15 @@ static float g_gradeSaturation = 1.0f;
 static int g_gradeDither = 1;
 static int g_dumpAsm = 1;
 static int g_logCombine = 1;
+static int g_toneProbe = 0;
+static volatile int g_toneLive = 0;
+static int g_toneHotkey = VK_F11;
+static float g_toneHue = 0.0f;
+static int g_toneDebug = 0;
+static ID3D11PixelShader* g_toneOrigPs = NULL;
+static ID3D11PixelShader* g_toneAltPs = NULL;
+static ID3D11Device* g_toneDevice = NULL;
+static int g_toneBindLogged = 0;
 static int g_bloomCapturedLogged = 0;
 static int g_bloomPsBindLogged = 0;
 static int g_bloomExtractBindsLogged = 0;
@@ -315,6 +324,11 @@ static int grade_armed(void)
     return g_gradeProbe || g_gradeEnable;
 }
 
+static int tone_armed(void)
+{
+    return g_toneProbe;
+}
+
 static int hud_armed(void)
 {
     return g_statusHud;
@@ -327,7 +341,7 @@ static int dlaa_armed(void)
 
 static int replacements_armed(void)
 {
-    return ao_armed() || bloom_armed() || grade_armed() || hud_armed() || dlaa_armed();
+    return ao_armed() || bloom_armed() || grade_armed() || tone_armed() || hud_armed() || dlaa_armed();
 }
 
 static void log_core(const char* line);
@@ -1637,6 +1651,78 @@ static void dlaa_prepare_debug(ID3D11Device* device, uint64_t hash)
     }
 }
 
+// Our copy of Fox's live lighting combine (DR_VolFog_TppTonemap_ps) with tonemap options.
+static ID3D11PixelShader* tone_ps_for_device(ID3D11Device* device)
+{
+    ID3DBlob* blob = NULL;
+    ID3DBlob* err = NULL;
+    ID3D11PixelShader* ps = NULL;
+    char* src = NULL;
+    char hue_def[16];
+    char debug_def[4];
+    D3D_SHADER_MACRO macros[3];
+
+    if (device == NULL || g_origCreatePs == NULL)
+    {
+        return NULL;
+    }
+    if (g_toneAltPs != NULL && g_toneDevice == device)
+    {
+        return g_toneAltPs;
+    }
+    if (g_toneAltPs != NULL)
+    {
+        g_toneAltPs->Release();
+        g_toneAltPs = NULL;
+        g_toneDevice = NULL;
+    }
+    src = read_whole_file("mgsvcs_shaders\b94d5406d4afc98b-ps_replace.hlsl");
+    if (src == NULL)
+    {
+        log_core("mgsvcs_core: tonemap hlsl missing (mgsvcs_shaders\b94d5406d4afc98b-ps_replace.hlsl)");
+        return NULL;
+    }
+    sprintf_s(hue_def, sizeof(hue_def), "%.3f", (double)g_toneHue);
+    sprintf_s(debug_def, sizeof(debug_def), "%d", g_toneDebug ? 1 : 0);
+    macros[0].Name = "MGSVCS_TONE_HUE";
+    macros[0].Definition = hue_def;
+    macros[1].Name = "MGSVCS_TONE_DEBUG";
+    macros[1].Definition = debug_def;
+    macros[2].Name = NULL;
+    macros[2].Definition = NULL;
+    if (FAILED(D3DCompile(src, strlen(src), "b94d5406d4afc98b-ps_replace.hlsl", macros, NULL, "main",
+            "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err)))
+    {
+        log_core("mgsvcs_core: tonemap compile failed");
+        if (err)
+        {
+            log_core((const char*)err->GetBufferPointer());
+            err->Release();
+        }
+        free(src);
+        return NULL;
+    }
+    free(src);
+    if (err)
+    {
+        err->Release();
+    }
+    g_inCreateMagenta = 1;
+    if (FAILED(g_origCreatePs(device, blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &ps)) || ps == NULL)
+    {
+        blob->Release();
+        g_inCreateMagenta = 0;
+        log_core("mgsvcs_core: tonemap create failed");
+        return NULL;
+    }
+    g_inCreateMagenta = 0;
+    blob->Release();
+    g_toneAltPs = ps;
+    g_toneDevice = device;
+    log_core("mgsvcs_core: tonemap combine compiled");
+    return g_toneAltPs;
+}
+
 static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
     ID3D11Device* self,
     const void* bytecode,
@@ -1658,6 +1744,23 @@ static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
             binds_light_combine_inputs(bytecode, length))
         {
             register_combine_ps(*out_shader, fnv1a64(bytecode, (size_t)length));
+        }
+        if (!g_inCreateMagenta && tone_armed() && bytecode != NULL && length != 0 &&
+            out_shader != NULL && *out_shader != NULL &&
+            fnv1a64(bytecode, (size_t)length) == kLightCombinePsHash)
+        {
+            if (g_toneOrigPs != NULL && g_toneOrigPs != *out_shader)
+            {
+                g_toneOrigPs->Release();
+                g_toneOrigPs = NULL;
+            }
+            if (g_toneOrigPs == NULL)
+            {
+                g_toneOrigPs = *out_shader;
+                g_toneOrigPs->AddRef();
+            }
+            tone_ps_for_device(self);
+            log_core("mgsvcs_core: tonemap combine captured b94d5406d4afc98b");
         }
         if (dlaa_armed() && bytecode != NULL && length != 0 && out_shader != NULL && *out_shader != NULL)
         {
@@ -1930,6 +2033,16 @@ static void STDMETHODCALLTYPE HookPSSetShader(
         {
             g_bloomGradePsBindLogged = 1;
             log_core("mgsvcs_core: grade bind-time swap active");
+        }
+    }
+    if (g_toneOrigPs != NULL && g_toneAltPs != NULL &&
+        (shader == g_toneOrigPs || shader == g_toneAltPs))
+    {
+        bind = g_toneLive ? g_toneAltPs : g_toneOrigPs;
+        if (!g_toneBindLogged)
+        {
+            g_toneBindLogged = 1;
+            log_core("mgsvcs_core: tonemap bind-time swap active");
         }
     }
     if (g_statusHud && g_blitOrigPs != NULL)
@@ -3826,6 +3939,7 @@ static DWORD WINAPI ao_toggle_thread(LPVOID param)
     int prev_ao = 0;
     int prev_bloom = 0;
     int prev_grade = 0;
+    int prev_tone = 0;
     int prev_dlaa = 0;
     int prev_dlaa_toggle = 0;
     (void)param;
@@ -3871,6 +3985,19 @@ static DWORD WINAPI ao_toggle_thread(LPVOID param)
                 MessageBeep(g_gradeLive ? MB_ICONEXCLAMATION : MB_OK);
             }
             prev_grade = down ? 1 : 0;
+        }
+        if (tone_armed())
+        {
+            down = (GetAsyncKeyState(g_toneHotkey) & 0x8000) != 0;
+            if (down && !prev_tone)
+            {
+                char line[96];
+                g_toneLive = g_toneLive ? 0 : 1;
+                sprintf_s(line, sizeof(line), "mgsvcs_core: tonemap live=%d (hotkey)", g_toneLive);
+                log_core(line);
+                MessageBeep(g_toneLive ? MB_ICONASTERISK : MB_OK);
+            }
+            prev_tone = down ? 1 : 0;
         }
         if (g_dlaaEnable)
         {
@@ -4154,6 +4281,30 @@ static void read_ini(void)
                     g_gradeSaturation = 2.0f;
                 }
             }
+            else if (_stricmp(section, "tonemap") == 0 && strstr(line, "hotkey"))
+            {
+                g_toneHotkey = parse_hotkey(eq + 1);
+            }
+            else if (_stricmp(section, "tonemap") == 0 && strstr(line, "probe"))
+            {
+                g_toneProbe = atoi(eq + 1) != 0;
+            }
+            else if (_stricmp(section, "tonemap") == 0 && strstr(line, "hue"))
+            {
+                g_toneHue = (float)atof(eq + 1);
+                if (g_toneHue < 0.0f)
+                {
+                    g_toneHue = 0.0f;
+                }
+                if (g_toneHue > 1.0f)
+                {
+                    g_toneHue = 1.0f;
+                }
+            }
+            else if (_stricmp(section, "tonemap") == 0 && strstr(line, "debug"))
+            {
+                g_toneDebug = atoi(eq + 1) != 0;
+            }
             else if (_stricmp(section, "grade") == 0 && strstr(line, "dither"))
             {
                 g_gradeDither = atoi(eq + 1) != 0;
@@ -4164,6 +4315,7 @@ static void read_ini(void)
     g_aoLive = ao_armed();
     g_bloomLive = bloom_armed();
     g_gradeLive = grade_armed();
+    g_toneLive = tone_armed();
 }
 
 static HWND create_dummy_window(HINSTANCE inst)
