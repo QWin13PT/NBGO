@@ -2183,6 +2183,67 @@ static void record_texture2d(const D3D11_TEXTURE2D_DESC* desc)
     }
 }
 
+// ---- Float object-velocity research (ADR-0024 follow-up): which created texture is Fox's velocity? ----
+// Candidates = screen-sized BGRA8 render targets (velocity t3 and rt0 are 2560x1440 B8G8R8A8_TYPELESS,
+// VERIFIED). Each gets a creation number per size; the velocity draw logs which numbers it uses.
+// If the numbers repeat across launches, a later build can create that texture as 16-bit float.
+struct TexCandidate
+{
+    ID3D11Texture2D* tex;
+    UINT width;
+    UINT height;
+    LONG number;
+};
+static const size_t kMaxTexCandidates = 256;
+static TexCandidate g_texCandidates[kMaxTexCandidates];
+static size_t g_texCandidateNext = 0;
+static LONG g_texCandidateCount = 0;
+static UINT g_texCandidateW = 0;
+static UINT g_texCandidateH = 0;
+static SRWLOCK g_texCandidateLock = SRWLOCK_INIT;
+
+static int dlaa_armed(void);
+
+static void note_texture_candidate(const D3D11_TEXTURE2D_DESC* desc, ID3D11Texture2D* tex)
+{
+    if (!dlaa_armed() || desc == NULL || tex == NULL || desc->Width < 640 || desc->MipLevels != 1 ||
+        desc->ArraySize != 1 || desc->SampleDesc.Count != 1 || (desc->BindFlags & D3D11_BIND_RENDER_TARGET) == 0 ||
+        (desc->Format != DXGI_FORMAT_B8G8R8A8_TYPELESS && desc->Format != DXGI_FORMAT_B8G8R8A8_UNORM))
+    {
+        return;
+    }
+    AcquireSRWLockExclusive(&g_texCandidateLock);
+    if (desc->Width != g_texCandidateW || desc->Height != g_texCandidateH)
+    {
+        // New size (startup, resolution change): numbering restarts for that size.
+        g_texCandidateW = desc->Width;
+        g_texCandidateH = desc->Height;
+        g_texCandidateCount = 0;
+    }
+    g_texCandidates[g_texCandidateNext].tex = tex;
+    g_texCandidates[g_texCandidateNext].width = desc->Width;
+    g_texCandidates[g_texCandidateNext].height = desc->Height;
+    g_texCandidates[g_texCandidateNext].number = ++g_texCandidateCount;
+    g_texCandidateNext = (g_texCandidateNext + 1) % kMaxTexCandidates;
+    ReleaseSRWLockExclusive(&g_texCandidateLock);
+}
+
+static LONG texture_candidate_number(ID3D11Resource* res)
+{
+    LONG n = 0;
+    size_t i;
+    AcquireSRWLockShared(&g_texCandidateLock);
+    for (i = 0; i < kMaxTexCandidates; ++i)
+    {
+        if (g_texCandidates[i].tex != NULL && static_cast<ID3D11Resource*>(g_texCandidates[i].tex) == res)
+        {
+            n = g_texCandidates[i].number;
+        }
+    }
+    ReleaseSRWLockShared(&g_texCandidateLock);
+    return n;
+}
+
 static HRESULT STDMETHODCALLTYPE HookCreateTexture2D(
     ID3D11Device* self,
     const D3D11_TEXTURE2D_DESC* desc,
@@ -2198,6 +2259,7 @@ static HRESULT STDMETHODCALLTYPE HookCreateTexture2D(
     if (SUCCEEDED(hr))
     {
         record_texture2d(desc);
+        note_texture_candidate(desc, out_tex != NULL ? *out_tex : NULL);
     }
     return hr;
 }
@@ -3132,6 +3194,51 @@ static int dlaa_read_reproj(float* out)
     return ok;
 }
 
+static void dlaa_log_velocity_numbers(ID3D11DeviceContext* ctx)
+{
+    static LONG last_t3 = -1;
+    static LONG last_rt0 = -1;
+    ID3D11ShaderResourceView* srv = NULL;
+    ID3D11RenderTargetView* rtv = NULL;
+    ID3D11Resource* res = NULL;
+    LONG t3 = 0;
+    LONG rt0 = 0;
+    char line[160];
+    ctx->PSGetShaderResources(3, 1, &srv);
+    if (srv != NULL)
+    {
+        srv->GetResource(&res);
+        srv->Release();
+        t3 = texture_candidate_number(res);
+        if (res != NULL)
+        {
+            res->Release();
+            res = NULL;
+        }
+    }
+    ctx->OMGetRenderTargets(1, &rtv, NULL);
+    if (rtv != NULL)
+    {
+        rtv->GetResource(&res);
+        rtv->Release();
+        rt0 = texture_candidate_number(res);
+        if (res != NULL)
+        {
+            res->Release();
+        }
+    }
+    if (t3 == last_t3 && rt0 == last_rt0)
+    {
+        return;
+    }
+    last_t3 = t3;
+    last_rt0 = rt0;
+    sprintf_s(line, sizeof(line),
+        "mgsvcs_core: dlaa velocity textures: t3 = BGRA8 RT #%ld, rt0 = BGRA8 RT #%ld (of %ld at %ux%u; 0 = unknown)",
+        (long)t3, (long)rt0, (long)g_texCandidateCount, g_texCandidateW, g_texCandidateH);
+    log_core(line);
+}
+
 // Keep a reference to the velocity SRV Fox binds at t3 so the FXAA draw can show it.
 // A replaced SRV (resolution change) is leaked on purpose: another thread may be using it.
 static void dlaa_grab_velocity(ID3D11DeviceContext* ctx)
@@ -3254,6 +3361,7 @@ static void dlaa_observe_draw(ID3D11DeviceContext* ctx, int indexed, UINT count)
         {
             dlaa_track_camera(ctx);
         }
+        dlaa_log_velocity_numbers(ctx);
         if (g_dlaaDebugView || g_dlaaEnable)
         {
             dlaa_grab_motion(ctx);
