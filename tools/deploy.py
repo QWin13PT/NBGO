@@ -259,6 +259,7 @@ MENU_SAVED_KEYS = {
     ("gi", "ao_source"),
     ("gi", "ao_strength"),
     ("gi", "multibounce"),
+    ("gi", "ambient_level"),
     ("tonemap", "hue"),
     ("grade", "contrast"),
     ("grade", "saturation"),

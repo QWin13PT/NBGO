@@ -58,7 +58,7 @@ cbuffer cMgsvcsGiParams : register(b12)
     float4 g_giP0;
     float4 g_giP1;   // w > 0.5: AO only on indirect light
     float4 g_giP2;   // x view (1 bounce only, 2 AO only), y bounce saturation, z AO strength, w AO source
-    float4 g_giP3;   // x multi-bounce (used by ssilvb_cs)
+    float4 g_giP3;   // x multi-bounce (used by ssilvb_cs), y ambient level (non-sun diffuse scale)
 };
 
 // Edge-aware upsample: the 4 nearest half-res texels, bilinear weights x view-depth similarity
@@ -148,7 +148,10 @@ float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Targ
         float2 dark = g_csDarkness.Load(int3(spx, 0)).rg;
         float3 sun = dark.g > 0.5 ? g_sunDiffuse.Load(int3(spx, 0)).rgb * (1.0 - dark.r) : 0.0;
         sun = min(sun, diff);
-        hdr = aoUse * spec + (sun + aoUse * (diff - sun) + gi) * albedo;
+        // Ambient level scales the non-sun diffuse (ambient + lamps) only where the sun split is
+        // known (pixel drawn by the redirected sun pass); elsewhere it stays 1 so the sun is never scaled.
+        float ambientLevel = dark.g > 0.5 ? g_giP3.y : 1.0;
+        hdr = aoUse * spec + (sun + aoUse * (diff - sun) * ambientLevel + gi) * albedo;
     }
     else
     {

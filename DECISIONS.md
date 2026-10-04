@@ -38,6 +38,10 @@ Human compared with Community Shaders' SSGI (ProfJack; XeGTAO + visibility bitma
 2. `ao_indirect_only` default 1 again: AO darkens ambient + lamps (+ sun only without the contact-shadow sun split); bounce is not AO'd (already visibility-weighted): `aoUse * spec + (sun + aoUse * (diff - sun) + gi) * albedo`. "On" = whole package.
 3. Multi-bounce: gather adds last frame's blurred bounce (same pixel, no reprojection) × `multibounce / intensity` (gain < 1, no runaway). GI targets cleared on creation.
 Views: F3 on → bounce → AO → normal check → off. Temporal denoise and specular GI not done (no motion vectors / scope).
+
+### Amendment 2026-10-04 (3) — ambient level
+
+Human asked whether to reduce/remove ambient. Not removed: screen-space GI cannot provide sky light or off-screen bounce; without Fox's ambient, shade goes black and flickers with camera turns (Community Shaders also keeps the game's ambient). Added `ambient_level` (0..2, default 1): scales the non-sun diffuse (ambient + lamps) in the `ao_indirect_only` path, only on pixels where the redirected sun pass drew (sun split known), to offset double counting with Fox's baked probe bounce. Lamps are scaled too (not separated; would need a point/spot redirect).
 ---
 
 ## ADR-0028 — In-game ImGui menu drawn after Fox's final blit (no Present)

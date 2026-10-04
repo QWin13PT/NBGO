@@ -268,6 +268,7 @@ static float g_giSaturation = 1.0f;          // bounce colour boost at equal bri
 static int g_giAoSource = 2;                 // 0 = GTAO/Fox AO input, 1 = visibility bitmask, 2 = both
 static float g_giAoStrength = 1.0f;          // power on the bitmask AO
 static float g_giMultiBounce = 0.5f;         // 0..1 last frame's bounce fed back into the gather
+static float g_giAmbient = 1.0f;             // scale on non-sun diffuse (ambient + lamps); needs the sun split
 static volatile int g_giNeedClear = 0;       // new GI targets: clear before first use (feedback)              // AO only on indirect light (needs contact shadows for the sun split)
 static volatile int g_csSunFresh = 0;       // contact-shadow redirect produced this frame's sun-only light
 static ID3D11PixelShader* g_toneOrigPs = NULL;
@@ -5956,7 +5957,7 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         params[10] = g_giAoStrength;
         params[11] = (float)g_giAoSource;
         params[12] = g_giMultiBounce;
-        params[13] = 0.0f;
+        params[13] = g_giAmbient;
         params[14] = 0.0f;
         params[15] = 0.0f;
         if (g_giNeedClear)
@@ -7149,6 +7150,11 @@ static void read_ini(void)
             {
                 g_giAoStrength = (float)atof(eq + 1);
                 g_giAoStrength = g_giAoStrength < 0.0f ? 0.0f : (g_giAoStrength > 4.0f ? 4.0f : g_giAoStrength);
+            }
+            else if (_stricmp(section, "gi") == 0 && strstr(line, "ambient_level"))
+            {
+                g_giAmbient = (float)atof(eq + 1);
+                g_giAmbient = g_giAmbient < 0.0f ? 0.0f : (g_giAmbient > 2.0f ? 2.0f : g_giAmbient);
             }
             else if (_stricmp(section, "gi") == 0 && strstr(line, "multibounce"))
             {

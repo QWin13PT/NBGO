@@ -279,6 +279,7 @@ static void menu_save(void)
     ok &= ini_set_int("gi", "ao_source", g_giAoSource);
     ok &= ini_set_float("gi", "ao_strength", g_giAoStrength);
     ok &= ini_set_float("gi", "multibounce", g_giMultiBounce);
+    ok &= ini_set_float("gi", "ambient_level", g_giAmbient);
     ok &= ini_set_float("tonemap", "hue", g_toneHue);
     ok &= ini_set_float("grade", "contrast", g_gradeContrast);
     ok &= ini_set_float("grade", "saturation", g_gradeSaturation);
@@ -413,6 +414,10 @@ static void menu_draw_ui(void)
             ImGui::SliderFloat("Multi-bounce##gi", &g_giMultiBounce, 0.0f, 1.0f, "%.2f");
             ImGui::Combo("AO source##gi", &g_giAoSource, "Fox / GTAO\0Bitmask (GI pass)\0Both\0");
             ImGui::SliderFloat("AO strength##gi", &g_giAoStrength, 0.0f, 4.0f, "%.2f");
+            ImGui::SliderFloat("Ambient level##gi", &g_giAmbient, 0.5f, 1.5f, "%.2f");
+            menu_help("Ambient level scales Fox's sky/probe ambient (and lamps), never sunlight. Lower "
+                "it a little (0.8-0.9) if GI makes shade too bright. Needs AO only on indirect light "
+                "and contact shadows on.");
             menu_help("Bounce only = exactly the light GI adds to the final picture (surface colour, "
                 "tonemap and grade included), no direct light. AO only = the darkening applied to ambient "
                 "light. Saturation > 1 makes colour bleed read more strongly; 1 = physical. Multi-bounce "
