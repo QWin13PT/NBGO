@@ -203,6 +203,22 @@ Output reaches 1.0 only for HDR input x ≈ 4.2 (`T + b − b²/(x − T + b) = 
 
 **VERIFIED (human observation, same session):** the readout panel survives on ground and trees but is overwritten wherever sky is behind it, including around tree silhouettes. **The sky is drawn by a later pass, after the combine**, only on far-depth pixels. The white/clipped sky is therefore not caused by TppTonemap (previously HYPOTHESIS). Sky shader not identified yet.
 
+## Lighting (Phase 5 recon, human run 2026-10-04, `mgsvcs_core.log` + 98 dumps in `analysis/raw/`)
+
+**VERIFIED (watch census, 59 × 5 s windows, Angola day + interior):** lighting is classic per-light deferred, not tiled compute.
+
+| PS | Fox source | Runs | Role |
+|---|---|---|---|
+| `94ebfbaef8847e35` | `SunLight_DL_CS_ES_ps` | 1/frame in 39 windows | Sun + cascaded shadow + cloud shadow + sky reflection (ES = env specular) |
+| `88bb7688e2536007` | `SunLight_DL_CS_ps` | 1/frame in 21 windows | Same without sky reflection (env specular code absent; shadow code identical) |
+| `226e94c143753ba4` / `9cc3e1a202c8a662` | `SSLighting2_Point_ps` / `SSLighting2_Spot_ps` | per light, interiors/night | Local lights (light volumes) |
+| `5d24a5d512d7ed88` | `AmbientObscuranceSSAO_ps` | 1/frame | SSAO (our GTAO replaces it) |
+| `b94d5406d4afc98b` | `DR_VolFog_TppTonemap_ps` | 1/frame | Combine (ours) |
+
+`SubSurfaceScattering_ps` exists (G-buffer reader) but was **never bound** in this run (day, interior, one cutscene per human plan). No compute shader matched any lighting role.
+
+**VERIFIED (disassembly `SunLight_DL_CS_ES_ps`, 539 instr, debug names):** inputs t0 `g_NormalTexture` (view-space normal), t1 `g_SpecularTexture`, t2 depth, t3 `g_ShadowTexture` (comparison sampler s15), t4 `g_CloudTexture`, t8 `g_lut2` (3D), t9 `g_lut1` (2D), t10 `g_MaterialTexture`, t12 `g_RandomTexture`, t15 `g_SkyReflectTexture`; cbuffers cPSScene b2, cPSLight b3 (176 B), cPSObject b5. Sun direction = `cPSLight[0].xyz` (`outLightDir`), colour = `cPSLight[1] × cPSScene[23].z` (exposure). Shadow: 4-way cascade pick (`areaJudg1..3`), 2×2 dithered comparison taps (`ditherOffset2x2`, `TFetch2DProjCmp`), distance fade → `outShadow`, × `cloudMask` (cloud shadows already exist), → `outShadowRate = max(shadow, cPSLight[7].x)`. Specular: LUT-driven power (`lookupSpecularPower`), half-vector terms (LN, HN, LH), Fresnel with `F0 = max(spec, cPSLight[2].z)`. Outputs: **o0 = sun diffuse only** (`shadowRate × N·L × colour`), **o1 = sun specular + sky reflection** (sky part scaled by `max(shadow, cPSLight[2].x) × cPSLight[2].y`). Ambient diffuse is **not** in this pass (source still unknown).
+
 **Parked (human 2026-10-03):** quality bloom (convolution-only) “doesn’t look good.” ADR-0021. Vanilla bloom stays. Next is grade skip-LUT on `47d41359f6b415ce`.
 
 **VERIFIED (human 2026-10-02, `mgsvcs_core.log`):** `[ao] probe=1` ran. Lines `ao probe=1 (replace 5d24a5d512d7ed88)` and `ao probe replaced 5d24a5d512d7ed88`. Hash match at CreatePixelShader works on the field shader.

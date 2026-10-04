@@ -4,6 +4,26 @@ Architecture Decision Records. Newest first.
 
 ---
 
+## ADR-0027 — Phase 5 hooks the sun pass: vanilla-exact copy first, then contact shadows
+
+**Status:** accepted  
+**Date:** 2026-10-04  
+**Phase:** 5
+
+### Context
+
+Recon (FINDINGS, Lighting): the sun is one fullscreen PS per frame (`SunLight_DL_CS_ES_ps` / `SunLight_DL_CS_ps`, shadow code identical) that computes the cascaded shadow factor `outShadow` and writes sun-only diffuse + sun specular (+ sky reflection in ES). Contact shadows must darken **sun light only**, and later specular work (specular occlusion, GGX) also lives here. Post-multiplying the light buffers after the sun draw would need the draw order / blend state (unknown) and would also hit sky reflection.
+
+### Decision
+
+Same pattern as the combine (ADR-0025): one HLSL reimplementing both variants (macro `ES`), swapped at create time by hash, bind-time A/B on a hotkey. Gate: identical to Fox. Then contact shadows: a short screen-space ray march in depth from each pixel toward `cPSLight[0]` (sun direction, view space **HYPOTHESIS** until a debug view confirms), multiplied into `outShadow` before `outShadowRate`, with INI length/thickness/strength. Bend Studio's SSS (Apache-2.0) is the reference for the march; first version is a simple per-pixel PS march, not their wave-optimised CS.
+
+### Consequences
+
+Largest port so far (~540 instructions); a mistake shows as wrong sun lighting, so the A/B gate is essential. Point/spot lights unchanged.
+
+---
+
 ## ADR-0026 — Phase 4.4 ships SMAA 1x in place of Fox FXAA (DLAA paused)
 
 **Status:** accepted  

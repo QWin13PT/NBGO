@@ -30,7 +30,9 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] Tonemap fidelity: F11 A/B identical (human 2026-10-04, log confirms ours loaded)
 - [x] Tonemap debug view: shoulder only on small highlights; sky drawn after combine (human 2026-10-04)
 - [ ] Phase 4 gate: toggles/UI/cutscene check, frame-time budget, LEARNING.md (in recon launch)
-- [ ] Phase 5 recon: G-buffer / shadow / light-buffer shaders dumped + census; BRDF, sun light, tiled vs per-light
+- [x] Phase 5 recon: per-light deferred; sun = SunLight_DL_CS(_ES)_ps 1/frame; shadow + cloud + BRDF read (2026-10-04)
+- [ ] Sun pass copy (ADR-0027), F-key A/B identical
+- [ ] Contact shadows in sun pass
 - [x] SMAA 1x built (ADR-0026, F5)
 - [x] SMAA in-game A/B vs Fox FXAA (human 2026-10-04: works)
 - [x] DLSS mod source reviewed; velocity/FXAA hashes VERIFIED created (2026-10-03)
@@ -53,10 +55,10 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 
 ## HUMAN ACTION REQUIRED
 
-Deploy recon build. Free roam day ~2 min, interior ~1 min, one cutscene, iDroid/pause. FPS all-on vs all-off (F8, F10, F11×?, F5). Copy new `mgsvcs_asm_*.txt` to `analysis/raw/`.
+Phase 4 gate data still missing: FPS all-on vs all-off, any menu/cutscene issue.
 
 ## Next
 
-Read lighting dumps: BRDF, sun/shadow pass, roughness/material-ID layout, sun direction source. ADR for contact-shadow hook point. Close Phase 4 gate with human FPS/cutscene result + LEARNING.md.
+Port sun pass (both variants) per ADR-0027; verify identical; then contact shadows.
 
 **Parked (Phase 4.4):** DLAA (ADR-0024 amendment 2026-10-04). **Parked (Phase 4):** quality bloom (ADR-0021). **Parked (Phase 5):** screen-space sun shadows (ADR-0015). **Parked (Phase 9):** Community Shaders–style menu (ADR-0020).
