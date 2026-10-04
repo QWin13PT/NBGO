@@ -202,6 +202,8 @@ static int g_tintReadyLogged = 0;
 static int g_presentNoopLogged = 0;
 static int g_tintSimplePs = 0;
 static int g_statusHud = 1;
+static int g_menuEnable = 1;  // ADR-0028 in-game ImGui menu
+static int g_menuHotkey = VK_INSERT;
 static int g_blitCapturedLogged = 0;
 static int g_blitPsBindLogged = 0;
 static int g_blitBindsLogged = 0;
@@ -407,7 +409,8 @@ static int dlaa_armed(void)
 
 static int replacements_armed(void)
 {
-    return ao_armed() || bloom_armed() || grade_armed() || tone_armed() || smaa_armed() || cs_armed() || hud_armed() || dlaa_armed();
+    return ao_armed() || bloom_armed() || grade_armed() || tone_armed() || smaa_armed() || cs_armed() || hud_armed() ||
+        dlaa_armed() || g_menuEnable;
 }
 
 static void log_core(const char* line);
@@ -2216,7 +2219,7 @@ static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
                 log_core("mgsvcs_core: grade captured 47d41359f6b415ce");
             }
         }
-        else if (!g_inCreateMagenta && hud_armed() && bytecode != NULL && length != 0 &&
+        else if (!g_inCreateMagenta && (hud_armed() || g_menuEnable) && bytecode != NULL && length != 0 &&
             out_shader != NULL && *out_shader != NULL &&
             fnv1a64(bytecode, (size_t)length) == kBlitPsHash)
         {
@@ -5529,6 +5532,8 @@ static ID3D11ShaderResourceView* cs_mask_view_srv(void)
     return (g_csLive == 2 && !g_csFailed) ? g_csDarkSrv : NULL;
 }
 
+#include "mgsvcs_menu.h"
+
 static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UINT start)
 {
     DrawFn orig = reinterpret_cast<DrawFn>(find_vtable_orig(g_drawOrig, self));
@@ -5549,6 +5554,10 @@ static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UI
     {
         JitterScope jitter(self);
         orig(self, count, start);
+    }
+    if (g_menuVisible && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
+    {
+        menu_after_blit(self);
     }
 #ifdef MGSVCS_DLAA
     if (g_dlaaEnable && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_dlaaFxaaPs)
@@ -5571,11 +5580,15 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
         JitterScope jitter(self);
         orig(self, count, start, base);
     }
+    if (g_menuVisible && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
+    {
+        menu_after_blit(self);
+    }
 }
 
 static void patch_context_draws(void* ctx)
 {
-    if (!dlaa_armed() && !smaa_armed() && !cs_armed())
+    if (!dlaa_armed() && !smaa_armed() && !cs_armed() && !g_menuEnable)
     {
         return;
     }
@@ -6101,6 +6114,22 @@ static int parse_hotkey(const char* s)
     {
         buf[--n] = 0;
     }
+    if (_stricmp(buf, "Insert") == 0)
+    {
+        return VK_INSERT;
+    }
+    if (_stricmp(buf, "Home") == 0)
+    {
+        return VK_HOME;
+    }
+    if (_stricmp(buf, "End") == 0)
+    {
+        return VK_END;
+    }
+    if (_stricmp(buf, "Delete") == 0)
+    {
+        return VK_DELETE;
+    }
     if ((buf[0] == 'F' || buf[0] == 'f') && buf[1] >= '1' && buf[1] <= '9')
     {
         f = atoi(buf + 1);
@@ -6122,11 +6151,21 @@ static DWORD WINAPI ao_toggle_thread(LPVOID param)
     int prev_cs = 0;
     int prev_dlaa = 0;
     int prev_dlaa_toggle = 0;
+    int prev_menu = 0;
     (void)param;
     for (;;)
     {
         int down;
         Sleep(50);
+        if (g_menuEnable)
+        {
+            down = (GetAsyncKeyState(g_menuHotkey) & 0x8000) != 0;
+            if (down && !prev_menu)
+            {
+                menu_toggle();
+            }
+            prev_menu = down ? 1 : 0;
+        }
         if (ao_armed())
         {
             down = (GetAsyncKeyState(g_aoHotkey) & 0x8000) != 0;
@@ -6250,6 +6289,8 @@ static void read_ini(void)
     g_presentHookEnabled = 0;
     g_tintSimplePs = 0;
     g_statusHud = 1;
+    g_menuEnable = 1;
+    g_menuHotkey = VK_INSERT;
     g_aoProbe = 0;
     g_aoEnable = 0;
     g_aoIntensity = 1.0f;
@@ -6310,7 +6351,18 @@ static void read_ini(void)
             {
                 continue;
             }
-            if (strstr(line, "log_combine"))
+            if (_stricmp(section, "menu") == 0)
+            {
+                if (strstr(line, "enable"))
+                {
+                    g_menuEnable = atoi(eq + 1) != 0;
+                }
+                else if (strstr(line, "hotkey"))
+                {
+                    g_menuHotkey = parse_hotkey(eq + 1);
+                }
+            }
+            else if (strstr(line, "log_combine"))
             {
                 g_logCombine = atoi(eq + 1) != 0;
             }

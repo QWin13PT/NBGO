@@ -62,12 +62,14 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [ ] Indirect upsample: depth-only → depth+normal bilateral (video note C)
 - [ ] (parked) float object velocity: re-target Fox's t3 writers
 
+- [ ] In-game menu (ADR-0028): steps 1–3 built (Insert; per-feature on/off + explanations; AO sliders live; Save to INI). Next: human test; then step 4 (live sliders for the rest) / 5 (presets)
+
 ## HUMAN ACTION REQUIRED
 
-Deploy; same sunny spot; one screenshot per F4 state (ours, mask, axis, Fox). Same launch writes the AO asm dumps (free roam is enough).
+Menu test (deployed 2026-10-04): Insert opens it in free roam; toggles, AO sliders, Save, mouse vs game input. GTAO strength 0.6 via the menu.
 
 ## Next
 
 Read axis diagnostic → set `light_axis` if a flip shows (that is also the v1/v2 root cause). Tune Bend thickness/contrast. Then skin SSS + specular occlusion.
 
-**Parked (Phase 4.4):** DLAA (ADR-0024 amendment 2026-10-04). **Parked (Phase 4):** quality bloom (ADR-0021). **Parked (Phase 5):** screen-space sun shadows (ADR-0015). **Parked (Phase 9):** Community Shaders–style menu (ADR-0020).
+**Parked (Phase 4.4):** DLAA (ADR-0024 amendment 2026-10-04). **Parked (Phase 4):** quality bloom (ADR-0021). **Parked (Phase 5):** screen-space sun shadows (ADR-0015). **Menu:** pulled forward (ADR-0028).

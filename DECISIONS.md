@@ -4,6 +4,30 @@ Architecture Decision Records. Newest first.
 
 ---
 
+## ADR-0028 — In-game ImGui menu drawn after Fox's final blit (no Present)
+
+**Status:** accepted (built 2026-10-04; in-game **UNVERIFIED**)  
+**Date:** 2026-10-04  
+**Phase:** 9 work pulled forward (human 2026-10-04: "now, steps 1–3"); supersedes ADR-0020 point 2
+
+### Context
+
+Human wants a Community Shaders / ReShade-style menu: per-feature on/off, sliders, short explanation. Those draw ImGui in `Present`; with IHHook even a no-op Present hook crashes (ADR-0007/0008). IHHook's ImGui menu is Infinite Heaven's and has no plugin API (its loader only `LoadLibrary`s `plugins/`). We already run our own GPU work at the end of the frame without Present: the HUD swaps the final blit PS `4ec0a8a72d2b4f2c` (ADR-0018), DLAA runs NGX after FXAA.
+
+### Decision
+
+1. **Dear ImGui 1.92.9** (MIT), pinned by `tools/fetch_imgui.py` into gitignored `third_party/imgui`. Vendored files unmodified; `mgsvcs_imgui_dx11.cpp` compiles the DX11 backend and adds a setter for its device context.
+2. **Draw point:** in our `Draw`/`DrawIndexed` hooks, right after the game's draw with the blit PS bound, render ImGui on **that** (deferred) context into the bound swapchain RTV. Backend saves/restores state. Zero work while hidden.
+3. **Input:** subclass the game window (largest visible top-level window of the process). While open: feed ImGui, swallow mouse/keyboard/`WM_INPUT` (DefWindowProc for `WM_INPUT`). ImGui draws its own cursor; keyboard navigation on. HYPOTHESIS: the game reads input through window messages; if not, the game still reacts while the menu is open.
+4. **Content (step 3):** one section per feature with explanation; live on/off = the same variables as F4–F11. AO strength/radius recompile on slider release (old shader object leaked on purpose: another render thread may be binding it). Other sliders are marked *(restart)*. **Save** writes values into `mgsvcs.ini` in place.
+5. `[menu] enable = 1`, `hotkey = Insert`. `enable = 0` removes every menu path.
+
+### Risks
+
+Deferred-context ImGui draw is new for us (HYPOTHESIS: fine, the backend only uses calls legal on deferred contexts). Window subclass chains with IHHook's. If the blit draw goes through a call we do not hook (e.g. `DrawInstanced`), the menu never appears. Offline only. Rollback: `[menu] enable = 0` or `deploy.py --rollback`.
+
+---
+
 ## ADR-0027 — Phase 5 hooks the sun pass: vanilla-exact copy first, then contact shadows
 
 **Status:** accepted  
@@ -192,7 +216,7 @@ A later resume still cannot replace extract until it is decompiled. Offline only
 
 ## ADR-0020 — Community Shaders–style menu is Phase 9, not a Present overlay
 
-**Status:** accepted (parked)  
+**Status:** superseded by ADR-0028 (menu built now, drawn at the final blit; still no Present)  
 **Date:** 2026-10-03  
 **Phase:** 9 (later); Phase 4 stays INI + hotkeys + corner HUD
 

@@ -317,3 +317,11 @@ Short shadows found by stepping from each pixel toward the sun through the depth
 ## Bilateral (edge-aware) blur / upsample
 
 A blur that only mixes neighbours that look like the same surface, usually judged by depth: a pixel on a rock ignores a neighbour on the far hill. Stops AO or lighting from bleeding across object edges. Fox stores depth next to AO (`aoBuffer.y`) so its AO blur can do this.
+
+## Dear ImGui
+
+A small open-source (MIT) library for drawing tool menus inside a game: windows, checkboxes, sliders. Community Shaders, ReShade and IHHook all use it. Our menu draws it right after the game's last copy to the screen.
+
+## Window procedure (WndProc) / subclassing
+
+The function Windows calls for every mouse move, key press and other message sent to a window. "Subclassing" puts our function in front of the game's so the menu can see input first, and keep it from the game while the menu is open.

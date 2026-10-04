@@ -35,9 +35,21 @@ if exist "%SDK%\lib\Windows_x86_64\x64\nvsdk_ngx_d.lib" (
 ) else (
   echo DLSS SDK not found: building without DLAA.
 )
-cl /nologo /LD /O2 /W3 /WX /EHsc /MD %DLAA_FLAGS% "%SRC%" /Fe:"mgsvcs_core.asi" /link /DLL d3d11.lib
+REM Dear ImGui (ADR-0028, MIT): python tools\fetch_imgui.py. Vendored code: no /WX.
+set "IMGUI=%ROOT%\third_party\imgui"
+if not exist "%IMGUI%\imgui.cpp" (
+  echo ImGui not found. Run: python tools\fetch_imgui.py
+  popd
+  exit /b 1
+)
+cl /nologo /c /O2 /W3 /EHsc /MD /I"%IMGUI%" "%IMGUI%\imgui.cpp" "%IMGUI%\imgui_draw.cpp" "%IMGUI%\imgui_tables.cpp" "%IMGUI%\imgui_widgets.cpp" "%IMGUI%\backends\imgui_impl_win32.cpp" "%ROOT%\src\plugin\mgsvcs_imgui_dx11.cpp"
+if errorlevel 1 (
+  popd
+  exit /b 1
+)
+cl /nologo /LD /O2 /W3 /WX /EHsc /MD %DLAA_FLAGS% /I"%IMGUI%" "%SRC%" imgui.obj imgui_draw.obj imgui_tables.obj imgui_widgets.obj imgui_impl_win32.obj mgsvcs_imgui_dx11.obj /Fe:"mgsvcs_core.asi" /link /DLL d3d11.lib
 set ERR=%ERRORLEVEL%
-del /q mgsvcs_core.obj mgsvcs_core.lib mgsvcs_core.exp 2>nul
+del /q mgsvcs_core.obj mgsvcs_core.lib mgsvcs_core.exp imgui*.obj mgsvcs_imgui_dx11.obj 2>nul
 popd
 if not "%ERR%"=="0" exit /b %ERR%
 copy /Y "%ROOT%\src\ini\mgsvcs.ini" "%ROOT%\dist\mgsvcs.ini" >nul
