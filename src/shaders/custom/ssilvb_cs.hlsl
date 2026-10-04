@@ -13,7 +13,9 @@
 //   t0 depth (D32 reversed-Z, full res)   t1 Fox G-buffer normal (from the sun pass, full res)
 //   t2 Fox diffuse light (RGBA16F)        t3 Fox albedo (BGRA8)
 //   b2 cPSScene (projection rows 4..7, projectionParam [21])   b12 ours: live settings   b13 ours: sizes
-// Output: u0 half-res RGBA16F: rgb = indirect diffuse light (same units as Fox's diffuse buffer), a = view z.
+// Output: u0 half-res RGBA16F: rgb = indirect diffuse light (same units as Fox's diffuse buffer),
+//         a = occluded fraction of the hemisphere from the visibility bitmask (AO = 1 - a).
+// t4 = last frame's blurred result (multi-bounce feedback; same screen position, no reprojection).
 
 #define MAX_RAY 32
 #define TILE_SIZE 8
@@ -23,6 +25,8 @@ cbuffer cMgsvcsGiParams : register(b12)
 {
     float4 g_p0;   // x intensity, y radius (m), z thickness (m), w sample spacing exponent
     float4 g_p1;   // x backface, y steps, z directions, w AO-on-indirect-only (combine)
+    float4 g_p2;   // combine only: x view, y bounce saturation, z AO strength, w AO source
+    float4 g_p3;   // x multi-bounce (0..1)
 };
 #define MGSVCS_GI_INTENSITY g_p0.x
 #define MGSVCS_GI_RADIUS g_p0.y
@@ -52,6 +56,7 @@ Texture2D<float> g_depth : register(t0);
 Texture2D g_normal : register(t1);
 Texture2D g_diffuse : register(t2);
 Texture2D g_albedo : register(t3);
+Texture2D g_prevGi : register(t4);   // half res, last frame (intensity applied)
 RWTexture2D<float4> g_out : register(u0);
 
 // Fox view depth from raw reversed-Z depth (NGetViewPos: z = pp.z / (d - pp.w)).
@@ -91,7 +96,15 @@ float3 fox_normal_gi(int2 px)
 float3 light_color(float2 uv)
 {
     int2 px = full_px(uv);
-    return g_diffuse.Load(int3(px, 0)).rgb * g_albedo.Load(int3(px, 0)).rgb;
+    float3 diffuseLight = g_diffuse.Load(int3(px, 0)).rgb;
+    // Multi-bounce: last frame's bounce at this spot, with the artistic intensity divided back out so
+    // the feedback gain stays below 1 (albedo x occluded fraction < 1) and cannot run away.
+    if (g_p3.x > 0.0 && MGSVCS_GI_INTENSITY > 0.0)
+    {
+        int2 hpx = clamp(int2(uv * g_size.xy), int2(0, 0), int2(g_size.xy) - 1);
+        diffuseLight += min(g_prevGi.Load(int3(hpx, 0)).rgb, 64.0) * (g_p3.x / MGSVCS_GI_INTENSITY);
+    }
+    return diffuseLight * g_albedo.Load(int3(px, 0)).rgb;
 }
 
 float SpatialOffsets(int2 position)
@@ -193,7 +206,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float deviceDepth = g_depth.Load(int3(fpx, 0));
     if (deviceDepth <= 1e-7)
     {
-        g_out[id.xy] = float4(0, 0, 0, 1e6);   // sky (reversed-Z far = 0)
+        g_out[id.xy] = float4(0, 0, 0, 0);   // sky (reversed-Z far = 0): no bounce, no occlusion
         return;
     }
 
@@ -216,7 +229,7 @@ void main(uint3 id : SV_DispatchThreadID)
         }
         float3 agree = (nd * normalVS > 0.0) ? 1.0 : 0.0;
         agree = (abs(nd) < 0.3 || abs(normalVS) < 0.3) ? 0.06 : agree;
-        g_out[id.xy] = float4(agree, posVS.z);
+        g_out[id.xy] = float4(agree, 0.0);
         return;
     }
 #endif
@@ -228,6 +241,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float initialRayStep = frac(noiseOffset);
 
     float3 col = 0;
+    float occluded = 0;
     [loop]
     for (int i = 0; i < MGSVCS_GI_ROTATIONS; i++)
     {
@@ -248,8 +262,10 @@ void main(uint3 id : SV_DispatchThreadID)
             globalOccludedBitfield, halfProjScale);
         col += HorizonSampling(false, posVS, slideDir_TexelSize, initialRayStep, uv, viewDir, normalVS, n,
             globalOccludedBitfield, halfProjScale);
+        occluded += float(countbits(globalOccludedBitfield)) / float(MAX_RAY);
     }
     col /= (float)MGSVCS_GI_ROTATIONS;
+    occluded /= (float)MGSVCS_GI_ROTATIONS;
     col *= MGSVCS_GI_INTENSITY;
-    g_out[id.xy] = float4(min(col, 64.0), posVS.z);
+    g_out[id.xy] = float4(min(col, 64.0), saturate(occluded));
 }

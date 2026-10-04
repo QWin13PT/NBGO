@@ -263,8 +263,12 @@ static float g_giThickness = 1.0f;
 static float g_giExp = 1.0f;
 static float g_giBackface = 0.0f;
 static volatile int g_giFailed = 0;
-static int g_giAoIndirect = 0;
-static float g_giSaturation = 1.0f;          // bounce colour boost at equal brightness (1 = physical)              // AO only on indirect light (needs contact shadows for the sun split)
+static int g_giAoIndirect = 1;
+static float g_giSaturation = 1.0f;          // bounce colour boost at equal brightness (1 = physical)
+static int g_giAoSource = 2;                 // 0 = GTAO/Fox AO input, 1 = visibility bitmask, 2 = both
+static float g_giAoStrength = 1.0f;          // power on the bitmask AO
+static float g_giMultiBounce = 0.5f;         // 0..1 last frame's bounce fed back into the gather
+static volatile int g_giNeedClear = 0;       // new GI targets: clear before first use (feedback)              // AO only on indirect light (needs contact shadows for the sun split)
 static volatile int g_csSunFresh = 0;       // contact-shadow redirect produced this frame's sun-only light
 static ID3D11PixelShader* g_toneOrigPs = NULL;
 static ID3D11PixelShader* g_toneAltPs = NULL;
@@ -5756,7 +5760,7 @@ static int gi_ensure_locked(ID3D11Device* dev, UINT fullW, UINT fullH)
     if (g_giParamsCb == NULL)
     {
         D3D11_BUFFER_DESC pb = {};
-        pb.ByteWidth = 48;
+        pb.ByteWidth = 64;
         pb.Usage = D3D11_USAGE_DEFAULT;
         pb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (FAILED(dev->CreateBuffer(&pb, NULL, &g_giParamsCb)))
@@ -5803,6 +5807,7 @@ static int gi_ensure_locked(ID3D11Device* dev, UINT fullW, UINT fullH)
         char line[96];
         g_giW = w;
         g_giH = h;
+        g_giNeedClear = 1;
         sprintf_s(line, sizeof(line), "mgsvcs_core: gi targets %ux%u (full %ux%u)", w, h, fullW, fullH);
         log_core(line);
     }
@@ -5824,9 +5829,11 @@ static void gi_run_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* const 
     ID3D11Buffer* oldCb2 = NULL;
     ID3D11Buffer* oldCb12 = NULL;
     ID3D11Buffer* oldCb13 = NULL;
-    ID3D11ShaderResourceView* oldSrv[4] = { NULL, NULL, NULL, NULL };
+    ID3D11ShaderResourceView* oldSrv[5] = { NULL, NULL, NULL, NULL, NULL };
     ID3D11UnorderedAccessView* oldUav = NULL;
-    ID3D11ShaderResourceView* nullSrv[4] = { NULL, NULL, NULL, NULL };
+    ID3D11ShaderResourceView* nullSrv[5] = { NULL, NULL, NULL, NULL, NULL };
+    ID3D11ShaderResourceView* gather[5];
+    ID3D11ShaderResourceView* blur[2];
     ID3D11UnorderedAccessView* nullUav = NULL;
     UINT gx = (g_giW + 7) / 8;
     UINT gy = (g_giH + 7) / 8;
@@ -5835,7 +5842,7 @@ static void gi_run_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* const 
     ctx->CSGetConstantBuffers(2, 1, &oldCb2);
     ctx->CSGetConstantBuffers(12, 1, &oldCb12);
     ctx->CSGetConstantBuffers(13, 1, &oldCb13);
-    ctx->CSGetShaderResources(0, 4, oldSrv);
+    ctx->CSGetShaderResources(0, 5, oldSrv);
     ctx->CSGetUnorderedAccessViews(0, 1, &oldUav);
 
     ctx->CSSetConstantBuffers(2, 1, &sceneCb);
@@ -5843,27 +5850,34 @@ static void gi_run_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* const 
     ctx->CSSetConstantBuffers(13, 1, &g_giCb);
 
     // 1) gather (half res)
-    ctx->CSSetShader(g_giLive == 3 && g_giCsNormals != NULL ? g_giCsNormals : g_giCs, NULL, 0);
-    ctx->CSSetShaderResources(0, 4, in4);
+    ctx->CSSetShader(g_giLive == 4 && g_giCsNormals != NULL ? g_giCsNormals : g_giCs, NULL, 0);
+    gather[0] = in4[0];
+    gather[1] = in4[1];
+    gather[2] = in4[2];
+    gather[3] = in4[3];
+    gather[4] = g_giSrv[1];   // last frame's blurred bounce (multi-bounce feedback)
+    ctx->CSSetShaderResources(0, 5, gather);
     ctx->CSSetUnorderedAccessViews(0, 1, &g_giUav[0], NULL);
     ctx->Dispatch(gx, gy, 1);
 
     // 2) edge-aware blur
     ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
-    ctx->CSSetShaderResources(0, 4, nullSrv);
+    ctx->CSSetShaderResources(0, 5, nullSrv);
     ctx->CSSetShader(g_giBlurCs, NULL, 0);
-    ctx->CSSetShaderResources(0, 1, &g_giSrv[0]);
+    blur[0] = g_giSrv[0];
+    blur[1] = in4[0];         // depth (edge weights)
+    ctx->CSSetShaderResources(0, 2, blur);
     ctx->CSSetUnorderedAccessViews(0, 1, &g_giUav[1], NULL);
     ctx->Dispatch(gx, gy, 1);
 
     // Unbind ours (the blurred result is read by the combine PS next), then restore.
     ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
-    ctx->CSSetShaderResources(0, 4, nullSrv);
+    ctx->CSSetShaderResources(0, 5, nullSrv);
     ctx->CSSetShader(oldCs, oldInst, oldInstCount);
     ctx->CSSetConstantBuffers(2, 1, &oldCb2);
     ctx->CSSetConstantBuffers(12, 1, &oldCb12);
     ctx->CSSetConstantBuffers(13, 1, &oldCb13);
-    ctx->CSSetShaderResources(0, 4, oldSrv);
+    ctx->CSSetShaderResources(0, 5, oldSrv);
     ctx->CSSetUnorderedAccessViews(0, 1, &oldUav, NULL);
 
     if (oldCs != NULL)
@@ -5880,7 +5894,7 @@ static void gi_run_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* const 
     gi_release((IUnknown**)&oldCb2);
     gi_release((IUnknown**)&oldCb12);
     gi_release((IUnknown**)&oldCb13);
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 5; ++i)
     {
         gi_release((IUnknown**)&oldSrv[i]);
     }
@@ -5895,7 +5909,7 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
     ID3D11ShaderResourceView* oldPs[3] = { NULL, NULL, NULL };   // t14..t16
     ID3D11ShaderResourceView* psIn[3];
     ID3D11Buffer* oldPsCb12 = NULL;
-    float params[12];
+    float params[16];
     ID3D11Buffer* sceneCb = NULL;
     ID3D11Resource* res = NULL;
     ID3D11Texture2D* tex = NULL;
@@ -5937,10 +5951,21 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         params[5] = (float)g_giSteps;
         params[6] = (float)g_giRotations;
         params[7] = g_giAoIndirect ? 1.0f : 0.0f;
-        params[8] = g_giLive == 2 ? 1.0f : 0.0f;   // bounce-only view (rendered by the combine itself)
+        params[8] = g_giLive == 2 ? 1.0f : (g_giLive == 3 ? 2.0f : 0.0f);   // 1 bounce view, 2 AO view
         params[9] = g_giSaturation;
-        params[10] = 0.0f;
-        params[11] = 0.0f;
+        params[10] = g_giAoStrength;
+        params[11] = (float)g_giAoSource;
+        params[12] = g_giMultiBounce;
+        params[13] = 0.0f;
+        params[14] = 0.0f;
+        params[15] = 0.0f;
+        if (g_giNeedClear)
+        {
+            const FLOAT zero4[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+            ctx->ClearUnorderedAccessViewFloat(g_giUav[0], zero4);
+            ctx->ClearUnorderedAccessViewFloat(g_giUav[1], zero4);
+            g_giNeedClear = 0;
+        }
         ctx->UpdateSubresource(g_giParamsCb, 0, NULL, params, 0, 0);
         in4[0] = combine[3];       // depth
         in4[1] = g_giNormalSrv;    // normal
@@ -5988,7 +6013,7 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
 // Indirect-only view for SMAA's last pass.
 static ID3D11ShaderResourceView* gi_view_srv(void)
 {
-    return (g_giLive == 3 && !g_giFailed) ? g_giSrv[1] : NULL;   // normal check only
+    return (g_giLive == 4 && !g_giFailed) ? g_giSrv[1] : NULL;   // normal check only
 }
 
 #include "mgsvcs_menu.h"
@@ -6681,10 +6706,10 @@ static DWORD WINAPI ao_toggle_thread(LPVOID param)
             if (down && !prev_gi)
             {
                 char line[96];
-                // on -> indirect-only view -> normal check -> off -> on
-                g_giLive = g_giLive == 0 ? 1 : (g_giLive >= 3 ? 0 : g_giLive + 1);
+                // on -> bounce view -> AO view -> normal check -> off -> on
+                g_giLive = g_giLive == 0 ? 1 : (g_giLive >= 4 ? 0 : g_giLive + 1);
                 sprintf_s(line, sizeof(line),
-                    "mgsvcs_core: gi live=%d (hotkey; 0 off, 1 on, 2 indirect view, 3 normal check)", g_giLive);
+                    "mgsvcs_core: gi live=%d (hotkey; 0 off, 1 on, 2 bounce, 3 AO, 4 normal check)", g_giLive);
                 log_core(line);
                 MessageBeep(g_giLive == 1 ? MB_ICONASTERISK : (g_giLive == 0 ? MB_OK : MB_ICONEXCLAMATION));
             }
@@ -7114,6 +7139,21 @@ static void read_ini(void)
             {
                 g_giExp = (float)atof(eq + 1);
                 g_giExp = g_giExp < 1.0f ? 1.0f : (g_giExp > 3.0f ? 3.0f : g_giExp);
+            }
+            else if (_stricmp(section, "gi") == 0 && strstr(line, "ao_source"))
+            {
+                g_giAoSource = atoi(eq + 1);
+                g_giAoSource = g_giAoSource < 0 ? 0 : (g_giAoSource > 2 ? 2 : g_giAoSource);
+            }
+            else if (_stricmp(section, "gi") == 0 && strstr(line, "ao_strength"))
+            {
+                g_giAoStrength = (float)atof(eq + 1);
+                g_giAoStrength = g_giAoStrength < 0.0f ? 0.0f : (g_giAoStrength > 4.0f ? 4.0f : g_giAoStrength);
+            }
+            else if (_stricmp(section, "gi") == 0 && strstr(line, "multibounce"))
+            {
+                g_giMultiBounce = (float)atof(eq + 1);
+                g_giMultiBounce = g_giMultiBounce < 0.0f ? 0.0f : (g_giMultiBounce > 1.0f ? 1.0f : g_giMultiBounce);
             }
             else if (_stricmp(section, "gi") == 0 && strstr(line, "saturation"))
             {

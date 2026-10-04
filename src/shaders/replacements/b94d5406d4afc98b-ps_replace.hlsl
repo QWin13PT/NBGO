@@ -50,26 +50,31 @@ Texture2D inDepth : register(t11);
 Texture2D g_tex_fog : register(t12);
 Texture2D inOcclusion : register(t13);
 #if MGSVCS_TONE_GI
-Texture2D g_gi : register(t14);        // half res: rgb = indirect diffuse light, a = view z
+Texture2D g_gi : register(t14);        // half res: rgb = indirect diffuse light, a = occluded fraction
 Texture2D g_sunDiffuse : register(t15); // contact-shadow redirect: this frame's sun-only diffuse
 Texture2D g_csDarkness : register(t16); // r = darkness applied to that sun, g = 1 where the sun pass drew
 cbuffer cMgsvcsGiParams : register(b12)
 {
     float4 g_giP0;
     float4 g_giP1;   // w > 0.5: AO only on indirect light
-    float4 g_giP2;   // x > 0.5: bounce-only view, y: bounce saturation (1 = physical)
+    float4 g_giP2;   // x view (1 bounce only, 2 AO only), y bounce saturation, z AO strength, w AO source
+    float4 g_giP3;   // x multi-bounce (used by ssilvb_cs)
 };
 
-// Edge-aware upsample: the 4 nearest half-res texels, bilinear weights x view-depth similarity.
-float3 gi_upsample(float2 uv, float viewZ)
+// Edge-aware upsample: the 4 nearest half-res texels, bilinear weights x view-depth similarity
+// (each texel's depth read from the full-res depth at its centre). rgb = bounce, a = occlusion.
+float4 gi_upsample(float2 uv, float viewZ)
 {
+    uint dw;
+    uint dh;
+    inDepth.GetDimensions(dw, dh);
     uint w;
     uint h;
     g_gi.GetDimensions(w, h);
     float2 pos = uv * float2(w, h) - 0.5;
     int2 base = int2(floor(pos));
     float2 f = pos - base;
-    float3 sum = 0;
+    float4 sum = 0;
     float wsum = 0;
     [unroll]
     for (int i = 0; i < 4; ++i)
@@ -77,10 +82,14 @@ float3 gi_upsample(float2 uv, float viewZ)
         int2 o = int2(i & 1, i >> 1);
         int2 p = clamp(base + o, int2(0, 0), int2(w, h) - 1);
         float4 s = g_gi.Load(int3(p, 0));
+        float2 suv = (float2(p) + 0.5) / float2(w, h);
+        int2 dp = clamp(int2(suv * float2(dw, dh)), int2(0, 0), int2(dw, dh) - 1);
+        float sd = inDepth.Load(int3(dp, 0)).x;
+        float sz = sd > 0.0 ? g_scene[21].z / (sd - g_scene[21].w) : 1e6;
         float bw = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y);
-        float dz = abs(s.a - viewZ) / max(viewZ, 1e-3);
+        float dz = abs(sz - viewZ) / max(viewZ, 1e-3);
         float wgt = bw * exp2(-dz / 0.03) + 1e-5;
-        sum += s.rgb * wgt;
+        sum += s * wgt;
         wsum += wgt;
     }
     return sum / wsum;
@@ -109,16 +118,29 @@ float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Targ
     float3 albedo = inAlbedo.Sample(g_samplerLinear_Wrap, uv).xyz;
     float ao = inOcclusion.Sample(g_samplerLinear_Wrap, uv).x;
 #if MGSVCS_TONE_GI
-    float3 gi = depth > 0.0 ? gi_upsample(uv, viewZ) : 0.0;   // intensity already applied in ssilvb_cs
+    float4 giAo = depth > 0.0 ? gi_upsample(uv, viewZ) : 0.0;   // intensity already applied in ssilvb_cs
+    float3 gi = giAo.rgb;
     // Bounce saturation: artistic boost of the bounce colour at the same brightness (1 = physical).
     float giLum = dot(gi, float3(0.2125, 0.7154, 0.0721));
     gi = max(lerp(giLum.xxx, gi, g_giP2.y), 0.0);
+
+    // AO source: 0 = Fox's/our GTAO input, 1 = visibility bitmask from the GI pass, 2 = both.
+    float aoBit = pow(saturate(1.0 - giAo.a), g_giP2.z);
+    float aoUse = g_giP2.w < 0.5 ? ao : (g_giP2.w < 1.5 ? aoBit : ao * aoBit);
+
+    // The bounce is already visibility-weighted by the bitmask, so AO does not darken it again
+    // (as in Community Shaders' SSGI); AO darkens ambient + lamps (+ sun only if not split off).
     float3 hdr;
-    if (g_giP2.x > 0.5)
+    if (g_giP2.x > 1.5)
     {
-        // Bounce-only view: exactly the light GI adds to the final image (AO, albedo, fog
-        // attenuation, tonemap and grade all as in the normal path), with no direct light.
-        hdr = ao * gi * albedo;
+        // AO-only view: the AO that is applied, on a neutral grey surface lit by unit light.
+        hdr = aoUse.xxx * 0.5;
+    }
+    else if (g_giP2.x > 0.5)
+    {
+        // Bounce-only view: exactly the light GI adds to the final image (albedo, fog attenuation,
+        // tonemap and grade as in the normal path), with no direct light.
+        hdr = gi * albedo;
     }
     else if (g_giP1.w > 0.5)
     {
@@ -126,11 +148,11 @@ float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Targ
         float2 dark = g_csDarkness.Load(int3(spx, 0)).rg;
         float3 sun = dark.g > 0.5 ? g_sunDiffuse.Load(int3(spx, 0)).rgb * (1.0 - dark.r) : 0.0;
         sun = min(sun, diff);
-        hdr = ao * spec + (sun + ao * (diff - sun + gi)) * albedo;
+        hdr = aoUse * spec + (sun + aoUse * (diff - sun) + gi) * albedo;
     }
     else
     {
-        hdr = ao * (spec + (diff + gi) * albedo);
+        hdr = aoUse * (spec + diff * albedo) + gi * albedo;
     }
 #else
     float3 hdr = ao * (spec + diff * albedo);

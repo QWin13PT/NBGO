@@ -30,6 +30,14 @@ Cost: two half-res compute passes (≈ 1280×720 at 2560×1440). Risk: double co
 
 - All GI settings (strength, radius, thickness, spacing, steps, directions, backface) moved from compile-time macros to a per-frame constant buffer (b12, CS + combine PS), so the in-game menu (ADR-0028) tunes them live; Save writes `[gi]`, deploy keeps them (`MENU_SAVED_KEYS`).
 - Human asked to apply our occlusion to Fox's ambient pass. Not done as asked: the combine already multiplies **all** diffuse light (ambient included) by AO, so it would double-darken ambient. The real flaw is the reverse: Fox's AO also darkens **direct sun** (physically wrong; SSRT3's "direct lighting AO" defaults to 0). Done instead: `ao_indirect_only` (default 1). The combine takes the sun out of Fox's diffuse buffer using the contact-shadow redirect's sun-only temporary × (1 − applied darkness), then `AO * spec + (sun + AO * (diff - sun + gi)) * albedo`. Without a fresh sun temporary (contact shadows off) the sun term is 0 → Fox's maths. Specular keeps Fox's AO (sky reflection must stay occluded). Finding Fox's ambient pass is not needed for this and stays open.
+
+### Amendment 2026-10-04 (2) — Community Shaders-style package: bitmask AO, AO on indirect only, multi-bounce
+
+Human compared with Community Shaders' SSGI (ProfJack; XeGTAO + visibility bitmask; source read): its visible impact is mostly **AO from the same pass applied to ambient**, plus multi-bounce (previous-frame radiance) and temporal denoise. Built:
+1. `ssilvb_cs` alpha = occluded fraction from the bitmask (blur/upsample now take depth from the depth buffer). Combine `ao_source`: 0 GTAO/Fox input, 1 bitmask (`pow(1 - occ, ao_strength)`), 2 both (default).
+2. `ao_indirect_only` default 1 again: AO darkens ambient + lamps (+ sun only without the contact-shadow sun split); bounce is not AO'd (already visibility-weighted): `aoUse * spec + (sun + aoUse * (diff - sun) + gi) * albedo`. "On" = whole package.
+3. Multi-bounce: gather adds last frame's blurred bounce (same pixel, no reprojection) × `multibounce / intensity` (gain < 1, no runaway). GI targets cleared on creation.
+Views: F3 on → bounce → AO → normal check → off. Temporal denoise and specular GI not done (no motion vectors / scope).
 ---
 
 ## ADR-0028 — In-game ImGui menu drawn after Fox's final blit (no Present)

@@ -276,6 +276,9 @@ static void menu_save(void)
     ok &= ini_set_int("gi", "rotations", g_giRotations);
     ok &= ini_set_int("gi", "ao_indirect_only", g_giAoIndirect);
     ok &= ini_set_float("gi", "saturation", g_giSaturation);
+    ok &= ini_set_int("gi", "ao_source", g_giAoSource);
+    ok &= ini_set_float("gi", "ao_strength", g_giAoStrength);
+    ok &= ini_set_float("gi", "multibounce", g_giMultiBounce);
     ok &= ini_set_float("tonemap", "hue", g_toneHue);
     ok &= ini_set_float("grade", "contrast", g_gradeContrast);
     ok &= ini_set_float("grade", "saturation", g_gradeSaturation);
@@ -395,7 +398,9 @@ static void menu_draw_ui(void)
             ImGui::SameLine();
             ImGui::RadioButton("Bounce only##gi", &mode, 2);
             ImGui::SameLine();
-            ImGui::RadioButton("Normal check##gi", &mode, 3);
+            ImGui::RadioButton("AO only##gi", &mode, 3);
+            ImGui::SameLine();
+            ImGui::RadioButton("Normal check##gi", &mode, 4);
             g_giLive = mode;
             ImGui::SliderFloat("Strength##gi", &g_giIntensity, 0.0f, 20.0f, "%.1f");
             ImGui::SliderFloat("Radius (m)##gi", &g_giRadius, 0.5f, 25.0f, "%.1f");
@@ -405,9 +410,15 @@ static void menu_draw_ui(void)
             ImGui::SliderInt("Directions##gi", &g_giRotations, 1, 8);
             ImGui::SliderFloat("Light through leaves##gi", &g_giBackface, 0.0f, 1.0f, "%.2f");
             ImGui::SliderFloat("Bounce saturation##gi", &g_giSaturation, 0.0f, 4.0f, "%.2f");
-            menu_help("Bounce only = exactly the light GI adds to the final picture (surface colour, AO, "
-                "tonemap and grade included), no direct light. Saturation > 1 makes colour bleed "
-                "(red barrel, green grass) read more strongly; 1 = physical.");
+            ImGui::SliderFloat("Multi-bounce##gi", &g_giMultiBounce, 0.0f, 1.0f, "%.2f");
+            ImGui::Combo("AO source##gi", &g_giAoSource, "Fox / GTAO\0Bitmask (GI pass)\0Both\0");
+            ImGui::SliderFloat("AO strength##gi", &g_giAoStrength, 0.0f, 4.0f, "%.2f");
+            menu_help("Bounce only = exactly the light GI adds to the final picture (surface colour, "
+                "tonemap and grade included), no direct light. AO only = the darkening applied to ambient "
+                "light. Saturation > 1 makes colour bleed read more strongly; 1 = physical. Multi-bounce "
+                "feeds last frame's bounce back in (brighter enclosed spaces, slight lag on fast turns). "
+                "AO source: Bitmask = the GI pass's own occlusion (handles thin objects), Both = GTAO x "
+                "bitmask.");
             bool aoInd = g_giAoIndirect != 0;
             if (ImGui::Checkbox("AO only on indirect light##gi", &aoInd))
             {
