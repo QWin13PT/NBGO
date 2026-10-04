@@ -56,6 +56,11 @@ float4 main(float4 position : SV_Position) : SV_Target
     float4 offset[3];
     SMAABlendingWeightCalculationVS(texcoord, pixcoord, offset);
     return SMAABlendingWeightCalculationPS(texcoord, pixcoord, offset, g_tex0, g_tex1, g_tex2, float4(0.0, 0.0, 0.0, 0.0));
+#elif MGSVCS_SMAA_PASS == 3
+    // Contact-shadow debug (not SMAA): Bend's raw shadow mask from this frame's sun pass, t2,
+    // in grey (white = lit, black = shadowed). Drawn at the very end so nothing tints it.
+    float m = g_tex2.Load(int3(position.xy, 0)).r;
+    return float4(m, m, m, 0.0);
 #else
     float4 offset;
     SMAANeighborhoodBlendingVS(texcoord, offset);

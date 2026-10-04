@@ -36,7 +36,8 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] Contact shadows v1/v2 (our march): darkened all near sun light (human 2026-10-04)
 - [x] Contact shadows v3: all modes identical → composite never drawn (stencil written by first draw, HYPOTHESIS)
 - [x] Contact shadows v4: draws now (stencil root cause VERIFIED)
-- [ ] Contact shadows: light_axis -1 1 -1 (axis diagnostic), then tuning
+- [x] light_axis -1 1 -1: wrong (human); reverted to 1 1 1, axis diagnostic withdrawn (albedo-tinted)
+- [ ] Contact shadows: raw black/white mask view (SMAA last pass) → evidence-based tuning
 - [x] SMAA 1x built (ADR-0026, F5)
 - [x] SMAA in-game A/B vs Fox FXAA (human 2026-10-04: works)
 - [x] DLSS mod source reviewed; velocity/FXAA hashes VERIFIED created (2026-10-03)

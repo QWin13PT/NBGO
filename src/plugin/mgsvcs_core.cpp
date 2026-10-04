@@ -2022,6 +2022,7 @@ static ID3D11PixelShader* tone_ps_for_device(ID3D11Device* device)
 }
 
 static void smaa_on_fxaa_created(ID3D11Device* device, ID3D11PixelShader* fxaa);
+static ID3D11ShaderResourceView* cs_mask_view_srv(void);
 static void cs_on_sun_created(ID3D11Device* device, ID3D11PixelShader* ps, uint64_t hash);
 
 static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
@@ -4502,7 +4503,7 @@ static void STDMETHODCALLTYPE HookDrawInstancedIndirect(ID3D11DeviceContext* sel
 // deferred context) is replaced by three passes with Fox's VS still bound:
 // edges (RG8) -> blend weights (RGBA8) -> neighbourhood blend into FXAA's own render target.
 static ID3D11PixelShader* g_smaaFxaaPs = NULL;
-static ID3D11PixelShader* g_smaaPs[3] = { NULL, NULL, NULL };
+static ID3D11PixelShader* g_smaaPs[4] = { NULL, NULL, NULL, NULL };  // 3 = contact-shadow mask view
 static SRWLOCK g_smaaLock = SRWLOCK_INIT;
 static ID3D11Texture2D* g_smaaEdgesTex = NULL;
 static ID3D11RenderTargetView* g_smaaEdgesRtv = NULL;
@@ -4537,7 +4538,7 @@ static void smaa_on_fxaa_created(ID3D11Device* device, ID3D11PixelShader* fxaa)
         g_smaaFailed = 1;
         return;
     }
-    for (pass = 0; pass < 3; ++pass)
+    for (pass = 0; pass < 4; ++pass)
     {
         ID3DBlob* blob = NULL;
         ID3DBlob* err = NULL;
@@ -4815,12 +4816,12 @@ static int smaa_draw(ID3D11DeviceContext* ctx, DrawFn draw, UINT count, UINT sta
     ctx->PSSetShaderResources(0, 3, srv);
     draw(ctx, count, start);
 
-    // 3) neighbourhood blend into Fox FXAA's own target.
+    // 3) neighbourhood blend into Fox FXAA's own target (or the contact-shadow mask view).
     ctx->OMSetRenderTargets(1, &rtv, NULL);
-    g_origPSSet(ctx, g_smaaPs[2], NULL, 0);
     srv[0] = oldSrv[0];
     srv[1] = g_smaaBlendSrv;
-    srv[2] = NULL;
+    srv[2] = cs_mask_view_srv();
+    g_origPSSet(ctx, srv[2] != NULL && g_smaaPs[3] != NULL ? g_smaaPs[3] : g_smaaPs[2], NULL, 0);
     ctx->PSSetShaderResources(0, 3, srv);
     draw(ctx, count, start);
     ReleaseSRWLockExclusive(&g_smaaLock);
@@ -5340,13 +5341,13 @@ static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
     int live = g_csLive;
     int ok = 1;
 
-    if (live <= 0 || live > 3 || g_csFailed || g_csPsMode[0] == NULL || g_csBendCs == NULL || fn == NULL ||
+    if (live <= 0 || live > 2 || g_csFailed || g_csPsMode[0] == NULL || g_csBendCs == NULL || fn == NULL ||
         g_origPSSet == NULL || t_lastPsCtx != ctx || t_lastPs == NULL ||
         (t_lastPs != g_csSunPs[0] && t_lastPs != g_csSunPs[1]))
     {
         return 0;
     }
-    composite = g_csPsMode[live - 1] != NULL ? g_csPsMode[live - 1] : g_csPsMode[0];
+    composite = g_csPsMode[0];   // mask view (live 2) is drawn by SMAA's last pass instead
     sun = t_lastPs;
     ctx->OMGetRenderTargets(2, rtv, &dsv);
     for (int i = 0; i < 2 && ok; ++i)
@@ -5447,6 +5448,12 @@ static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
     cs_release((IUnknown**)&oldBlend);
     cs_release((IUnknown**)&dsv);
     return ok;
+}
+
+// Mask view for SMAA's last pass: Bend's mask, only while F4 is on the mask view.
+static ID3D11ShaderResourceView* cs_mask_view_srv(void)
+{
+    return (g_csLive == 2 && !g_csFailed) ? g_csMaskSrv : NULL;
 }
 
 static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UINT start)
@@ -6092,10 +6099,10 @@ static DWORD WINAPI ao_toggle_thread(LPVOID param)
             if (down && !prev_cs)
             {
                 char line[96];
-                // ours -> Bend mask view -> axis diagnostic -> Fox -> ours
-                g_csLive = g_csLive == 0 ? 1 : (g_csLive >= 3 ? 0 : g_csLive + 1);
-                sprintf_s(line, sizeof(line),
-                    "mgsvcs_core: contact shadows live=%d (hotkey; 0 Fox, 1 ours, 2 mask, 3 axis)", g_csLive);
+                // ours -> raw mask view -> Fox -> ours
+                g_csLive = g_csLive == 0 ? 1 : (g_csLive >= 2 ? 0 : 2);
+                sprintf_s(line, sizeof(line), "mgsvcs_core: contact shadows live=%d (hotkey; 0 Fox, 1 ours, 2 mask)",
+                    g_csLive);
                 log_core(line);
                 MessageBeep(g_csLive == 1 ? MB_ICONASTERISK : (g_csLive == 0 ? MB_OK : MB_ICONEXCLAMATION));
             }
