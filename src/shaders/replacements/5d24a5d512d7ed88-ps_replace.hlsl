@@ -5,7 +5,11 @@
 // .y = raw device depth, like Fox (o0.y = centerDepth): the blur CS and upsample CS 627c
 // use it as their bilateral edge key. Sky: depth 0 -> (1, 0), as Fox.
 // No temporal (no velocity). No bent normals (combine only reads R8 occlusion).
-// HYPOTHESIS: D24 inDepthBuffer is reversed-Z like scene D32; RGB normals are view-space.
+// Camera + normals exactly as Fox AmbientObscuranceSSAO_ps (asm 5d24, 2026-10-04):
+//   screen = TEXCOORD0.xy / TEXCOORD0.w - cPSScene[28].xy   (VS clip pos, camera centre offset)
+//   view.z = proj.z / (depth - proj.w), view.xy = screen * proj.xy * view.z   (proj = cPSScene[21])
+//   normal: xy = rg*2-1, z = 2*b*b - 1, xy rescaled to unit length (DecodeViewSpaceNormal)
+// proj.x is negative on this build (view x mirrored vs screen); normals live in the same space.
 
 #ifndef MGSVCS_DEPTH_SLOT
 #define MGSVCS_DEPTH_SLOT 0
@@ -19,11 +23,8 @@
 #ifndef MGSVCS_AO_INTENSITY
 #define MGSVCS_AO_INTENSITY 1.0
 #endif
-#ifndef MGSVCS_ZNEAR
-#define MGSVCS_ZNEAR 0.1
-#endif
-#ifndef MGSVCS_FOV_DEG
-#define MGSVCS_FOV_DEG 60.0
+#ifndef MGSVCS_AO_RADIUS
+#define MGSVCS_AO_RADIUS 2.0
 #endif
 
 #define MGSVCS_TREG_I(n) t##n
@@ -33,18 +34,37 @@ Texture2D inDepthBuffer : register(MGSVCS_TREG(MGSVCS_DEPTH_SLOT));
 Texture2D inNormalBuffer : register(MGSVCS_TREG(MGSVCS_NORMAL_SLOT));
 Texture2D inReflectTex : register(MGSVCS_TREG(MGSVCS_REFLECT_SLOT));
 
+cbuffer cPSScene : register(b2)
+{
+    float4 g_scene[30];
+};
+
 static const int kSlices = 4;
 static const int kSteps = 4;
 static const float kPi = 3.14159265;
 static const float kStepPx = 4.0;
 
-float3 MgsvcsViewPos(float2 uv, float depth, uint width, uint height)
+// Screen position of a full-res pixel: Fox's value at this half-res pixel centre (= full-res
+// coordinate 2i+1) plus a linear step per full-res pixel (fullscreen triangle, so exact).
+static float2 g_screen0;
+static float2 g_screenStep;
+static float2 g_centreFull;
+
+float3 MgsvcsViewPos(int2 px, float depth)
 {
-    float z = MGSVCS_ZNEAR / max(depth, 1e-6);
-    float2 ndc = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
-    float aspect = (float)width / max((float)height, 1.0);
-    float tanHalf = tan(MGSVCS_FOV_DEG * (kPi / 180.0) * 0.5);
-    return float3(ndc.x * tanHalf * aspect * z, ndc.y * tanHalf * z, z);
+    float4 proj = g_scene[21];
+    float2 screen = g_screen0 + ((float2(px) + 0.5) - g_centreFull) * g_screenStep;
+    float z = proj.z / (depth - proj.w);
+    return float3(screen * proj.xy * z, z);
+}
+
+float3 MgsvcsDecodeNormal(float3 enc)
+{
+    float2 nxy = enc.xy * 2.0 - 1.0;
+    float nz = enc.z * enc.z * 2.0 - 1.0;
+    float s = saturate(1.0 - nz * nz);
+    nxy *= sqrt(s) * rsqrt(max(dot(nxy, nxy), 1e-8));
+    return float3(nxy, nz);
 }
 
 float HorizonCos(
@@ -66,19 +86,23 @@ float HorizonCos(
         {
             continue;
         }
-        float2 uv2 = (float2(tap) + 0.5) / float2(width, height);
-        float3 sample_pos = MgsvcsViewPos(uv2, d2, width, height);
+        float3 sample_pos = MgsvcsViewPos(tap, d2);
         float3 omega = sample_pos - pos;
         float dist2 = dot(omega, omega);
         float ndot = dot(normal, omega * rsqrt(dist2 + 1e-6));
-        float falloff = saturate(1.0 - dist2 / 9.0);
+        float falloff = saturate(1.0 - dist2 / (MGSVCS_AO_RADIUS * MGSVCS_AO_RADIUS));
         max_cos = max(max_cos, ndot * falloff);
     }
     return saturate(max_cos);
 }
 
-float4 main(float4 position : SV_Position) : SV_Target
+float4 main(float4 position : SV_Position, float4 clip : TEXCOORD0) : SV_Target
 {
+    // Derivatives before any early return (uniform control flow).
+    g_screen0 = clip.xy / clip.w - g_scene[28].xy;
+    g_screenStep = float2(ddx(g_screen0.x), ddy(g_screen0.y)) * 0.5;
+    g_centreFull = position.xy * 2.0;
+
     uint width = 1;
     uint height = 1;
     inDepthBuffer.GetDimensions(width, height);
@@ -92,7 +116,7 @@ float4 main(float4 position : SV_Position) : SV_Target
         return float4(1.0, depth, 0.0, saturate(position.w));
     }
 
-    float3 normal = inNormalBuffer.Load(int3(full_px, 0)).xyz * 2.0 - 1.0;
+    float3 normal = MgsvcsDecodeNormal(inNormalBuffer.Load(int3(full_px, 0)).xyz);
     float nlen = length(normal);
     if (nlen < 1e-4)
     {
@@ -100,8 +124,7 @@ float4 main(float4 position : SV_Position) : SV_Target
     }
     normal = normal / nlen;
 
-    float2 uv = (float2(full_px) + 0.5) / float2(width, height);
-    float3 pos = MgsvcsViewPos(uv, depth, width, height);
+    float3 pos = MgsvcsViewPos(full_px, depth);
 
     float noise = inReflectTex.Load(int3(full_px.x & 127, full_px.y & 127, 0)).r;
     float rot = noise * (2.0 * kPi);

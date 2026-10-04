@@ -53,7 +53,7 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] Float velocity #6+#7 (all sizes): hung on level load (human 2026-10-04)
 - [x] Float velocity #6 only, width ≥ 1024: loads fine (human 2026-10-04); face still jittery
 - [ ] Foliage dots under DLAA: read Fox foliage PS, confirm dither (HYPOTHESIS) — video `aB5qxp6SPPQ`: 8×8 Bayer texture (we have 4 unique 8×8 BGRA8)
-- [x] AO stacking: **no** — upsample does `min(GTAO, LIAO)` (asm 2026-10-04). Found GTAO bug: `.y` must be depth (blur/upsample edge key); fixed, F8 A/B pending
+- [x] AO stacking: **no** — upsample does `min(GTAO, LIAO)` (asm 2026-10-04). Found GTAO bug: `.y` must be depth (blur/upsample edge key); fixed, F8 A/B pending. Also fixed: camera from cPSScene b2 + Fox normal decode; new `[ao] radius` (m, default 2.0)
 - [ ] Indirect upsample: depth-only → depth+normal bilateral (video note C)
 - [ ] (parked) float object velocity: re-target Fox's t3 writers
 

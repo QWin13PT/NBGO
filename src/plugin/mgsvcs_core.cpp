@@ -212,6 +212,7 @@ static ID3D11Device* g_blitHudDevice = NULL;
 static int g_aoProbe = 0;
 static int g_aoEnable = 0;
 static float g_aoIntensity = 1.0f;
+static float g_aoRadius = 2.0f;
 static volatile int g_aoLive = 0;
 static int g_aoHotkey = VK_F8;
 static int g_bloomProbe = 0;
@@ -791,7 +792,8 @@ static ID3D11PixelShader* ao_gtao_ps_for_device(ID3D11Device* device)
     char normal_slot[16];
     char reflect_slot[16];
     char intensity[32];
-    D3D_SHADER_MACRO macros[7];
+    char radius[32];
+    D3D_SHADER_MACRO macros[6];
 
     if (device == NULL || g_origCreatePs == NULL)
     {
@@ -817,6 +819,7 @@ static ID3D11PixelShader* ao_gtao_ps_for_device(ID3D11Device* device)
     sprintf_s(normal_slot, sizeof(normal_slot), "%u", (unsigned)g_aoNormalSlot);
     sprintf_s(reflect_slot, sizeof(reflect_slot), "%u", (unsigned)g_aoReflectSlot);
     sprintf_s(intensity, sizeof(intensity), "%f", g_aoIntensity);
+    sprintf_s(radius, sizeof(radius), "%f", g_aoRadius);
     macros[0].Name = "MGSVCS_DEPTH_SLOT";
     macros[0].Definition = depth_slot;
     macros[1].Name = "MGSVCS_NORMAL_SLOT";
@@ -825,12 +828,10 @@ static ID3D11PixelShader* ao_gtao_ps_for_device(ID3D11Device* device)
     macros[2].Definition = reflect_slot;
     macros[3].Name = "MGSVCS_AO_INTENSITY";
     macros[3].Definition = intensity;
-    macros[4].Name = "MGSVCS_ZNEAR";
-    macros[4].Definition = "0.1";
-    macros[5].Name = "MGSVCS_FOV_DEG";
-    macros[5].Definition = "60.0";
-    macros[6].Name = NULL;
-    macros[6].Definition = NULL;
+    macros[4].Name = "MGSVCS_AO_RADIUS";
+    macros[4].Definition = radius;
+    macros[5].Name = NULL;
+    macros[5].Definition = NULL;
     if (FAILED(D3DCompile(src, strlen(src), "5d24a5d512d7ed88-ps_replace.hlsl", macros, NULL, "main",
             "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err)))
     {
@@ -6167,6 +6168,7 @@ static void read_ini(void)
     g_aoProbe = 0;
     g_aoEnable = 0;
     g_aoIntensity = 1.0f;
+    g_aoRadius = 2.0f;
     g_aoLive = 0;
     g_aoHotkey = VK_F8;
     g_bloomProbe = 0;
@@ -6367,6 +6369,18 @@ static void read_ini(void)
                 if (g_aoIntensity > 4.0f)
                 {
                     g_aoIntensity = 4.0f;
+                }
+            }
+            else if (_stricmp(section, "ao") == 0 && strstr(line, "radius"))
+            {
+                g_aoRadius = (float)atof(eq + 1);
+                if (g_aoRadius < 0.25f)
+                {
+                    g_aoRadius = 0.25f;
+                }
+                if (g_aoRadius > 8.0f)
+                {
+                    g_aoRadius = 8.0f;
                 }
             }
             else if (_stricmp(section, "bloom") == 0 && strstr(line, "intensity"))
