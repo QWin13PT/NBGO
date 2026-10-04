@@ -4,6 +4,29 @@ Architecture Decision Records. Newest first.
 
 ---
 
+## ADR-0029 — Screen-space indirect light: visibility bitmask (SSILVB) in our combine copy
+
+**Status:** accepted  
+**Date:** 2026-10-04  
+**Phase:** 5
+
+### Context
+
+Shaded areas look flat (no bounce). Options: hemisphere sampling (leaky/noisy), stochastic ray-marched SSGI (needs temporal accumulation → motion vectors we lack), horizon-based GI (dark halos behind thin objects, MGSV foliage everywhere), visibility bitmask (horizon walk with sector bitmask and constant thickness; low noise without temporal). Human chose the visibility bitmask.
+
+### Decision
+
+- Algorithm: SSILVB, adapted from SSRT3 (MIT, `reference/ssilvb/`). Half resolution compute, 4 slice rotations x 12 steps, no probe/sky fallback (Fox's own ambient stays), no temporal.
+- Inputs, all this frame: depth, Fox diffuse light x albedo (combine t9/t8), G-buffer normal captured from the sun pass (t0). View space built in SSRT3's convention (x/y along screen uv); Fox's normals rotated 180° about z to match (Fox's reconstruction axes point against uv: negative P00 / pp.x, clip y up).
+- Depth-aware 5x5 blur (half res), edge-aware 4-tap upsample in our combine copy: `AO * (spec + (diff + gi * intensity) * albedo)`.
+- Hotkey **F3**: on → indirect-only view (SMAA's last pass, untinted) → off. Requires our combine copy (F11 "ours").
+
+### Consequences
+
+Cost: two half-res compute passes (≈ 1280×720 at 2560×1440). Risk: double counting with Fox's baked/probe ambient → `intensity` setting. Normal-space convention is reasoned, not yet seen: the indirect-only view is the check (bounce must appear on surfaces facing lit ones).
+
+---
+
 ## ADR-0028 — In-game ImGui menu drawn after Fox's final blit (no Present)
 
 **Status:** accepted (in-game **VERIFIED** human 2026-10-04; corner HUD of ADR-0018 now default off)  

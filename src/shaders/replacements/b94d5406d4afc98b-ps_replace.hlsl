@@ -7,13 +7,21 @@
 //   hdr  = hdr * fog.a + fog.rgb * normalizeFactor     (VolFog atlas, 128 depth slices)
 //   a    = sqrt(luma709(hdr) / 32)                      (HDR luminance for exposure / bright-pass)
 //   rgb  = TppTonemap(hdr) per channel: x <= T ? x : T + b - 1 / (a * (x - T + b))
-// MGSVCS_TONE_HUE = 0 and MGSVCS_TONE_DEBUG = 0 must be identical to vanilla.
+// MGSVCS_TONE_HUE = 0, MGSVCS_TONE_DEBUG = 0 and MGSVCS_TONE_GI = 0 must be identical to vanilla.
+// MGSVCS_TONE_GI = 1: add screen-space indirect light (ssilvb_cs.hlsl, half res, t14) to the diffuse
+// light before the albedo multiply, with an edge-aware upsample: AO * (spec + (diff + gi) * albedo).
 
 #ifndef MGSVCS_TONE_HUE
 #define MGSVCS_TONE_HUE 0.0
 #endif
 #ifndef MGSVCS_TONE_DEBUG
 #define MGSVCS_TONE_DEBUG 0
+#endif
+#ifndef MGSVCS_TONE_GI
+#define MGSVCS_TONE_GI 0
+#endif
+#ifndef MGSVCS_GI_INTENSITY
+#define MGSVCS_GI_INTENSITY 1.0
 #endif
 
 cbuffer cPSSystem : register(b0)
@@ -40,6 +48,35 @@ Texture2D inLightSpecular : register(t10);
 Texture2D inDepth : register(t11);
 Texture2D g_tex_fog : register(t12);
 Texture2D inOcclusion : register(t13);
+#if MGSVCS_TONE_GI
+Texture2D g_gi : register(t14);   // half res: rgb = indirect diffuse light, a = view z
+
+// Edge-aware upsample: the 4 nearest half-res texels, bilinear weights x view-depth similarity.
+float3 gi_upsample(float2 uv, float viewZ)
+{
+    uint w;
+    uint h;
+    g_gi.GetDimensions(w, h);
+    float2 pos = uv * float2(w, h) - 0.5;
+    int2 base = int2(floor(pos));
+    float2 f = pos - base;
+    float3 sum = 0;
+    float wsum = 0;
+    [unroll]
+    for (int i = 0; i < 4; ++i)
+    {
+        int2 o = int2(i & 1, i >> 1);
+        int2 p = clamp(base + o, int2(0, 0), int2(w, h) - 1);
+        float4 s = g_gi.Load(int3(p, 0));
+        float bw = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y);
+        float dz = abs(s.a - viewZ) / max(viewZ, 1e-3);
+        float wgt = bw * exp2(-dz / 0.03) + 1e-5;
+        sum += s.rgb * wgt;
+        wsum += wgt;
+    }
+    return sum / wsum;
+}
+#endif
 
 static const float3 kLuma709 = float3(0.2125, 0.7154, 0.0721);
 
@@ -62,6 +99,12 @@ float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Targ
     float3 diff = inLightDiffuse.Sample(g_samplerPoint_Wrap, uv).xyz;
     float3 albedo = inAlbedo.Sample(g_samplerLinear_Wrap, uv).xyz;
     float ao = inOcclusion.Sample(g_samplerLinear_Wrap, uv).x;
+#if MGSVCS_TONE_GI
+    if (depth > 0.0)
+    {
+        diff += gi_upsample(uv, viewZ) * MGSVCS_GI_INTENSITY;
+    }
+#endif
     float3 hdr = ao * (spec + diff * albedo);
 
     // Volumetric fog: 128 depth slices packed 32 x 4 in one atlas, log-depth indexed.

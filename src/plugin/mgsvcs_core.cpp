@@ -252,6 +252,17 @@ static float g_csStrength = 1.0f;
 static float g_csFadeStart = 30.0f;
 static float g_csFadeRange = 20.0f;
 static float g_csFoliage = 0.35f;
+static int g_giEnable = 0;
+static volatile int g_giLive = 0;
+static int g_giHotkey = VK_F3;
+static float g_giIntensity = 1.0f;
+static float g_giRadius = 5.0f;
+static int g_giSteps = 12;
+static int g_giRotations = 4;
+static float g_giThickness = 1.0f;
+static float g_giExp = 1.0f;
+static float g_giBackface = 0.0f;
+static volatile int g_giFailed = 0;
 static ID3D11PixelShader* g_toneOrigPs = NULL;
 static ID3D11PixelShader* g_toneAltPs = NULL;
 static ID3D11Device* g_toneDevice = NULL;
@@ -397,6 +408,11 @@ static int tone_armed(void)
     return g_toneProbe;
 }
 
+static int gi_armed(void)
+{
+    return g_giEnable && tone_armed();   // GI lives in our copy of the lighting combine
+}
+
 static int hud_armed(void)
 {
     return g_statusHud;
@@ -409,7 +425,7 @@ static int dlaa_armed(void)
 
 static int replacements_armed(void)
 {
-    return ao_armed() || bloom_armed() || grade_armed() || tone_armed() || smaa_armed() || cs_armed() || hud_armed() ||
+    return ao_armed() || bloom_armed() || grade_armed() || tone_armed() || smaa_armed() || cs_armed() || gi_armed() || hud_armed() ||
         dlaa_armed() || g_menuEnable;
 }
 
@@ -1939,14 +1955,20 @@ static HRESULT STDMETHODCALLTYPE HookCreateVertexShader(ID3D11Device* self, cons
 // F11 cycles: 0 = Fox original, 1 = ours (INI hue), 2 = ours debug view.
 static ID3D11PixelShader* g_toneDebugPs = NULL;
 
-static ID3D11PixelShader* tone_compile(ID3D11Device* device, const char* src, int debug)
+static void gi_prepare(ID3D11Device* device);
+static void gi_on_sun_created(ID3D11PixelShader* ps, uint64_t hash);
+static ID3D11PixelShader* g_toneGiPs = NULL;   // our combine copy + screen-space indirect light (t14)
+
+static ID3D11PixelShader* tone_compile(ID3D11Device* device, const char* src, int debug, int gi)
 {
     ID3DBlob* blob = NULL;
     ID3DBlob* err = NULL;
     ID3D11PixelShader* ps = NULL;
     char hue_def[16];
     char debug_def[4];
-    D3D_SHADER_MACRO macros[3];
+    char gi_def[4];
+    char gi_int_def[16];
+    D3D_SHADER_MACRO macros[5];
 
     sprintf_s(hue_def, sizeof(hue_def), "%.3f", (double)g_toneHue);
     sprintf_s(debug_def, sizeof(debug_def), "%d", debug ? 1 : 0);
@@ -1954,8 +1976,14 @@ static ID3D11PixelShader* tone_compile(ID3D11Device* device, const char* src, in
     macros[0].Definition = hue_def;
     macros[1].Name = "MGSVCS_TONE_DEBUG";
     macros[1].Definition = debug_def;
-    macros[2].Name = NULL;
-    macros[2].Definition = NULL;
+    sprintf_s(gi_def, sizeof(gi_def), "%d", gi ? 1 : 0);
+    sprintf_s(gi_int_def, sizeof(gi_int_def), "%.4f", (double)g_giIntensity);
+    macros[2].Name = "MGSVCS_TONE_GI";
+    macros[2].Definition = gi_def;
+    macros[3].Name = "MGSVCS_GI_INTENSITY";
+    macros[3].Definition = gi_int_def;
+    macros[4].Name = NULL;
+    macros[4].Definition = NULL;
     if (FAILED(D3DCompile(src, strlen(src), "b94d5406d4afc98b-ps_replace.hlsl", macros, NULL, "main",
             "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err)))
     {
@@ -2011,8 +2039,13 @@ static ID3D11PixelShader* tone_ps_for_device(ID3D11Device* device)
         log_core("mgsvcs_core: tonemap hlsl missing (mgsvcs_shaders\\b94d5406d4afc98b-ps_replace.hlsl)");
         return NULL;
     }
-    g_toneAltPs = tone_compile(device, src, 0);
-    g_toneDebugPs = tone_compile(device, src, 1);
+    g_toneAltPs = tone_compile(device, src, 0, 0);
+    g_toneDebugPs = tone_compile(device, src, 1, 0);
+    if (gi_armed())
+    {
+        g_toneGiPs = tone_compile(device, src, 0, 1);
+        gi_prepare(device);
+    }
     free(src);
     if (g_toneAltPs == NULL)
     {
@@ -2026,6 +2059,7 @@ static ID3D11PixelShader* tone_ps_for_device(ID3D11Device* device)
 
 static void smaa_on_fxaa_created(ID3D11Device* device, ID3D11PixelShader* fxaa);
 static ID3D11ShaderResourceView* cs_mask_view_srv(void);
+static ID3D11ShaderResourceView* gi_view_srv(void);
 static void cs_on_sun_created(ID3D11Device* device, ID3D11PixelShader* ps, uint64_t hash);
 
 static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
@@ -2082,6 +2116,15 @@ static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
             if (sun_hash == 0x94ebfbaef8847e35ull || sun_hash == 0x88bb7688e2536007ull)
             {
                 cs_on_sun_created(self, *out_shader, sun_hash);
+            }
+        }
+        if (!g_inCreateMagenta && gi_armed() && bytecode != NULL && length != 0 && out_shader != NULL &&
+            *out_shader != NULL)
+        {
+            uint64_t sun_hash = fnv1a64(bytecode, (size_t)length);
+            if (sun_hash == 0x94ebfbaef8847e35ull || sun_hash == 0x88bb7688e2536007ull)
+            {
+                gi_on_sun_created(*out_shader, sun_hash);
             }
         }
         if (dlaa_armed() && bytecode != NULL && length != 0 && out_shader != NULL && *out_shader != NULL)
@@ -2374,9 +2417,14 @@ static void STDMETHODCALLTYPE HookPSSetShader(
         }
     }
     if (g_toneOrigPs != NULL && g_toneAltPs != NULL &&
-        (shader == g_toneOrigPs || shader == g_toneAltPs || (shader == g_toneDebugPs && shader != NULL)))
+        (shader == g_toneOrigPs || shader == g_toneAltPs || (shader == g_toneDebugPs && shader != NULL) ||
+            (shader == g_toneGiPs && shader != NULL)))
     {
         bind = g_toneLive == 2 && g_toneDebugPs != NULL ? g_toneDebugPs : (g_toneLive ? g_toneAltPs : g_toneOrigPs);
+        if (g_toneLive == 1 && g_giLive && g_toneGiPs != NULL && !g_giFailed)
+        {
+            bind = g_toneGiPs;
+        }
         if (!g_toneBindLogged)
         {
             g_toneBindLogged = 1;
@@ -4506,7 +4554,7 @@ static void STDMETHODCALLTYPE HookDrawInstancedIndirect(ID3D11DeviceContext* sel
 // deferred context) is replaced by three passes with Fox's VS still bound:
 // edges (RG8) -> blend weights (RGBA8) -> neighbourhood blend into FXAA's own render target.
 static ID3D11PixelShader* g_smaaFxaaPs = NULL;
-static ID3D11PixelShader* g_smaaPs[4] = { NULL, NULL, NULL, NULL };  // 3 = contact-shadow mask view
+static ID3D11PixelShader* g_smaaPs[5] = { NULL, NULL, NULL, NULL, NULL };  // 3 = contact-shadow view, 4 = GI view
 static SRWLOCK g_smaaLock = SRWLOCK_INIT;
 static ID3D11Texture2D* g_smaaEdgesTex = NULL;
 static ID3D11RenderTargetView* g_smaaEdgesRtv = NULL;
@@ -4541,7 +4589,7 @@ static void smaa_on_fxaa_created(ID3D11Device* device, ID3D11PixelShader* fxaa)
         g_smaaFailed = 1;
         return;
     }
-    for (pass = 0; pass < 4; ++pass)
+    for (pass = 0; pass < 5; ++pass)
     {
         ID3DBlob* blob = NULL;
         ID3DBlob* err = NULL;
@@ -4824,7 +4872,15 @@ static int smaa_draw(ID3D11DeviceContext* ctx, DrawFn draw, UINT count, UINT sta
     srv[0] = oldSrv[0];
     srv[1] = g_smaaBlendSrv;
     srv[2] = cs_mask_view_srv();
-    g_origPSSet(ctx, srv[2] != NULL && g_smaaPs[3] != NULL ? g_smaaPs[3] : g_smaaPs[2], NULL, 0);
+    {
+        ID3D11PixelShader* last = srv[2] != NULL && g_smaaPs[3] != NULL ? g_smaaPs[3] : g_smaaPs[2];
+        if (srv[2] == NULL && gi_view_srv() != NULL && g_smaaPs[4] != NULL)
+        {
+            srv[2] = gi_view_srv();
+            last = g_smaaPs[4];
+        }
+        g_origPSSet(ctx, last, NULL, 0);
+    }
     ctx->PSSetShaderResources(0, 3, srv);
     draw(ctx, count, start);
     ReleaseSRWLockExclusive(&g_smaaLock);
@@ -5532,13 +5588,375 @@ static ID3D11ShaderResourceView* cs_mask_view_srv(void)
     return (g_csLive == 2 && !g_csFailed) ? g_csDarkSrv : NULL;
 }
 
+// ---------------------------------------------------------------------------
+// Screen-space indirect light (ADR-0029, SSILVB / visibility bitmask, adapted from SSRT3, MIT).
+// Runs at Fox's lighting-combine draw (b94d5406d4afc98b) while our combine copy is live:
+//   1) ssilvb_cs (half res) gathers one bounce from Fox's diffuse light x albedo, depth and the
+//      G-buffer normal captured at this frame's sun pass;
+//   2) ssilvb_blur_cs: edge-aware 5x5 blur;
+//   3) our combine copy (GI variant) upsamples it and adds it to diffuse light before x albedo.
+// g_giLive: 0 = off, 1 = on, 2 = on + indirect-only view (SMAA's last pass).
+static const uint64_t kGiSunEsPsHash = 0x94ebfbaef8847e35ull;
+static const uint64_t kGiSunPsHash = 0x88bb7688e2536007ull;
+static ID3D11PixelShader* g_giSunPs[2] = { NULL, NULL };
+static ID3D11ComputeShader* g_giCs = NULL;
+static ID3D11ComputeShader* g_giBlurCs = NULL;
+static SRWLOCK g_giLock = SRWLOCK_INIT;
+static ID3D11ShaderResourceView* g_giNormalSrv = NULL;   // Fox G-buffer normal, from this frame's sun draw
+static ID3D11Texture2D* g_giTex[2] = { NULL, NULL };     // 0 = raw, 1 = blurred (half res RGBA16F)
+static ID3D11UnorderedAccessView* g_giUav[2] = { NULL, NULL };
+static ID3D11ShaderResourceView* g_giSrv[2] = { NULL, NULL };
+static ID3D11Buffer* g_giCb = NULL;
+static UINT g_giW = 0;
+static UINT g_giH = 0;
+static int g_giRanLogged = 0;
+static const UINT kGiPsSlot = 14;   // unused by Fox's combine (t8..t13, VERIFIED bindings)
+
+static void gi_release(IUnknown** p)
+{
+    if (*p != NULL)
+    {
+        (*p)->Release();
+        *p = NULL;
+    }
+}
+
+static void gi_on_sun_created(ID3D11PixelShader* ps, uint64_t hash)
+{
+    int slot = hash == kGiSunEsPsHash ? 0 : 1;
+    if (!gi_armed() || ps == NULL || g_giSunPs[slot] != NULL)
+    {
+        return;
+    }
+    g_giSunPs[slot] = ps;
+    g_giSunPs[slot]->AddRef();
+}
+
+static ID3D11ComputeShader* gi_compile_cs(ID3D11Device* device, const char* file, const D3D_SHADER_MACRO* macros)
+{
+    char path[160];
+    char* src;
+    ID3DBlob* blob = NULL;
+    ID3DBlob* err = NULL;
+    ID3D11ComputeShader* cs = NULL;
+    sprintf_s(path, sizeof(path), "mgsvcs_shaders\\%s", file);
+    src = read_whole_file(path);
+    if (src == NULL)
+    {
+        char line[200];
+        sprintf_s(line, sizeof(line), "mgsvcs_core: gi missing %s", path);
+        log_core(line);
+        return NULL;
+    }
+    if (FAILED(D3DCompile(src, strlen(src), path, macros, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0",
+            D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err)))
+    {
+        char line[200];
+        sprintf_s(line, sizeof(line), "mgsvcs_core: gi compile failed: %s", file);
+        log_core(line);
+        if (err != NULL)
+        {
+            log_core((const char*)err->GetBufferPointer());
+        }
+    }
+    else
+    {
+        g_inCreateMagenta = 1;
+        if (FAILED(device->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &cs)))
+        {
+            cs = NULL;
+        }
+        g_inCreateMagenta = 0;
+    }
+    free(src);
+    if (blob != NULL)
+    {
+        blob->Release();
+    }
+    if (err != NULL)
+    {
+        err->Release();
+    }
+    return cs;
+}
+
+// Compiles the two compute shaders once (called when our combine copy is compiled).
+static void gi_prepare(ID3D11Device* device)
+{
+    char defs[6][24];
+    D3D_SHADER_MACRO macros[7];
+    if (!gi_armed() || device == NULL || g_giCs != NULL || g_giFailed)
+    {
+        return;
+    }
+    sprintf_s(defs[0], sizeof(defs[0]), "%d", g_giRotations);
+    sprintf_s(defs[1], sizeof(defs[1]), "%d", g_giSteps);
+    sprintf_s(defs[2], sizeof(defs[2]), "%.4f", (double)g_giRadius);
+    sprintf_s(defs[3], sizeof(defs[3]), "%.4f", (double)g_giExp);
+    sprintf_s(defs[4], sizeof(defs[4]), "%.4f", (double)g_giThickness);
+    sprintf_s(defs[5], sizeof(defs[5]), "%.4f", (double)g_giBackface);
+    macros[0].Name = "MGSVCS_GI_ROTATIONS";
+    macros[1].Name = "MGSVCS_GI_STEPS";
+    macros[2].Name = "MGSVCS_GI_RADIUS";
+    macros[3].Name = "MGSVCS_GI_EXP";
+    macros[4].Name = "MGSVCS_GI_THICKNESS";
+    macros[5].Name = "MGSVCS_GI_BACKFACE";
+    for (int i = 0; i < 6; ++i)
+    {
+        macros[i].Definition = defs[i];
+    }
+    macros[6].Name = NULL;
+    macros[6].Definition = NULL;
+    g_giCs = gi_compile_cs(device, "ssilvb_cs.hlsl", macros);
+    macros[0].Name = NULL;
+    macros[0].Definition = NULL;
+    g_giBlurCs = gi_compile_cs(device, "ssilvb_blur_cs.hlsl", macros);
+    if (g_giCs == NULL || g_giBlurCs == NULL)
+    {
+        g_giFailed = 1;
+        log_core("mgsvcs_core: gi disabled (shader build failed)");
+    }
+    else
+    {
+        log_core("mgsvcs_core: gi compiled (SSILVB + blur)");
+    }
+}
+
+// Sun draw: remember this frame's G-buffer normal view (sun PS t0 g_NormalTexture, VERIFIED).
+static void gi_note_sun_draw(ID3D11DeviceContext* ctx)
+{
+    ID3D11ShaderResourceView* n = NULL;
+    if (!g_giLive || t_lastPsCtx != ctx || t_lastPs == NULL || (t_lastPs != g_giSunPs[0] && t_lastPs != g_giSunPs[1]))
+    {
+        return;
+    }
+    ctx->PSGetShaderResources(0, 1, &n);
+    AcquireSRWLockExclusive(&g_giLock);
+    gi_release((IUnknown**)&g_giNormalSrv);
+    g_giNormalSrv = n;   // keeps the reference from PSGetShaderResources
+    ReleaseSRWLockExclusive(&g_giLock);
+}
+
+static void gi_release_targets(void)
+{
+    for (int i = 0; i < 2; ++i)
+    {
+        gi_release((IUnknown**)&g_giSrv[i]);
+        gi_release((IUnknown**)&g_giUav[i]);
+        gi_release((IUnknown**)&g_giTex[i]);
+    }
+    gi_release((IUnknown**)&g_giCb);
+    g_giW = 0;
+    g_giH = 0;
+}
+
+// Half-res targets + sizes. Caller holds g_giLock.
+static int gi_ensure_locked(ID3D11Device* dev, UINT fullW, UINT fullH)
+{
+    UINT w = (fullW + 1) / 2;
+    UINT h = (fullH + 1) / 2;
+    int ok = 1;
+    if (g_giW == w && g_giH == h && g_giCb != NULL)
+    {
+        return 1;
+    }
+    gi_release_targets();
+    for (int i = 0; i < 2 && ok; ++i)
+    {
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = w;
+        td.Height = h;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+        ok = SUCCEEDED(dev->CreateTexture2D(&td, NULL, &g_giTex[i])) &&
+            SUCCEEDED(dev->CreateUnorderedAccessView(g_giTex[i], NULL, &g_giUav[i])) &&
+            SUCCEEDED(dev->CreateShaderResourceView(g_giTex[i], NULL, &g_giSrv[i]));
+    }
+    if (ok)
+    {
+        D3D11_BUFFER_DESC cb = {};
+        D3D11_SUBRESOURCE_DATA init = {};
+        float v[4] = { (float)w, (float)h, (float)fullW, (float)fullH };
+        cb.ByteWidth = sizeof(v);
+        cb.Usage = D3D11_USAGE_IMMUTABLE;
+        cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        init.pSysMem = v;
+        ok = SUCCEEDED(dev->CreateBuffer(&cb, &init, &g_giCb));
+    }
+    if (ok)
+    {
+        char line[96];
+        g_giW = w;
+        g_giH = h;
+        sprintf_s(line, sizeof(line), "mgsvcs_core: gi targets %ux%u (full %ux%u)", w, h, fullW, fullH);
+        log_core(line);
+    }
+    else
+    {
+        gi_release_targets();
+        g_giFailed = 1;
+        log_core("mgsvcs_core: gi target creation failed");
+    }
+    return ok;
+}
+
+// Runs the two compute passes on this context. Saves/restores every CS binding it touches.
+static void gi_run_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* const in4[4], ID3D11Buffer* sceneCb)
+{
+    ID3D11ComputeShader* oldCs = NULL;
+    ID3D11ClassInstance* oldInst[16];
+    UINT oldInstCount = 16;
+    ID3D11Buffer* oldCb2 = NULL;
+    ID3D11Buffer* oldCb13 = NULL;
+    ID3D11ShaderResourceView* oldSrv[4] = { NULL, NULL, NULL, NULL };
+    ID3D11UnorderedAccessView* oldUav = NULL;
+    ID3D11ShaderResourceView* nullSrv[4] = { NULL, NULL, NULL, NULL };
+    ID3D11UnorderedAccessView* nullUav = NULL;
+    UINT gx = (g_giW + 7) / 8;
+    UINT gy = (g_giH + 7) / 8;
+
+    ctx->CSGetShader(&oldCs, oldInst, &oldInstCount);
+    ctx->CSGetConstantBuffers(2, 1, &oldCb2);
+    ctx->CSGetConstantBuffers(13, 1, &oldCb13);
+    ctx->CSGetShaderResources(0, 4, oldSrv);
+    ctx->CSGetUnorderedAccessViews(0, 1, &oldUav);
+
+    ctx->CSSetConstantBuffers(2, 1, &sceneCb);
+    ctx->CSSetConstantBuffers(13, 1, &g_giCb);
+
+    // 1) gather (half res)
+    ctx->CSSetShader(g_giCs, NULL, 0);
+    ctx->CSSetShaderResources(0, 4, in4);
+    ctx->CSSetUnorderedAccessViews(0, 1, &g_giUav[0], NULL);
+    ctx->Dispatch(gx, gy, 1);
+
+    // 2) edge-aware blur
+    ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
+    ctx->CSSetShaderResources(0, 4, nullSrv);
+    ctx->CSSetShader(g_giBlurCs, NULL, 0);
+    ctx->CSSetShaderResources(0, 1, &g_giSrv[0]);
+    ctx->CSSetUnorderedAccessViews(0, 1, &g_giUav[1], NULL);
+    ctx->Dispatch(gx, gy, 1);
+
+    // Unbind ours (the blurred result is read by the combine PS next), then restore.
+    ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
+    ctx->CSSetShaderResources(0, 4, nullSrv);
+    ctx->CSSetShader(oldCs, oldInst, oldInstCount);
+    ctx->CSSetConstantBuffers(2, 1, &oldCb2);
+    ctx->CSSetConstantBuffers(13, 1, &oldCb13);
+    ctx->CSSetShaderResources(0, 4, oldSrv);
+    ctx->CSSetUnorderedAccessViews(0, 1, &oldUav, NULL);
+
+    if (oldCs != NULL)
+    {
+        oldCs->Release();
+    }
+    for (UINT i = 0; i < oldInstCount && i < 16; ++i)
+    {
+        if (oldInst[i] != NULL)
+        {
+            oldInst[i]->Release();
+        }
+    }
+    gi_release((IUnknown**)&oldCb2);
+    gi_release((IUnknown**)&oldCb13);
+    for (int i = 0; i < 4; ++i)
+    {
+        gi_release((IUnknown**)&oldSrv[i]);
+    }
+    gi_release((IUnknown**)&oldUav);
+}
+
+// At the combine draw: compute GI and bind it at t14 for our combine copy. Returns 1 when it drew.
+static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c)
+{
+    ID3D11ShaderResourceView* combine[4] = { NULL, NULL, NULL, NULL };   // t8 albedo, t9 diffuse, t10 spec, t11 depth
+    ID3D11ShaderResourceView* in4[4];
+    ID3D11ShaderResourceView* oldT14 = NULL;
+    ID3D11Buffer* sceneCb = NULL;
+    ID3D11Resource* res = NULL;
+    ID3D11Texture2D* tex = NULL;
+    ID3D11Device* dev = NULL;
+    D3D11_TEXTURE2D_DESC td = {};
+    int ok;
+
+    if (!g_giLive || g_giFailed || g_giCs == NULL || g_toneLive != 1 || g_toneGiPs == NULL || fn == NULL ||
+        t_lastPsCtx != ctx || t_lastPs == NULL || t_lastPs != g_toneOrigPs)
+    {
+        return 0;
+    }
+    ctx->PSGetShaderResources(8, 4, combine);
+    ctx->PSGetConstantBuffers(2, 1, &sceneCb);
+    if (combine[1] != NULL)
+    {
+        combine[1]->GetResource(&res);
+        if (res != NULL && SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex)) && tex != NULL)
+        {
+            tex->GetDesc(&td);
+            tex->Release();
+        }
+        if (res != NULL)
+        {
+            res->Release();
+        }
+    }
+    ctx->GetDevice(&dev);
+    AcquireSRWLockExclusive(&g_giLock);
+    ok = combine[0] != NULL && combine[1] != NULL && combine[3] != NULL && sceneCb != NULL && g_giNormalSrv != NULL &&
+        td.Width != 0 && dev != NULL && gi_ensure_locked(dev, td.Width, td.Height);
+    if (ok)
+    {
+        in4[0] = combine[3];       // depth
+        in4[1] = g_giNormalSrv;    // normal
+        in4[2] = combine[1];       // diffuse light
+        in4[3] = combine[0];       // albedo
+        gi_run_cs(ctx, in4, sceneCb);
+        if (!g_giRanLogged)
+        {
+            g_giRanLogged = 1;
+            log_core("mgsvcs_core: gi ran at the lighting combine (first frame)");
+        }
+        ctx->PSGetShaderResources(kGiPsSlot, 1, &oldT14);
+        ctx->PSSetShaderResources(kGiPsSlot, 1, &g_giSrv[1]);
+        issue(ctx, fn, a, b, c);
+        ctx->PSSetShaderResources(kGiPsSlot, 1, &oldT14);
+    }
+    ReleaseSRWLockExclusive(&g_giLock);
+    if (dev != NULL)
+    {
+        dev->Release();
+    }
+    for (int i = 0; i < 4; ++i)
+    {
+        gi_release((IUnknown**)&combine[i]);
+    }
+    gi_release((IUnknown**)&sceneCb);
+    gi_release((IUnknown**)&oldT14);
+    return ok;
+}
+
+// Indirect-only view for SMAA's last pass.
+static ID3D11ShaderResourceView* gi_view_srv(void)
+{
+    return (g_giLive == 2 && !g_giFailed) ? g_giSrv[1] : NULL;
+}
+
 #include "mgsvcs_menu.h"
 
 static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UINT start)
 {
     DrawFn orig = reinterpret_cast<DrawFn>(find_vtable_orig(g_drawOrig, self));
     dlaa_observe_draw(self, 0, count);
+    gi_note_sun_draw(self);
     if (cs_draw(self, cs_issue_draw, reinterpret_cast<void*>(orig), count, start, 0, 0))
+    {
+        return;
+    }
+    if (gi_draw(self, cs_issue_draw, reinterpret_cast<void*>(orig), count, start, 0))
     {
         return;
     }
@@ -5571,7 +5989,12 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
 {
     DrawIndexedFn orig = reinterpret_cast<DrawIndexedFn>(find_vtable_orig(g_drawIndexedOrig, self));
     dlaa_observe_draw(self, 1, count);
+    gi_note_sun_draw(self);
     if (cs_draw(self, cs_issue_draw_indexed, reinterpret_cast<void*>(orig), count, start, base, 1))
+    {
+        return;
+    }
+    if (gi_draw(self, cs_issue_draw_indexed, reinterpret_cast<void*>(orig), count, start, base))
     {
         return;
     }
@@ -5588,7 +6011,7 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
 
 static void patch_context_draws(void* ctx)
 {
-    if (!dlaa_armed() && !smaa_armed() && !cs_armed() && !g_menuEnable)
+    if (!dlaa_armed() && !smaa_armed() && !cs_armed() && !gi_armed() && !g_menuEnable)
     {
         return;
     }
@@ -6149,6 +6572,7 @@ static DWORD WINAPI ao_toggle_thread(LPVOID param)
     int prev_tone = 0;
     int prev_smaa = 0;
     int prev_cs = 0;
+    int prev_gi = 0;
     int prev_dlaa = 0;
     int prev_dlaa_toggle = 0;
     int prev_menu = 0;
@@ -6204,6 +6628,21 @@ static DWORD WINAPI ao_toggle_thread(LPVOID param)
                 MessageBeep(g_gradeLive ? MB_ICONEXCLAMATION : MB_OK);
             }
             prev_grade = down ? 1 : 0;
+        }
+        if (gi_armed())
+        {
+            down = (GetAsyncKeyState(g_giHotkey) & 0x8000) != 0;
+            if (down && !prev_gi)
+            {
+                char line[96];
+                // on -> indirect-only view -> off -> on
+                g_giLive = g_giLive == 0 ? 1 : (g_giLive >= 2 ? 0 : 2);
+                sprintf_s(line, sizeof(line), "mgsvcs_core: gi live=%d (hotkey; 0 off, 1 on, 2 indirect view)",
+                    g_giLive);
+                log_core(line);
+                MessageBeep(g_giLive == 1 ? MB_ICONASTERISK : (g_giLive == 0 ? MB_OK : MB_ICONEXCLAMATION));
+            }
+            prev_gi = down ? 1 : 0;
         }
         if (cs_armed())
         {
@@ -6592,6 +7031,49 @@ static void read_ini(void)
                     g_gradeSaturation = 2.0f;
                 }
             }
+            else if (_stricmp(section, "gi") == 0 && strstr(line, "hotkey"))
+            {
+                g_giHotkey = parse_hotkey(eq + 1);
+            }
+            else if (_stricmp(section, "gi") == 0 && strstr(line, "enable"))
+            {
+                g_giEnable = atoi(eq + 1) != 0;
+            }
+            else if (_stricmp(section, "gi") == 0 && strstr(line, "intensity"))
+            {
+                g_giIntensity = (float)atof(eq + 1);
+                g_giIntensity = g_giIntensity < 0.0f ? 0.0f : (g_giIntensity > 8.0f ? 8.0f : g_giIntensity);
+            }
+            else if (_stricmp(section, "gi") == 0 && strstr(line, "radius"))
+            {
+                g_giRadius = (float)atof(eq + 1);
+                g_giRadius = g_giRadius < 0.5f ? 0.5f : (g_giRadius > 25.0f ? 25.0f : g_giRadius);
+            }
+            else if (_stricmp(section, "gi") == 0 && strstr(line, "steps"))
+            {
+                g_giSteps = atoi(eq + 1);
+                g_giSteps = g_giSteps < 4 ? 4 : (g_giSteps > 32 ? 32 : g_giSteps);
+            }
+            else if (_stricmp(section, "gi") == 0 && strstr(line, "rotations"))
+            {
+                g_giRotations = atoi(eq + 1);
+                g_giRotations = g_giRotations < 1 ? 1 : (g_giRotations > 8 ? 8 : g_giRotations);
+            }
+            else if (_stricmp(section, "gi") == 0 && strstr(line, "thickness"))
+            {
+                g_giThickness = (float)atof(eq + 1);
+                g_giThickness = g_giThickness < 0.01f ? 0.01f : (g_giThickness > 10.0f ? 10.0f : g_giThickness);
+            }
+            else if (_stricmp(section, "gi") == 0 && strstr(line, "falloff"))
+            {
+                g_giExp = (float)atof(eq + 1);
+                g_giExp = g_giExp < 1.0f ? 1.0f : (g_giExp > 3.0f ? 3.0f : g_giExp);
+            }
+            else if (_stricmp(section, "gi") == 0 && strstr(line, "backface"))
+            {
+                g_giBackface = (float)atof(eq + 1);
+                g_giBackface = g_giBackface < 0.0f ? 0.0f : (g_giBackface > 1.0f ? 1.0f : g_giBackface);
+            }
             else if (_stricmp(section, "contact_shadows") == 0 && strstr(line, "hotkey"))
             {
                 g_csHotkey = parse_hotkey(eq + 1);
@@ -6695,6 +7177,7 @@ static void read_ini(void)
     g_toneLive = tone_armed();
     g_smaaLive = smaa_armed();
     g_csLive = cs_armed();
+    g_giLive = gi_armed();
 }
 
 static HWND create_dummy_window(HINSTANCE inst)

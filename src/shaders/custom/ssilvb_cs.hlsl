@@ -1,0 +1,235 @@
+// Screen-space indirect lighting with a visibility bitmask (SSILVB), half resolution.
+// Technique: Therrien, Levesque, Gilet, "Screen Space Indirect Lighting with Visibility Bitmask" (2023).
+// Code adapted from SSRT3 (MIT, (c) 2024 CDRIN; reference/ssilvb/), HorizonSampling() /
+// ComputeOccludedBitfield() / CSMain(), with these MGSV-CS changes:
+//   - inputs are Fox's G-buffer and light buffers (this frame), not Unity pyramids; no mips;
+//   - no probe/sky fallback (Fox's own ambient already lights the scene);
+//   - no temporal offsets (no reliable motion vectors), so 4 slice rotations by default;
+//   - view space built in SSRT3's convention (x right, y down, z forward, aligned with screen uv);
+//     Fox's normals are converted into it (see fox_normal_gi).
+//   - output alpha = linear view depth for the edge-aware blur/upsample.
+//
+// Inputs (bound by the plugin at Fox's lighting-combine draw):
+//   t0 depth (D32 reversed-Z, full res)   t1 Fox G-buffer normal (from the sun pass, full res)
+//   t2 Fox diffuse light (RGBA16F)        t3 Fox albedo (BGRA8)
+//   b2 cPSScene (projection rows 4..7, projectionParam [21])   b13 ours: sizes
+// Output: u0 half-res RGBA16F: rgb = indirect diffuse light (same units as Fox's diffuse buffer), a = view z.
+
+#define MAX_RAY 32
+#define TILE_SIZE 8
+
+#ifndef MGSVCS_GI_ROTATIONS
+#define MGSVCS_GI_ROTATIONS 4
+#endif
+#ifndef MGSVCS_GI_STEPS
+#define MGSVCS_GI_STEPS 12
+#endif
+#ifndef MGSVCS_GI_RADIUS
+#define MGSVCS_GI_RADIUS 5.0
+#endif
+#ifndef MGSVCS_GI_EXP
+#define MGSVCS_GI_EXP 1.0
+#endif
+#ifndef MGSVCS_GI_THICKNESS
+#define MGSVCS_GI_THICKNESS 1.0
+#endif
+#ifndef MGSVCS_GI_BACKFACE
+#define MGSVCS_GI_BACKFACE 0.0
+#endif
+
+static const float PI = 3.14159265;
+static const float HALF_PI = 1.57079633;
+
+cbuffer cPSScene : register(b2)
+{
+    float4 g_scene[30];
+};
+cbuffer cMgsvcsGi : register(b13)
+{
+    float4 g_size;   // x,y = half-res size, z,w = full-res size
+};
+
+Texture2D<float> g_depth : register(t0);
+Texture2D g_normal : register(t1);
+Texture2D g_diffuse : register(t2);
+Texture2D g_albedo : register(t3);
+RWTexture2D<float4> g_out : register(u0);
+
+// Fox view depth from raw reversed-Z depth (NGetViewPos: z = pp.z / (d - pp.w)).
+float view_z(float d)
+{
+    return g_scene[21].z / (d - g_scene[21].w);
+}
+
+int2 full_px(float2 uv)
+{
+    return clamp(int2(uv * g_size.zw), int2(0, 0), int2(g_size.zw) - 1);
+}
+
+// SSRT3-style view position from screen uv: x grows with uv.x, y grows with uv.y, z = depth.
+// Scale from Fox's projection: |P00| = row 4 x, |P11| = row 5 y (VERIFIED decode).
+float3 pos_vs(float2 uv)
+{
+    float z = view_z(g_depth.Load(int3(full_px(uv), 0)));
+    float2 inv = float2(1.0 / abs(g_scene[4].x), 1.0 / abs(g_scene[5].y));
+    return float3((uv * 2.0 - 1.0) * inv * z, z);
+}
+
+// Fox's G-buffer normal (DecodeViewSpaceNormal in the sun PS) lives in Fox's reconstruction space,
+// whose x and y point against screen uv (projection x scale and pp.x are negative; clip y is up).
+// SSRT3's space is that space rotated 180 degrees about z, so negate x and y.
+float3 fox_normal_gi(int2 px)
+{
+    float3 enc = g_normal.Load(int3(px, 0)).xyz;
+    float2 xy = enc.xy * 2.0 - 1.0;
+    float z = enc.z * enc.z * 2.0 - 1.0;
+    float k = 1.0 - z * z;
+    xy *= k * rsqrt(max(dot(xy, xy) * k, 1e-12));
+    return normalize(float3(-xy, z));
+}
+
+// Lit colour leaving a surface toward the shading point: Fox's diffuse light x albedo.
+float3 light_color(float2 uv)
+{
+    int2 px = full_px(uv);
+    return g_diffuse.Load(int3(px, 0)).rgb * g_albedo.Load(int3(px, 0)).rgb;
+}
+
+float SpatialOffsets(int2 position)
+{
+    return 0.25 * (float)((position.y - position.x) & 3);
+}
+
+float GradientNoise(float2 position)
+{
+    return frac(52.9829189 * frac(dot(position, float2(0.06711056, 0.00583715))));
+}
+
+float2 GTAOFastAcos(float2 x)
+{
+    float2 outVal = -0.156583 * abs(x) + HALF_PI;
+    outVal *= sqrt(1.0 - abs(x));
+    return x >= 0 ? outVal : PI - outVal;
+}
+
+uint ComputeOccludedBitfield(float minHorizon, float maxHorizon, inout uint globalOccludedBitfield,
+    out uint numOccludedZones)
+{
+    uint startHorizonInt = (uint)(minHorizon * MAX_RAY);
+    uint angleHorizonInt = (uint)ceil(saturate(maxHorizon - minHorizon) * MAX_RAY);
+    uint angleHorizonBitfield = angleHorizonInt > 0 ? (0xFFFFFFFF >> ((32 - MAX_RAY) + (MAX_RAY - angleHorizonInt))) : 0;
+    uint currentOccludedBitfield = angleHorizonBitfield << startHorizonInt;
+    currentOccludedBitfield = currentOccludedBitfield & (~globalOccludedBitfield);
+    globalOccludedBitfield = globalOccludedBitfield | currentOccludedBitfield;
+    numOccludedZones = countbits(currentOccludedBitfield);
+    return currentOccludedBitfield;
+}
+
+float3 HorizonSampling(bool directionIsRight, float3 posVS, float2 slideDir_TexelSize, float initialRayStep,
+    float2 uv, float3 viewDir, float3 normalVS, float n, inout uint globalOccludedBitfield, float halfProjScale)
+{
+    float stepRadius = max((MGSVCS_GI_RADIUS * halfProjScale) / posVS.z, (float)MGSVCS_GI_STEPS);
+    stepRadius /= ((float)MGSVCS_GI_STEPS + 1);
+    float radiusVS = max(1, float(MGSVCS_GI_STEPS - 1)) * stepRadius;
+    float samplingDirection = directionIsRight ? 1 : -1;
+    float3 col = 0;
+
+    [loop]
+    for (uint j = 0; j < MGSVCS_GI_STEPS; j++)
+    {
+        float offset = pow(abs((stepRadius * (j + initialRayStep)) / radiusVS), MGSVCS_GI_EXP) * radiusVS;
+        float2 uvOffset = slideDir_TexelSize * max(offset, 1 + j);
+        float2 sampleUV = uv + uvOffset * samplingDirection;
+
+        if (sampleUV.x <= 0 || sampleUV.y <= 0 || sampleUV.x >= 1 || sampleUV.y >= 1)
+        {
+            break;
+        }
+
+        float3 samplePosVS = pos_vs(sampleUV);
+        float3 pixelToSample = normalize(samplePosVS - posVS);
+        float3 pixelToSampleBackface = normalize((samplePosVS - (viewDir * MGSVCS_GI_THICKNESS)) - posVS);
+
+        float2 frontBackHorizon = float2(dot(pixelToSample, viewDir), dot(pixelToSampleBackface, viewDir));
+        frontBackHorizon = GTAOFastAcos(clamp(frontBackHorizon, -1, 1));
+        frontBackHorizon = saturate(((samplingDirection * -frontBackHorizon) - n + HALF_PI) / PI);
+        frontBackHorizon = directionIsRight ? frontBackHorizon.yx : frontBackHorizon.xy;
+
+        uint numOccludedZones;
+        ComputeOccludedBitfield(frontBackHorizon.x, frontBackHorizon.y, globalOccludedBitfield, numOccludedZones);
+
+        if (numOccludedZones > 0)
+        {
+            float3 lightColor = light_color(sampleUV);
+            if (dot(lightColor, float3(0.2126, 0.7152, 0.0722)) > 0.001)
+            {
+                float3 lightDirectionVS = pixelToSample;
+                float normalDotLightDirection = saturate(dot(normalVS, lightDirectionVS));
+                if (normalDotLightDirection > 0.001)
+                {
+                    float3 lightNormalVS = fox_normal_gi(full_px(sampleUV));
+                    float lightNormalDotLightDirection = dot(lightNormalVS, -lightDirectionVS);
+                    lightNormalDotLightDirection = MGSVCS_GI_BACKFACE > 0 && dot(lightNormalVS, viewDir) > 0
+                        ? (sign(lightNormalDotLightDirection) < 0 ? abs(lightNormalDotLightDirection) * MGSVCS_GI_BACKFACE
+                                                                    : abs(lightNormalDotLightDirection))
+                        : saturate(lightNormalDotLightDirection);
+                    col += (float(numOccludedZones) / float(MAX_RAY)) * lightColor * normalDotLightDirection *
+                        lightNormalDotLightDirection;
+                }
+            }
+        }
+    }
+    return col;
+}
+
+[numthreads(TILE_SIZE, TILE_SIZE, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= (uint2)g_size.xy))
+    {
+        return;
+    }
+    float2 uv = (float2(id.xy) + 0.5) / g_size.xy;
+    int2 fpx = full_px(uv);
+    float deviceDepth = g_depth.Load(int3(fpx, 0));
+    if (deviceDepth <= 1e-7)
+    {
+        g_out[id.xy] = float4(0, 0, 0, 1e6);   // sky (reversed-Z far = 0)
+        return;
+    }
+
+    float3 posVS = pos_vs(uv);
+    float3 normalVS = fox_normal_gi(fpx);
+    float3 viewDir = normalize(-posVS);
+    // Pixels per view unit at depth 1 for this half-res target: 0.5 * height * |P11|.
+    float halfProjScale = 0.5 * g_size.y * abs(g_scene[5].y);
+
+    float noiseOffset = SpatialOffsets((int2)id.xy);
+    float noiseDirection = GradientNoise((float2)id.xy);
+    float initialRayStep = frac(noiseOffset);
+
+    float3 col = 0;
+    [loop]
+    for (int i = 0; i < MGSVCS_GI_ROTATIONS; i++)
+    {
+        float rotationAngle = (i + noiseDirection) * (PI / (float)MGSVCS_GI_ROTATIONS);
+        float3 sliceDir = float3(float2(cos(rotationAngle), sin(rotationAngle)), 0);
+        float2 slideDir_TexelSize = sliceDir.xy / g_size.xy;
+        uint globalOccludedBitfield = 0;
+
+        float3 planeNormal = normalize(cross(sliceDir, viewDir));
+        float3 tangent = cross(viewDir, planeNormal);
+        float3 projectedNormal = normalVS - planeNormal * dot(normalVS, planeNormal);
+        float3 projectedNormalNormalized = normalize(projectedNormal);
+
+        float cos_n = clamp(dot(projectedNormalNormalized, viewDir), -1, 1);
+        float n = -sign(dot(projectedNormal, tangent)) * acos(cos_n);
+
+        col += HorizonSampling(true, posVS, slideDir_TexelSize, initialRayStep, uv, viewDir, normalVS, n,
+            globalOccludedBitfield, halfProjScale);
+        col += HorizonSampling(false, posVS, slideDir_TexelSize, initialRayStep, uv, viewDir, normalVS, n,
+            globalOccludedBitfield, halfProjScale);
+    }
+    col /= (float)MGSVCS_GI_ROTATIONS;
+    g_out[id.xy] = float4(min(col, 64.0), posVS.z);
+}

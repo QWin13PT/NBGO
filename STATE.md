@@ -39,7 +39,8 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] light_axis -1 1 -1: wrong (human); reverted to 1 1 1, axis diagnostic withdrawn (albedo-tinted)
 - [x] Contact shadows work (human 2026-10-04: much better than before)
 - [x] Foliage translucency (human 2026-10-04: works great)
-- [ ] Draw distance: fade 80→120 m; blue coverage tint shows where the near sun pass ends; then wedge artefacts
+- [ ] Draw distance: fade 80→120 m; blue coverage tint (built, untested); wedge artefacts
+- [ ] Indirect light SSILVB (ADR-0029, F3): first in-game look
 - [x] SMAA 1x built (ADR-0026, F5)
 - [x] SMAA in-game A/B vs Fox FXAA (human 2026-10-04: works)
 - [x] DLSS mod source reviewed; velocity/FXAA hashes VERIFIED created (2026-10-03)
@@ -66,7 +67,7 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 
 ## HUMAN ACTION REQUIRED
 
-None pending.
+Deploy. F3: on / indirect-only view / off, in sun near walls/rocks and in shade.
 
 ## Next
 
