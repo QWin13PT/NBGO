@@ -1572,6 +1572,39 @@ static int lighting_role(const void* bytecode, SIZE_T length)
     return light ? 4 : 0;
 }
 
+// AO family (dump only): the upsample CS binds aoBuffer + liaoBuffer, the LIAO upsample PS binds
+// inSourceBuffer. None of these match lighting_role, so they are matched by name / hash here.
+static const uint64_t kLiaoUpsamplePsHash = 0x5c6a1e771eacf073ull;
+
+static int binds_ao_names(const void* bytecode, SIZE_T length)
+{
+    ID3D11ShaderReflection* refl = NULL;
+    D3D11_SHADER_DESC desc = {};
+    UINT i;
+    int found = 0;
+
+    if (bytecode == NULL || length == 0 ||
+        FAILED(D3DReflect(bytecode, length, __uuidof(ID3D11ShaderReflection), (void**)&refl)) || refl == NULL)
+    {
+        return 0;
+    }
+    if (SUCCEEDED(refl->GetDesc(&desc)))
+    {
+        for (i = 0; i < desc.BoundResources && !found; ++i)
+        {
+            D3D11_SHADER_INPUT_BIND_DESC bd = {};
+            if (SUCCEEDED(refl->GetResourceBindingDesc(i, &bd)) && bd.Name != NULL &&
+                (contains_nocase(bd.Name, "liao") || _stricmp(bd.Name, "aoBuffer") == 0 ||
+                 contains_nocase(bd.Name, "Occlusion")))
+            {
+                found = 1;
+            }
+        }
+    }
+    refl->Release();
+    return found;
+}
+
 static int binds_light_combine_inputs(const void* bytecode, SIZE_T length)
 {
     return lighting_role(bytecode, length) == 1;
@@ -1672,6 +1705,10 @@ static void maybe_dump_ps_asm(const void* bytecode, SIZE_T length)
     else if (hash == kLightCombinePsHash)
     {
         dump_ps_asm(bytecode, length, hash, "light combine");
+    }
+    else if (hash == kLiaoUpsamplePsHash || binds_ao_names(bytecode, length))
+    {
+        dump_ps_asm(bytecode, length, hash, "ao family");
     }
     else
     {
@@ -2241,6 +2278,10 @@ static HRESULT STDMETHODCALLTYPE HookCreateComputeShader(
             uint64_t hash = fnv1a64(bytecode, (size_t)length);
             dump_ps_asm(bytecode, length, hash, kRoleNames[role]);
             register_combine_ps(*out_shader, hash, role, 1);
+        }
+        else if (g_dumpAsm && binds_ao_names(bytecode, length))
+        {
+            dump_ps_asm(bytecode, length, fnv1a64(bytecode, (size_t)length), "ao family");
         }
     }
     if (SUCCEEDED(hr) && !g_inCreateMagenta && g_aoProbe && bytecode != NULL && length != 0 &&
