@@ -32,7 +32,8 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] Phase 4 gate (2026-10-04): toggles OK, iDroid + main menu OK, 60 FPS stable both ways (capped, ms unmeasured, bench_report.md), LEARNING.md. **Open:** cutscene not yet checked
 - [x] Phase 5 recon: per-light deferred; sun = SunLight_DL_CS(_ES)_ps 1/frame; shadow + cloud + BRDF read (2026-10-04)
 - [x] Sun pass hook: redirect design (ADR-0027 amendment), no port
-- [ ] Contact shadows (F4) in-game A/B + sun draw state log
+- [x] Sun draw state logged (Draw(3), additive, stencil ref 10)
+- [ ] Contact shadows (F4): v1 darkened everything near → v2 uses Fox VS clip/texcoord; F4 cycles ours/debug/Fox
 - [x] SMAA 1x built (ADR-0026, F5)
 - [x] SMAA in-game A/B vs Fox FXAA (human 2026-10-04: works)
 - [x] DLSS mod source reviewed; velocity/FXAA hashes VERIFIED created (2026-10-03)

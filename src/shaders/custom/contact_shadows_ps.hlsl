@@ -71,7 +71,10 @@ float ign(float2 p)
     return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
 }
 
-Output main(float4 position : SV_Position)
+// Same inputs as Fox's sun PS: TEXCOORD0 = clip-space position (Fox divides xy by w for
+// NGetViewPos), TEXCOORD1 = back-buffer sampling position (xy / w = texture coordinate).
+// Taking both from Fox's VS avoids guessing which way "up" is in Fox's clip space.
+Output main(float4 position : SV_Position, float4 clipPos : TEXCOORD0, float4 samplePos : TEXCOORD1)
 {
     Output o;
     uint w;
@@ -82,13 +85,20 @@ Output main(float4 position : SV_Position)
     float4 diffuse = g_sunDiffuse.Load(px);
     float4 specular = g_sunSpecular.Load(px);
 
+    float2 clip = clipPos.xy / clipPos.w;
+    float2 tc = samplePos.xy / samplePos.w;
+    // clip -> texcoord is affine across a fullscreen draw; measure its scale from derivatives
+    // (computed before any branch so the quad derivatives are valid).
+    float2 dClip = float2(ddx(clip.x), ddy(clip.y));
+    float2 dTc = float2(ddx(tc.x), ddy(tc.y));
+    float2 clipToTc = float2(abs(dClip.x) > 1e-8 ? dTc.x / dClip.x : 0.5,
+        abs(dClip.y) > 1e-8 ? dTc.y / dClip.y : -0.5);
+
     float depth = g_DepthTexture.Load(px).x;
     float shadow = 1.0;
     // Reversed-Z: 0 = sky. Only geometry that actually receives sun light needs the march.
     if (depth > 0.0 && max(max(diffuse.r, diffuse.g), diffuse.b) + max(max(specular.r, specular.g), specular.b) > 0.0)
     {
-        float2 uv = position.xy / size;
-        float2 clip = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
         float3 p = view_pos(clip, depth);
         float dist = abs(p.z);
         float fade = saturate(1.0 - (dist - MGSVCS_CS_FADE_START) / MGSVCS_CS_FADE_RANGE);
@@ -104,7 +114,7 @@ Output main(float4 position : SV_Position)
             {
                 float3 q = p + l * t;
                 float2 qc = view_to_clip(q);
-                float2 quv = qc * float2(0.5, -0.5) + 0.5;
+                float2 quv = tc + (qc - clip) * clipToTc;
                 if (any(quv < 0.0) || any(quv > 1.0))
                 {
                     break;

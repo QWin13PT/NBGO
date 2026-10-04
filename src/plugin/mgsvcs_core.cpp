@@ -4820,6 +4820,7 @@ static const uint64_t kSunEsPsHash = 0x94ebfbaef8847e35ull;
 static const uint64_t kSunPsHash = 0x88bb7688e2536007ull;
 static ID3D11PixelShader* g_csSunPs[2] = { NULL, NULL };
 static ID3D11PixelShader* g_csPs = NULL;
+static ID3D11PixelShader* g_csPsDebug = NULL;
 static SRWLOCK g_csLock = SRWLOCK_INIT;
 static ID3D11Texture2D* g_csTex[2] = { NULL, NULL };
 static ID3D11RenderTargetView* g_csRtv[2] = { NULL, NULL };
@@ -4865,7 +4866,6 @@ static void cs_on_sun_created(ID3D11Device* device, ID3D11PixelShader* ps, uint6
     sprintf_s(defs[3], sizeof(defs[3]), "%.4f", (double)g_csStrength);
     sprintf_s(defs[4], sizeof(defs[4]), "%.4f", (double)g_csFadeStart);
     sprintf_s(defs[5], sizeof(defs[5]), "%.4f", (double)g_csFadeRange);
-    sprintf_s(defs[6], sizeof(defs[6]), "%d", g_csDebug ? 1 : 0);
     macros[0].Name = "MGSVCS_CS_STEPS";
     macros[1].Name = "MGSVCS_CS_LENGTH";
     macros[2].Name = "MGSVCS_CS_THICKNESS";
@@ -4879,36 +4879,43 @@ static void cs_on_sun_created(ID3D11Device* device, ID3D11PixelShader* ps, uint6
     }
     macros[7].Name = NULL;
     macros[7].Definition = NULL;
-    if (FAILED(D3DCompile(src, strlen(src), "contact_shadows_ps.hlsl", macros, NULL, "main", "ps_5_0",
-            D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err)))
+    // Variant 0 = normal (INI debug honoured), 1 = red debug view for the hotkey cycle.
+    for (int variant = 0; variant < 2 && !g_csFailed; ++variant)
     {
-        log_core("mgsvcs_core: contact shadows compile failed");
+        ID3D11PixelShader** out = variant == 0 ? &g_csPs : &g_csPsDebug;
+        sprintf_s(defs[6], sizeof(defs[6]), "%d", (variant == 1 || g_csDebug) ? 1 : 0);
+        blob = NULL;
+        err = NULL;
+        if (FAILED(D3DCompile(src, strlen(src), "contact_shadows_ps.hlsl", macros, NULL, "main", "ps_5_0",
+                D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err)))
+        {
+            log_core("mgsvcs_core: contact shadows compile failed");
+            if (err)
+            {
+                log_core((const char*)err->GetBufferPointer());
+                err->Release();
+            }
+            g_csFailed = 1;
+            break;
+        }
         if (err)
         {
-            log_core((const char*)err->GetBufferPointer());
             err->Release();
         }
-        free(src);
-        g_csFailed = 1;
-        return;
+        g_inCreateMagenta = 1;
+        if (FAILED(g_origCreatePs(device, blob->GetBufferPointer(), blob->GetBufferSize(), NULL, out)))
+        {
+            *out = NULL;
+            g_csFailed = 1;
+            log_core("mgsvcs_core: contact shadows create failed");
+        }
+        g_inCreateMagenta = 0;
+        blob->Release();
     }
     free(src);
-    if (err)
+    if (g_csPs != NULL && g_csPsDebug != NULL)
     {
-        err->Release();
-    }
-    g_inCreateMagenta = 1;
-    if (FAILED(g_origCreatePs(device, blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &g_csPs)))
-    {
-        g_csPs = NULL;
-        g_csFailed = 1;
-        log_core("mgsvcs_core: contact shadows create failed");
-    }
-    g_inCreateMagenta = 0;
-    blob->Release();
-    if (g_csPs != NULL)
-    {
-        log_core("mgsvcs_core: contact shadows compiled");
+        log_core("mgsvcs_core: contact shadows compiled (+debug view)");
     }
 }
 
@@ -5127,7 +5134,7 @@ static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
     // 2) Ours into Fox's buffers with Fox's blend state: temporaries x contact shadow.
     ctx->OMSetRenderTargets(2, rtv, dsv);
     ctx->OMSetBlendState(oldBlend, oldFactor, oldMask);
-    g_origPSSet(ctx, g_csPs, NULL, 0);
+    g_origPSSet(ctx, g_csLive == 2 && g_csPsDebug != NULL ? g_csPsDebug : g_csPs, NULL, 0);
     ctx->PSSetShaderResources(kCsSrvSlot, 2, g_csSrv);
     issue(ctx, fn, a, b, c);
     ReleaseSRWLockExclusive(&g_csLock);
@@ -5797,10 +5804,12 @@ static DWORD WINAPI ao_toggle_thread(LPVOID param)
             if (down && !prev_cs)
             {
                 char line[96];
-                g_csLive = g_csLive ? 0 : 1;
-                sprintf_s(line, sizeof(line), "mgsvcs_core: contact shadows live=%d (hotkey)", g_csLive);
+                // ours -> debug view -> Fox -> ours
+                g_csLive = g_csLive == 1 ? 2 : (g_csLive == 2 ? 0 : 1);
+                sprintf_s(line, sizeof(line), "mgsvcs_core: contact shadows live=%d (hotkey; 0 Fox, 1 ours, 2 debug)",
+                    g_csLive);
                 log_core(line);
-                MessageBeep(g_csLive ? MB_ICONASTERISK : MB_OK);
+                MessageBeep(g_csLive == 1 ? MB_ICONASTERISK : (g_csLive == 2 ? MB_ICONEXCLAMATION : MB_OK));
             }
             prev_cs = down ? 1 : 0;
         }
