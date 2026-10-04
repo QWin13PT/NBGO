@@ -62,3 +62,13 @@
 - DLAA needs trustworthy motion for every object; without it Snake jitters. SMAA needs only the picture, so it shipped.
 - Big mods (Community Shaders, NaturalVision) win mostly in lighting and data; their ideas map onto the passes we now own.
 - Cost: nothing dropped below the 60 FPS cap; exact milliseconds still unmeasured.
+
+## Phase 5 (summary)
+
+- Lighting is per-light deferred: one fullscreen sun pass (with Fox's cascaded + cloud shadows), then lamps; our lighting-pass copy combines them.
+- Redirecting a pass (draw it into our own buffers, then write the result back) beats copying a 540-instruction shader: Fox's code stays the source of truth.
+- Fox's sun pass *writes* stencil while it tests it. Drawing it twice silently threw our result away; the stencil log line proved it.
+- Debug views must be drawn after lighting and grading. Two wrong conclusions came from views tinted by surface colour.
+- Contact shadows: Bend Studio's algorithm (Apache-2.0); foliage lightened via Fox's own translucency value.
+- GI: visibility bitmask (SSRT3, MIT) gives bounce + AO in one pass. AO now darkens ambient, not sunlight; multi-bounce reuses last frame.
+- Impact comes as much from AO on ambient light as from bounce light, which is how Community Shaders' SSGI looks so strong.

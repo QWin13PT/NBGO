@@ -249,6 +249,8 @@ Change: intensity applied inside `ssilvb_cs` (indirect view = light actually add
 
 **Human 2026-10-04:** red bleed clear in the bounce-only view but not in the normal image. Cause: the view was misleading (our bug): raw bounce irradiance x4 display gain in SMAA's last pass, without albedo, AO, fog, tonemap or grade. Fixed: the bounce-only view is now rendered by the combine copy itself (`AO * gi * albedo`, fog attenuation, Fox tonemap, grade) = exactly what GI adds. Added `saturation` (bounce colour at equal luminance, 1 = physical) for visible colour bleed as an art choice. Normal check stays in SMAA's last pass.
 
+**Phase 5 gate (human 2026-10-04: "works, not perfect, move on"; log of that session):** ~11 min, 130 census windows, every GI state used incl. Validate (3×), **0** `failed`/`disabled` lines. Lighting combine `b94d5406d4afc98b` (ours) bound in **all 130** windows; `DeferredRendering_ps` and `DR_TonemapRainFilter_ps` once each (loading). No NaN/Inf reported. Night/interior coverage is the human's report only (not separately evidenced in the log); if a night/indoor scene ever shows no GI/contact-shadow change, suspect another combine permutation first.
+
 **Parked (human 2026-10-03):** quality bloom (convolution-only) “doesn’t look good.” ADR-0021. Vanilla bloom stays. Next is grade skip-LUT on `47d41359f6b415ce`.
 
 **VERIFIED (human 2026-10-02, `mgsvcs_core.log`):** `[ao] probe=1` ran. Lines `ao probe=1 (replace 5d24a5d512d7ed88)` and `ao probe replaced 5d24a5d512d7ed88`. Hash match at CreatePixelShader works on the field shader.

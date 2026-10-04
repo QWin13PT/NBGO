@@ -4,7 +4,7 @@ Last updated: 2026-10-04
 
 ## Current phase
 
-**Phase 5 — lighting recon** (Phase 4 gate check folded into the same launch). Survey of other mods: `reference/prior_art/graphics_mods_survey.md`. Plan: recon → contact shadows (Bend SSS, Apache-2.0) → skin SSS + specular occlusion in combine → SSGI.
+**Phase 6 — sky, atmosphere, clouds (planning).** Phase 5 gate passed (human 2026-10-04): contact shadows (Bend) + GI package (SSILVB, bitmask AO, AO on indirect, multi-bounce, ambient level), menu-tunable. Open, non-blocking: contact-shadow wedge artefacts, draw-distance blue-coverage check, lamp/ambient split.
 
 ## Game / environment
 
@@ -44,7 +44,8 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [ ] GI intensity 6 (applied in CS): look + tuning
 - [x] GI live in the menu (human used it); honest bounce view + saturation
 - [x] CS-style GI package works (human 2026-10-04); human-tuned defaults: GI steps 20, contact darkness 0.45
-- [ ] **Phase 5 gate:** night + interior + motion + seams; NaN/Inf validate view (F3 5th state); combine census shows which lighting permutation runs indoors/at night
+- [x] **Phase 5 gate** (human 2026-10-04): works, no NaN/Inf seen, no errors in log; day combine in all census windows
+- [ ] Phase 6 recon: sky pass, moon/stars, fog, time-of-day source
 - [x] SMAA 1x built (ADR-0026, F5)
 - [x] SMAA in-game A/B vs Fox FXAA (human 2026-10-04: works)
 - [x] DLSS mod source reviewed; velocity/FXAA hashes VERIFIED created (2026-10-03)
@@ -71,10 +72,10 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 
 ## HUMAN ACTION REQUIRED
 
-Phase 5 gate run: day, night (deploy at 18:00 / cigar), interior, rain if possible; F3 validate view; fast camera turns; send screenshots + log.
+None. Waiting on Phase 6 plan approval.
 
 ## Next
 
-Read axis diagnostic → set `light_axis` if a flip shows (that is also the v1/v2 root cause). Tune Bend thickness/contrast. Then skin SSS + specular occlusion.
+Phase 6 step 1: logging launch to find the sky draw (draws after the combine on far-depth pixels, Sky_* precompute already known), its inputs (transmittance/inscatter LUTs, sun), and why it clips white near the sun.
 
 **Parked (Phase 4.4):** DLAA (ADR-0024 amendment 2026-10-04). **Parked (Phase 4):** quality bloom (ADR-0021). **Parked (Phase 5):** screen-space sun shadows (ADR-0015). **Menu:** pulled forward (ADR-0028).
