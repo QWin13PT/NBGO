@@ -6,7 +6,7 @@ Architecture Decision Records. Newest first.
 
 ## ADR-0028 — In-game ImGui menu drawn after Fox's final blit (no Present)
 
-**Status:** accepted (built 2026-10-04; in-game **UNVERIFIED**)  
+**Status:** accepted (in-game **VERIFIED** human 2026-10-04; corner HUD of ADR-0018 now default off)  
 **Date:** 2026-10-04  
 **Phase:** 9 work pulled forward (human 2026-10-04: "now, steps 1–3"); supersedes ADR-0020 point 2
 

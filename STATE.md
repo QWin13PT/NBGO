@@ -62,11 +62,11 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [ ] Indirect upsample: depth-only → depth+normal bilateral (video note C)
 - [ ] (parked) float object velocity: re-target Fox's t3 writers
 
-- [ ] In-game menu (ADR-0028): steps 1–3 built (Insert; per-feature on/off + explanations; AO sliders live; Save to INI). Next: human test; then step 4 (live sliders for the rest) / 5 (presets)
+- [x] In-game menu (ADR-0028) steps 1–3: **VERIFIED** human 2026-10-04 ("works great"; log: menu visible, 6 live AO recompiles, Save). Corner HUD now off by default. deploy.py keeps menu-saved INI values. Next: step 4 (live sliders for the rest) / 5 (presets)
 
 ## HUMAN ACTION REQUIRED
 
-Menu test (deployed 2026-10-04): Insert opens it in free roam; toggles, AO sliders, Save, mouse vs game input. GTAO strength 0.6 via the menu.
+None pending.
 
 ## Next
 

@@ -201,7 +201,7 @@ static float g_tintAlpha = 0.28f;
 static int g_tintReadyLogged = 0;
 static int g_presentNoopLogged = 0;
 static int g_tintSimplePs = 0;
-static int g_statusHud = 1;
+static int g_statusHud = 0;
 static int g_menuEnable = 1;  // ADR-0028 in-game ImGui menu
 static int g_menuHotkey = VK_INSERT;
 static int g_blitCapturedLogged = 0;
@@ -6288,7 +6288,7 @@ static void read_ini(void)
     g_tintEnabled = 0;
     g_presentHookEnabled = 0;
     g_tintSimplePs = 0;
-    g_statusHud = 1;
+    g_statusHud = 0;
     g_menuEnable = 1;
     g_menuHotkey = VK_INSERT;
     g_aoProbe = 0;

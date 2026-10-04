@@ -239,6 +239,57 @@ def copy_with_parents(src: Path, dest: Path, dry_run: bool) -> None:
     shutil.copy2(src, dest)
 
 
+# Keys the in-game menu writes (src/plugin/mgsvcs_menu.h menu_save). On redeploy the player's
+# saved values win over the repo defaults; every other key, comment and new section comes from dist.
+MENU_SAVED_KEYS = {
+    ("core", "status_hud"),
+    ("ao", "intensity"),
+    ("ao", "radius"),
+    ("contact_shadows", "samples"),
+    ("contact_shadows", "strength"),
+    ("tonemap", "hue"),
+    ("grade", "contrast"),
+    ("grade", "saturation"),
+}
+
+
+def _ini_key(line: str) -> str | None:
+    if "=" not in line or line.lstrip().startswith(";"):
+        return None
+    return line.split("=", 1)[0].strip().lower()
+
+
+def merge_menu_values(new_text: str, old_text: str) -> tuple[str, list[str]]:
+    """Return new_text with MENU_SAVED_KEYS values taken from old_text, plus what was kept."""
+    saved: dict[tuple[str, str], str] = {}
+    section = ""
+    for line in old_text.splitlines():
+        t = line.strip()
+        if t.startswith("["):
+            section = t.strip("[]").lower()
+            continue
+        key = _ini_key(line)
+        if key is not None and (section, key) in MENU_SAVED_KEYS:
+            saved[(section, key)] = line.split("=", 1)[1].split(";", 1)[0].strip()
+    out = []
+    kept = []
+    section = ""
+    for line in new_text.splitlines(keepends=True):
+        t = line.strip()
+        if t.startswith("["):
+            section = t.strip("[]").lower()
+        else:
+            key = _ini_key(line)
+            if key is not None and (section, key) in saved:
+                ending = line[len(line.rstrip("\r\n")):]
+                value = saved[(section, key)]
+                if line.split("=", 1)[1].split(";", 1)[0].strip() != value:
+                    kept.append(f"[{section}] {key} = {value}")
+                line = f"{key} = {value}{ending}"
+        out.append(line)
+    return "".join(out), kept
+
+
 def execute_deploy(
     payload: Path,
     game_dir: Path,
@@ -257,6 +308,13 @@ def execute_deploy(
             copy_with_parents(dest, backup_dest, dry_run)
             copy_with_parents(src, dest, dry_run)
             print(f"replace {rel.as_posix()} (original backed up)")
+        elif op == "overwrite_ours" and rel.as_posix() == "mgsvcs.ini" and dest.exists():
+            merged, kept = merge_menu_values(src.read_text(encoding="utf-8"), dest.read_text(encoding="utf-8"))
+            if dry_run:
+                print(f"[dry-run] merge {src} -> {dest} keeping {kept}")
+            else:
+                dest.write_bytes(merged.encode("utf-8"))
+            print(f"{op} {rel.as_posix()} (kept menu-saved values: {', '.join(kept) or 'none differ'})")
         elif op in {"add", "overwrite_ours", "overwrite_replaced"}:
             copy_with_parents(src, dest, dry_run)
             print(f"{op} {rel.as_posix()}")
