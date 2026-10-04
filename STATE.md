@@ -33,7 +33,8 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] Phase 5 recon: per-light deferred; sun = SunLight_DL_CS(_ES)_ps 1/frame; shadow + cloud + BRDF read (2026-10-04)
 - [x] Sun pass hook: redirect design (ADR-0027 amendment), no port
 - [x] Sun draw state logged (Draw(3), additive, stencil ref 10)
-- [ ] Contact shadows (F4): v1 darkened everything near → v2 uses Fox VS clip/texcoord; F4 cycles ours/debug/Fox
+- [x] Contact shadows v1/v2 (our march): darkened all near sun light (human 2026-10-04)
+- [ ] Contact shadows v3: Bend SSS + axis diagnostic (F4: ours/mask/axis/Fox)
 - [x] SMAA 1x built (ADR-0026, F5)
 - [x] SMAA in-game A/B vs Fox FXAA (human 2026-10-04: works)
 - [x] DLSS mod source reviewed; velocity/FXAA hashes VERIFIED created (2026-10-03)
@@ -51,15 +52,17 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] Velocity textures = creation #6 (t3) / #7 (rt0), stable over 2 launches
 - [x] Float velocity #6+#7 (all sizes): hung on level load (human 2026-10-04)
 - [x] Float velocity #6 only, width ≥ 1024: loads fine (human 2026-10-04); face still jittery
-- [ ] Foliage dots under DLAA: read Fox foliage PS, confirm dither (HYPOTHESIS)
+- [ ] Foliage dots under DLAA: read Fox foliage PS, confirm dither (HYPOTHESIS) — video `aB5qxp6SPPQ`: 8×8 Bayer texture (we have 4 unique 8×8 BGRA8)
+- [ ] AO stacking: does LIAO (`liaoBuffer`) still multiply in with GTAO on? (video note B)
+- [ ] Indirect upsample: depth-only → depth+normal bilateral (video note C)
 - [ ] (parked) float object velocity: re-target Fox's t3 writers
 
 ## HUMAN ACTION REQUIRED
 
-Deploy. F4 A/B on grass/rocks/Snake in sun; one cutscene (Phase 4 leftover). Optional debug=1 shot.
+Deploy; same sunny spot; one screenshot per F4 state (ours, mask, axis, Fox).
 
 ## Next
 
-Tune contact shadows (length/thickness/bias) from A/B; record sun draw blend/stencil from log. Then skin SSS (check Fox's unused SubSurfaceScattering_ps first) + specular occlusion.
+Read axis diagnostic → set `light_axis` if a flip shows (that is also the v1/v2 root cause). Tune Bend thickness/contrast. Then skin SSS + specular occlusion.
 
 **Parked (Phase 4.4):** DLAA (ADR-0024 amendment 2026-10-04). **Parked (Phase 4):** quality bloom (ADR-0021). **Parked (Phase 5):** screen-space sun shadows (ADR-0015). **Parked (Phase 9):** Community Shaders–style menu (ADR-0020).

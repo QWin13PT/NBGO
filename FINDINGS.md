@@ -223,6 +223,8 @@ Output reaches 1.0 only for HDR input x ≈ 4.2 (`T + b − b²/(x − T + b) = 
 
 **Bug (human 2026-10-04, F4 A/B):** with ours on, all sun light within ~50 m vanished (ray reported "blocked" everywhere). Fox's code confirms `L` points toward the sun (`H = normalize(V + L)`) and the decoded projection gives positive forward view depth, so the suspect is our clip-space y convention vs Fox's (we rebuilt clip from SV_Position). **Fix (HYPOTHESIS until tested):** take clip and texcoord from Fox's own VS outputs (TEXCOORD0/1, as the sun PS does) and map clip→texcoord with screen derivatives.
 
+**Human 2026-10-04 (contact shadows v2, Fox VS clip/texcoord):** same failure: all sun light gone within the 50 m fade, distant sun normal. So the clip-y convention was **not** the cause. Remaining suspect (HYPOTHESIS): Fox's light/normal view space differs from the space its projection matrix consumes by an axis flip. Evidence for a non-standard space: decoded projection has **negative x scale** (−1.75) and w = +z (FINDINGS camera rows). A y flip would send every ray into the ground, matching the screenshots. Test built: axis diagnostic (G-buffer normal vs depth-rebuilt normal, per axis).
+
 **Parked (human 2026-10-03):** quality bloom (convolution-only) “doesn’t look good.” ADR-0021. Vanilla bloom stays. Next is grade skip-LUT on `47d41359f6b415ce`.
 
 **VERIFIED (human 2026-10-02, `mgsvcs_core.log`):** `[ao] probe=1` ran. Lines `ao probe=1 (replace 5d24a5d512d7ed88)` and `ao probe replaced 5d24a5d512d7ed88`. Hash match at CreatePixelShader works on the field shader.

@@ -240,9 +240,11 @@ static int g_smaaDebug = 0;
 static int g_csEnable = 0;
 static volatile int g_csLive = 0;
 static int g_csHotkey = VK_F4;
-static int g_csSteps = 16;
-static float g_csLength = 0.30f;
-static float g_csThickness = 0.30f;
+static int g_csSamples = 60;
+static float g_csThickness = 0.005f;
+static float g_csBilinear = 0.02f;
+static float g_csContrast = 4.0f;
+static float g_csAxis[3] = { 1.0f, 1.0f, 1.0f };
 static float g_csStrength = 1.0f;
 static float g_csFadeStart = 30.0f;
 static float g_csFadeRange = 20.0f;
@@ -4813,33 +4815,94 @@ static int smaa_draw(ID3D11DeviceContext* ctx, DrawFn draw, UINT count, UINT sta
 }
 
 // ---------------------------------------------------------------------------
-// Contact shadows (ADR-0027, redirect variant). Fox's sun PS (SunLight_DL_CS_ES_ps 94ebfbaef8847e35 /
-// SunLight_DL_CS_ps 88bb7688e2536007) draws unchanged into two temporaries; our PS then writes them into
-// Fox's two light buffers multiplied by a screen-space shadow, with Fox's blend/depth-stencil state.
+// Contact shadows (ADR-0027: sun-pass redirect + Bend Studio screen-space shadows, Apache-2.0).
+// At Fox's sun draw (SunLight_DL_CS_ES_ps 94ebfbaef8847e35 / SunLight_DL_CS_ps 88bb7688e2536007):
+//   1) bend_setup_cs (1 thread) builds Bend's dispatch list on the GPU from Fox's cPSScene/cPSLight;
+//   2) bend_sss_cs runs up to 8 DispatchIndirect calls writing a full-res shadow mask (cleared to 1);
+//   3) Fox's sun PS draws unchanged into two temporaries;
+//   4) contact_shadows_ps writes temporaries x mask into Fox's light buffers with Fox's blend state.
+// g_csLive: 0 = Fox, 1 = ours, 2 = Bend mask view, 3 = axis diagnostic.
 static const uint64_t kSunEsPsHash = 0x94ebfbaef8847e35ull;
 static const uint64_t kSunPsHash = 0x88bb7688e2536007ull;
 static ID3D11PixelShader* g_csSunPs[2] = { NULL, NULL };
-static ID3D11PixelShader* g_csPs = NULL;
-static ID3D11PixelShader* g_csPsDebug = NULL;
+static ID3D11PixelShader* g_csPsMode[3] = { NULL, NULL, NULL };   // normal, mask view, axis diagnostic
+static ID3D11ComputeShader* g_csSetupCs = NULL;
+static ID3D11ComputeShader* g_csBendCs = NULL;
 static SRWLOCK g_csLock = SRWLOCK_INIT;
 static ID3D11Texture2D* g_csTex[2] = { NULL, NULL };
 static ID3D11RenderTargetView* g_csRtv[2] = { NULL, NULL };
 static ID3D11ShaderResourceView* g_csSrv[2] = { NULL, NULL };
+static ID3D11Texture2D* g_csMaskTex = NULL;
+static ID3D11UnorderedAccessView* g_csMaskUav = NULL;
+static ID3D11ShaderResourceView* g_csMaskSrv = NULL;
+static ID3D11Buffer* g_csSetupCb = NULL;
+static ID3D11Buffer* g_csArgs = NULL;
+static ID3D11UnorderedAccessView* g_csArgsUav = NULL;
+static ID3D11Buffer* g_csData = NULL;
+static ID3D11UnorderedAccessView* g_csDataUav = NULL;
+static ID3D11ShaderResourceView* g_csDataSrv = NULL;
+static ID3D11Buffer* g_csIndexCb[8] = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+static ID3D11SamplerState* g_csBorder = NULL;
 static UINT g_csW = 0;
 static UINT g_csH = 0;
 static DXGI_FORMAT g_csFmt[2] = { DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN };
 static volatile int g_csFailed = 0;
 static int g_csRanLogged = 0;
-static const UINT kCsSrvSlot = 5;  // t5/t6: unused by Fox's sun PS (VERIFIED bindings)
+static const UINT kCsSrvSlot = 5;  // t5/t6/t7: unused by Fox's sun PS (VERIFIED bindings)
+
+static void cs_release(IUnknown** p)
+{
+    if (*p != NULL)
+    {
+        (*p)->Release();
+        *p = NULL;
+    }
+}
+
+static int cs_compile(ID3D11Device* device, const char* file, const char* target, const D3D_SHADER_MACRO* macros,
+    ID3DBlob** blob)
+{
+    char path[160];
+    char* src;
+    ID3DBlob* err = NULL;
+    int ok;
+    sprintf_s(path, sizeof(path), "mgsvcs_shaders\\%s", file);
+    src = read_whole_file(path);
+    if (src == NULL)
+    {
+        char line[200];
+        sprintf_s(line, sizeof(line), "mgsvcs_core: contact shadows missing %s", path);
+        log_core(line);
+        return 0;
+    }
+    // Source name is the path so #include "bend_sss_gpu.hlsli" resolves next to it.
+    ok = SUCCEEDED(D3DCompile(src, strlen(src), path, macros, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", target,
+        D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, blob, &err));
+    free(src);
+    if (!ok)
+    {
+        char line[200];
+        sprintf_s(line, sizeof(line), "mgsvcs_core: contact shadows compile failed: %s", file);
+        log_core(line);
+        if (err != NULL)
+        {
+            log_core((const char*)err->GetBufferPointer());
+        }
+    }
+    if (err != NULL)
+    {
+        err->Release();
+    }
+    (void)device;
+    return ok;
+}
 
 static void cs_on_sun_created(ID3D11Device* device, ID3D11PixelShader* ps, uint64_t hash)
 {
-    char* src;
-    ID3DBlob* blob = NULL;
-    ID3DBlob* err = NULL;
     int slot = hash == kSunEsPsHash ? 0 : 1;
-    char defs[8][16];
-    D3D_SHADER_MACRO macros[9];
+    char defs[8][24];
+    D3D_SHADER_MACRO macros[8];
+    ID3DBlob* blob = NULL;
 
     if (!cs_armed() || device == NULL || ps == NULL || g_csSunPs[slot] != NULL)
     {
@@ -4849,105 +4912,178 @@ static void cs_on_sun_created(ID3D11Device* device, ID3D11PixelShader* ps, uint6
     g_csSunPs[slot]->AddRef();
     log_core(slot == 0 ? "mgsvcs_core: contact shadows captured sun ES 94ebfbaef8847e35"
                        : "mgsvcs_core: contact shadows captured sun 88bb7688e2536007");
-    if (g_csPs != NULL || g_csFailed)
+    if (g_csPsMode[0] != NULL || g_csFailed)
     {
         return;
     }
-    src = read_whole_file("mgsvcs_shaders\\contact_shadows_ps.hlsl");
-    if (src == NULL)
+
+    g_inCreateMagenta = 1;
+    // Composite PS, three modes.
+    sprintf_s(defs[0], sizeof(defs[0]), "%.4f", (double)g_csStrength);
+    sprintf_s(defs[1], sizeof(defs[1]), "%.4f", (double)g_csFadeStart);
+    sprintf_s(defs[2], sizeof(defs[2]), "%.4f", (double)g_csFadeRange);
+    macros[0].Name = "MGSVCS_CS_STRENGTH";
+    macros[0].Definition = defs[0];
+    macros[1].Name = "MGSVCS_CS_FADE_START";
+    macros[1].Definition = defs[1];
+    macros[2].Name = "MGSVCS_CS_FADE_RANGE";
+    macros[2].Definition = defs[2];
+    macros[3].Name = "MGSVCS_CS_DEBUG";
+    macros[3].Definition = defs[3];
+    macros[4].Name = NULL;
+    macros[4].Definition = NULL;
+    for (int mode = 0; mode < 3 && !g_csFailed; ++mode)
     {
-        log_core("mgsvcs_core: contact shadows hlsl missing (mgsvcs_shaders\\contact_shadows_ps.hlsl)");
-        g_csFailed = 1;
-        return;
-    }
-    sprintf_s(defs[0], sizeof(defs[0]), "%d", g_csSteps);
-    sprintf_s(defs[1], sizeof(defs[1]), "%.4f", (double)g_csLength);
-    sprintf_s(defs[2], sizeof(defs[2]), "%.4f", (double)g_csThickness);
-    sprintf_s(defs[3], sizeof(defs[3]), "%.4f", (double)g_csStrength);
-    sprintf_s(defs[4], sizeof(defs[4]), "%.4f", (double)g_csFadeStart);
-    sprintf_s(defs[5], sizeof(defs[5]), "%.4f", (double)g_csFadeRange);
-    macros[0].Name = "MGSVCS_CS_STEPS";
-    macros[1].Name = "MGSVCS_CS_LENGTH";
-    macros[2].Name = "MGSVCS_CS_THICKNESS";
-    macros[3].Name = "MGSVCS_CS_STRENGTH";
-    macros[4].Name = "MGSVCS_CS_FADE_START";
-    macros[5].Name = "MGSVCS_CS_FADE_RANGE";
-    macros[6].Name = "MGSVCS_CS_DEBUG";
-    for (int i = 0; i < 7; ++i)
-    {
-        macros[i].Definition = defs[i];
-    }
-    macros[7].Name = NULL;
-    macros[7].Definition = NULL;
-    // Variant 0 = normal (INI debug honoured), 1 = red debug view for the hotkey cycle.
-    for (int variant = 0; variant < 2 && !g_csFailed; ++variant)
-    {
-        ID3D11PixelShader** out = variant == 0 ? &g_csPs : &g_csPsDebug;
-        sprintf_s(defs[6], sizeof(defs[6]), "%d", (variant == 1 || g_csDebug) ? 1 : 0);
-        blob = NULL;
-        err = NULL;
-        if (FAILED(D3DCompile(src, strlen(src), "contact_shadows_ps.hlsl", macros, NULL, "main", "ps_5_0",
-                D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err)))
+        sprintf_s(defs[3], sizeof(defs[3]), "%d", mode == 0 ? (g_csDebug ? 1 : 0) : mode);
+        if (!cs_compile(device, "contact_shadows_ps.hlsl", "ps_5_0", macros, &blob) ||
+            FAILED(g_origCreatePs(device, blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &g_csPsMode[mode])))
         {
-            log_core("mgsvcs_core: contact shadows compile failed");
-            if (err)
-            {
-                log_core((const char*)err->GetBufferPointer());
-                err->Release();
-            }
+            g_csPsMode[mode] = NULL;
             g_csFailed = 1;
-            break;
         }
-        if (err)
+        if (blob != NULL)
         {
-            err->Release();
+            blob->Release();
+            blob = NULL;
         }
-        g_inCreateMagenta = 1;
-        if (FAILED(g_origCreatePs(device, blob->GetBufferPointer(), blob->GetBufferSize(), NULL, out)))
-        {
-            *out = NULL;
-            g_csFailed = 1;
-            log_core("mgsvcs_core: contact shadows create failed");
-        }
-        g_inCreateMagenta = 0;
-        blob->Release();
     }
-    free(src);
-    if (g_csPs != NULL && g_csPsDebug != NULL)
+    // Bend setup + main compute shaders.
+    if (!g_csFailed)
     {
-        log_core("mgsvcs_core: contact shadows compiled (+debug view)");
+        macros[0].Name = NULL;
+        macros[0].Definition = NULL;
+        if (!cs_compile(device, "bend_setup_cs.hlsl", "cs_5_0", macros, &blob) ||
+            FAILED(device->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &g_csSetupCs)))
+        {
+            g_csSetupCs = NULL;
+            g_csFailed = 1;
+        }
+        if (blob != NULL)
+        {
+            blob->Release();
+            blob = NULL;
+        }
     }
+    if (!g_csFailed)
+    {
+        sprintf_s(defs[0], sizeof(defs[0]), "%d", g_csSamples);
+        sprintf_s(defs[1], sizeof(defs[1]), "%.5f", (double)g_csThickness);
+        sprintf_s(defs[2], sizeof(defs[2]), "%.5f", (double)g_csBilinear);
+        sprintf_s(defs[3], sizeof(defs[3]), "%.3f", (double)g_csContrast);
+        macros[0].Name = "SAMPLE_COUNT";
+        macros[0].Definition = defs[0];
+        macros[1].Name = "MGSVCS_BEND_THICKNESS";
+        macros[1].Definition = defs[1];
+        macros[2].Name = "MGSVCS_BEND_BILINEAR";
+        macros[2].Definition = defs[2];
+        macros[3].Name = "MGSVCS_BEND_CONTRAST";
+        macros[3].Definition = defs[3];
+        macros[4].Name = NULL;
+        macros[4].Definition = NULL;
+        if (!cs_compile(device, "bend_sss_cs.hlsl", "cs_5_0", macros, &blob) ||
+            FAILED(device->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &g_csBendCs)))
+        {
+            g_csBendCs = NULL;
+            g_csFailed = 1;
+        }
+        if (blob != NULL)
+        {
+            blob->Release();
+            blob = NULL;
+        }
+    }
+    g_inCreateMagenta = 0;
+    log_core(g_csFailed ? "mgsvcs_core: contact shadows disabled (shader build failed, sun stays vanilla)"
+                        : "mgsvcs_core: contact shadows compiled (Bend SSS + 3 composite modes)");
 }
 
 static void cs_release_targets(void)
 {
     for (int i = 0; i < 2; ++i)
     {
-        if (g_csSrv[i] != NULL)
-        {
-            g_csSrv[i]->Release();
-        }
-        if (g_csRtv[i] != NULL)
-        {
-            g_csRtv[i]->Release();
-        }
-        if (g_csTex[i] != NULL)
-        {
-            g_csTex[i]->Release();
-        }
-        g_csSrv[i] = NULL;
-        g_csRtv[i] = NULL;
-        g_csTex[i] = NULL;
+        cs_release((IUnknown**)&g_csSrv[i]);
+        cs_release((IUnknown**)&g_csRtv[i]);
+        cs_release((IUnknown**)&g_csTex[i]);
         g_csFmt[i] = DXGI_FORMAT_UNKNOWN;
     }
+    cs_release((IUnknown**)&g_csMaskSrv);
+    cs_release((IUnknown**)&g_csMaskUav);
+    cs_release((IUnknown**)&g_csMaskTex);
+    cs_release((IUnknown**)&g_csSetupCb);
     g_csW = 0;
     g_csH = 0;
 }
 
-// Caller holds g_csLock. Temporaries match Fox's light buffers (size and RTV format).
+// Size-independent objects, created once. Caller holds g_csLock.
+static int cs_ensure_static_locked(ID3D11Device* dev)
+{
+    D3D11_BUFFER_DESC bd = {};
+    D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+    D3D11_SAMPLER_DESC smp = {};
+    int ok = 1;
+    if (g_csBorder != NULL)
+    {
+        return 1;
+    }
+    // Indirect args: 8 x uint3, written by bend_setup_cs through a raw UAV.
+    bd.ByteWidth = 8 * 12;
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    bd.MiscFlags = D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS | D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+    ok = ok && SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_csArgs));
+    ud.Format = DXGI_FORMAT_R32_TYPELESS;
+    ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    ud.Buffer.NumElements = 8 * 3;
+    ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+    ok = ok && SUCCEEDED(dev->CreateUnorderedAccessView(g_csArgs, &ud, &g_csArgsUav));
+    // Per-dispatch wave offsets [0..7] + light coordinate [8].
+    bd.ByteWidth = 9 * 16;
+    bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    bd.StructureByteStride = 16;
+    ok = ok && SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_csData));
+    ok = ok && SUCCEEDED(dev->CreateUnorderedAccessView(g_csData, NULL, &g_csDataUav));
+    sd.Format = DXGI_FORMAT_UNKNOWN;
+    sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+    sd.Buffer.NumElements = 9;
+    ok = ok && SUCCEEDED(dev->CreateShaderResourceView(g_csData, &sd, &g_csDataSrv));
+    // Dispatch index constant buffers (b12), one per DispatchIndirect.
+    for (int i = 0; i < 8 && ok; ++i)
+    {
+        D3D11_BUFFER_DESC cb = {};
+        D3D11_SUBRESOURCE_DATA init = {};
+        int v[4] = { i, 0, 0, 0 };
+        cb.ByteWidth = 16;
+        cb.Usage = D3D11_USAGE_IMMUTABLE;
+        cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        init.pSysMem = v;
+        ok = SUCCEEDED(dev->CreateBuffer(&cb, &init, &g_csIndexCb[i]));
+    }
+    // Point sampler, clamp-to-border with border = far depth (0), as Bend requires.
+    smp.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+    smp.AddressU = D3D11_TEXTURE_ADDRESS_BORDER;
+    smp.AddressV = D3D11_TEXTURE_ADDRESS_BORDER;
+    smp.AddressW = D3D11_TEXTURE_ADDRESS_BORDER;
+    smp.MaxLOD = D3D11_FLOAT32_MAX;
+    ok = ok && SUCCEEDED(dev->CreateSamplerState(&smp, &g_csBorder));
+    if (!ok)
+    {
+        g_csFailed = 1;
+        log_core("mgsvcs_core: contact shadows buffer creation failed (sun stays vanilla)");
+    }
+    return ok;
+}
+
+// Temporaries match Fox's light buffers (size and RTV format); mask + setup constants per size.
+// Caller holds g_csLock.
 static int cs_ensure_locked(ID3D11Device* dev, UINT w, UINT h, const DXGI_FORMAT fmt[2])
 {
-    int ok = 1;
+    int ok = cs_ensure_static_locked(dev);
+    if (!ok)
+    {
+        return 0;
+    }
     if (g_csW == w && g_csH == h && g_csFmt[0] == fmt[0] && g_csFmt[1] == fmt[1])
     {
         return 1;
@@ -4970,13 +5106,39 @@ static int cs_ensure_locked(ID3D11Device* dev, UINT w, UINT h, const DXGI_FORMAT
     }
     if (ok)
     {
-        char line[128];
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = w;
+        td.Height = h;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+        ok = SUCCEEDED(dev->CreateTexture2D(&td, NULL, &g_csMaskTex)) &&
+            SUCCEEDED(dev->CreateUnorderedAccessView(g_csMaskTex, NULL, &g_csMaskUav)) &&
+            SUCCEEDED(dev->CreateShaderResourceView(g_csMaskTex, NULL, &g_csMaskSrv));
+    }
+    if (ok)
+    {
+        D3D11_BUFFER_DESC cb = {};
+        D3D11_SUBRESOURCE_DATA init = {};
+        float v[8] = { (float)w, (float)h, 0.0f, 0.0f, g_csAxis[0], g_csAxis[1], g_csAxis[2], 0.0f };
+        cb.ByteWidth = sizeof(v);
+        cb.Usage = D3D11_USAGE_IMMUTABLE;
+        cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        init.pSysMem = v;
+        ok = SUCCEEDED(dev->CreateBuffer(&cb, &init, &g_csSetupCb));
+    }
+    if (ok)
+    {
+        char line[160];
         g_csW = w;
         g_csH = h;
         g_csFmt[0] = fmt[0];
         g_csFmt[1] = fmt[1];
-        sprintf_s(line, sizeof(line), "mgsvcs_core: contact shadows targets %ux%u fmt %u/%u", w, h, (unsigned)fmt[0],
-            (unsigned)fmt[1]);
+        sprintf_s(line, sizeof(line), "mgsvcs_core: contact shadows targets %ux%u fmt %u/%u axis %.0f %.0f %.0f", w,
+            h, (unsigned)fmt[0], (unsigned)fmt[1], (double)g_csAxis[0], (double)g_csAxis[1], (double)g_csAxis[2]);
         log_core(line);
     }
     else
@@ -5020,6 +5182,86 @@ static void cs_log_states_once(ID3D11DeviceContext* ctx, int indexed, UINT count
     log_core(line);
 }
 
+// Bend's compute passes on this context. Saves and restores every CS binding it touches.
+static void cs_run_bend(ID3D11DeviceContext* ctx, ID3D11Buffer* const foxCb[2], ID3D11ShaderResourceView* depth)
+{
+    ID3D11ComputeShader* oldCs = NULL;
+    ID3D11ClassInstance* oldInst[16];
+    UINT oldInstCount = 16;
+    ID3D11Buffer* oldCb[2] = { NULL, NULL };
+    ID3D11Buffer* oldCb12[2] = { NULL, NULL };
+    ID3D11ShaderResourceView* oldSrv[2] = { NULL, NULL };
+    ID3D11UnorderedAccessView* oldUav[2] = { NULL, NULL };
+    ID3D11SamplerState* oldSmp = NULL;
+    ID3D11UnorderedAccessView* uav[2];
+    ID3D11ShaderResourceView* srv[2];
+    ID3D11UnorderedAccessView* nullUav[2] = { NULL, NULL };
+    ID3D11ShaderResourceView* nullSrv[2] = { NULL, NULL };
+    const FLOAT one[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+
+    ctx->CSGetShader(&oldCs, oldInst, &oldInstCount);
+    ctx->CSGetConstantBuffers(2, 2, oldCb);
+    ctx->CSGetConstantBuffers(12, 2, oldCb12);
+    ctx->CSGetShaderResources(0, 2, oldSrv);
+    ctx->CSGetUnorderedAccessViews(0, 2, oldUav);
+    ctx->CSGetSamplers(0, 1, &oldSmp);
+
+    // 1) Dispatch list from Fox's live camera + sun.
+    ctx->CSSetShader(g_csSetupCs, NULL, 0);
+    ctx->CSSetConstantBuffers(2, 2, foxCb);
+    ctx->CSSetConstantBuffers(13, 1, &g_csSetupCb);
+    uav[0] = g_csArgsUav;
+    uav[1] = g_csDataUav;
+    ctx->CSSetUnorderedAccessViews(0, 2, uav, NULL);
+    ctx->Dispatch(1, 1, 1);
+
+    // 2) Shadow mask: clear to lit, then Bend's wavefronts.
+    ctx->ClearUnorderedAccessViewFloat(g_csMaskUav, one);
+    uav[0] = g_csMaskUav;
+    uav[1] = NULL;
+    ctx->CSSetUnorderedAccessViews(0, 2, uav, NULL);
+    srv[0] = depth;
+    srv[1] = g_csDataSrv;
+    ctx->CSSetShaderResources(0, 2, srv);
+    ctx->CSSetSamplers(0, 1, &g_csBorder);
+    ctx->CSSetShader(g_csBendCs, NULL, 0);
+    for (UINT i = 0; i < 8; ++i)
+    {
+        ctx->CSSetConstantBuffers(12, 1, &g_csIndexCb[i]);
+        ctx->DispatchIndirect(g_csArgs, i * 12);
+    }
+
+    // Unbind ours before restoring (the mask is read as an SRV next).
+    ctx->CSSetUnorderedAccessViews(0, 2, nullUav, NULL);
+    ctx->CSSetShaderResources(0, 2, nullSrv);
+    ctx->CSSetShader(oldCs, oldInst, oldInstCount);
+    ctx->CSSetConstantBuffers(2, 2, oldCb);
+    ctx->CSSetConstantBuffers(12, 2, oldCb12);
+    ctx->CSSetShaderResources(0, 2, oldSrv);
+    ctx->CSSetUnorderedAccessViews(0, 2, oldUav, NULL);
+    ctx->CSSetSamplers(0, 1, &oldSmp);
+
+    if (oldCs != NULL)
+    {
+        oldCs->Release();
+    }
+    for (UINT i = 0; i < oldInstCount && i < 16; ++i)
+    {
+        if (oldInst[i] != NULL)
+        {
+            oldInst[i]->Release();
+        }
+    }
+    for (int i = 0; i < 2; ++i)
+    {
+        cs_release((IUnknown**)&oldCb[i]);
+        cs_release((IUnknown**)&oldCb12[i]);
+        cs_release((IUnknown**)&oldSrv[i]);
+        cs_release((IUnknown**)&oldUav[i]);
+    }
+    cs_release((IUnknown**)&oldSmp);
+}
+
 typedef void (*CsDrawFn)(ID3D11DeviceContext* ctx, void* fn, UINT a, UINT b, INT c);
 
 static void cs_issue_draw(ID3D11DeviceContext* ctx, void* fn, UINT a, UINT b, INT c)
@@ -5038,22 +5280,29 @@ static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
 {
     ID3D11RenderTargetView* rtv[2] = { NULL, NULL };
     ID3D11DepthStencilView* dsv = NULL;
-    ID3D11ShaderResourceView* oldSrv[2] = { NULL, NULL };
+    ID3D11ShaderResourceView* oldSrv[3] = { NULL, NULL, NULL };
+    ID3D11ShaderResourceView* depth = NULL;
+    ID3D11Buffer* foxCb[2] = { NULL, NULL };
     ID3D11BlendState* oldBlend = NULL;
     FLOAT oldFactor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     UINT oldMask = 0xffffffff;
     ID3D11PixelShader* sun;
+    ID3D11PixelShader* composite;
+    ID3D11ShaderResourceView* srv[3];
     ID3D11Device* dev = NULL;
     D3D11_TEXTURE2D_DESC td = {};
     DXGI_FORMAT fmt[2] = { DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN };
     const FLOAT zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    int live = g_csLive;
     int ok = 1;
 
-    if (!g_csLive || g_csFailed || g_csPs == NULL || fn == NULL || g_origPSSet == NULL || t_lastPsCtx != ctx ||
-        t_lastPs == NULL || (t_lastPs != g_csSunPs[0] && t_lastPs != g_csSunPs[1]))
+    if (live <= 0 || live > 3 || g_csFailed || g_csPsMode[0] == NULL || g_csBendCs == NULL || fn == NULL ||
+        g_origPSSet == NULL || t_lastPsCtx != ctx || t_lastPs == NULL ||
+        (t_lastPs != g_csSunPs[0] && t_lastPs != g_csSunPs[1]))
     {
         return 0;
     }
+    composite = g_csPsMode[live - 1] != NULL ? g_csPsMode[live - 1] : g_csPsMode[0];
     sun = t_lastPs;
     ctx->OMGetRenderTargets(2, rtv, &dsv);
     for (int i = 0; i < 2 && ok; ++i)
@@ -5088,7 +5337,9 @@ static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
             res->Release();
         }
     }
-    ok = ok && td.Width != 0;
+    ctx->PSGetShaderResources(2, 1, &depth);
+    ctx->PSGetConstantBuffers(2, 2, foxCb);
+    ok = ok && td.Width != 0 && depth != NULL && foxCb[0] != NULL && foxCb[1] != NULL;
     if (ok)
     {
         ctx->GetDevice(&dev);
@@ -5099,66 +5350,56 @@ static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
     {
         dev->Release();
     }
-    if (!ok)
+    if (ok)
     {
-        ReleaseSRWLockExclusive(&g_csLock);
-        for (int i = 0; i < 2; ++i)
+        if (!g_csRanLogged)
         {
-            if (rtv[i] != NULL)
-            {
-                rtv[i]->Release();
-            }
+            g_csRanLogged = 1;
+            cs_log_states_once(ctx, indexed, a);
         }
-        if (dsv != NULL)
-        {
-            dsv->Release();
-        }
-        return 0;
+
+        // 1+2) Bend screen-space shadow mask.
+        cs_run_bend(ctx, foxCb, depth);
+
+        ctx->OMGetBlendState(&oldBlend, oldFactor, &oldMask);
+        ctx->PSGetShaderResources(kCsSrvSlot, 3, oldSrv);
+
+        // 3) Fox's sun, unchanged, into our temporaries (overwrite: same values Fox would output).
+        ctx->ClearRenderTargetView(g_csRtv[0], zero);
+        ctx->ClearRenderTargetView(g_csRtv[1], zero);
+        ctx->OMSetRenderTargets(2, g_csRtv, dsv);
+        ctx->OMSetBlendState(NULL, zero, 0xffffffff);
+        issue(ctx, fn, a, b, c);
+
+        // 4) Ours into Fox's buffers with Fox's blend state: temporaries x mask.
+        ctx->OMSetRenderTargets(2, rtv, dsv);
+        ctx->OMSetBlendState(oldBlend, oldFactor, oldMask);
+        g_origPSSet(ctx, composite, NULL, 0);
+        srv[0] = g_csSrv[0];
+        srv[1] = g_csSrv[1];
+        srv[2] = g_csMaskSrv;
+        ctx->PSSetShaderResources(kCsSrvSlot, 3, srv);
+        issue(ctx, fn, a, b, c);
+
+        // Restore as if Fox's sun had drawn.
+        ctx->PSSetShaderResources(kCsSrvSlot, 3, oldSrv);
+        g_origPSSet(ctx, sun, NULL, 0);
     }
-    if (!g_csRanLogged)
-    {
-        g_csRanLogged = 1;
-        cs_log_states_once(ctx, indexed, a);
-    }
-
-    ctx->OMGetBlendState(&oldBlend, oldFactor, &oldMask);
-    ctx->PSGetShaderResources(kCsSrvSlot, 2, oldSrv);
-
-    // 1) Fox's sun, unchanged, into our temporaries (overwrite: same values Fox would output).
-    ctx->ClearRenderTargetView(g_csRtv[0], zero);
-    ctx->ClearRenderTargetView(g_csRtv[1], zero);
-    ctx->OMSetRenderTargets(2, g_csRtv, dsv);
-    ctx->OMSetBlendState(NULL, zero, 0xffffffff);
-    issue(ctx, fn, a, b, c);
-
-    // 2) Ours into Fox's buffers with Fox's blend state: temporaries x contact shadow.
-    ctx->OMSetRenderTargets(2, rtv, dsv);
-    ctx->OMSetBlendState(oldBlend, oldFactor, oldMask);
-    g_origPSSet(ctx, g_csLive == 2 && g_csPsDebug != NULL ? g_csPsDebug : g_csPs, NULL, 0);
-    ctx->PSSetShaderResources(kCsSrvSlot, 2, g_csSrv);
-    issue(ctx, fn, a, b, c);
     ReleaseSRWLockExclusive(&g_csLock);
 
-    // Restore as if Fox's sun had drawn.
-    ctx->PSSetShaderResources(kCsSrvSlot, 2, oldSrv);
-    g_origPSSet(ctx, sun, NULL, 0);
+    for (int i = 0; i < 3; ++i)
+    {
+        cs_release((IUnknown**)&oldSrv[i]);
+    }
     for (int i = 0; i < 2; ++i)
     {
-        if (oldSrv[i] != NULL)
-        {
-            oldSrv[i]->Release();
-        }
-        rtv[i]->Release();
+        cs_release((IUnknown**)&rtv[i]);
+        cs_release((IUnknown**)&foxCb[i]);
     }
-    if (oldBlend != NULL)
-    {
-        oldBlend->Release();
-    }
-    if (dsv != NULL)
-    {
-        dsv->Release();
-    }
-    return 1;
+    cs_release((IUnknown**)&depth);
+    cs_release((IUnknown**)&oldBlend);
+    cs_release((IUnknown**)&dsv);
+    return ok;
 }
 
 static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UINT start)
@@ -5804,12 +6045,12 @@ static DWORD WINAPI ao_toggle_thread(LPVOID param)
             if (down && !prev_cs)
             {
                 char line[96];
-                // ours -> debug view -> Fox -> ours
-                g_csLive = g_csLive == 1 ? 2 : (g_csLive == 2 ? 0 : 1);
-                sprintf_s(line, sizeof(line), "mgsvcs_core: contact shadows live=%d (hotkey; 0 Fox, 1 ours, 2 debug)",
-                    g_csLive);
+                // ours -> Bend mask view -> axis diagnostic -> Fox -> ours
+                g_csLive = g_csLive == 0 ? 1 : (g_csLive >= 3 ? 0 : g_csLive + 1);
+                sprintf_s(line, sizeof(line),
+                    "mgsvcs_core: contact shadows live=%d (hotkey; 0 Fox, 1 ours, 2 mask, 3 axis)", g_csLive);
                 log_core(line);
-                MessageBeep(g_csLive == 1 ? MB_ICONASTERISK : (g_csLive == 2 ? MB_ICONEXCLAMATION : MB_OK));
+                MessageBeep(g_csLive == 1 ? MB_ICONASTERISK : (g_csLive == 0 ? MB_OK : MB_ICONEXCLAMATION));
             }
             prev_cs = down ? 1 : 0;
         }
@@ -6167,20 +6408,36 @@ static void read_ini(void)
             {
                 g_csEnable = atoi(eq + 1) != 0;
             }
-            else if (_stricmp(section, "contact_shadows") == 0 && strstr(line, "steps"))
+            else if (_stricmp(section, "contact_shadows") == 0 && strstr(line, "samples"))
             {
-                g_csSteps = atoi(eq + 1);
-                g_csSteps = g_csSteps < 4 ? 4 : (g_csSteps > 64 ? 64 : g_csSteps);
-            }
-            else if (_stricmp(section, "contact_shadows") == 0 && strstr(line, "length"))
-            {
-                g_csLength = (float)atof(eq + 1);
-                g_csLength = g_csLength < 0.02f ? 0.02f : (g_csLength > 5.0f ? 5.0f : g_csLength);
+                g_csSamples = atoi(eq + 1);
+                g_csSamples = g_csSamples < 16 ? 16 : (g_csSamples > 120 ? 120 : g_csSamples);
             }
             else if (_stricmp(section, "contact_shadows") == 0 && strstr(line, "thickness"))
             {
                 g_csThickness = (float)atof(eq + 1);
-                g_csThickness = g_csThickness < 0.01f ? 0.01f : (g_csThickness > 5.0f ? 5.0f : g_csThickness);
+                g_csThickness = g_csThickness < 0.0005f ? 0.0005f : (g_csThickness > 0.2f ? 0.2f : g_csThickness);
+            }
+            else if (_stricmp(section, "contact_shadows") == 0 && strstr(line, "bilinear"))
+            {
+                g_csBilinear = (float)atof(eq + 1);
+            }
+            else if (_stricmp(section, "contact_shadows") == 0 && strstr(line, "contrast"))
+            {
+                g_csContrast = (float)atof(eq + 1);
+                g_csContrast = g_csContrast < 1.0f ? 1.0f : g_csContrast;
+            }
+            else if (_stricmp(section, "contact_shadows") == 0 && strstr(line, "light_axis"))
+            {
+                float ax = 1.0f;
+                float ay = 1.0f;
+                float az = 1.0f;
+                if (sscanf_s(eq + 1, "%f %f %f", &ax, &ay, &az) == 3)
+                {
+                    g_csAxis[0] = ax < 0.0f ? -1.0f : 1.0f;
+                    g_csAxis[1] = ay < 0.0f ? -1.0f : 1.0f;
+                    g_csAxis[2] = az < 0.0f ? -1.0f : 1.0f;
+                }
             }
             else if (_stricmp(section, "contact_shadows") == 0 && strstr(line, "strength"))
             {
