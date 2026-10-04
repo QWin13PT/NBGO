@@ -67,8 +67,9 @@ float4 main(float4 position : SV_Position) : SV_Target
     return d.g > 0.5 ? float4(m, m, m, 0.0) : float4(0.35, 0.45, 0.9, 0.0) * (0.5 + 0.5 * m);
 #elif MGSVCS_SMAA_PASS == 4
     // GI debug (not SMAA): this frame's screen-space indirect light only (half res, t2), in Fox's
-    // diffuse-light units, compressed x / (1 + x) so bright bounce does not clip. Black = no bounce.
-    float3 g = g_tex2.SampleLevel(g_smaaLinear, texcoord, 0).rgb * 2.0;
+    // diffuse-light units, amplified x8 and compressed x / (1 + x) so weak bounce is visible and
+    // bright bounce does not clip. Black = no bounce. Display only: the effect itself is unscaled.
+    float3 g = g_tex2.SampleLevel(g_smaaLinear, texcoord, 0).rgb * 8.0;
     return float4(g / (1.0 + g), 0.0);
 #else
     float4 offset;

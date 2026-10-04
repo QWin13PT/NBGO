@@ -5600,6 +5600,7 @@ static const uint64_t kGiSunEsPsHash = 0x94ebfbaef8847e35ull;
 static const uint64_t kGiSunPsHash = 0x88bb7688e2536007ull;
 static ID3D11PixelShader* g_giSunPs[2] = { NULL, NULL };
 static ID3D11ComputeShader* g_giCs = NULL;
+static ID3D11ComputeShader* g_giCsNormals = NULL;   // diagnostic variant (live 3)
 static ID3D11ComputeShader* g_giBlurCs = NULL;
 static SRWLOCK g_giLock = SRWLOCK_INIT;
 static ID3D11ShaderResourceView* g_giNormalSrv = NULL;   // Fox G-buffer normal, from this frame's sun draw
@@ -5684,7 +5685,7 @@ static ID3D11ComputeShader* gi_compile_cs(ID3D11Device* device, const char* file
 static void gi_prepare(ID3D11Device* device)
 {
     char defs[6][24];
-    D3D_SHADER_MACRO macros[7];
+    D3D_SHADER_MACRO macros[8];
     if (!gi_armed() || device == NULL || g_giCs != NULL || g_giFailed)
     {
         return;
@@ -5708,6 +5709,12 @@ static void gi_prepare(ID3D11Device* device)
     macros[6].Name = NULL;
     macros[6].Definition = NULL;
     g_giCs = gi_compile_cs(device, "ssilvb_cs.hlsl", macros);
+    // Normal-check variant for the F3 diagnostic view (live 3).
+    macros[6].Name = "MGSVCS_GI_DEBUG_NORMALS";
+    macros[6].Definition = "1";
+    macros[7].Name = NULL;
+    macros[7].Definition = NULL;
+    g_giCsNormals = gi_compile_cs(device, "ssilvb_cs.hlsl", macros);
     macros[0].Name = NULL;
     macros[0].Definition = NULL;
     g_giBlurCs = gi_compile_cs(device, "ssilvb_blur_cs.hlsl", macros);
@@ -5829,7 +5836,7 @@ static void gi_run_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* const 
     ctx->CSSetConstantBuffers(13, 1, &g_giCb);
 
     // 1) gather (half res)
-    ctx->CSSetShader(g_giCs, NULL, 0);
+    ctx->CSSetShader(g_giLive == 3 && g_giCsNormals != NULL ? g_giCsNormals : g_giCs, NULL, 0);
     ctx->CSSetShaderResources(0, 4, in4);
     ctx->CSSetUnorderedAccessViews(0, 1, &g_giUav[0], NULL);
     ctx->Dispatch(gx, gy, 1);
@@ -5942,7 +5949,7 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
 // Indirect-only view for SMAA's last pass.
 static ID3D11ShaderResourceView* gi_view_srv(void)
 {
-    return (g_giLive == 2 && !g_giFailed) ? g_giSrv[1] : NULL;
+    return (g_giLive >= 2 && !g_giFailed) ? g_giSrv[1] : NULL;
 }
 
 #include "mgsvcs_menu.h"
@@ -6635,10 +6642,10 @@ static DWORD WINAPI ao_toggle_thread(LPVOID param)
             if (down && !prev_gi)
             {
                 char line[96];
-                // on -> indirect-only view -> off -> on
-                g_giLive = g_giLive == 0 ? 1 : (g_giLive >= 2 ? 0 : 2);
-                sprintf_s(line, sizeof(line), "mgsvcs_core: gi live=%d (hotkey; 0 off, 1 on, 2 indirect view)",
-                    g_giLive);
+                // on -> indirect-only view -> normal check -> off -> on
+                g_giLive = g_giLive == 0 ? 1 : (g_giLive >= 3 ? 0 : g_giLive + 1);
+                sprintf_s(line, sizeof(line),
+                    "mgsvcs_core: gi live=%d (hotkey; 0 off, 1 on, 2 indirect view, 3 normal check)", g_giLive);
                 log_core(line);
                 MessageBeep(g_giLive == 1 ? MB_ICONASTERISK : (g_giLive == 0 ? MB_OK : MB_ICONEXCLAMATION));
             }

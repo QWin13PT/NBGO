@@ -33,6 +33,9 @@
 #ifndef MGSVCS_GI_THICKNESS
 #define MGSVCS_GI_THICKNESS 1.0
 #endif
+#ifndef MGSVCS_GI_DEBUG_NORMALS
+#define MGSVCS_GI_DEBUG_NORMALS 0
+#endif
 #ifndef MGSVCS_GI_BACKFACE
 #define MGSVCS_GI_BACKFACE 0.0
 #endif
@@ -201,6 +204,26 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 posVS = pos_vs(uv);
     float3 normalVS = fox_normal_gi(fpx);
     float3 viewDir = normalize(-posVS);
+
+#if MGSVCS_GI_DEBUG_NORMALS
+    // Check of fox_normal_gi: compare with a normal rebuilt from depth in the same (GI) space.
+    // Per axis: 1 = signs agree, 0 = disagree, 0.06 = undecided (component small). The SMAA view
+    // (x8, x / (1 + x)) shows 1 -> ~white, 0.06 -> grey, 0 -> black: white = conversion correct.
+    {
+        float2 texel = 1.0 / g_size.xy;
+        float3 px1 = pos_vs(uv + float2(texel.x, 0.0)) - posVS;
+        float3 py1 = pos_vs(uv + float2(0.0, texel.y)) - posVS;
+        float3 nd = normalize(cross(px1, py1));
+        if (dot(nd, viewDir) < 0.0)
+        {
+            nd = -nd;   // face the camera
+        }
+        float3 agree = (nd * normalVS > 0.0) ? 1.0 : 0.0;
+        agree = (abs(nd) < 0.3 || abs(normalVS) < 0.3) ? 0.06 : agree;
+        g_out[id.xy] = float4(agree, posVS.z);
+        return;
+    }
+#endif
     // Pixels per view unit at depth 1 for this half-res target: 0.5 * height * |P11|.
     float halfProjScale = 0.5 * g_size.y * abs(g_scene[5].y);
 
