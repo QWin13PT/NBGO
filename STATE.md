@@ -34,7 +34,8 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] Sun pass hook: redirect design (ADR-0027 amendment), no port
 - [x] Sun draw state logged (Draw(3), additive, stencil ref 10)
 - [x] Contact shadows v1/v2 (our march): darkened all near sun light (human 2026-10-04)
-- [ ] Contact shadows v3: Bend SSS + axis diagnostic (F4: ours/mask/axis/Fox)
+- [x] Contact shadows v3: all modes identical → composite never drawn (stencil written by first draw, HYPOTHESIS)
+- [ ] Contact shadows v4: first draw without DSV; F4 ours/mask/axis/Fox
 - [x] SMAA 1x built (ADR-0026, F5)
 - [x] SMAA in-game A/B vs Fox FXAA (human 2026-10-04: works)
 - [x] DLSS mod source reviewed; velocity/FXAA hashes VERIFIED created (2026-10-03)

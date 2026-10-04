@@ -5216,11 +5216,13 @@ static void cs_log_states_once(ID3D11DeviceContext* ctx, int indexed, UINT count
     }
     sprintf_s(line, sizeof(line),
         "mgsvcs_core: sun draw %s(%u) blend=%d src=%d dst=%d op=%d (rt1 blend=%d) depth=%d write=%d func=%d "
-        "stencil=%d ref=%u",
+        "stencil=%d ref=%u read=%02x write=%02x front(func=%d pass=%d fail=%d dfail=%d) back(func=%d pass=%d)",
         indexed ? "DrawIndexed" : "Draw", count, bs != NULL ? (int)bd.RenderTarget[0].BlendEnable : -1,
         (int)bd.RenderTarget[0].SrcBlend, (int)bd.RenderTarget[0].DestBlend, (int)bd.RenderTarget[0].BlendOp,
         (int)bd.RenderTarget[1].BlendEnable, ds != NULL ? (int)dd.DepthEnable : -1, (int)dd.DepthWriteMask,
-        (int)dd.DepthFunc, (int)dd.StencilEnable, ref);
+        (int)dd.DepthFunc, (int)dd.StencilEnable, ref, (unsigned)dd.StencilReadMask, (unsigned)dd.StencilWriteMask,
+        (int)dd.FrontFace.StencilFunc, (int)dd.FrontFace.StencilPassOp, (int)dd.FrontFace.StencilFailOp,
+        (int)dd.FrontFace.StencilDepthFailOp, (int)dd.BackFace.StencilFunc, (int)dd.BackFace.StencilPassOp);
     log_core(line);
 }
 
@@ -5407,9 +5409,12 @@ static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         ctx->PSGetShaderResources(kCsSrvSlot, 3, oldSrv);
 
         // 3) Fox's sun, unchanged, into our temporaries (overwrite: same values Fox would output).
+        // No depth-stencil view here: Fox's sun state tests *and writes* stencil, so drawing it twice
+        // with the DSV bound made the second (our) draw fail the stencil test everywhere. Without a
+        // DSV this draw covers every pixel; draw 4 then applies Fox's depth/stencil exactly once.
         ctx->ClearRenderTargetView(g_csRtv[0], zero);
         ctx->ClearRenderTargetView(g_csRtv[1], zero);
-        ctx->OMSetRenderTargets(2, g_csRtv, dsv);
+        ctx->OMSetRenderTargets(2, g_csRtv, NULL);
         ctx->OMSetBlendState(NULL, zero, 0xffffffff);
         issue(ctx, fn, a, b, c);
 
