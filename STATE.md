@@ -35,8 +35,8 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] DLAA still-camera trails: dead zone → much better (human 2026-10-04)
 - [x] DLAA input = FXAA t0: sharper, now *too* sharp (human 2026-10-04) → needs jitter
 - [x] DLAA (d) jitter v1 (global upload patch): hung before menu (human 2026-10-04)
-- [ ] DLAA (d) jitter v2 (per-draw private b2, DLAA heartbeat gate) — built + deployed, awaiting test
-- [ ] Float velocity alone (opt-in) after jitter v2 passes
+- [x] DLAA (d) jitter v2: loads fine, static world stable; objects vibrate (human 2026-10-04)
+- [ ] Jitter v2 + float object velocity #6 — deployed, awaiting test
 - [x] DLAA (e) float camera motion runs (log 2026-10-04); Snake still smears slightly
 - [x] DLAA object_bias: 1 = shimmer on Snake (human 2026-10-04); stopgap only, default 0.5
 - [x] Velocity textures = creation #6 (t3) / #7 (rt0), stable over 2 launches
