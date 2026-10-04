@@ -8,7 +8,8 @@
 // Fox's G-buffer stores translucency in g_SpecularTexture.w (VERIFIED: the sun PS reads t1.yxzw and
 // names .w 'outTranslucent').
 //
-// Target 2 receives the applied darkness (1 - shadow) for the mask view in SMAA's last pass.
+// Target 2 receives the applied darkness (1 - shadow) in R and 1 in G (= pixel covered by this sun pass)
+// for the mask view in SMAA's last pass.
 
 #ifndef MGSVCS_CS_STRENGTH
 #define MGSVCS_CS_STRENGTH 1.0
@@ -63,6 +64,6 @@ Output main(float4 position : SV_Position, float4 clipPos : TEXCOORD0, float4 sa
 
     o.diffuse = float4(diffuse.rgb * shadow, diffuse.a);
     o.specular = float4(specular.rgb * shadow, specular.a);
-    o.darkness = float4(1.0 - shadow, 0.0, 0.0, 0.0);
+    o.darkness = float4(1.0 - shadow, 1.0, 0.0, 0.0);
     return o;
 }

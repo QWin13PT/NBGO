@@ -5167,6 +5167,7 @@ static int cs_ensure_locked(ID3D11Device* dev, UINT w, UINT h, const DXGI_FORMAT
             SUCCEEDED(dev->CreateUnorderedAccessView(g_csMaskTex, NULL, &g_csMaskUav)) &&
             SUCCEEDED(dev->CreateShaderResourceView(g_csMaskTex, NULL, &g_csMaskSrv));
         td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        td.Format = DXGI_FORMAT_R8G8_UNORM;   // r = applied darkness, g = covered by the sun pass
         ok = ok && SUCCEEDED(dev->CreateTexture2D(&td, NULL, &g_csDarkTex)) &&
             SUCCEEDED(dev->CreateRenderTargetView(g_csDarkTex, NULL, &g_csDarkRtv)) &&
             SUCCEEDED(dev->CreateShaderResourceView(g_csDarkTex, NULL, &g_csDarkSrv));

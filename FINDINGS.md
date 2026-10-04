@@ -239,6 +239,8 @@ Output reaches 1.0 only for HDR input x ≈ 4.2 (`T + b − b²/(x − T + b) = 
 **VERIFIED (human 2026-10-04, raw-mask view in SMAA's last pass, Angola, `light_axis 1 1 1`):** Bend contact shadows work: shadows fall away from the sun (same direction as Snake's shadow-map shadow), dark at contact points, bush interiors, under gear; open ground white. Human: "Looks much better", but grass shadows should be lighter (thin, translucent). Minor: small black wedges behind pebbles and at rock/tree silhouettes in the mask (barely visible in the lit image).
 Change: receiver translucency from Fox's G-buffer (`g_SpecularTexture.w`, `outTranslucent` in the sun PS) scales shadow strength (`foliage = 0.35`). The mask view now shows the **applied** darkness (composite writes 1 − shadow to a third target with a plain-write blend for that slot).
 
+**VERIFIED (human 2026-10-04):** foliage translucency scaling (`foliage = 0.35`) "works great". Next question from human: draw distance. Our fade was 30→50 m; raised to 80→120 m. Unknown: how far Fox's redirected sun pass reaches (far terrain stays sunlit through another path); mask view now tints uncovered pixels blue.
+
 **Parked (human 2026-10-03):** quality bloom (convolution-only) “doesn’t look good.” ADR-0021. Vanilla bloom stays. Next is grade skip-LUT on `47d41359f6b415ce`.
 
 **VERIFIED (human 2026-10-02, `mgsvcs_core.log`):** `[ao] probe=1` ran. Lines `ao probe=1 (replace 5d24a5d512d7ed88)` and `ao probe replaced 5d24a5d512d7ed88`. Hash match at CreatePixelShader works on the field shader.

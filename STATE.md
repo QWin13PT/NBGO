@@ -38,7 +38,8 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] Contact shadows v4: draws now (stencil root cause VERIFIED)
 - [x] light_axis -1 1 -1: wrong (human); reverted to 1 1 1, axis diagnostic withdrawn (albedo-tinted)
 - [x] Contact shadows work (human 2026-10-04: much better than before)
-- [ ] Foliage translucency (foliage = 0.35) + applied-darkness view; then wedge artefacts
+- [x] Foliage translucency (human 2026-10-04: works great)
+- [ ] Draw distance: fade 80→120 m; blue coverage tint shows where the near sun pass ends; then wedge artefacts
 - [x] SMAA 1x built (ADR-0026, F5)
 - [x] SMAA in-game A/B vs Fox FXAA (human 2026-10-04: works)
 - [x] DLSS mod source reviewed; velocity/FXAA hashes VERIFIED created (2026-10-03)

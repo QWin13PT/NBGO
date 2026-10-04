@@ -57,11 +57,14 @@ float4 main(float4 position : SV_Position) : SV_Target
     SMAABlendingWeightCalculationVS(texcoord, pixcoord, offset);
     return SMAABlendingWeightCalculationPS(texcoord, pixcoord, offset, g_tex0, g_tex1, g_tex2, float4(0.0, 0.0, 0.0, 0.0));
 #elif MGSVCS_SMAA_PASS == 3
-    // Contact-shadow debug (not SMAA): the darkness our sun composite applied this frame, t2
+    // Contact-shadow debug (not SMAA): the darkness our sun composite applied this frame, t2.r
     // (1 - shadow, after foliage/strength/fade), shown as grey (white = lit, black = fully darkened).
+    // t2.g = 1 where the redirected sun pass drew; pixels it never covers (sky, or terrain lit by
+    // another pass) are tinted blue: contact shadows cannot reach them.
     // Drawn at the very end so nothing tints it.
-    float m = 1.0 - g_tex2.Load(int3(position.xy, 0)).r;
-    return float4(m, m, m, 0.0);
+    float2 d = g_tex2.Load(int3(position.xy, 0)).rg;
+    float m = 1.0 - d.r;
+    return d.g > 0.5 ? float4(m, m, m, 0.0) : float4(0.35, 0.45, 0.9, 0.0) * (0.5 + 0.5 * m);
 #else
     float4 offset;
     SMAANeighborhoodBlendingVS(texcoord, offset);
