@@ -191,6 +191,18 @@ All read variants write **alpha = sqrt(L / 32)**, L = Rec.709 luminance **before
 
 **VERIFIED (human 2026-10-04 + log `tonemap combine compiled (+debug view)`, `tonemap bind-time swap active`, F11 cycled 0/1/2):** our `b94d5406d4afc98b` copy with `hue = 0` looks identical to Fox. Fidelity gate for ADR-0025 step 1 passed.
 
+**VERIFIED (human 2026-10-04, tonemap debug view, Angola field, 3 screenshots 2000×1125 = 0.78× of 2560×1440):** Fox TppTonemap params, measured from the bar readout (tick at 1.0 = 199 px, ±1 px ≈ ±0.01):
+
+| Param | Bar | Value |
+|---|---|---|
+| T (end of linear part) | white 119 px | **≈ 0.60** |
+| T + b (asymptote) | yellow 210 px | **≈ 1.05** → b ≈ 0.45 |
+| a·b² (smooth join) | green 198 px | **≈ 1.0** → shoulder joins the line smoothly (a ≈ 4.9) |
+
+Output reaches 1.0 only for HDR input x ≈ 4.2 (`T + b − b²/(x − T + b) = 1`). In daylight free roam almost the whole frame stays in the linear part: magenta (on shoulder) only on small highlights (launcher top, specular spots), no cyan seen. So a different shoulder changes little on screen.
+
+**VERIFIED (human observation, same session):** the readout panel survives on ground and trees but is overwritten wherever sky is behind it, including around tree silhouettes. **The sky is drawn by a later pass, after the combine**, only on far-depth pixels. The white/clipped sky is therefore not caused by TppTonemap (previously HYPOTHESIS). Sky shader not identified yet.
+
 **Parked (human 2026-10-03):** quality bloom (convolution-only) “doesn’t look good.” ADR-0021. Vanilla bloom stays. Next is grade skip-LUT on `47d41359f6b415ce`.
 
 **VERIFIED (human 2026-10-02, `mgsvcs_core.log`):** `[ao] probe=1` ran. Lines `ao probe=1 (replace 5d24a5d512d7ed88)` and `ao probe replaced 5d24a5d512d7ed88`. Hash match at CreatePixelShader works on the field shader.

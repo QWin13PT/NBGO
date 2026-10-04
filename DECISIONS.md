@@ -55,6 +55,10 @@ Only `b94d…` is replaced; other permutations (interiors, rain) stay Fox until 
 
 Any later curve change is one shader edit. If `debug` shows the sky is not from this pass, sky clipping is a separate item (sky shader), not a tonemap change.
 
+
+### Amendment 2026-10-04 — measured curve, no curve change shipped yet
+
+Debug readout: T ≈ 0.60, T + b ≈ 1.05, a·b² ≈ 1.0 (FINDINGS). Daylight frames sit almost entirely in the linear part and the sky is drawn after the combine, so reshaping the shoulder has little visible effect. The copy stays (verified identical, `hue = 0`) as the hook for later work (`hue`, exposure, Phase 5 lighting edits). Sky clipping moves to the sky pass (Phase 6).
 ---
 
 ## ADR-0024 — Phase 4.4 targets DLAA by porting the DLAA subset of Nexus 2615

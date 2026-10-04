@@ -4,7 +4,7 @@ Last updated: 2026-10-04
 
 ## Current phase
 
-**Phase 4.** DLAA **paused** (ADR-0024 amendment). Tonemap combine copy merged (ADR-0025, F11), awaiting fidelity test. SMAA 1x **VERIFIED** (F5). Tonemap copy fidelity **VERIFIED**. Debug view now also draws Fox's curve params (T, T+b, a·b²) as bars top-right. Awaiting debug screenshot.
+**Phase 4.** DLAA **paused** (ADR-0024 amendment). Tonemap combine copy merged (ADR-0025, F11), awaiting fidelity test. SMAA 1x **VERIFIED** (F5). Tonemap: copy verified; Fox curve measured (T≈0.60, max≈1.05, smooth); daylight frame is almost all linear; **sky is a later pass** (not the curve). Next: Phase 4 gate.
 
 ## Game / environment
 
@@ -28,7 +28,8 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] Identify live combine permutation in free roam (`b94d…` DR_VolFog_TppTonemap)
 - [x] Tonemap ADR-0025 (route A, vanilla-exact copy first)
 - [x] Tonemap fidelity: F11 A/B identical (human 2026-10-04, log confirms ours loaded)
-- [ ] Tonemap debug view: where the shoulder applies, is the sky from the combine?
+- [x] Tonemap debug view: shoulder only on small highlights; sky drawn after combine (human 2026-10-04)
+- [ ] Phase 4 gate: toggles/UI/cutscene check, frame-time budget, LEARNING.md
 - [x] SMAA 1x built (ADR-0026, F5)
 - [x] SMAA in-game A/B vs Fox FXAA (human 2026-10-04: works)
 - [x] DLSS mod source reviewed; velocity/FXAA hashes VERIFIED created (2026-10-03)
@@ -51,10 +52,10 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 
 ## HUMAN ACTION REQUIRED
 
-Deploy. Sunny cliff with sky: F11 to debug view (alert beep), one screenshot (bars top-right must be visible). Optional second: a shaded/indoor spot.
+Human choice: close Phase 4 (gate) → Phase 5, or other.
 
 ## Next
 
-If SMAA good: Phase 4 gate review (toggles, budgets, LEARNING.md). Tonemap options (hue, debug) once F11 fidelity passes.
+Phase 4 gate. Then Phase 5 lighting/PBR (tonemap copy is the hook into the combine). Sky clipping → Phase 6 (find sky PS).
 
 **Parked (Phase 4.4):** DLAA (ADR-0024 amendment 2026-10-04). **Parked (Phase 4):** quality bloom (ADR-0021). **Parked (Phase 5):** screen-space sun shadows (ADR-0015). **Parked (Phase 9):** Community Shaders–style menu (ADR-0020).
