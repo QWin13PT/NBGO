@@ -233,7 +233,6 @@ static int g_toneProbe = 0;
 static volatile int g_toneLive = 0;
 static int g_toneHotkey = VK_F11;
 static float g_toneHue = 0.0f;
-static int g_toneDebug = 0;
 static int g_smaaEnable = 0;
 static volatile int g_smaaLive = 0;
 static int g_smaaHotkey = VK_F5;
@@ -1779,38 +1778,20 @@ static HRESULT STDMETHODCALLTYPE HookCreateVertexShader(ID3D11Device* self, cons
 }
 
 // Our copy of Fox's live lighting combine (DR_VolFog_TppTonemap_ps) with tonemap options.
-static ID3D11PixelShader* tone_ps_for_device(ID3D11Device* device)
+// F11 cycles: 0 = Fox original, 1 = ours (INI hue), 2 = ours debug view.
+static ID3D11PixelShader* g_toneDebugPs = NULL;
+
+static ID3D11PixelShader* tone_compile(ID3D11Device* device, const char* src, int debug)
 {
     ID3DBlob* blob = NULL;
     ID3DBlob* err = NULL;
     ID3D11PixelShader* ps = NULL;
-    char* src = NULL;
     char hue_def[16];
     char debug_def[4];
     D3D_SHADER_MACRO macros[3];
 
-    if (device == NULL || g_origCreatePs == NULL)
-    {
-        return NULL;
-    }
-    if (g_toneAltPs != NULL && g_toneDevice == device)
-    {
-        return g_toneAltPs;
-    }
-    if (g_toneAltPs != NULL)
-    {
-        g_toneAltPs->Release();
-        g_toneAltPs = NULL;
-        g_toneDevice = NULL;
-    }
-    src = read_whole_file("mgsvcs_shaders\b94d5406d4afc98b-ps_replace.hlsl");
-    if (src == NULL)
-    {
-        log_core("mgsvcs_core: tonemap hlsl missing (mgsvcs_shaders\b94d5406d4afc98b-ps_replace.hlsl)");
-        return NULL;
-    }
     sprintf_s(hue_def, sizeof(hue_def), "%.3f", (double)g_toneHue);
-    sprintf_s(debug_def, sizeof(debug_def), "%d", g_toneDebug ? 1 : 0);
+    sprintf_s(debug_def, sizeof(debug_def), "%d", debug ? 1 : 0);
     macros[0].Name = "MGSVCS_TONE_HUE";
     macros[0].Definition = hue_def;
     macros[1].Name = "MGSVCS_TONE_DEBUG";
@@ -1826,27 +1807,62 @@ static ID3D11PixelShader* tone_ps_for_device(ID3D11Device* device)
             log_core((const char*)err->GetBufferPointer());
             err->Release();
         }
-        free(src);
         return NULL;
     }
-    free(src);
     if (err)
     {
         err->Release();
     }
     g_inCreateMagenta = 1;
-    if (FAILED(g_origCreatePs(device, blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &ps)) || ps == NULL)
+    if (FAILED(g_origCreatePs(device, blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &ps)))
     {
-        blob->Release();
-        g_inCreateMagenta = 0;
+        ps = NULL;
         log_core("mgsvcs_core: tonemap create failed");
-        return NULL;
     }
     g_inCreateMagenta = 0;
     blob->Release();
-    g_toneAltPs = ps;
+    return ps;
+}
+
+static ID3D11PixelShader* tone_ps_for_device(ID3D11Device* device)
+{
+    char* src = NULL;
+
+    if (device == NULL || g_origCreatePs == NULL)
+    {
+        return NULL;
+    }
+    if (g_toneAltPs != NULL && g_toneDevice == device)
+    {
+        return g_toneAltPs;
+    }
+    if (g_toneAltPs != NULL)
+    {
+        g_toneAltPs->Release();
+        g_toneAltPs = NULL;
+        g_toneDevice = NULL;
+    }
+    if (g_toneDebugPs != NULL)
+    {
+        g_toneDebugPs->Release();
+        g_toneDebugPs = NULL;
+    }
+    src = read_whole_file("mgsvcs_shaders\\b94d5406d4afc98b-ps_replace.hlsl");
+    if (src == NULL)
+    {
+        log_core("mgsvcs_core: tonemap hlsl missing (mgsvcs_shaders\\b94d5406d4afc98b-ps_replace.hlsl)");
+        return NULL;
+    }
+    g_toneAltPs = tone_compile(device, src, 0);
+    g_toneDebugPs = tone_compile(device, src, 1);
+    free(src);
+    if (g_toneAltPs == NULL)
+    {
+        return NULL;
+    }
     g_toneDevice = device;
-    log_core("mgsvcs_core: tonemap combine compiled");
+    log_core(g_toneDebugPs != NULL ? "mgsvcs_core: tonemap combine compiled (+debug view)"
+                                   : "mgsvcs_core: tonemap combine compiled (debug view failed)");
     return g_toneAltPs;
 }
 
@@ -2171,9 +2187,9 @@ static void STDMETHODCALLTYPE HookPSSetShader(
         }
     }
     if (g_toneOrigPs != NULL && g_toneAltPs != NULL &&
-        (shader == g_toneOrigPs || shader == g_toneAltPs))
+        (shader == g_toneOrigPs || shader == g_toneAltPs || (shader == g_toneDebugPs && shader != NULL)))
     {
-        bind = g_toneLive ? g_toneAltPs : g_toneOrigPs;
+        bind = g_toneLive == 2 && g_toneDebugPs != NULL ? g_toneDebugPs : (g_toneLive ? g_toneAltPs : g_toneOrigPs);
         if (!g_toneBindLogged)
         {
             g_toneBindLogged = 1;
@@ -5303,10 +5319,12 @@ static DWORD WINAPI ao_toggle_thread(LPVOID param)
             if (down && !prev_tone)
             {
                 char line[96];
-                g_toneLive = g_toneLive ? 0 : 1;
-                sprintf_s(line, sizeof(line), "mgsvcs_core: tonemap live=%d (hotkey)", g_toneLive);
+                // ours -> debug view -> Fox -> ours
+                g_toneLive = g_toneLive == 1 ? 2 : (g_toneLive == 2 ? 0 : 1);
+                sprintf_s(line, sizeof(line), "mgsvcs_core: tonemap live=%d (hotkey; 0 Fox, 1 ours, 2 debug)",
+                    g_toneLive);
                 log_core(line);
-                MessageBeep(g_toneLive ? MB_ICONASTERISK : MB_OK);
+                MessageBeep(g_toneLive == 1 ? MB_ICONASTERISK : (g_toneLive == 2 ? MB_ICONEXCLAMATION : MB_OK));
             }
             prev_tone = down ? 1 : 0;
         }
@@ -5659,10 +5677,6 @@ static void read_ini(void)
                 {
                     g_toneHue = 1.0f;
                 }
-            }
-            else if (_stricmp(section, "tonemap") == 0 && strstr(line, "debug"))
-            {
-                g_toneDebug = atoi(eq + 1) != 0;
             }
             else if (_stricmp(section, "grade") == 0 && strstr(line, "dither"))
             {

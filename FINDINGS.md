@@ -185,6 +185,10 @@ All read variants write **alpha = sqrt(L / 32)**, L = Rec.709 luminance **before
 
 **VERIFIED (combine census, `mgsvcs_core.log`, free roam):** `b94d5406d4afc98b` (`DR_VolFog_TppTonemap_ps`) is bound once per frame (≈300 per 5 s at 60 fps) in all 140 windows; `9ce87aebefc479b5` and `d7138b85de8a18b7` in 5 windows each. Bindings: albedo t8, diffuse t9, specular t10, depth t11 (point clamp), fog atlas t12 (linear clamp), AO t13; cbuffers b0 cPSSystem, b2 cPSScene (`[21]` projectionParam, `[25].xy` fog), b4 cPSMaterial (`[0].xyz` = TppTonemap a, T, b). Input signature SV_Position + TEXCOORD0 (clip xy). No dither noise in this permutation (unlike `_MD`).
 
+**VERIFIED (human 2026-10-04, F5 A/B; log `smaa compiled (3 passes)`, `smaa targets 2560x1440`, `smaa replaced fxaa draw`):** SMAA 1x in place of Fox FXAA works ("It worked"); F5 toggled 14×, no crash.
+
+**Bug (log 2026-10-04):** first tonemap build never loaded our shader: `tonemap hlsl missing (mgsvcs_shaders94d5…)`. The C path had `` (backspace) instead of `\`. So F11 switched Fox ↔ Fox and the "no difference" result says nothing about fidelity. Fixed; tonemap fidelity is still **untested**.
+
 **Parked (human 2026-10-03):** quality bloom (convolution-only) “doesn’t look good.” ADR-0021. Vanilla bloom stays. Next is grade skip-LUT on `47d41359f6b415ce`.
 
 **VERIFIED (human 2026-10-02, `mgsvcs_core.log`):** `[ao] probe=1` ran. Lines `ao probe=1 (replace 5d24a5d512d7ed88)` and `ao probe replaced 5d24a5d512d7ed88`. Hash match at CreatePixelShader works on the field shader.

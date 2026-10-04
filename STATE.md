@@ -4,7 +4,7 @@ Last updated: 2026-10-04
 
 ## Current phase
 
-**Phase 4.** DLAA **paused** (ADR-0024 amendment). Tonemap combine copy merged (ADR-0025, F11), awaiting fidelity test. SMAA 1x built in place of Fox FXAA (ADR-0026, F5), awaiting test.
+**Phase 4.** DLAA **paused** (ADR-0024 amendment). Tonemap combine copy merged (ADR-0025, F11), awaiting fidelity test. SMAA 1x **VERIFIED** (F5). Tonemap copy: first build never loaded (path bug), fixed; F11 now cycles ours → debug → Fox. Awaiting fidelity test.
 
 ## Game / environment
 
@@ -30,7 +30,7 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [ ] Tonemap fidelity: F11 A/B identical
 - [ ] Tonemap debug view: where the shoulder applies, is the sky from the combine?
 - [x] SMAA 1x built (ADR-0026, F5)
-- [ ] SMAA in-game A/B vs Fox FXAA
+- [x] SMAA in-game A/B vs Fox FXAA (human 2026-10-04: works)
 - [x] DLSS mod source reviewed; velocity/FXAA hashes VERIFIED created (2026-10-03)
 - [x] DLAA (a) observe: velocity + FXAA run 1/frame, deferred, 2560×1440 (human 2026-10-03)
 - [x] DLAA (b) velocity debug view (F7) — objects light up (human 2026-10-03)
@@ -51,7 +51,7 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 
 ## HUMAN ACTION REQUIRED
 
-Deploy. (1) F11 tonemap A/B: must be identical. (2) F5 SMAA vs FXAA A/B on edges (fences, rooftops, rifle, Snake silhouette). Send pairs + log.
+Deploy. Log must show `tonemap combine compiled (+debug view)`. F11 cycle at the sunny cliff: ours vs Fox identical? Debug view screenshot (where magenta/cyan appear, sky included?).
 
 ## Next
 
