@@ -275,6 +275,7 @@ static void menu_save(void)
     ok &= ini_set_int("gi", "steps", g_giSteps);
     ok &= ini_set_int("gi", "rotations", g_giRotations);
     ok &= ini_set_int("gi", "ao_indirect_only", g_giAoIndirect);
+    ok &= ini_set_float("gi", "saturation", g_giSaturation);
     ok &= ini_set_float("tonemap", "hue", g_toneHue);
     ok &= ini_set_float("grade", "contrast", g_gradeContrast);
     ok &= ini_set_float("grade", "saturation", g_gradeSaturation);
@@ -403,6 +404,10 @@ static void menu_draw_ui(void)
             ImGui::SliderInt("Steps##gi", &g_giSteps, 4, 32);
             ImGui::SliderInt("Directions##gi", &g_giRotations, 1, 8);
             ImGui::SliderFloat("Light through leaves##gi", &g_giBackface, 0.0f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Bounce saturation##gi", &g_giSaturation, 0.0f, 4.0f, "%.2f");
+            menu_help("Bounce only = exactly the light GI adds to the final picture (surface colour, AO, "
+                "tonemap and grade included), no direct light. Saturation > 1 makes colour bleed "
+                "(red barrel, green grass) read more strongly; 1 = physical.");
             bool aoInd = g_giAoIndirect != 0;
             if (ImGui::Checkbox("AO only on indirect light##gi", &aoInd))
             {

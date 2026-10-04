@@ -57,6 +57,7 @@ cbuffer cMgsvcsGiParams : register(b12)
 {
     float4 g_giP0;
     float4 g_giP1;   // w > 0.5: AO only on indirect light
+    float4 g_giP2;   // x > 0.5: bounce-only view, y: bounce saturation (1 = physical)
 };
 
 // Edge-aware upsample: the 4 nearest half-res texels, bilinear weights x view-depth similarity.
@@ -109,8 +110,17 @@ float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Targ
     float ao = inOcclusion.Sample(g_samplerLinear_Wrap, uv).x;
 #if MGSVCS_TONE_GI
     float3 gi = depth > 0.0 ? gi_upsample(uv, viewZ) : 0.0;   // intensity already applied in ssilvb_cs
+    // Bounce saturation: artistic boost of the bounce colour at the same brightness (1 = physical).
+    float giLum = dot(gi, float3(0.2125, 0.7154, 0.0721));
+    gi = max(lerp(giLum.xxx, gi, g_giP2.y), 0.0);
     float3 hdr;
-    if (g_giP1.w > 0.5)
+    if (g_giP2.x > 0.5)
+    {
+        // Bounce-only view: exactly the light GI adds to the final image (AO, albedo, fog
+        // attenuation, tonemap and grade all as in the normal path), with no direct light.
+        hdr = ao * gi * albedo;
+    }
+    else if (g_giP1.w > 0.5)
     {
         int2 spx = int2(position.xy);
         float2 dark = g_csDarkness.Load(int3(spx, 0)).rg;
@@ -139,7 +149,11 @@ float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Targ
     float4 f1 = g_tex_fog.Sample(g_samplerLinear_Clamp, fuv.zw);
     float4 fog = f0 * (1.0 - zBlend) + f1 * zBlend;
     fog.rgb *= g_scene[25].y;
+#if MGSVCS_TONE_GI
+    hdr = g_giP2.x > 0.5 ? hdr * fog.a : hdr * fog.a + fog.rgb;   // view: no fog in-scatter
+#else
     hdr = hdr * fog.a + fog.rgb;
+#endif
 
     float lum = dot(hdr, kLuma709) * (1.0 / 32.0);
     float alpha = lum * rsqrt(max(lum, 1.0 / 512.0));

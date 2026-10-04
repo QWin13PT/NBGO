@@ -263,7 +263,8 @@ static float g_giThickness = 1.0f;
 static float g_giExp = 1.0f;
 static float g_giBackface = 0.0f;
 static volatile int g_giFailed = 0;
-static int g_giAoIndirect = 0;              // AO only on indirect light (needs contact shadows for the sun split)
+static int g_giAoIndirect = 0;
+static float g_giSaturation = 1.0f;          // bounce colour boost at equal brightness (1 = physical)              // AO only on indirect light (needs contact shadows for the sun split)
 static volatile int g_csSunFresh = 0;       // contact-shadow redirect produced this frame's sun-only light
 static ID3D11PixelShader* g_toneOrigPs = NULL;
 static ID3D11PixelShader* g_toneAltPs = NULL;
@@ -5755,7 +5756,7 @@ static int gi_ensure_locked(ID3D11Device* dev, UINT fullW, UINT fullH)
     if (g_giParamsCb == NULL)
     {
         D3D11_BUFFER_DESC pb = {};
-        pb.ByteWidth = 32;
+        pb.ByteWidth = 48;
         pb.Usage = D3D11_USAGE_DEFAULT;
         pb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (FAILED(dev->CreateBuffer(&pb, NULL, &g_giParamsCb)))
@@ -5894,7 +5895,7 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
     ID3D11ShaderResourceView* oldPs[3] = { NULL, NULL, NULL };   // t14..t16
     ID3D11ShaderResourceView* psIn[3];
     ID3D11Buffer* oldPsCb12 = NULL;
-    float params[8];
+    float params[12];
     ID3D11Buffer* sceneCb = NULL;
     ID3D11Resource* res = NULL;
     ID3D11Texture2D* tex = NULL;
@@ -5936,6 +5937,10 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         params[5] = (float)g_giSteps;
         params[6] = (float)g_giRotations;
         params[7] = g_giAoIndirect ? 1.0f : 0.0f;
+        params[8] = g_giLive == 2 ? 1.0f : 0.0f;   // bounce-only view (rendered by the combine itself)
+        params[9] = g_giSaturation;
+        params[10] = 0.0f;
+        params[11] = 0.0f;
         ctx->UpdateSubresource(g_giParamsCb, 0, NULL, params, 0, 0);
         in4[0] = combine[3];       // depth
         in4[1] = g_giNormalSrv;    // normal
@@ -5983,7 +5988,7 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
 // Indirect-only view for SMAA's last pass.
 static ID3D11ShaderResourceView* gi_view_srv(void)
 {
-    return (g_giLive >= 2 && !g_giFailed) ? g_giSrv[1] : NULL;
+    return (g_giLive == 3 && !g_giFailed) ? g_giSrv[1] : NULL;   // normal check only
 }
 
 #include "mgsvcs_menu.h"
@@ -7109,6 +7114,11 @@ static void read_ini(void)
             {
                 g_giExp = (float)atof(eq + 1);
                 g_giExp = g_giExp < 1.0f ? 1.0f : (g_giExp > 3.0f ? 3.0f : g_giExp);
+            }
+            else if (_stricmp(section, "gi") == 0 && strstr(line, "saturation"))
+            {
+                g_giSaturation = (float)atof(eq + 1);
+                g_giSaturation = g_giSaturation < 0.0f ? 0.0f : (g_giSaturation > 4.0f ? 4.0f : g_giSaturation);
             }
             else if (_stricmp(section, "gi") == 0 && strstr(line, "ao_indirect_only"))
             {

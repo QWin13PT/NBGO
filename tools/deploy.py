@@ -255,6 +255,7 @@ MENU_SAVED_KEYS = {
     ("gi", "steps"),
     ("gi", "rotations"),
     ("gi", "ao_indirect_only"),
+    ("gi", "saturation"),
     ("tonemap", "hue"),
     ("grade", "contrast"),
     ("grade", "saturation"),
