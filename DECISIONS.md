@@ -4,6 +4,50 @@ Architecture Decision Records. Newest first.
 
 ---
 
+## ADR-0030 — Phase 6 plan: realistic sky, atmosphere and clouds within Fox's art direction
+
+**Status:** proposed (human approval pending)  
+**Date:** 2026-10-04  
+**Phase:** 6
+
+### Goal
+
+As realistic as possible while keeping MGSV's look. Fox's own stated aim was photorealism (GDC 2013, "Photorealism Through the Eyes of a FOX"), so realism and the original vision mostly agree; the risk is mood and palette.
+
+### What Fox already does (evidence)
+
+- Sky: approximate Mie + Rayleigh, sun from an earth model; **sunset red boosted by hand, night brighter than reality**; ~5000 stars (mag ≤ 6) from a star chart (CGWorld 2015, `reference/prior_art/cgworld_2015.md`). Bruneton-style precompute shaders `Sky_*` (transmittance, irradiance, single + multiple inscatter) **VERIFIED** dumped.
+- Extra High: a **simple raymarched cloud layer** (CGWorld). Cloud **shadows** exist (`g_CloudTexture` in the sun pass, **VERIFIED**).
+- The sky is drawn **after** the lighting combine, on far-depth pixels, into the 8-bit buffer (**VERIFIED** human observation); it clips to white near the sun.
+- Volumetric fog atlas (128 slices) feeds the combine (**VERIFIED**).
+
+### Guardrails (Kojima vision)
+
+1. Drive everything from Fox's live values (sun colour/direction, fog, cloud coverage, time of day, weather). No fixed presets of ours.
+2. Keep the hand-made choices: boosted sunset red, bright nights, heavy haze/dust, per-region FILTERLUT grade last.
+3. Copy first (vanilla-identical, hotkey A/B), then improve, as in Phases 4–5.
+4. Check cutscenes and every weather state (clear, cloudy, rain, sandstorm, fog) and time (dawn, noon, dusk, night) at each gate.
+5. No external copyrighted assets: noise is generated at startup; stars stay Fox's.
+
+### Steps (each gated)
+
+| Step | Work | Gate |
+|---|---|---|
+| 6.0 Recon | Logging session(s): sky draw(s) after the combine, cloud layer pass, sun disk/moon/stars, VolFog fill pass, which cbuffers carry time of day / weather / cloud coverage. Capture dawn, noon, dusk, night, cloudy, sandstorm. | FINDINGS sky table with hashes, inputs, outputs |
+| 6.1 Sky copy | Our copy of the sky PS (redirect or replacement), identical to Fox | F-key A/B identical |
+| 6.2 Sky highlights | Give the sky the same tonemap shoulder as the scene (Fox TppTonemap params, ADR-0025) instead of hard clipping, so the sun area keeps its gradient; alpha = scene luminance encoding for bloom/exposure | No white blob near the sun; dusk/night colour unchanged |
+| 6.3 Atmosphere quality | Reuse Fox's own scattering tables (higher precision / resolution if needed) for sky and aerial perspective; sun disk limb darkening; keep Fox's sunset boost and night level | Sky and distant haze match each other at all times of day |
+| 6.4 Volumetric clouds | Upgrade Fox's simple cloud layer: raymarched (Nubis-style), startup-generated Perlin-Worley noise, coverage from Fox's weather/cloud data so clouds sit where Fox's cloud shadows fall; quarter res + temporal reprojection (a distant layer reprojects from camera rotation alone, which our decoded matrices give); depth-correct compositing with Fox's fog | ≤ 2 ms, no popping through terrain, stable across weather/time |
+| 6.5 Light shafts | God rays from sun using depth + cloud transmittance (screen-space first; froxel injection into Fox's VolFog if recon shows it is reachable) | Shafts only where geometry/clouds occlude the sun; no streaks at night |
+| 6.6 Phase gate | All weathers × times × cutscenes, budget measured (uncapped FPS) | AGENTS §8 Phase 6 gate |
+
+### Open questions for the human
+
+- Clouds: upgrade Fox's layer in place, or add ours above and fade Fox's out?
+- Order: sky highlights → clouds → shafts (recommended) or clouds first?
+
+---
+
 ## ADR-0029 — Screen-space indirect light: visibility bitmask (SSILVB) in our combine copy
 
 **Status:** accepted  
