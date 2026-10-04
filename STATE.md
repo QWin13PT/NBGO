@@ -4,7 +4,7 @@ Last updated: 2026-10-04
 
 ## Current phase
 
-**Phase 4.** DLAA **paused** (ADR-0024 amendment). Tonemap combine copy merged (ADR-0025, F11), awaiting fidelity test. Next: spatial AA replacing Fox FXAA (ADR-0026, pending).
+**Phase 4.** DLAA **paused** (ADR-0024 amendment). Tonemap combine copy merged (ADR-0025, F11), awaiting fidelity test. SMAA 1x built in place of Fox FXAA (ADR-0026, F5), awaiting test.
 
 ## Game / environment
 
@@ -29,7 +29,8 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] Tonemap ADR-0025 (route A, vanilla-exact copy first)
 - [ ] Tonemap fidelity: F11 A/B identical
 - [ ] Tonemap debug view: where the shoulder applies, is the sky from the combine?
-- [ ] Spatial AA replacing Fox FXAA (ADR-0026)
+- [x] SMAA 1x built (ADR-0026, F5)
+- [ ] SMAA in-game A/B vs Fox FXAA
 - [x] DLSS mod source reviewed; velocity/FXAA hashes VERIFIED created (2026-10-03)
 - [x] DLAA (a) observe: velocity + FXAA run 1/frame, deferred, 2560×1440 (human 2026-10-03)
 - [x] DLAA (b) velocity debug view (F7) — objects light up (human 2026-10-03)
@@ -50,10 +51,10 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 
 ## HUMAN ACTION REQUIRED
 
-Decide SMAA source download (iryoku/smaa, MIT). Optional now: deploy merged build, F11 A/B (tonemap fidelity).
+Deploy. (1) F11 tonemap A/B: must be identical. (2) F5 SMAA vs FXAA A/B on edges (fences, rooftops, rifle, Snake silhouette). Send pairs + log.
 
 ## Next
 
-SMAA 1x in place of Fox FXAA `b728ad3ba40157d9` (edge detect → blend weights → neighbourhood blend), toggle vs FXAA. Then tonemap options (hue, debug), then Phase 4 gate / Phase 5.
+If SMAA good: Phase 4 gate review (toggles, budgets, LEARNING.md). Tonemap options (hue, debug) once F11 fidelity passes.
 
 **Parked (Phase 4.4):** DLAA (ADR-0024 amendment 2026-10-04). **Parked (Phase 4):** quality bloom (ADR-0021). **Parked (Phase 5):** screen-space sun shadows (ADR-0015). **Parked (Phase 9):** Community Shaders–style menu (ADR-0020).

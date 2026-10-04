@@ -301,3 +301,11 @@ Storing colours bent (here: square-rooted) so dark tones get more precision in 8
 ## Jitter
 
 Moving the camera by a tiny, different sub-pixel amount every frame. Each frame then samples slightly different points inside each pixel; TAA/DLAA combines them into a smoother, sharper image.
+
+## FXAA
+
+Fast Approximate Anti-Aliasing. One full-screen pass that finds high-contrast edges and blurs across them. Cheap, but softens texture detail too. Fox's game uses it.
+
+## SMAA
+
+Subpixel Morphological Anti-Aliasing. Three passes: find edges, work out each edge's shape (using precomputed lookup tables), then blend only along that shape. Sharper than FXAA because it leaves non-edge detail alone.

@@ -66,3 +66,7 @@ Desktop.ini
 
 # NVIDIA DLSS SDK (NVIDIA license) - fetched by tools/fetch_dlss_sdk.py, never commit
 third_party/
+
+# SMAA upstream AreaTex.h is 1.17 MB (over the 1 MB hook limit); the compact copy
+# src/plugin/smaa_areatex.h is committed instead (same bytes).
+reference/smaa/AreaTex.h

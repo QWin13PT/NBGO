@@ -26,6 +26,9 @@
 #include "mgsvcs_bridge.h"
 #include "mgsvcs_dlaa.h"
 #include "mgsvcs_scene_shader.h"
+// SMAA lookup tables (Jimenez et al. 2013, MIT, reference/smaa/LICENSE.txt).
+#include "smaa_areatex.h"
+#include "../../reference/smaa/SearchTex.h"
 #include <unordered_map>
 #pragma comment(lib, "nvsdk_ngx_d.lib")
 #pragma comment(lib, "advapi32.lib")  // NGX reads the driver path from the registry
@@ -231,6 +234,10 @@ static volatile int g_toneLive = 0;
 static int g_toneHotkey = VK_F11;
 static float g_toneHue = 0.0f;
 static int g_toneDebug = 0;
+static int g_smaaEnable = 0;
+static volatile int g_smaaLive = 0;
+static int g_smaaHotkey = VK_F5;
+static int g_smaaDebug = 0;
 static ID3D11PixelShader* g_toneOrigPs = NULL;
 static ID3D11PixelShader* g_toneAltPs = NULL;
 static ID3D11Device* g_toneDevice = NULL;
@@ -361,6 +368,11 @@ static int grade_armed(void)
     return g_gradeProbe || g_gradeEnable;
 }
 
+static int smaa_armed(void)
+{
+    return g_smaaEnable;
+}
+
 static int tone_armed(void)
 {
     return g_toneProbe;
@@ -378,7 +390,7 @@ static int dlaa_armed(void)
 
 static int replacements_armed(void)
 {
-    return ao_armed() || bloom_armed() || grade_armed() || tone_armed() || hud_armed() || dlaa_armed();
+    return ao_armed() || bloom_armed() || grade_armed() || tone_armed() || smaa_armed() || hud_armed() || dlaa_armed();
 }
 
 static void log_core(const char* line);
@@ -1838,6 +1850,8 @@ static ID3D11PixelShader* tone_ps_for_device(ID3D11Device* device)
     return g_toneAltPs;
 }
 
+static void smaa_on_fxaa_created(ID3D11Device* device, ID3D11PixelShader* fxaa);
+
 static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
     ID3D11Device* self,
     const void* bytecode,
@@ -1876,6 +1890,11 @@ static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
             }
             tone_ps_for_device(self);
             log_core("mgsvcs_core: tonemap combine captured b94d5406d4afc98b");
+        }
+        if (!g_inCreateMagenta && smaa_armed() && bytecode != NULL && length != 0 && out_shader != NULL &&
+            *out_shader != NULL && fnv1a64(bytecode, (size_t)length) == kDlaaFxaaPsHash)
+        {
+            smaa_on_fxaa_created(self, *out_shader);
         }
         if (dlaa_armed() && bytecode != NULL && length != 0 && out_shader != NULL && *out_shader != NULL)
         {
@@ -4278,10 +4297,373 @@ static void STDMETHODCALLTYPE HookDrawInstancedIndirect(ID3D11DeviceContext* sel
     }
 }
 
+// ---------------------------------------------------------------------------
+// SMAA 1x in place of Fox FXAA (ADR-0026). Fox's FXAA draw (Draw(3), fullscreen, often on a
+// deferred context) is replaced by three passes with Fox's VS still bound:
+// edges (RG8) -> blend weights (RGBA8) -> neighbourhood blend into FXAA's own render target.
+static ID3D11PixelShader* g_smaaFxaaPs = NULL;
+static ID3D11PixelShader* g_smaaPs[3] = { NULL, NULL, NULL };
+static SRWLOCK g_smaaLock = SRWLOCK_INIT;
+static ID3D11Texture2D* g_smaaEdgesTex = NULL;
+static ID3D11RenderTargetView* g_smaaEdgesRtv = NULL;
+static ID3D11ShaderResourceView* g_smaaEdgesSrv = NULL;
+static ID3D11Texture2D* g_smaaBlendTex = NULL;
+static ID3D11RenderTargetView* g_smaaBlendRtv = NULL;
+static ID3D11ShaderResourceView* g_smaaBlendSrv = NULL;
+static ID3D11ShaderResourceView* g_smaaAreaSrv = NULL;
+static ID3D11ShaderResourceView* g_smaaSearchSrv = NULL;
+static ID3D11Buffer* g_smaaCb = NULL;
+static ID3D11SamplerState* g_smaaSamplers[2] = { NULL, NULL };
+static UINT g_smaaW = 0;
+static UINT g_smaaH = 0;
+static volatile int g_smaaFailed = 0;
+static int g_smaaRanLogged = 0;
+static const UINT kSmaaCbSlot = 13;
+
+static void smaa_on_fxaa_created(ID3D11Device* device, ID3D11PixelShader* fxaa)
+{
+    char* src;
+    int pass;
+    if (!smaa_armed() || device == NULL || fxaa == NULL || g_smaaPs[0] != NULL)
+    {
+        return;
+    }
+    g_smaaFxaaPs = fxaa;
+    g_smaaFxaaPs->AddRef();
+    src = read_whole_file("mgsvcs_shaders\\smaa_ps.hlsl");
+    if (src == NULL)
+    {
+        log_core("mgsvcs_core: smaa hlsl missing (mgsvcs_shaders\\smaa_ps.hlsl)");
+        g_smaaFailed = 1;
+        return;
+    }
+    for (pass = 0; pass < 3; ++pass)
+    {
+        ID3DBlob* blob = NULL;
+        ID3DBlob* err = NULL;
+        char pass_def[4];
+        char debug_def[4];
+        D3D_SHADER_MACRO macros[3];
+        sprintf_s(pass_def, sizeof(pass_def), "%d", pass);
+        sprintf_s(debug_def, sizeof(debug_def), "%d", g_smaaDebug ? 1 : 0);
+        macros[0].Name = "MGSVCS_SMAA_PASS";
+        macros[0].Definition = pass_def;
+        macros[1].Name = "MGSVCS_SMAA_DEBUG";
+        macros[1].Definition = debug_def;
+        macros[2].Name = NULL;
+        macros[2].Definition = NULL;
+        // Source name is a path so #include "SMAA.hlsli" resolves next to it.
+        if (FAILED(D3DCompile(src, strlen(src), "mgsvcs_shaders\\smaa_ps.hlsl", macros,
+                D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err)))
+        {
+            log_core("mgsvcs_core: smaa compile failed");
+            if (err)
+            {
+                log_core((const char*)err->GetBufferPointer());
+                err->Release();
+            }
+            g_smaaFailed = 1;
+            break;
+        }
+        if (err)
+        {
+            err->Release();
+        }
+        g_inCreateMagenta = 1;
+        if (FAILED(g_origCreatePs(device, blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &g_smaaPs[pass])))
+        {
+            g_smaaPs[pass] = NULL;
+            g_smaaFailed = 1;
+        }
+        g_inCreateMagenta = 0;
+        blob->Release();
+        if (g_smaaFailed)
+        {
+            log_core("mgsvcs_core: smaa create failed");
+            break;
+        }
+    }
+    free(src);
+    if (!g_smaaFailed)
+    {
+        log_core("mgsvcs_core: smaa compiled (3 passes), fxaa b728ad3ba40157d9 captured");
+    }
+}
+
+static void smaa_release_size_resources(void)
+{
+    ID3D11DeviceChild* items[7] = { g_smaaEdgesTex, g_smaaEdgesRtv, g_smaaEdgesSrv, g_smaaBlendTex, g_smaaBlendRtv,
+        g_smaaBlendSrv, g_smaaCb };
+    int i;
+    for (i = 0; i < 7; ++i)
+    {
+        if (items[i] != NULL)
+        {
+            items[i]->Release();
+        }
+    }
+    g_smaaEdgesTex = NULL;
+    g_smaaEdgesRtv = NULL;
+    g_smaaEdgesSrv = NULL;
+    g_smaaBlendTex = NULL;
+    g_smaaBlendRtv = NULL;
+    g_smaaBlendSrv = NULL;
+    g_smaaCb = NULL;
+    g_smaaW = 0;
+    g_smaaH = 0;
+}
+
+static int smaa_make_target(ID3D11Device* dev, UINT w, UINT h, DXGI_FORMAT fmt, ID3D11Texture2D** tex,
+    ID3D11RenderTargetView** rtv, ID3D11ShaderResourceView** srv)
+{
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = w;
+    td.Height = h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = fmt;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    return SUCCEEDED(dev->CreateTexture2D(&td, NULL, tex)) && SUCCEEDED(dev->CreateRenderTargetView(*tex, NULL, rtv)) &&
+        SUCCEEDED(dev->CreateShaderResourceView(*tex, NULL, srv));
+}
+
+static int smaa_make_lut(ID3D11Device* dev, UINT w, UINT h, UINT pitch, DXGI_FORMAT fmt, const void* bytes,
+    ID3D11ShaderResourceView** srv)
+{
+    D3D11_TEXTURE2D_DESC td = {};
+    D3D11_SUBRESOURCE_DATA init = {};
+    ID3D11Texture2D* tex = NULL;
+    int ok;
+    td.Width = w;
+    td.Height = h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = fmt;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    init.pSysMem = bytes;
+    init.SysMemPitch = pitch;
+    if (FAILED(dev->CreateTexture2D(&td, &init, &tex)))
+    {
+        return 0;
+    }
+    ok = SUCCEEDED(dev->CreateShaderResourceView(tex, NULL, srv));
+    tex->Release();
+    return ok;
+}
+
+// Creates (once) the lookup textures and samplers, and (per size) the two targets + metrics.
+// Caller holds g_smaaLock exclusively.
+static int smaa_ensure_locked(ID3D11Device* dev, UINT w, UINT h)
+{
+    int ok = 1;
+    if (g_smaaAreaSrv == NULL)
+    {
+        D3D11_SAMPLER_DESC sd = {};
+        sd.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.MaxLOD = D3D11_FLOAT32_MAX;
+        sd.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+        ok = smaa_make_lut(dev, AREATEX_WIDTH, AREATEX_HEIGHT, AREATEX_PITCH, DXGI_FORMAT_R8G8_UNORM, areaTexBytes,
+                 &g_smaaAreaSrv) &&
+            smaa_make_lut(dev, SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT, SEARCHTEX_PITCH, DXGI_FORMAT_R8_UNORM, searchTexBytes,
+                &g_smaaSearchSrv) &&
+            SUCCEEDED(dev->CreateSamplerState(&sd, &g_smaaSamplers[0]));
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+        ok = ok && SUCCEEDED(dev->CreateSamplerState(&sd, &g_smaaSamplers[1]));
+    }
+    if (ok && (g_smaaW != w || g_smaaH != h))
+    {
+        D3D11_BUFFER_DESC bd = {};
+        D3D11_SUBRESOURCE_DATA init = {};
+        float metrics[4] = { 1.0f / (float)w, 1.0f / (float)h, (float)w, (float)h };
+        smaa_release_size_resources();
+        bd.ByteWidth = sizeof(metrics);
+        bd.Usage = D3D11_USAGE_IMMUTABLE;
+        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        init.pSysMem = metrics;
+        ok = smaa_make_target(dev, w, h, DXGI_FORMAT_R8G8_UNORM, &g_smaaEdgesTex, &g_smaaEdgesRtv, &g_smaaEdgesSrv) &&
+            smaa_make_target(dev, w, h, DXGI_FORMAT_R8G8B8A8_UNORM, &g_smaaBlendTex, &g_smaaBlendRtv,
+                &g_smaaBlendSrv) &&
+            SUCCEEDED(dev->CreateBuffer(&bd, &init, &g_smaaCb));
+        if (ok)
+        {
+            char line[96];
+            g_smaaW = w;
+            g_smaaH = h;
+            sprintf_s(line, sizeof(line), "mgsvcs_core: smaa targets %ux%u", w, h);
+            log_core(line);
+        }
+        else
+        {
+            smaa_release_size_resources();
+        }
+    }
+    if (!ok)
+    {
+        g_smaaFailed = 1;
+        log_core("mgsvcs_core: smaa resource creation failed (falling back to Fox FXAA)");
+    }
+    return ok;
+}
+
+static void smaa_release_array(IUnknown** items, int n)
+{
+    int i;
+    for (i = 0; i < n; ++i)
+    {
+        if (items[i] != NULL)
+        {
+            items[i]->Release();
+        }
+    }
+}
+
+// Returns 1 when SMAA replaced Fox's FXAA draw on this context.
+static int smaa_draw(ID3D11DeviceContext* ctx, DrawFn draw, UINT count, UINT start)
+{
+    ID3D11RenderTargetView* rtv = NULL;
+    ID3D11DepthStencilView* dsv = NULL;
+    ID3D11ShaderResourceView* oldSrv[3] = { NULL, NULL, NULL };
+    ID3D11SamplerState* oldSamp[2] = { NULL, NULL };
+    ID3D11Buffer* oldCb = NULL;
+    ID3D11BlendState* oldBlend = NULL;
+    FLOAT oldFactor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    UINT oldMask = 0xffffffff;
+    ID3D11Resource* res = NULL;
+    ID3D11Texture2D* tex = NULL;
+    ID3D11Device* dev = NULL;
+    D3D11_TEXTURE2D_DESC td = {};
+    ID3D11ShaderResourceView* srv[3];
+    const FLOAT zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    int ok;
+
+    if (!g_smaaLive || g_smaaFailed || g_smaaPs[2] == NULL || draw == NULL || g_origPSSet == NULL ||
+        g_smaaFxaaPs == NULL || t_lastPsCtx != ctx || t_lastPs != g_smaaFxaaPs)
+    {
+        return 0;
+    }
+    ctx->OMGetRenderTargets(1, &rtv, &dsv);
+    if (rtv == NULL)
+    {
+        if (dsv != NULL)
+        {
+            dsv->Release();
+        }
+        return 0;
+    }
+    rtv->GetResource(&res);
+    if (res != NULL && SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex)) && tex != NULL)
+    {
+        tex->GetDesc(&td);
+        tex->Release();
+    }
+    if (res != NULL)
+    {
+        res->Release();
+    }
+    ctx->GetDevice(&dev);
+
+    // Held for the whole pass so another thread cannot resize the targets under us.
+    AcquireSRWLockExclusive(&g_smaaLock);
+    ok = td.Width != 0 && dev != NULL && smaa_ensure_locked(dev, td.Width, td.Height);
+    if (dev != NULL)
+    {
+        dev->Release();
+    }
+    if (!ok)
+    {
+        ReleaseSRWLockExclusive(&g_smaaLock);
+        rtv->Release();
+        if (dsv != NULL)
+        {
+            dsv->Release();
+        }
+        return 0;
+    }
+
+    ctx->PSGetShaderResources(0, 3, oldSrv);
+    ctx->PSGetSamplers(0, 2, oldSamp);
+    ctx->PSGetConstantBuffers(kSmaaCbSlot, 1, &oldCb);
+    ctx->OMGetBlendState(&oldBlend, oldFactor, &oldMask);
+
+    ctx->OMSetBlendState(NULL, zero, 0xffffffff);
+    ctx->PSSetSamplers(0, 2, g_smaaSamplers);
+    ctx->PSSetConstantBuffers(kSmaaCbSlot, 1, &g_smaaCb);
+
+    // 1) edges. Edge detection discards non-edge pixels, so clear first.
+    ctx->ClearRenderTargetView(g_smaaEdgesRtv, zero);
+    ctx->OMSetRenderTargets(1, &g_smaaEdgesRtv, NULL);
+    g_origPSSet(ctx, g_smaaPs[0], NULL, 0);
+    srv[0] = oldSrv[0];
+    srv[1] = NULL;
+    srv[2] = NULL;
+    ctx->PSSetShaderResources(0, 3, srv);
+    draw(ctx, count, start);
+
+    // 2) blend weights.
+    ctx->ClearRenderTargetView(g_smaaBlendRtv, zero);
+    ctx->OMSetRenderTargets(1, &g_smaaBlendRtv, NULL);
+    g_origPSSet(ctx, g_smaaPs[1], NULL, 0);
+    srv[0] = g_smaaEdgesSrv;
+    srv[1] = g_smaaAreaSrv;
+    srv[2] = g_smaaSearchSrv;
+    ctx->PSSetShaderResources(0, 3, srv);
+    draw(ctx, count, start);
+
+    // 3) neighbourhood blend into Fox FXAA's own target.
+    ctx->OMSetRenderTargets(1, &rtv, NULL);
+    g_origPSSet(ctx, g_smaaPs[2], NULL, 0);
+    srv[0] = oldSrv[0];
+    srv[1] = g_smaaBlendSrv;
+    srv[2] = NULL;
+    ctx->PSSetShaderResources(0, 3, srv);
+    draw(ctx, count, start);
+    ReleaseSRWLockExclusive(&g_smaaLock);
+
+    // Restore Fox's state as if FXAA had drawn.
+    ctx->OMSetRenderTargets(1, &rtv, dsv);
+    ctx->PSSetShaderResources(0, 3, oldSrv);
+    ctx->PSSetSamplers(0, 2, oldSamp);
+    ctx->PSSetConstantBuffers(kSmaaCbSlot, 1, &oldCb);
+    ctx->OMSetBlendState(oldBlend, oldFactor, oldMask);
+    g_origPSSet(ctx, g_smaaFxaaPs, NULL, 0);
+
+    smaa_release_array((IUnknown**)oldSrv, 3);
+    smaa_release_array((IUnknown**)oldSamp, 2);
+    if (oldCb != NULL)
+    {
+        oldCb->Release();
+    }
+    if (oldBlend != NULL)
+    {
+        oldBlend->Release();
+    }
+    rtv->Release();
+    if (dsv != NULL)
+    {
+        dsv->Release();
+    }
+    if (!g_smaaRanLogged)
+    {
+        g_smaaRanLogged = 1;
+        log_core("mgsvcs_core: smaa replaced fxaa draw (first frame)");
+    }
+    return 1;
+}
+
 static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UINT start)
 {
     DrawFn orig = reinterpret_cast<DrawFn>(find_vtable_orig(g_drawOrig, self));
     dlaa_observe_draw(self, 0, count);
+    if (smaa_draw(self, orig, count, start))
+    {
+        return;
+    }
     if (dlaa_debug_draw(self, orig, count, start))
     {
         return;
@@ -4312,7 +4694,7 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
 
 static void patch_context_draws(void* ctx)
 {
-    if (!dlaa_armed())
+    if (!dlaa_armed() && !smaa_armed())
     {
         return;
     }
@@ -4855,6 +5237,7 @@ static DWORD WINAPI ao_toggle_thread(LPVOID param)
     int prev_bloom = 0;
     int prev_grade = 0;
     int prev_tone = 0;
+    int prev_smaa = 0;
     int prev_dlaa = 0;
     int prev_dlaa_toggle = 0;
     (void)param;
@@ -4900,6 +5283,19 @@ static DWORD WINAPI ao_toggle_thread(LPVOID param)
                 MessageBeep(g_gradeLive ? MB_ICONEXCLAMATION : MB_OK);
             }
             prev_grade = down ? 1 : 0;
+        }
+        if (smaa_armed())
+        {
+            down = (GetAsyncKeyState(g_smaaHotkey) & 0x8000) != 0;
+            if (down && !prev_smaa)
+            {
+                char line[96];
+                g_smaaLive = g_smaaLive ? 0 : 1;
+                sprintf_s(line, sizeof(line), "mgsvcs_core: smaa live=%d (hotkey)", g_smaaLive);
+                log_core(line);
+                MessageBeep(g_smaaLive ? MB_ICONASTERISK : MB_OK);
+            }
+            prev_smaa = down ? 1 : 0;
         }
         if (tone_armed())
         {
@@ -5232,6 +5628,18 @@ static void read_ini(void)
                     g_gradeSaturation = 2.0f;
                 }
             }
+            else if (_stricmp(section, "smaa") == 0 && strstr(line, "hotkey"))
+            {
+                g_smaaHotkey = parse_hotkey(eq + 1);
+            }
+            else if (_stricmp(section, "smaa") == 0 && strstr(line, "enable"))
+            {
+                g_smaaEnable = atoi(eq + 1) != 0;
+            }
+            else if (_stricmp(section, "smaa") == 0 && strstr(line, "debug"))
+            {
+                g_smaaDebug = atoi(eq + 1) != 0;
+            }
             else if (_stricmp(section, "tonemap") == 0 && strstr(line, "hotkey"))
             {
                 g_toneHotkey = parse_hotkey(eq + 1);
@@ -5267,6 +5675,7 @@ static void read_ini(void)
     g_bloomLive = bloom_armed();
     g_gradeLive = grade_armed();
     g_toneLive = tone_armed();
+    g_smaaLive = smaa_armed();
 }
 
 static HWND create_dummy_window(HINSTANCE inst)

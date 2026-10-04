@@ -4,6 +4,30 @@ Architecture Decision Records. Newest first.
 
 ---
 
+## ADR-0026 — Phase 4.4 ships SMAA 1x in place of Fox FXAA (DLAA paused)
+
+**Status:** accepted  
+**Date:** 2026-10-04  
+**Phase:** 4
+
+### Context
+
+DLAA paused (ADR-0024 amendment): without trustworthy sub-pixel object motion, Snake jitters/smears. AGENTS §4.4 fallback is a spatial AA (SMAA/CMAA2). Fox FXAA `b728ad3ba40157d9` is a single fullscreen `Draw(3)` (often on a deferred context), reads t0 (scene BGRA8, display-encoded) and writes rt0 with alpha = 0 (**VERIFIED** disassembly + DLAA observe).
+
+### Decision
+
+SMAA 1x, reference implementation (iryoku/smaa, MIT, downloaded with consent, `reference/smaa/`), preset High, luma edge detection, no predication, no stencil early-out. At Fox's FXAA draw (existing Draw hook) we run three passes with Fox's VS still bound: edges → RG8, blend weights → RGBA8 (AreaTex/SearchTex immutable), neighbourhood blend → FXAA's own rt0 (alpha 0). State we touch (PS t0–t2, s0–s1, b13, blend state, RT/DSV, PS) is saved and restored. `[smaa] enable`, hotkey **F5** (SMAA vs Fox FXAA live), `debug` view.
+
+CMAA2 rejected for now: compute + UAV plumbing for similar quality.
+
+### Consequences
+
+- Edges are found and blended in Fox's display encoding (as FXAA does), not linear light. **HYPOTHESIS:** slightly darker blended edges than ideal; acceptable for a first build.
+- If the human turns Fox AA off in the game menu, FXAA does not run and neither does SMAA.
+- Cost: three fullscreen passes at native res (budget check pending, AGENTS §11).
+
+---
+
 ## ADR-0025 — Tonemap: replace the live combine with a vanilla-exact copy, then edit the shoulder
 
 **Status:** accepted  
