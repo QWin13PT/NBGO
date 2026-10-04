@@ -1465,23 +1465,45 @@ static void record_pixel_shader(const void* bytecode, SIZE_T length)
     }
 }
 
-// One-time disassembly of selected Fox PS: grade, plus every lighting-combine permutation
-// (identified by binding both inAlbedo and inLightDiffuse, VERIFIED names at EID 13288).
-// Output is a game shader listing: local only, copy to analysis/raw/ (gitignored).
+// One-time disassembly of selected Fox shaders (Phase 5 lighting recon, local only:
+// copy to analysis/raw/, gitignored). Roles come from reflected binding names:
+//   1 combine       binds inAlbedo + inLightDiffuse (VERIFIED names at EID 13288)
+//   2 gbuffer       binds a G-buffer name (inNormal, inNormalBuffer, inSpecular, inMaterialID*)
+//   3 shadow        binds anything whose name contains "shadow"
+//   4 light buffer  binds a name containing "LightDiffuse"/"LightSpecular" (e.g. a CS UAV)
 static const uint64_t kLightCombinePsHash = 0xb94d5406d4afc98bull;
-static const size_t kMaxAsmDumps = 32;
+static const size_t kMaxAsmDumps = 192;
 static uint64_t g_asmDumped[kMaxAsmDumps];
 static size_t g_asmDumpedCount = 0;
+static const char* const kRoleNames[5] = { "none", "light combine permutation", "gbuffer reader", "shadow user",
+    "light buffer" };
 
-static int binds_light_combine_inputs(const void* bytecode, SIZE_T length)
+static int contains_nocase(const char* hay, const char* needle)
+{
+    size_t n = strlen(needle);
+    for (; *hay != 0; ++hay)
+    {
+        if (_strnicmp(hay, needle, n) == 0)
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int lighting_role(const void* bytecode, SIZE_T length)
 {
     ID3D11ShaderReflection* refl = NULL;
     D3D11_SHADER_DESC desc = {};
     UINT i;
     int albedo = 0;
     int diffuse = 0;
+    int gbuffer = 0;
+    int shadow = 0;
+    int light = 0;
 
-    if (FAILED(D3DReflect(bytecode, length, __uuidof(ID3D11ShaderReflection), (void**)&refl)) || refl == NULL)
+    if (bytecode == NULL || length == 0 ||
+        FAILED(D3DReflect(bytecode, length, __uuidof(ID3D11ShaderReflection), (void**)&refl)) || refl == NULL)
     {
         return 0;
     }
@@ -1498,14 +1520,85 @@ static int binds_light_combine_inputs(const void* bytecode, SIZE_T length)
             {
                 albedo = 1;
             }
-            else if (_stricmp(bd.Name, "inLightDiffuse") == 0)
+            if (_stricmp(bd.Name, "inLightDiffuse") == 0)
             {
                 diffuse = 1;
+            }
+            if (_stricmp(bd.Name, "inNormal") == 0 || _stricmp(bd.Name, "inNormalBuffer") == 0 ||
+                _stricmp(bd.Name, "inSpecular") == 0 || _strnicmp(bd.Name, "inMaterialID", 12) == 0)
+            {
+                gbuffer = 1;
+            }
+            if (contains_nocase(bd.Name, "shadow"))
+            {
+                shadow = 1;
+            }
+            if (contains_nocase(bd.Name, "LightDiffuse") || contains_nocase(bd.Name, "LightSpecular"))
+            {
+                light = 1;
             }
         }
     }
     refl->Release();
-    return albedo && diffuse;
+    if (albedo && diffuse)
+    {
+        return 1;
+    }
+    if (gbuffer)
+    {
+        return 2;
+    }
+    if (shadow)
+    {
+        return 3;
+    }
+    return light ? 4 : 0;
+}
+
+static int binds_light_combine_inputs(const void* bytecode, SIZE_T length)
+{
+    return lighting_role(bytecode, length) == 1;
+}
+
+// Main source file name from the disassembly's first #line, e.g. "Tonemap_ps.hlsl".
+static void asm_source_name(const char* text, size_t n, char* out, size_t out_size)
+{
+    const char* end = text + n;
+    const char* p = text;
+    out[0] = 0;
+    while (p + 7 < end)
+    {
+        if (memcmp(p, "#line ", 6) == 0)
+        {
+            const char* q = (const char*)memchr(p, '"', (size_t)(end - p));
+            const char* r = q != NULL ? (const char*)memchr(q + 1, '"', (size_t)(end - q - 1)) : NULL;
+            const char* base;
+            size_t len;
+            if (q == NULL || r == NULL)
+            {
+                return;
+            }
+            base = r;
+            while (base > q + 1 && base[-1] != '\\' && base[-1] != '/')
+            {
+                --base;
+            }
+            len = (size_t)(r - base);
+            if (len >= out_size)
+            {
+                len = out_size - 1;
+            }
+            memcpy(out, base, len);
+            out[len] = 0;
+            return;
+        }
+        p = (const char*)memchr(p, '\n', (size_t)(end - p));
+        if (p == NULL)
+        {
+            return;
+        }
+        ++p;
+    }
 }
 
 static void dump_ps_asm(const void* bytecode, SIZE_T length, uint64_t hash, const char* why)
@@ -1513,7 +1606,7 @@ static void dump_ps_asm(const void* bytecode, SIZE_T length, uint64_t hash, cons
     ID3DBlob* text = NULL;
     FILE* f = NULL;
     char path[64];
-    char line[160];
+    char line[256];
     size_t i;
 
     if (!g_dumpAsm || bytecode == NULL || length == 0 || g_asmDumpedCount >= kMaxAsmDumps)
@@ -1537,9 +1630,11 @@ static void dump_ps_asm(const void* bytecode, SIZE_T length, uint64_t hash, cons
     sprintf_s(path, sizeof(path), "mgsvcs_asm_%016llx.txt", (unsigned long long)hash);
     if (fopen_s(&f, path, "w") == 0 && f != NULL)
     {
+        char src[96];
         fwrite(text->GetBufferPointer(), 1, text->GetBufferSize(), f);
         fclose(f);
-        sprintf_s(line, sizeof(line), "mgsvcs_core: asm written %s (%s)", path, why);
+        asm_source_name((const char*)text->GetBufferPointer(), text->GetBufferSize(), src, sizeof(src));
+        sprintf_s(line, sizeof(line), "mgsvcs_core: asm written %s (%s) src=%s", path, why, src[0] ? src : "?");
         log_core(line);
     }
     text->Release();
@@ -1561,16 +1656,20 @@ static void maybe_dump_ps_asm(const void* bytecode, SIZE_T length)
     {
         dump_ps_asm(bytecode, length, hash, "light combine");
     }
-    else if (binds_light_combine_inputs(bytecode, length))
+    else
     {
-        dump_ps_asm(bytecode, length, hash, "light combine permutation");
+        int role = lighting_role(bytecode, length);
+        if (role != 0)
+        {
+            dump_ps_asm(bytecode, length, hash, kRoleNames[role]);
+        }
     }
 }
 
-// Live lighting-combine census: which permutation is actually bound during play.
-// Bind counts are summed per 5 s window and written to mgsvcs_core.log.
-static const size_t kMaxCombines = 32;
-static ID3D11PixelShader* g_combinePs[kMaxCombines];
+// Live lighting census: which combine / G-buffer / shadow shaders (PS and CS) are actually bound
+// during play. Bind counts are summed per 5 s window and written to mgsvcs_core.log.
+static const size_t kMaxCombines = 192;
+static void* g_combinePs[kMaxCombines];
 static uint64_t g_combineHash[kMaxCombines];
 static volatile LONG g_combineBinds[kMaxCombines];
 static volatile LONG g_combineCount = 0;
@@ -1578,10 +1677,10 @@ static volatile LONG g_combineNextLogTick = 0;
 static int g_combineLogLines = 0;
 static const int kMaxCombineLogLines = 240;
 
-static void register_combine_ps(ID3D11PixelShader* ps, uint64_t hash)
+static void register_combine_ps(void* ps, uint64_t hash, int role, int compute)
 {
     LONG idx;
-    char line[96];
+    char line[128];
     if (!g_logCombine || ps == NULL)
     {
         return;
@@ -1596,11 +1695,12 @@ static void register_combine_ps(ID3D11PixelShader* ps, uint64_t hash)
     g_combineBinds[idx] = 0;
     MemoryBarrier();
     g_combinePs[idx] = ps;
-    sprintf_s(line, sizeof(line), "mgsvcs_core: combine created %016llx", (unsigned long long)hash);
+    sprintf_s(line, sizeof(line), "mgsvcs_core: watch created %s %016llx (%s)", compute ? "cs" : "ps",
+        (unsigned long long)hash, kRoleNames[role]);
     log_core(line);
 }
 
-static void note_combine_bind(ID3D11PixelShader* ps)
+static void note_combine_bind(void* ps)
 {
     LONG n;
     LONG i;
@@ -1642,9 +1742,9 @@ static void note_combine_bind(ID3D11PixelShader* ps)
         return;
     }
     {
-        char line[512];
+        char line[4096];
         size_t len;
-        sprintf_s(line, sizeof(line), "mgsvcs_core: combine binds t=%lu:", (unsigned long)now);
+        sprintf_s(line, sizeof(line), "mgsvcs_core: watch binds t=%lu:", (unsigned long)now);
         len = strlen(line);
         for (i = 0; i < n && len + 32 < sizeof(line); ++i)
         {
@@ -1885,10 +1985,13 @@ static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
     {
         record_pixel_shader(bytecode, length);
         maybe_dump_ps_asm(bytecode, length);
-        if (g_logCombine && bytecode != NULL && length != 0 && out_shader != NULL && *out_shader != NULL &&
-            binds_light_combine_inputs(bytecode, length))
+        if (g_logCombine && bytecode != NULL && length != 0 && out_shader != NULL && *out_shader != NULL)
         {
-            register_combine_ps(*out_shader, fnv1a64(bytecode, (size_t)length));
+            int role = lighting_role(bytecode, length);
+            if (role != 0)
+            {
+                register_combine_ps(*out_shader, fnv1a64(bytecode, (size_t)length), role, 0);
+            }
         }
         if (!g_inCreateMagenta && tone_armed() && bytecode != NULL && length != 0 &&
             out_shader != NULL && *out_shader != NULL &&
@@ -2102,6 +2205,17 @@ static HRESULT STDMETHODCALLTYPE HookCreateComputeShader(
         return E_FAIL;
     }
     hr = g_origCreateCs(self, bytecode, length, linkage, out_shader);
+    if (SUCCEEDED(hr) && !g_inCreateMagenta && (g_dumpAsm || g_logCombine) && bytecode != NULL && length != 0 &&
+        out_shader != NULL && *out_shader != NULL)
+    {
+        int role = lighting_role(bytecode, length);
+        if (role != 0)
+        {
+            uint64_t hash = fnv1a64(bytecode, (size_t)length);
+            dump_ps_asm(bytecode, length, hash, kRoleNames[role]);
+            register_combine_ps(*out_shader, hash, role, 1);
+        }
+    }
     if (SUCCEEDED(hr) && !g_inCreateMagenta && g_aoProbe && bytecode != NULL && length != 0 &&
         out_shader != NULL && *out_shader != NULL &&
         fnv1a64(bytecode, (size_t)length) == kAoUpsampleCsHash)
@@ -2238,6 +2352,7 @@ static void STDMETHODCALLTYPE HookCSSetShader(
     UINT num_instances)
 {
     ID3D11ComputeShader* bind = shader;
+    note_combine_bind(shader);
     if (g_aoOrigCs != NULL && g_aoProbeCs != NULL &&
         (shader == g_aoOrigCs || shader == g_aoProbeCs))
     {
@@ -4807,7 +4922,7 @@ static void patch_ao_device_slots(void* obj, int device1_plus)
     {
         return;
     }
-    if (g_aoProbe)
+    if (g_aoProbe || g_dumpAsm || g_logCombine)
     {
         patch_slot(obj, kCreateComputeShaderSlot, reinterpret_cast<void*>(&HookCreateComputeShader),
             reinterpret_cast<void**>(&g_origCreateCs));

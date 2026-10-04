@@ -4,7 +4,7 @@ Last updated: 2026-10-04
 
 ## Current phase
 
-**Phase 4.** DLAA **paused** (ADR-0024 amendment). Tonemap combine copy merged (ADR-0025, F11), awaiting fidelity test. SMAA 1x **VERIFIED** (F5). Tonemap: copy verified; Fox curve measured (T≈0.60, max≈1.05, smooth); daylight frame is almost all linear; **sky is a later pass** (not the curve). Next: Phase 4 gate.
+**Phase 5 — lighting recon** (Phase 4 gate check folded into the same launch). Survey of other mods: `reference/prior_art/graphics_mods_survey.md`. Plan: recon → contact shadows (Bend SSS, Apache-2.0) → skin SSS + specular occlusion in combine → SSGI.
 
 ## Game / environment
 
@@ -29,7 +29,8 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] Tonemap ADR-0025 (route A, vanilla-exact copy first)
 - [x] Tonemap fidelity: F11 A/B identical (human 2026-10-04, log confirms ours loaded)
 - [x] Tonemap debug view: shoulder only on small highlights; sky drawn after combine (human 2026-10-04)
-- [ ] Phase 4 gate: toggles/UI/cutscene check, frame-time budget, LEARNING.md
+- [ ] Phase 4 gate: toggles/UI/cutscene check, frame-time budget, LEARNING.md (in recon launch)
+- [ ] Phase 5 recon: G-buffer / shadow / light-buffer shaders dumped + census; BRDF, sun light, tiled vs per-light
 - [x] SMAA 1x built (ADR-0026, F5)
 - [x] SMAA in-game A/B vs Fox FXAA (human 2026-10-04: works)
 - [x] DLSS mod source reviewed; velocity/FXAA hashes VERIFIED created (2026-10-03)
@@ -52,10 +53,10 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 
 ## HUMAN ACTION REQUIRED
 
-Human choice: close Phase 4 (gate) → Phase 5, or other.
+Deploy recon build. Free roam day ~2 min, interior ~1 min, one cutscene, iDroid/pause. FPS all-on vs all-off (F8, F10, F11×?, F5). Copy new `mgsvcs_asm_*.txt` to `analysis/raw/`.
 
 ## Next
 
-Phase 4 gate. Then Phase 5 lighting/PBR (tonemap copy is the hook into the combine). Sky clipping → Phase 6 (find sky PS).
+Read lighting dumps: BRDF, sun/shadow pass, roughness/material-ID layout, sun direction source. ADR for contact-shadow hook point. Close Phase 4 gate with human FPS/cutscene result + LEARNING.md.
 
 **Parked (Phase 4.4):** DLAA (ADR-0024 amendment 2026-10-04). **Parked (Phase 4):** quality bloom (ADR-0021). **Parked (Phase 5):** screen-space sun shadows (ADR-0015). **Parked (Phase 9):** Community Shaders–style menu (ADR-0020).
