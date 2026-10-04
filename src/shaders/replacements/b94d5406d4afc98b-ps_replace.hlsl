@@ -20,9 +20,6 @@
 #ifndef MGSVCS_TONE_GI
 #define MGSVCS_TONE_GI 0
 #endif
-#ifndef MGSVCS_GI_INTENSITY
-#define MGSVCS_GI_INTENSITY 1.0
-#endif
 
 cbuffer cPSSystem : register(b0)
 {
@@ -102,7 +99,7 @@ float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Targ
 #if MGSVCS_TONE_GI
     if (depth > 0.0)
     {
-        diff += gi_upsample(uv, viewZ) * MGSVCS_GI_INTENSITY;
+        diff += gi_upsample(uv, viewZ);   // intensity already applied in ssilvb_cs
     }
 #endif
     float3 hdr = ao * (spec + diff * albedo);

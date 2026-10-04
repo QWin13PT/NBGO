@@ -241,6 +241,10 @@ Change: receiver translucency from Fox's G-buffer (`g_SpecularTexture.w`, `outTr
 
 **VERIFIED (human 2026-10-04):** foliage translucency scaling (`foliage = 0.35`) "works great". Next question from human: draw distance. Our fade was 30→50 m; raised to 80→120 m. Unknown: how far Fox's redirected sun pass reaches (far terrain stays sunlit through another path); mask view now tints uncovered pixels blue.
 
+**VERIFIED (human 2026-10-04, GI v1, Angola bridge + canyon; log `gi compiled`, `gi targets 1280x720`, `gi ran`):** GI runs every frame but adds almost nothing at `intensity = 1` (indirect-only view near black even at x8 display gain; faint orange near sunlit rocks).
+**VERIFIED (same session, F3 normal-check view in SMAA's last pass, untinted):** converted G-buffer normals agree with depth-rebuilt normals in GI space: ground green (y agrees, x/z undecided grey), camera-facing walls magenta/white (z agrees), side-facing rock red (x agrees); no channel at black on large surfaces. So the 180°-about-z conversion is right; the problem was magnitude, not orientation.
+Change: intensity applied inside `ssilvb_cs` (indirect view = light actually added), default 1 → 6 (SSRT3 default 10).
+
 **Parked (human 2026-10-03):** quality bloom (convolution-only) “doesn’t look good.” ADR-0021. Vanilla bloom stays. Next is grade skip-LUT on `47d41359f6b415ce`.
 
 **VERIFIED (human 2026-10-02, `mgsvcs_core.log`):** `[ao] probe=1` ran. Lines `ao probe=1 (replace 5d24a5d512d7ed88)` and `ao probe replaced 5d24a5d512d7ed88`. Hash match at CreatePixelShader works on the field shader.

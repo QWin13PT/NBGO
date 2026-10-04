@@ -33,6 +33,9 @@
 #ifndef MGSVCS_GI_THICKNESS
 #define MGSVCS_GI_THICKNESS 1.0
 #endif
+#ifndef MGSVCS_GI_INTENSITY
+#define MGSVCS_GI_INTENSITY 1.0   // applied here, so the indirect-only view shows the added light
+#endif
 #ifndef MGSVCS_GI_DEBUG_NORMALS
 #define MGSVCS_GI_DEBUG_NORMALS 0
 #endif
@@ -208,7 +211,7 @@ void main(uint3 id : SV_DispatchThreadID)
 #if MGSVCS_GI_DEBUG_NORMALS
     // Check of fox_normal_gi: compare with a normal rebuilt from depth in the same (GI) space.
     // Per axis: 1 = signs agree, 0 = disagree, 0.06 = undecided (component small). The SMAA view
-    // (x8, x / (1 + x)) shows 1 -> ~white, 0.06 -> grey, 0 -> black: white = conversion correct.
+    // (x4, x / (1 + x)) shows 1 -> ~white, 0.06 -> grey, 0 -> black: white = conversion correct.
     {
         float2 texel = 1.0 / g_size.xy;
         float3 px1 = pos_vs(uv + float2(texel.x, 0.0)) - posVS;
@@ -254,5 +257,6 @@ void main(uint3 id : SV_DispatchThreadID)
             globalOccludedBitfield, halfProjScale);
     }
     col /= (float)MGSVCS_GI_ROTATIONS;
+    col *= MGSVCS_GI_INTENSITY;
     g_out[id.xy] = float4(min(col, 64.0), posVS.z);
 }

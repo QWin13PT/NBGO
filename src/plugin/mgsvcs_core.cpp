@@ -255,7 +255,7 @@ static float g_csFoliage = 0.35f;
 static int g_giEnable = 0;
 static volatile int g_giLive = 0;
 static int g_giHotkey = VK_F3;
-static float g_giIntensity = 1.0f;
+static float g_giIntensity = 6.0f;
 static float g_giRadius = 5.0f;
 static int g_giSteps = 12;
 static int g_giRotations = 4;
@@ -5684,8 +5684,8 @@ static ID3D11ComputeShader* gi_compile_cs(ID3D11Device* device, const char* file
 // Compiles the two compute shaders once (called when our combine copy is compiled).
 static void gi_prepare(ID3D11Device* device)
 {
-    char defs[6][24];
-    D3D_SHADER_MACRO macros[8];
+    char defs[7][24];
+    D3D_SHADER_MACRO macros[9];
     if (!gi_armed() || device == NULL || g_giCs != NULL || g_giFailed)
     {
         return;
@@ -5696,24 +5696,26 @@ static void gi_prepare(ID3D11Device* device)
     sprintf_s(defs[3], sizeof(defs[3]), "%.4f", (double)g_giExp);
     sprintf_s(defs[4], sizeof(defs[4]), "%.4f", (double)g_giThickness);
     sprintf_s(defs[5], sizeof(defs[5]), "%.4f", (double)g_giBackface);
+    sprintf_s(defs[6], sizeof(defs[6]), "%.4f", (double)g_giIntensity);
     macros[0].Name = "MGSVCS_GI_ROTATIONS";
     macros[1].Name = "MGSVCS_GI_STEPS";
     macros[2].Name = "MGSVCS_GI_RADIUS";
     macros[3].Name = "MGSVCS_GI_EXP";
     macros[4].Name = "MGSVCS_GI_THICKNESS";
     macros[5].Name = "MGSVCS_GI_BACKFACE";
-    for (int i = 0; i < 6; ++i)
+    macros[6].Name = "MGSVCS_GI_INTENSITY";
+    for (int i = 0; i < 7; ++i)
     {
         macros[i].Definition = defs[i];
     }
-    macros[6].Name = NULL;
-    macros[6].Definition = NULL;
-    g_giCs = gi_compile_cs(device, "ssilvb_cs.hlsl", macros);
-    // Normal-check variant for the F3 diagnostic view (live 3).
-    macros[6].Name = "MGSVCS_GI_DEBUG_NORMALS";
-    macros[6].Definition = "1";
     macros[7].Name = NULL;
     macros[7].Definition = NULL;
+    g_giCs = gi_compile_cs(device, "ssilvb_cs.hlsl", macros);
+    // Normal-check variant for the F3 diagnostic view (live 3).
+    macros[7].Name = "MGSVCS_GI_DEBUG_NORMALS";
+    macros[7].Definition = "1";
+    macros[8].Name = NULL;
+    macros[8].Definition = NULL;
     g_giCsNormals = gi_compile_cs(device, "ssilvb_cs.hlsl", macros);
     macros[0].Name = NULL;
     macros[0].Definition = NULL;
@@ -7049,7 +7051,7 @@ static void read_ini(void)
             else if (_stricmp(section, "gi") == 0 && strstr(line, "intensity"))
             {
                 g_giIntensity = (float)atof(eq + 1);
-                g_giIntensity = g_giIntensity < 0.0f ? 0.0f : (g_giIntensity > 8.0f ? 8.0f : g_giIntensity);
+                g_giIntensity = g_giIntensity < 0.0f ? 0.0f : (g_giIntensity > 20.0f ? 20.0f : g_giIntensity);
             }
             else if (_stricmp(section, "gi") == 0 && strstr(line, "radius"))
             {

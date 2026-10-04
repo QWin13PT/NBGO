@@ -40,7 +40,8 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] Contact shadows work (human 2026-10-04: much better than before)
 - [x] Foliage translucency (human 2026-10-04: works great)
 - [ ] Draw distance: fade 80→120 m; blue coverage tint (built, untested); wedge artefacts
-- [ ] Indirect light SSILVB (ADR-0029, F3): first in-game look
+- [x] Indirect light runs; normals VERIFIED correct (F3 normal check); too weak at 1.0
+- [ ] GI intensity 6 (applied in CS): look + tuning
 - [x] SMAA 1x built (ADR-0026, F5)
 - [x] SMAA in-game A/B vs Fox FXAA (human 2026-10-04: works)
 - [x] DLSS mod source reviewed; velocity/FXAA hashes VERIFIED created (2026-10-03)
