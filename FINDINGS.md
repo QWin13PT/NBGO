@@ -251,6 +251,8 @@ Change: intensity applied inside `ssilvb_cs` (indirect view = light actually add
 
 **Phase 5 gate (human 2026-10-04: "works, not perfect, move on"; log of that session):** ~11 min, 130 census windows, every GI state used incl. Validate (3×), **0** `failed`/`disabled` lines. Lighting combine `b94d5406d4afc98b` (ours) bound in **all 130** windows; `DeferredRendering_ps` and `DR_TonemapRainFilter_ps` once each (loading). No NaN/Inf reported. Night/interior coverage is the human's report only (not separately evidenced in the log); if a night/indoor scene ever shows no GI/contact-shadow change, suspect another combine permutation first.
 
+**Computed (offline, 2026-10-04):** GT/Uchimura curve with published defaults (P 1, a 1, m 0.22, l 0.4, c 1.33, b 0) vs Fox TppTonemap (T 0.60, max 1.05): equal in mid-tones (0.18→0.179/0.180, 0.5→0.500/0.500, 0.8→0.736/0.738); toe darker (0.05→0.033 vs 0.050); upper highlights brighter (1.5→0.941 vs 0.900, 2.0→0.980 vs 0.941); monotonic. Built as a live option (`[tonemap] curve`), default Fox. Scene only: Fox's sky pass is drawn later (Phase 6.2).
+
 **Parked (human 2026-10-03):** quality bloom (convolution-only) “doesn’t look good.” ADR-0021. Vanilla bloom stays. Next is grade skip-LUT on `47d41359f6b415ce`.
 
 **VERIFIED (human 2026-10-02, `mgsvcs_core.log`):** `[ao] probe=1` ran. Lines `ao probe=1 (replace 5d24a5d512d7ed88)` and `ao probe replaced 5d24a5d512d7ed88`. Hash match at CreatePixelShader works on the field shader.

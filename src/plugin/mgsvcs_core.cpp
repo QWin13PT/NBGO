@@ -269,6 +269,13 @@ static int g_giAoSource = 2;                 // 0 = GTAO/Fox AO input, 1 = visib
 static float g_giAoStrength = 1.0f;          // power on the bitmask AO
 static float g_giMultiBounce = 0.5f;         // 0..1 last frame's bounce fed back into the gather
 static float g_giAmbient = 1.0f;             // scale on non-sun diffuse (ambient + lamps); needs the sun split
+static int g_toneCurve = 0;                  // 0 = Fox TppTonemap, 1 = Gran Turismo (Uchimura) curve
+static float g_gtMax = 1.0f;                 // GT: max brightness P
+static float g_gtContrast = 1.0f;            // GT: contrast a
+static float g_gtLinStart = 0.22f;           // GT: linear section start m
+static float g_gtLinLength = 0.4f;           // GT: linear section length l
+static float g_gtBlack = 1.33f;              // GT: black tightness c
+static float g_gtPedestal = 0.0f;            // GT: pedestal b
 static volatile int g_giNeedClear = 0;       // new GI targets: clear before first use (feedback)              // AO only on indirect light (needs contact shadows for the sun split)
 static volatile int g_csSunFresh = 0;       // contact-shadow redirect produced this frame's sun-only light
 static ID3D11PixelShader* g_toneOrigPs = NULL;
@@ -5761,7 +5768,7 @@ static int gi_ensure_locked(ID3D11Device* dev, UINT fullW, UINT fullH)
     if (g_giParamsCb == NULL)
     {
         D3D11_BUFFER_DESC pb = {};
-        pb.ByteWidth = 64;
+        pb.ByteWidth = 96;
         pb.Usage = D3D11_USAGE_DEFAULT;
         pb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (FAILED(dev->CreateBuffer(&pb, NULL, &g_giParamsCb)))
@@ -5902,6 +5909,68 @@ static void gi_run_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* const 
     gi_release((IUnknown**)&oldUav);
 }
 
+// Tonemap settings (shared b12 buffer, floats 16..23).
+static void combine_tone_params(float* params)
+{
+    params[16] = g_gtMax;
+    params[17] = g_gtContrast;
+    params[18] = g_gtLinStart;
+    params[19] = g_gtLinLength;
+    params[20] = g_gtBlack;
+    params[21] = g_gtPedestal;
+    params[22] = 0.0f;
+    params[23] = (float)g_toneCurve;
+}
+
+// At the combine draw with GI off: still feed our combine copy its live tonemap settings (b12).
+// Returns 1 when it drew. GI on is handled by gi_draw (same buffer, all fields).
+static int tone_params_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c)
+{
+    ID3D11Buffer* oldCb = NULL;
+    ID3D11Device* dev = NULL;
+    float params[24] = {};
+    int ok = 0;
+    if (g_toneLive == 0 || fn == NULL || t_lastPsCtx != ctx || t_lastPs == NULL || t_lastPs != g_toneOrigPs)
+    {
+        return 0;
+    }
+    ctx->GetDevice(&dev);
+    AcquireSRWLockExclusive(&g_giLock);
+    if (g_giParamsCb == NULL && dev != NULL)
+    {
+        D3D11_BUFFER_DESC pb = {};
+        pb.ByteWidth = 96;
+        pb.Usage = D3D11_USAGE_DEFAULT;
+        pb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        if (FAILED(dev->CreateBuffer(&pb, NULL, &g_giParamsCb)))
+        {
+            g_giParamsCb = NULL;
+        }
+    }
+    if (g_giParamsCb != NULL)
+    {
+        params[12] = 0.0f;   // no multi-bounce, AO options off: Fox maths apart from the curve
+        params[13] = 1.0f;
+        combine_tone_params(params);
+        ctx->UpdateSubresource(g_giParamsCb, 0, NULL, params, 0, 0);
+        ctx->PSGetConstantBuffers(12, 1, &oldCb);
+        ctx->PSSetConstantBuffers(12, 1, &g_giParamsCb);
+        issue(ctx, fn, a, b, c);
+        ctx->PSSetConstantBuffers(12, 1, &oldCb);
+        ok = 1;
+    }
+    ReleaseSRWLockExclusive(&g_giLock);
+    if (oldCb != NULL)
+    {
+        oldCb->Release();
+    }
+    if (dev != NULL)
+    {
+        dev->Release();
+    }
+    return ok;
+}
+
 // At the combine draw: compute GI and bind it at t14 for our combine copy. Returns 1 when it drew.
 static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c)
 {
@@ -5910,7 +5979,7 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
     ID3D11ShaderResourceView* oldPs[3] = { NULL, NULL, NULL };   // t14..t16
     ID3D11ShaderResourceView* psIn[3];
     ID3D11Buffer* oldPsCb12 = NULL;
-    float params[16];
+    float params[24];
     ID3D11Buffer* sceneCb = NULL;
     ID3D11Resource* res = NULL;
     ID3D11Texture2D* tex = NULL;
@@ -5960,6 +6029,7 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         params[13] = g_giAmbient;
         params[14] = 0.0f;
         params[15] = 0.0f;
+        combine_tone_params(params);
         if (g_giNeedClear)
         {
             const FLOAT zero4[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
@@ -6032,6 +6102,10 @@ static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UI
     {
         return;
     }
+    if (tone_params_draw(self, cs_issue_draw, reinterpret_cast<void*>(orig), count, start, 0))
+    {
+        return;
+    }
     if (smaa_draw(self, orig, count, start))
     {
         return;
@@ -6070,6 +6144,10 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
     {
         return;
     }
+    if (tone_params_draw(self, cs_issue_draw_indexed, reinterpret_cast<void*>(orig), count, start, base))
+    {
+        return;
+    }
     if (orig != NULL)
     {
         JitterScope jitter(self);
@@ -6083,7 +6161,7 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
 
 static void patch_context_draws(void* ctx)
 {
-    if (!dlaa_armed() && !smaa_armed() && !cs_armed() && !gi_armed() && !g_menuEnable)
+    if (!dlaa_armed() && !smaa_armed() && !cs_armed() && !gi_armed() && !tone_armed() && !g_menuEnable)
     {
         return;
     }
@@ -7103,6 +7181,40 @@ static void read_ini(void)
                 {
                     g_gradeSaturation = 2.0f;
                 }
+            }
+            else if (_stricmp(section, "tonemap") == 0 && strstr(line, "curve"))
+            {
+                g_toneCurve = atoi(eq + 1) != 0;
+            }
+            else if (_stricmp(section, "tonemap") == 0 && strstr(line, "gt_max"))
+            {
+                g_gtMax = (float)atof(eq + 1);
+                g_gtMax = g_gtMax < 0.5f ? 0.5f : (g_gtMax > 2.0f ? 2.0f : g_gtMax);
+            }
+            else if (_stricmp(section, "tonemap") == 0 && strstr(line, "gt_contrast"))
+            {
+                g_gtContrast = (float)atof(eq + 1);
+                g_gtContrast = g_gtContrast < 0.5f ? 0.5f : (g_gtContrast > 2.0f ? 2.0f : g_gtContrast);
+            }
+            else if (_stricmp(section, "tonemap") == 0 && strstr(line, "gt_linear_start"))
+            {
+                g_gtLinStart = (float)atof(eq + 1);
+                g_gtLinStart = g_gtLinStart < 0.05f ? 0.05f : (g_gtLinStart > 0.6f ? 0.6f : g_gtLinStart);
+            }
+            else if (_stricmp(section, "tonemap") == 0 && strstr(line, "gt_linear_length"))
+            {
+                g_gtLinLength = (float)atof(eq + 1);
+                g_gtLinLength = g_gtLinLength < 0.0f ? 0.0f : (g_gtLinLength > 0.9f ? 0.9f : g_gtLinLength);
+            }
+            else if (_stricmp(section, "tonemap") == 0 && strstr(line, "gt_black"))
+            {
+                g_gtBlack = (float)atof(eq + 1);
+                g_gtBlack = g_gtBlack < 1.0f ? 1.0f : (g_gtBlack > 3.0f ? 3.0f : g_gtBlack);
+            }
+            else if (_stricmp(section, "tonemap") == 0 && strstr(line, "gt_pedestal"))
+            {
+                g_gtPedestal = (float)atof(eq + 1);
+                g_gtPedestal = g_gtPedestal < 0.0f ? 0.0f : (g_gtPedestal > 0.1f ? 0.1f : g_gtPedestal);
             }
             else if (_stricmp(section, "gi") == 0 && strstr(line, "hotkey"))
             {

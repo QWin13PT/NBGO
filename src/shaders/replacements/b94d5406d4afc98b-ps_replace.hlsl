@@ -53,13 +53,6 @@ Texture2D inOcclusion : register(t13);
 Texture2D g_gi : register(t14);        // half res: rgb = indirect diffuse light, a = occluded fraction
 Texture2D g_sunDiffuse : register(t15); // contact-shadow redirect: this frame's sun-only diffuse
 Texture2D g_csDarkness : register(t16); // r = darkness applied to that sun, g = 1 where the sun pass drew
-cbuffer cMgsvcsGiParams : register(b12)
-{
-    float4 g_giP0;
-    float4 g_giP1;   // w > 0.5: AO only on indirect light
-    float4 g_giP2;   // x view (1 bounce only, 2 AO only, 3 validate), y bounce saturation, z AO strength, w AO source
-    float4 g_giP3;   // x multi-bounce (used by ssilvb_cs), y ambient level (non-sun diffuse scale)
-};
 
 // Edge-aware upsample: the 4 nearest half-res texels, bilinear weights x view-depth similarity
 // (each texel's depth read from the full-res depth at its centre). rgb = bounce, a = occlusion.
@@ -97,6 +90,41 @@ float4 gi_upsample(float2 uv, float viewZ)
 #endif
 
 static const float3 kLuma709 = float3(0.2125, 0.7154, 0.0721);
+
+// Live settings from the plugin (menu / INI). Unbound -> all zero -> Fox's curve, no GI options.
+cbuffer cMgsvcsParams : register(b12)
+{
+    float4 g_giP0;
+    float4 g_giP1;   // w > 0.5: AO only on indirect light
+    float4 g_giP2;   // x view (1 bounce only, 2 AO only, 3 validate), y bounce saturation, z AO strength, w AO source
+    float4 g_giP3;   // x multi-bounce (used by ssilvb_cs), y ambient level (non-sun diffuse scale)
+    float4 g_toneP0; // GT curve: x max brightness P, y contrast a, z linear start m, w linear length l
+    float4 g_toneP1; // GT curve: x black tightness c, y pedestal b; w curve (0 = Fox TppTonemap, 1 = GT)
+};
+
+// Gran Turismo tone curve, H. Uchimura (Polyphony Digital), "HDR Theory and Practice", CEDEC 2017.
+// Toe (power) -> linear section -> exponential shoulder to P. Our code from the published formula.
+float3 gt_tonemap(float3 x)
+{
+    float P = g_toneP0.x;
+    float a = g_toneP0.y;
+    float m = g_toneP0.z;
+    float l = g_toneP0.w;
+    float c = g_toneP1.x;
+    float b = g_toneP1.y;
+    float l0 = ((P - m) * l) / a;
+    float S0 = m + l0;
+    float S1 = m + a * l0;
+    float C2 = (a * P) / max(P - S1, 1e-5);
+    float CP = -C2 / P;
+    float3 w0 = 1.0 - smoothstep(0.0, m, x);
+    float3 w2 = step(m + l0, x);
+    float3 w1 = 1.0 - w0 - w2;
+    float3 T = m * pow(abs(max(x, 0.0) / m), c) + b;   // m > 0 (caller checks)
+    float3 S = P - (P - S1) * exp(CP * (x - S0));
+    float3 L = m + a * (x - m);
+    return T * w0 + L * w1 + S * w2;
+}
 
 // Fox TppTonemap, written in the same multiply-by-mask form so edge cases match.
 float3 tpp_tonemap(float3 x, float3 p)
@@ -192,7 +220,8 @@ float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Targ
     float alpha = lum * rsqrt(max(lum, 1.0 / 512.0));
 
     float3 p = g_mat[0].xyz;
-    float3 rgb = tpp_tonemap(hdr, p);
+    bool gt = g_toneP1.w > 0.5 && g_toneP0.x > 0.0 && g_toneP0.z > 0.0;
+    float3 rgb = gt ? gt_tonemap(hdr) : tpp_tonemap(hdr, p);
 
     if (MGSVCS_TONE_HUE > 0.0)
     {
@@ -202,7 +231,7 @@ float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Targ
         float m = max(max(hdr.r, hdr.g), hdr.b);
         if (m > p.y)
         {
-            float3 huePreserved = hdr * (tpp_tonemap(m.xxx, p).x / m);
+            float3 huePreserved = hdr * ((gt ? gt_tonemap(m.xxx) : tpp_tonemap(m.xxx, p)).x / m);
             rgb = lerp(rgb, huePreserved, MGSVCS_TONE_HUE);
         }
     }

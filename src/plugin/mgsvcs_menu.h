@@ -281,6 +281,13 @@ static void menu_save(void)
     ok &= ini_set_float("gi", "multibounce", g_giMultiBounce);
     ok &= ini_set_float("gi", "ambient_level", g_giAmbient);
     ok &= ini_set_float("tonemap", "hue", g_toneHue);
+    ok &= ini_set_int("tonemap", "curve", g_toneCurve);
+    ok &= ini_set_float("tonemap", "gt_max", g_gtMax);
+    ok &= ini_set_float("tonemap", "gt_contrast", g_gtContrast);
+    ok &= ini_set_float("tonemap", "gt_linear_start", g_gtLinStart);
+    ok &= ini_set_float("tonemap", "gt_linear_length", g_gtLinLength);
+    ok &= ini_set_float("tonemap", "gt_black", g_gtBlack);
+    ok &= ini_set_float("tonemap", "gt_pedestal", g_gtPedestal);
     ok &= ini_set_float("grade", "contrast", g_gradeContrast);
     ok &= ini_set_float("grade", "saturation", g_gradeSaturation);
     ok &= ini_set_int("core", "status_hud", g_statusHud);
@@ -456,6 +463,28 @@ static void menu_draw_ui(void)
             g_toneLive = mode;
             ImGui::SliderFloat("Hue preservation##tone", &g_toneHue, 0.0f, 1.0f, "%.2f");
             menu_restart_tag();
+            ImGui::Combo("Curve##tone", &g_toneCurve, "Fox (original)\0Gran Turismo (Uchimura)\0");
+            if (g_toneCurve == 1)
+            {
+                ImGui::SliderFloat("Max brightness##gt", &g_gtMax, 0.5f, 2.0f, "%.2f");
+                ImGui::SliderFloat("Contrast##gt", &g_gtContrast, 0.5f, 2.0f, "%.2f");
+                ImGui::SliderFloat("Linear start##gt", &g_gtLinStart, 0.05f, 0.6f, "%.2f");
+                ImGui::SliderFloat("Linear length##gt", &g_gtLinLength, 0.0f, 0.9f, "%.2f");
+                ImGui::SliderFloat("Black tightness##gt", &g_gtBlack, 1.0f, 3.0f, "%.2f");
+                ImGui::SliderFloat("Pedestal##gt", &g_gtPedestal, 0.0f, 0.1f, "%.3f");
+                if (ImGui::Button("Reset GT defaults##gt"))
+                {
+                    g_gtMax = 1.0f;
+                    g_gtContrast = 1.0f;
+                    g_gtLinStart = 0.22f;
+                    g_gtLinLength = 0.4f;
+                    g_gtBlack = 1.33f;
+                    g_gtPedestal = 0.0f;
+                }
+                menu_help("Gran Turismo's published curve (Uchimura, CEDEC 2017): a toe that deepens blacks, "
+                    "a straight middle, a soft shoulder. Fox's colour grade was made on Fox's curve, so "
+                    "compare both. Sky is drawn later by Fox and is not affected yet (Phase 6.2).");
+            }
         }
         else
         {

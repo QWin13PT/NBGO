@@ -261,6 +261,13 @@ MENU_SAVED_KEYS = {
     ("gi", "multibounce"),
     ("gi", "ambient_level"),
     ("tonemap", "hue"),
+    ("tonemap", "curve"),
+    ("tonemap", "gt_max"),
+    ("tonemap", "gt_contrast"),
+    ("tonemap", "gt_linear_start"),
+    ("tonemap", "gt_linear_length"),
+    ("tonemap", "gt_black"),
+    ("tonemap", "gt_pedestal"),
     ("grade", "contrast"),
     ("grade", "saturation"),
 }
