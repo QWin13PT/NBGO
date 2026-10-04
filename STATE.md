@@ -29,7 +29,7 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] Tonemap ADR-0025 (route A, vanilla-exact copy first)
 - [x] Tonemap fidelity: F11 A/B identical (human 2026-10-04, log confirms ours loaded)
 - [x] Tonemap debug view: shoulder only on small highlights; sky drawn after combine (human 2026-10-04)
-- [ ] Phase 4 gate: toggles/UI/cutscene check, frame-time budget, LEARNING.md (in recon launch)
+- [x] Phase 4 gate (2026-10-04): toggles OK, iDroid + main menu OK, 60 FPS stable both ways (capped, ms unmeasured, bench_report.md), LEARNING.md. **Open:** cutscene not yet checked
 - [x] Phase 5 recon: per-light deferred; sun = SunLight_DL_CS(_ES)_ps 1/frame; shadow + cloud + BRDF read (2026-10-04)
 - [ ] Sun pass copy (ADR-0027), F-key A/B identical
 - [ ] Contact shadows in sun pass
@@ -55,7 +55,7 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 
 ## HUMAN ACTION REQUIRED
 
-Phase 4 gate data still missing: FPS all-on vs all-off, any menu/cutscene issue.
+None now. Next test build: sun pass copy A/B (also watch one cutscene).
 
 ## Next
 

@@ -53,3 +53,12 @@
 - F10 skip-LUT is *not* “better grade.” `GRADE ON` = white clipped sky (raw 8-bit). `GRADE OFF` = Fox LUT + bloom. Keep-bloom test: arm glow came back; LUT is what fixes the sky.
 
 
+
+## Phase 4 (summary)
+
+- Copy first, change second: grade, lighting combine and FXAA→SMAA were each matched to Fox before any "upgrade". Identical A/B is the proof the copy is right.
+- A test can lie: the first tonemap A/B looked identical because our shader never loaded (a `\b` path typo). Always check the log line that says our code ran.
+- Fox's own curve leaves daylight almost linear; the white sky is a separate, later pass. Measuring (the bar readout) beat guessing.
+- DLAA needs trustworthy motion for every object; without it Snake jitters. SMAA needs only the picture, so it shipped.
+- Big mods (Community Shaders, NaturalVision) win mostly in lighting and data; their ideas map onto the passes we now own.
+- Cost: nothing dropped below the 60 FPS cap; exact milliseconds still unmeasured.
