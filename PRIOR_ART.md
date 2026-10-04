@@ -19,6 +19,7 @@ Wiki index: [mgsvmoddingwiki.github.io](https://mgsvmoddingwiki.github.io/). Not
 | ReShade presets / DXVK+ReShade recipes | ReShade license; DXVK MIT-like | mixed; often not 1.0.15.4 | Post FX | Comparison only | `d3d11`/`dxgi` vs hook check |
 | Courrèges 2017 study | article (do not scrape assets) | 2017 PC max, prologue | Frame-order hypotheses — Appendix A | Hypothesis list until Phase 2 | Build/settings differ |
 | CGWORLD 2015-10 MGSV special (Chinese translation on cnblogs) | magazine; do not copy the text | 2015, all platforms; PC Extra High described | Fox shading intent: Blinn-Phong specular, material ID, probes, exposure, water, Extra High | Notes in `reference/prior_art/cgworld_2015.md`. HYPOTHESIS until a dump | Translation; not our 1.0.15.4 capture |
+| YouTube MGSV GPU frame breakdown (`aB5qxp6SPPQ`, transcript 2026-10-04) | video; notes only | PC, build/settings unknown | Frame walk-through: Bayer 8×8 dither, two AO passes (LIAO + AO), probe→SH-occlusion→sky indirect with depth-only upsample, front-face-culled shadows, skin SSS blurs, stencil motion bits | `reference/prior_art/gpu_breakdown_video_aB5qxp6SPPQ.md`. LIKELY where it matches our logs, else HYPOTHESIS | Opinionated commentary; unknown build |
 | Courrèges `acourreges/reshade` `mgsv_tpp` | **BSD-3-Clause** | recommended **1.10**, `dxgi.dll` | RT/shader dump, deferred-context tracking | Study approach; rewrite | Wrong game version |
 
 ## Injection map (for Gate P / 1B)
