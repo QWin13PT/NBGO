@@ -12,35 +12,28 @@
 // Inputs (bound by the plugin at Fox's lighting-combine draw):
 //   t0 depth (D32 reversed-Z, full res)   t1 Fox G-buffer normal (from the sun pass, full res)
 //   t2 Fox diffuse light (RGBA16F)        t3 Fox albedo (BGRA8)
-//   b2 cPSScene (projection rows 4..7, projectionParam [21])   b13 ours: sizes
+//   b2 cPSScene (projection rows 4..7, projectionParam [21])   b12 ours: live settings   b13 ours: sizes
 // Output: u0 half-res RGBA16F: rgb = indirect diffuse light (same units as Fox's diffuse buffer), a = view z.
 
 #define MAX_RAY 32
 #define TILE_SIZE 8
 
-#ifndef MGSVCS_GI_ROTATIONS
-#define MGSVCS_GI_ROTATIONS 4
-#endif
-#ifndef MGSVCS_GI_STEPS
-#define MGSVCS_GI_STEPS 12
-#endif
-#ifndef MGSVCS_GI_RADIUS
-#define MGSVCS_GI_RADIUS 5.0
-#endif
-#ifndef MGSVCS_GI_EXP
-#define MGSVCS_GI_EXP 1.0
-#endif
-#ifndef MGSVCS_GI_THICKNESS
-#define MGSVCS_GI_THICKNESS 1.0
-#endif
-#ifndef MGSVCS_GI_INTENSITY
-#define MGSVCS_GI_INTENSITY 1.0   // applied here, so the indirect-only view shows the added light
-#endif
+// Live settings (menu / INI), updated every frame by the plugin. b12 is unused by Fox here.
+cbuffer cMgsvcsGiParams : register(b12)
+{
+    float4 g_p0;   // x intensity, y radius (m), z thickness (m), w sample spacing exponent
+    float4 g_p1;   // x backface, y steps, z directions, w AO-on-indirect-only (combine)
+};
+#define MGSVCS_GI_INTENSITY g_p0.x
+#define MGSVCS_GI_RADIUS g_p0.y
+#define MGSVCS_GI_THICKNESS g_p0.z
+#define MGSVCS_GI_EXP g_p0.w
+#define MGSVCS_GI_BACKFACE g_p1.x
+#define MGSVCS_GI_STEPS ((uint)g_p1.y)
+#define MGSVCS_GI_ROTATIONS ((int)g_p1.z)
+
 #ifndef MGSVCS_GI_DEBUG_NORMALS
 #define MGSVCS_GI_DEBUG_NORMALS 0
-#endif
-#ifndef MGSVCS_GI_BACKFACE
-#define MGSVCS_GI_BACKFACE 0.0
 #endif
 
 static const float PI = 3.14159265;

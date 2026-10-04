@@ -10,6 +10,10 @@
 // MGSVCS_TONE_HUE = 0, MGSVCS_TONE_DEBUG = 0 and MGSVCS_TONE_GI = 0 must be identical to vanilla.
 // MGSVCS_TONE_GI = 1: add screen-space indirect light (ssilvb_cs.hlsl, half res, t14) to the diffuse
 // light before the albedo multiply, with an edge-aware upsample: AO * (spec + (diff + gi) * albedo).
+// With "AO only on indirect" (b12 g_p1.w) the sun is taken out of Fox's diffuse buffer first, using
+// the contact-shadow redirect's sun-only temporary (t15) and its applied darkness (t16), and AO then
+// darkens only ambient + lamps + GI: AO * spec + (sun + AO * (diff - sun + gi)) * albedo.
+// t15/t16 unbound (contact shadows off) -> sun = 0 -> Fox's maths.
 
 #ifndef MGSVCS_TONE_HUE
 #define MGSVCS_TONE_HUE 0.0
@@ -46,7 +50,14 @@ Texture2D inDepth : register(t11);
 Texture2D g_tex_fog : register(t12);
 Texture2D inOcclusion : register(t13);
 #if MGSVCS_TONE_GI
-Texture2D g_gi : register(t14);   // half res: rgb = indirect diffuse light, a = view z
+Texture2D g_gi : register(t14);        // half res: rgb = indirect diffuse light, a = view z
+Texture2D g_sunDiffuse : register(t15); // contact-shadow redirect: this frame's sun-only diffuse
+Texture2D g_csDarkness : register(t16); // r = darkness applied to that sun, g = 1 where the sun pass drew
+cbuffer cMgsvcsGiParams : register(b12)
+{
+    float4 g_giP0;
+    float4 g_giP1;   // w > 0.5: AO only on indirect light
+};
 
 // Edge-aware upsample: the 4 nearest half-res texels, bilinear weights x view-depth similarity.
 float3 gi_upsample(float2 uv, float viewZ)
@@ -97,12 +108,23 @@ float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Targ
     float3 albedo = inAlbedo.Sample(g_samplerLinear_Wrap, uv).xyz;
     float ao = inOcclusion.Sample(g_samplerLinear_Wrap, uv).x;
 #if MGSVCS_TONE_GI
-    if (depth > 0.0)
+    float3 gi = depth > 0.0 ? gi_upsample(uv, viewZ) : 0.0;   // intensity already applied in ssilvb_cs
+    float3 hdr;
+    if (g_giP1.w > 0.5)
     {
-        diff += gi_upsample(uv, viewZ);   // intensity already applied in ssilvb_cs
+        int2 spx = int2(position.xy);
+        float2 dark = g_csDarkness.Load(int3(spx, 0)).rg;
+        float3 sun = dark.g > 0.5 ? g_sunDiffuse.Load(int3(spx, 0)).rgb * (1.0 - dark.r) : 0.0;
+        sun = min(sun, diff);
+        hdr = ao * spec + (sun + ao * (diff - sun + gi)) * albedo;
     }
-#endif
+    else
+    {
+        hdr = ao * (spec + (diff + gi) * albedo);
+    }
+#else
     float3 hdr = ao * (spec + diff * albedo);
+#endif
 
     // Volumetric fog: 128 depth slices packed 32 x 4 in one atlas, log-depth indexed.
     float zEnc = saturate(log2(viewZ) * g_scene[25].x) * 127.0;

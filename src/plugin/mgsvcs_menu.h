@@ -267,6 +267,14 @@ static void menu_save(void)
     ok &= ini_set_float("ao", "radius", g_aoRadius);
     ok &= ini_set_int("contact_shadows", "samples", g_csSamples);
     ok &= ini_set_float("contact_shadows", "strength", g_csStrength);
+    ok &= ini_set_float("gi", "intensity", g_giIntensity);
+    ok &= ini_set_float("gi", "radius", g_giRadius);
+    ok &= ini_set_float("gi", "thickness", g_giThickness);
+    ok &= ini_set_float("gi", "falloff", g_giExp);
+    ok &= ini_set_float("gi", "backface", g_giBackface);
+    ok &= ini_set_int("gi", "steps", g_giSteps);
+    ok &= ini_set_int("gi", "rotations", g_giRotations);
+    ok &= ini_set_int("gi", "ao_indirect_only", g_giAoIndirect);
     ok &= ini_set_float("tonemap", "hue", g_toneHue);
     ok &= ini_set_float("grade", "contrast", g_gradeContrast);
     ok &= ini_set_float("grade", "saturation", g_gradeSaturation);
@@ -369,6 +377,44 @@ static void menu_draw_ui(void)
         else
         {
             menu_off_note("[contact_shadows] enable = 1");
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Indirect light (GI)", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        menu_help("One bounce of sunlight and lamp light from nearby on-screen surfaces onto shaded "
+            "ones (visibility-bitmask screen-space GI, from SSRT3). Strongest in shade next to sunlit "
+            "ground or walls. Needs Tonemap on Ours. All sliders apply live. F3 = same switch.");
+        if (gi_armed())
+        {
+            int mode = g_giLive;
+            ImGui::RadioButton("On##gi", &mode, 1);
+            ImGui::SameLine();
+            ImGui::RadioButton("Off##gi", &mode, 0);
+            ImGui::SameLine();
+            ImGui::RadioButton("Bounce only##gi", &mode, 2);
+            ImGui::SameLine();
+            ImGui::RadioButton("Normal check##gi", &mode, 3);
+            g_giLive = mode;
+            ImGui::SliderFloat("Strength##gi", &g_giIntensity, 0.0f, 20.0f, "%.1f");
+            ImGui::SliderFloat("Radius (m)##gi", &g_giRadius, 0.5f, 25.0f, "%.1f");
+            ImGui::SliderFloat("Object thickness (m)##gi", &g_giThickness, 0.05f, 5.0f, "%.2f");
+            ImGui::SliderFloat("Sample spacing##gi", &g_giExp, 1.0f, 3.0f, "%.2f");
+            ImGui::SliderInt("Steps##gi", &g_giSteps, 4, 32);
+            ImGui::SliderInt("Directions##gi", &g_giRotations, 1, 8);
+            ImGui::SliderFloat("Light through leaves##gi", &g_giBackface, 0.0f, 1.0f, "%.2f");
+            bool aoInd = g_giAoIndirect != 0;
+            if (ImGui::Checkbox("AO only on indirect light##gi", &aoInd))
+            {
+                g_giAoIndirect = aoInd ? 1 : 0;
+            }
+            menu_help("Fox darkens direct sunlight with AO too, which makes sunlit cracks look dirty. "
+                "On: AO only darkens ambient, lamps and bounce; the sun stays unoccluded. Needs "
+                "contact shadows on (they provide the sun-only light).");
+        }
+        else
+        {
+            menu_off_note("[gi] enable = 1 (and [tonemap] probe = 1)");
         }
     }
 

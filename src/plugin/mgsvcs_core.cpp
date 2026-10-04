@@ -263,6 +263,8 @@ static float g_giThickness = 1.0f;
 static float g_giExp = 1.0f;
 static float g_giBackface = 0.0f;
 static volatile int g_giFailed = 0;
+static int g_giAoIndirect = 1;              // AO only on indirect light (needs contact shadows for the sun split)
+static volatile int g_csSunFresh = 0;       // contact-shadow redirect produced this frame's sun-only light
 static ID3D11PixelShader* g_toneOrigPs = NULL;
 static ID3D11PixelShader* g_toneAltPs = NULL;
 static ID3D11Device* g_toneDevice = NULL;
@@ -5559,6 +5561,8 @@ static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         ctx->PSSetShaderResources(kCsSrvSlot, 3, srv);
         issue(ctx, fn, a, b, c);
 
+        g_csSunFresh = 1;
+
         // Restore as if Fox's sun had drawn.
         ctx->OMSetRenderTargets(2, rtv, dsv);
         ctx->OMSetBlendState(oldBlend, oldFactor, oldMask);
@@ -5608,6 +5612,7 @@ static ID3D11Texture2D* g_giTex[2] = { NULL, NULL };     // 0 = raw, 1 = blurred
 static ID3D11UnorderedAccessView* g_giUav[2] = { NULL, NULL };
 static ID3D11ShaderResourceView* g_giSrv[2] = { NULL, NULL };
 static ID3D11Buffer* g_giCb = NULL;
+static ID3D11Buffer* g_giParamsCb = NULL;   // b12: live settings (CS + combine PS)
 static UINT g_giW = 0;
 static UINT g_giH = 0;
 static int g_giRanLogged = 0;
@@ -5684,38 +5689,20 @@ static ID3D11ComputeShader* gi_compile_cs(ID3D11Device* device, const char* file
 // Compiles the two compute shaders once (called when our combine copy is compiled).
 static void gi_prepare(ID3D11Device* device)
 {
-    char defs[7][24];
-    D3D_SHADER_MACRO macros[9];
+    D3D_SHADER_MACRO macros[2];
     if (!gi_armed() || device == NULL || g_giCs != NULL || g_giFailed)
     {
         return;
     }
-    sprintf_s(defs[0], sizeof(defs[0]), "%d", g_giRotations);
-    sprintf_s(defs[1], sizeof(defs[1]), "%d", g_giSteps);
-    sprintf_s(defs[2], sizeof(defs[2]), "%.4f", (double)g_giRadius);
-    sprintf_s(defs[3], sizeof(defs[3]), "%.4f", (double)g_giExp);
-    sprintf_s(defs[4], sizeof(defs[4]), "%.4f", (double)g_giThickness);
-    sprintf_s(defs[5], sizeof(defs[5]), "%.4f", (double)g_giBackface);
-    sprintf_s(defs[6], sizeof(defs[6]), "%.4f", (double)g_giIntensity);
-    macros[0].Name = "MGSVCS_GI_ROTATIONS";
-    macros[1].Name = "MGSVCS_GI_STEPS";
-    macros[2].Name = "MGSVCS_GI_RADIUS";
-    macros[3].Name = "MGSVCS_GI_EXP";
-    macros[4].Name = "MGSVCS_GI_THICKNESS";
-    macros[5].Name = "MGSVCS_GI_BACKFACE";
-    macros[6].Name = "MGSVCS_GI_INTENSITY";
-    for (int i = 0; i < 7; ++i)
-    {
-        macros[i].Definition = defs[i];
-    }
-    macros[7].Name = NULL;
-    macros[7].Definition = NULL;
+    // All tuning values arrive every frame in constant buffer b12, so nothing here needs a restart.
+    macros[0].Name = NULL;
+    macros[0].Definition = NULL;
     g_giCs = gi_compile_cs(device, "ssilvb_cs.hlsl", macros);
     // Normal-check variant for the F3 diagnostic view (live 3).
-    macros[7].Name = "MGSVCS_GI_DEBUG_NORMALS";
-    macros[7].Definition = "1";
-    macros[8].Name = NULL;
-    macros[8].Definition = NULL;
+    macros[0].Name = "MGSVCS_GI_DEBUG_NORMALS";
+    macros[0].Definition = "1";
+    macros[1].Name = NULL;
+    macros[1].Definition = NULL;
     g_giCsNormals = gi_compile_cs(device, "ssilvb_cs.hlsl", macros);
     macros[0].Name = NULL;
     macros[0].Definition = NULL;
@@ -5765,6 +5752,20 @@ static int gi_ensure_locked(ID3D11Device* dev, UINT fullW, UINT fullH)
     UINT w = (fullW + 1) / 2;
     UINT h = (fullH + 1) / 2;
     int ok = 1;
+    if (g_giParamsCb == NULL)
+    {
+        D3D11_BUFFER_DESC pb = {};
+        pb.ByteWidth = 32;
+        pb.Usage = D3D11_USAGE_DEFAULT;
+        pb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        if (FAILED(dev->CreateBuffer(&pb, NULL, &g_giParamsCb)))
+        {
+            g_giParamsCb = NULL;
+            g_giFailed = 1;
+            log_core("mgsvcs_core: gi settings buffer creation failed");
+            return 0;
+        }
+    }
     if (g_giW == w && g_giH == h && g_giCb != NULL)
     {
         return 1;
@@ -5820,6 +5821,7 @@ static void gi_run_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* const 
     ID3D11ClassInstance* oldInst[16];
     UINT oldInstCount = 16;
     ID3D11Buffer* oldCb2 = NULL;
+    ID3D11Buffer* oldCb12 = NULL;
     ID3D11Buffer* oldCb13 = NULL;
     ID3D11ShaderResourceView* oldSrv[4] = { NULL, NULL, NULL, NULL };
     ID3D11UnorderedAccessView* oldUav = NULL;
@@ -5830,11 +5832,13 @@ static void gi_run_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* const 
 
     ctx->CSGetShader(&oldCs, oldInst, &oldInstCount);
     ctx->CSGetConstantBuffers(2, 1, &oldCb2);
+    ctx->CSGetConstantBuffers(12, 1, &oldCb12);
     ctx->CSGetConstantBuffers(13, 1, &oldCb13);
     ctx->CSGetShaderResources(0, 4, oldSrv);
     ctx->CSGetUnorderedAccessViews(0, 1, &oldUav);
 
     ctx->CSSetConstantBuffers(2, 1, &sceneCb);
+    ctx->CSSetConstantBuffers(12, 1, &g_giParamsCb);
     ctx->CSSetConstantBuffers(13, 1, &g_giCb);
 
     // 1) gather (half res)
@@ -5856,6 +5860,7 @@ static void gi_run_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* const 
     ctx->CSSetShaderResources(0, 4, nullSrv);
     ctx->CSSetShader(oldCs, oldInst, oldInstCount);
     ctx->CSSetConstantBuffers(2, 1, &oldCb2);
+    ctx->CSSetConstantBuffers(12, 1, &oldCb12);
     ctx->CSSetConstantBuffers(13, 1, &oldCb13);
     ctx->CSSetShaderResources(0, 4, oldSrv);
     ctx->CSSetUnorderedAccessViews(0, 1, &oldUav, NULL);
@@ -5872,6 +5877,7 @@ static void gi_run_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* const 
         }
     }
     gi_release((IUnknown**)&oldCb2);
+    gi_release((IUnknown**)&oldCb12);
     gi_release((IUnknown**)&oldCb13);
     for (int i = 0; i < 4; ++i)
     {
@@ -5885,7 +5891,10 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
 {
     ID3D11ShaderResourceView* combine[4] = { NULL, NULL, NULL, NULL };   // t8 albedo, t9 diffuse, t10 spec, t11 depth
     ID3D11ShaderResourceView* in4[4];
-    ID3D11ShaderResourceView* oldT14 = NULL;
+    ID3D11ShaderResourceView* oldPs[3] = { NULL, NULL, NULL };   // t14..t16
+    ID3D11ShaderResourceView* psIn[3];
+    ID3D11Buffer* oldPsCb12 = NULL;
+    float params[8];
     ID3D11Buffer* sceneCb = NULL;
     ID3D11Resource* res = NULL;
     ID3D11Texture2D* tex = NULL;
@@ -5919,6 +5928,15 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         td.Width != 0 && dev != NULL && gi_ensure_locked(dev, td.Width, td.Height);
     if (ok)
     {
+        params[0] = g_giIntensity;
+        params[1] = g_giRadius;
+        params[2] = g_giThickness;
+        params[3] = g_giExp;
+        params[4] = g_giBackface;
+        params[5] = (float)g_giSteps;
+        params[6] = (float)g_giRotations;
+        params[7] = g_giAoIndirect ? 1.0f : 0.0f;
+        ctx->UpdateSubresource(g_giParamsCb, 0, NULL, params, 0, 0);
         in4[0] = combine[3];       // depth
         in4[1] = g_giNormalSrv;    // normal
         in4[2] = combine[1];       // diffuse light
@@ -5929,10 +5947,20 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
             g_giRanLogged = 1;
             log_core("mgsvcs_core: gi ran at the lighting combine (first frame)");
         }
-        ctx->PSGetShaderResources(kGiPsSlot, 1, &oldT14);
-        ctx->PSSetShaderResources(kGiPsSlot, 1, &g_giSrv[1]);
+        // t14 GI; t15/t16 this frame's sun-only light + applied darkness from the contact-shadow
+        // redirect (left unbound when it did not run: the combine then keeps Fox's AO maths).
+        int sunFresh = g_csSunFresh;
+        g_csSunFresh = 0;
+        psIn[0] = g_giSrv[1];
+        psIn[1] = sunFresh ? g_csSrv[0] : NULL;
+        psIn[2] = sunFresh ? g_csDarkSrv : NULL;
+        ctx->PSGetShaderResources(kGiPsSlot, 3, oldPs);
+        ctx->PSGetConstantBuffers(12, 1, &oldPsCb12);
+        ctx->PSSetShaderResources(kGiPsSlot, 3, psIn);
+        ctx->PSSetConstantBuffers(12, 1, &g_giParamsCb);
         issue(ctx, fn, a, b, c);
-        ctx->PSSetShaderResources(kGiPsSlot, 1, &oldT14);
+        ctx->PSSetShaderResources(kGiPsSlot, 3, oldPs);
+        ctx->PSSetConstantBuffers(12, 1, &oldPsCb12);
     }
     ReleaseSRWLockExclusive(&g_giLock);
     if (dev != NULL)
@@ -5944,7 +5972,11 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         gi_release((IUnknown**)&combine[i]);
     }
     gi_release((IUnknown**)&sceneCb);
-    gi_release((IUnknown**)&oldT14);
+    for (int i = 0; i < 3; ++i)
+    {
+        gi_release((IUnknown**)&oldPs[i]);
+    }
+    gi_release((IUnknown**)&oldPsCb12);
     return ok;
 }
 
@@ -7077,6 +7109,10 @@ static void read_ini(void)
             {
                 g_giExp = (float)atof(eq + 1);
                 g_giExp = g_giExp < 1.0f ? 1.0f : (g_giExp > 3.0f ? 3.0f : g_giExp);
+            }
+            else if (_stricmp(section, "gi") == 0 && strstr(line, "ao_indirect_only"))
+            {
+                g_giAoIndirect = atoi(eq + 1) != 0;
             }
             else if (_stricmp(section, "gi") == 0 && strstr(line, "backface"))
             {

@@ -25,6 +25,11 @@ Shaded areas look flat (no bounce). Options: hemisphere sampling (leaky/noisy), 
 
 Cost: two half-res compute passes (≈ 1280×720 at 2560×1440). Risk: double counting with Fox's baked/probe ambient → `intensity` setting. Normal-space convention is reasoned, not yet seen: the indirect-only view is the check (bounce must appear on surfaces facing lit ones).
 
+
+### Amendment 2026-10-04 — live settings, menu, AO only on indirect light
+
+- All GI settings (strength, radius, thickness, spacing, steps, directions, backface) moved from compile-time macros to a per-frame constant buffer (b12, CS + combine PS), so the in-game menu (ADR-0028) tunes them live; Save writes `[gi]`, deploy keeps them (`MENU_SAVED_KEYS`).
+- Human asked to apply our occlusion to Fox's ambient pass. Not done as asked: the combine already multiplies **all** diffuse light (ambient included) by AO, so it would double-darken ambient. The real flaw is the reverse: Fox's AO also darkens **direct sun** (physically wrong; SSRT3's "direct lighting AO" defaults to 0). Done instead: `ao_indirect_only` (default 1). The combine takes the sun out of Fox's diffuse buffer using the contact-shadow redirect's sun-only temporary × (1 − applied darkness), then `AO * spec + (sun + AO * (diff - sun + gi)) * albedo`. Without a fresh sun temporary (contact shadows off) the sun term is 0 → Fox's maths. Specular keeps Fox's AO (sky reflection must stay occluded). Finding Fox's ambient pass is not needed for this and stays open.
 ---
 
 ## ADR-0028 — In-game ImGui menu drawn after Fox's final blit (no Present)

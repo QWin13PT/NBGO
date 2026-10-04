@@ -42,6 +42,7 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [ ] Draw distance: fade 80→120 m; blue coverage tint (built, untested); wedge artefacts
 - [x] Indirect light runs; normals VERIFIED correct (F3 normal check); too weak at 1.0
 - [ ] GI intensity 6 (applied in CS): look + tuning
+- [ ] GI live in the menu + AO only on indirect light (built): first look
 - [x] SMAA 1x built (ADR-0026, F5)
 - [x] SMAA in-game A/B vs Fox FXAA (human 2026-10-04: works)
 - [x] DLSS mod source reviewed; velocity/FXAA hashes VERIFIED created (2026-10-03)
@@ -68,7 +69,7 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 
 ## HUMAN ACTION REQUIRED
 
-Deploy. F3: on / indirect-only view / off, in sun near walls/rocks and in shade.
+Deploy. Menu → Indirect light (GI): tune live; toggle 'AO only on indirect light' in sun (cracks, under objects). Save.
 
 ## Next
 
