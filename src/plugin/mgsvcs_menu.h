@@ -402,6 +402,8 @@ static void menu_draw_ui(void)
             ImGui::RadioButton("AO only##gi", &mode, 3);
             ImGui::SameLine();
             ImGui::RadioButton("Normal check##gi", &mode, 4);
+            ImGui::SameLine();
+            ImGui::RadioButton("Validate##gi", &mode, 5);
             g_giLive = mode;
             ImGui::SliderFloat("Strength##gi", &g_giIntensity, 0.0f, 20.0f, "%.1f");
             ImGui::SliderFloat("Radius (m)##gi", &g_giRadius, 0.5f, 25.0f, "%.1f");

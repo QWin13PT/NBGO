@@ -248,7 +248,7 @@ static float g_csThickness = 0.005f;
 static float g_csBilinear = 0.02f;
 static float g_csContrast = 4.0f;
 static float g_csAxis[3] = { 1.0f, 1.0f, 1.0f };
-static float g_csStrength = 1.0f;
+static float g_csStrength = 0.45f;
 static float g_csFadeStart = 30.0f;
 static float g_csFadeRange = 20.0f;
 static float g_csFoliage = 0.35f;
@@ -257,7 +257,7 @@ static volatile int g_giLive = 0;
 static int g_giHotkey = VK_F3;
 static float g_giIntensity = 6.0f;
 static float g_giRadius = 5.0f;
-static int g_giSteps = 12;
+static int g_giSteps = 20;
 static int g_giRotations = 4;
 static float g_giThickness = 1.0f;
 static float g_giExp = 1.0f;
@@ -5952,7 +5952,7 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         params[5] = (float)g_giSteps;
         params[6] = (float)g_giRotations;
         params[7] = g_giAoIndirect ? 1.0f : 0.0f;
-        params[8] = g_giLive == 2 ? 1.0f : (g_giLive == 3 ? 2.0f : 0.0f);   // 1 bounce view, 2 AO view
+        params[8] = g_giLive == 2 ? 1.0f : (g_giLive == 3 ? 2.0f : (g_giLive == 5 ? 3.0f : 0.0f));   // views
         params[9] = g_giSaturation;
         params[10] = g_giAoStrength;
         params[11] = (float)g_giAoSource;
@@ -6707,10 +6707,11 @@ static DWORD WINAPI ao_toggle_thread(LPVOID param)
             if (down && !prev_gi)
             {
                 char line[96];
-                // on -> bounce view -> AO view -> normal check -> off -> on
-                g_giLive = g_giLive == 0 ? 1 : (g_giLive >= 4 ? 0 : g_giLive + 1);
+                // on -> bounce view -> AO view -> normal check -> validate -> off -> on
+                g_giLive = g_giLive == 0 ? 1 : (g_giLive >= 5 ? 0 : g_giLive + 1);
                 sprintf_s(line, sizeof(line),
-                    "mgsvcs_core: gi live=%d (hotkey; 0 off, 1 on, 2 bounce, 3 AO, 4 normal check)", g_giLive);
+                    "mgsvcs_core: gi live=%d (hotkey; 0 off, 1 on, 2 bounce, 3 AO, 4 normal check, 5 validate)",
+                    g_giLive);
                 log_core(line);
                 MessageBeep(g_giLive == 1 ? MB_ICONASTERISK : (g_giLive == 0 ? MB_OK : MB_ICONEXCLAMATION));
             }

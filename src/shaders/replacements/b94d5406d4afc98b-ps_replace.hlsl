@@ -57,7 +57,7 @@ cbuffer cMgsvcsGiParams : register(b12)
 {
     float4 g_giP0;
     float4 g_giP1;   // w > 0.5: AO only on indirect light
-    float4 g_giP2;   // x view (1 bounce only, 2 AO only), y bounce saturation, z AO strength, w AO source
+    float4 g_giP2;   // x view (1 bounce only, 2 AO only, 3 validate), y bounce saturation, z AO strength, w AO source
     float4 g_giP3;   // x multi-bounce (used by ssilvb_cs), y ambient level (non-sun diffuse scale)
 };
 
@@ -131,12 +131,12 @@ float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Targ
     // The bounce is already visibility-weighted by the bitmask, so AO does not darken it again
     // (as in Community Shaders' SSGI); AO darkens ambient + lamps (+ sun only if not split off).
     float3 hdr;
-    if (g_giP2.x > 1.5)
+    if (g_giP2.x > 1.5 && g_giP2.x < 2.5)
     {
         // AO-only view: the AO that is applied, on a neutral grey surface lit by unit light.
         hdr = aoUse.xxx * 0.5;
     }
-    else if (g_giP2.x > 0.5)
+    else if (g_giP2.x > 0.5 && g_giP2.x < 1.5)
     {
         // Bounce-only view: exactly the light GI adds to the final image (albedo, fog attenuation,
         // tonemap and grade as in the normal path), with no direct light.
@@ -156,6 +156,14 @@ float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Targ
     else
     {
         hdr = aoUse * (spec + diff * albedo) + gi * albedo;
+    }
+    if (g_giP2.x > 2.5)
+    {
+        // Validate view (Phase 5 gate): bright magenta where any lighting input or the result is
+        // NaN/Inf (exponent bits all set; immune to compiler fast-math), else the image dimmed.
+        uint3 e = (asuint(hdr) | asuint(diff) | asuint(spec) | asuint(gi)) & 0x7f800000;
+        bool bad = any(e == 0x7f800000);
+        hdr = bad ? float3(8.0, 0.0, 8.0) : hdr * 0.35;
     }
 #else
     float3 hdr = ao * (spec + diff * albedo);

@@ -43,7 +43,8 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] Indirect light runs; normals VERIFIED correct (F3 normal check); too weak at 1.0
 - [ ] GI intensity 6 (applied in CS): look + tuning
 - [x] GI live in the menu (human used it); honest bounce view + saturation
-- [ ] CS-style package: bitmask AO (source/strength), AO on indirect only, multi-bounce: first look
+- [x] CS-style GI package works (human 2026-10-04); human-tuned defaults: GI steps 20, contact darkness 0.45
+- [ ] **Phase 5 gate:** night + interior + motion + seams; NaN/Inf validate view (F3 5th state); combine census shows which lighting permutation runs indoors/at night
 - [x] SMAA 1x built (ADR-0026, F5)
 - [x] SMAA in-game A/B vs Fox FXAA (human 2026-10-04: works)
 - [x] DLSS mod source reviewed; velocity/FXAA hashes VERIFIED created (2026-10-03)
@@ -70,7 +71,7 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 
 ## HUMAN ACTION REQUIRED
 
-Deploy. Menu → Indirect light (GI): tune live; toggle 'AO only on indirect light' in sun (cracks, under objects). Save.
+Phase 5 gate run: day, night (deploy at 18:00 / cigar), interior, rain if possible; F3 validate view; fast camera turns; send screenshots + log.
 
 ## Next
 
