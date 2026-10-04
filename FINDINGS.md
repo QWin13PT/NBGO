@@ -314,7 +314,12 @@ Standing still: rows 0–3 differ only by ~0.3 (idle camera sway). Turning: rows
 
 ## Water
 
-*Empty — Phase 2 / 7.*
+Recon started 2026-10-04 (`tools/rdc_find_water.py`). No water capture yet.
+
+**VERIFIED (baseline, `phase2a_field_exhigh.rdc`, night field, no visible water; `analysis/frames/rdc_water_phase2a_field_exhigh.txt`):** Fox has a **forward transparent path after the combine**. EIDs 13842–13906: 9 small draws, VS `9883214591bdf719` / PS `a7f926bb5a2ec8a6`, write LDR 2146, depth test GE (reversed-Z) **no depth write**, blend One / InvSrcAlpha (premultiplied). PS reads: BC1 256² (t0), BC3 256² (t1), 64² cubemap (t2), scene copy 2149 (t3, refreshed by Copy at EID 13790 just before), 512×288 BGRA8 (t4), 1710 512×256 RGBA16 (t5), depth 2162 (t6), 8192² shadow map 2105 (t7). CBs `cPSScene` / `cPSObject` / `cPSLight` / `cPSMaterial` / `cPSSystem`.
+
+**HYPOTHESIS:** `a7f926bb5a2ec8a6` is glass or a generic transparent material (meshes are 18–78 indices, within ~5 m of the camera). Fox water probably uses the same scaffolding (scene copy for refraction, depth for absorption, cube for reflection). Confirm with water captures.
+
 
 ## Hook check
 

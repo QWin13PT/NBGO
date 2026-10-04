@@ -68,11 +68,14 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [ ] Indirect upsample: depth-only → depth+normal bilateral (video note C)
 - [ ] (parked) float object velocity: re-target Fox's t3 writers
 
+- [x] Water recon script `tools/rdc_find_water.py` runs headless; baseline found Fox forward-transparent path (FINDINGS § Water)
+- [ ] Water captures: Mother Base ocean day + Africa river day (human)
+- [ ] Water scan → FINDINGS, passes.md, draft ADR (scope: FFT/foam/SSS/caustics/glitter)
 - [x] In-game menu (ADR-0028) steps 1–3: **VERIFIED** human 2026-10-04 ("works great"; log: menu visible, 6 live AO recompiles, Save). Corner HUD now off by default. deploy.py keeps menu-saved INI values. Next: step 4 (live sliders for the rest) / 5 (presets)
 
 ## HUMAN ACTION REQUIRED
 
-None. Waiting on Phase 6 plan approval.
+Water RenderDoc captures (Mother Base ocean + Africa river, IHHook off) → `captures/inbox/water_mb_day.rdc`, `water_river_day.rdc` + PNGs.
 
 ## Next
 
