@@ -313,3 +313,7 @@ Subpixel Morphological Anti-Aliasing. Three passes: find edges, work out each ed
 ## Contact shadows
 
 Short shadows found by stepping from each pixel toward the sun through the depth buffer: if something on screen is in the way, the pixel is shadowed. They catch small details (grass blades, pebbles, folds) that shadow maps are too coarse to see.
+
+## Bilateral (edge-aware) blur / upsample
+
+A blur that only mixes neighbours that look like the same surface, usually judged by depth: a pixel on a rock ignores a neighbour on the far hill. Stops AO or lighting from bleeding across object edges. Fox stores depth next to AO (`aoBuffer.y`) so its AO blur can do this.
