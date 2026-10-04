@@ -69,13 +69,15 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [ ] (parked) float object velocity: re-target Fox's t3 writers
 
 - [x] Water recon script `tools/rdc_find_water.py` runs headless; baseline found Fox forward-transparent path (FINDINGS § Water)
-- [ ] Water captures: Mother Base ocean day + Africa river day (human)
-- [ ] Water scan → FINDINGS, passes.md, draft ADR (scope: FFT/foam/SSS/caustics/glitter)
+- [x] Water captures: MB ocean day + overcast, Afghanistan river (human 2026-10-05)
+- [x] Water scan → FINDINGS § Water, passes.md; ADR-0031 proposed (W0–W8)
+- [ ] ADR-0031 approval: order / sea state / rivers timing (human)
+- [ ] W0 remainder: decode 64×64 RGBA32F wave textures + ocean constants; underwater capture
 - [x] In-game menu (ADR-0028) steps 1–3: **VERIFIED** human 2026-10-04 ("works great"; log: menu visible, 6 live AO recompiles, Save). Corner HUD now off by default. deploy.py keeps menu-saved INI values. Next: step 4 (live sliders for the rest) / 5 (presets)
 
 ## HUMAN ACTION REQUIRED
 
-Water RenderDoc captures (Mother Base ocean + Africa river, IHHook off) → `captures/inbox/water_mb_day.rdc`, `water_river_day.rdc` + PNGs.
+Rename `dinput8.dll.off` back to `dinput8.dll` (IHHook). Answer ADR-0031 open questions.
 
 ## Next
 

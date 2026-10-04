@@ -30,3 +30,14 @@ Phase 2A: hashes tied to named fullscreen passes on one Extra High field frame.
 | Depth 2162 | Sky pick 0.0; nearer ground ~0.013 | VERIFIED reversed-Z |
 
 Courrèges *pass names* remain hypothesis. Dispatch **Event IDs** for this capture are in FINDINGS.
+
+## Water (2026-10-05, 2560×1440 captures)
+
+| Pass / EID | Hash | Role | Confidence |
+|---|---|---|---|
+| ocean_mb 22534–22929 | VS `c0dc4584a21c76fb` / PS `30a362a39da5b301` | far ocean tiles (no shadow) | VERIFIED inputs, role LIKELY |
+| ocean_mb 22939–23984 | VS `84ab40726916e9fe` / PS `a0f7776719426909` | near ocean tiles, VS displaced by 64×64 RGBA32F | VERIFIED |
+| river 35744–35793 | VS `92210d1703fadd70` / PS `ac5ca67fc05aac36` | river surface (refraction from copy 2149) | VERIFIED inputs |
+| river 35808–35887 | VS `7764cb7bf24c6b10` / PS `e6fc5fe20701a7cc` | second layer on river meshes (whitewater?) | HYPOTHESIS role |
+| ocean/river | PS `8b4c56640bbdec9b`, `433e697ab06b3eaa` | splash / spray particles | HYPOTHESIS |
+

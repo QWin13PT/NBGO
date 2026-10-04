@@ -318,9 +318,40 @@ Standing still: rows 0–3 differ only by ~0.3 (idle camera sway). Turning: rows
 
 ## Water
 
-Recon started 2026-10-04 (`tools/rdc_find_water.py`). No water capture yet.
+Recon 2026-10-04/05 (`tools/rdc_find_water.py`), captures `water_ocean_mb`, `water2_ocean_mb`, `water_river_afegan` (RenderDoc, offline exe, IHHook off).
 
 **VERIFIED (baseline, `phase2a_field_exhigh.rdc`, night field, no visible water; `analysis/frames/rdc_water_phase2a_field_exhigh.txt`):** Fox has a **forward transparent path after the combine**. EIDs 13842–13906: 9 small draws, VS `9883214591bdf719` / PS `a7f926bb5a2ec8a6`, write LDR 2146, depth test GE (reversed-Z) **no depth write**, blend One / InvSrcAlpha (premultiplied). PS reads: BC1 256² (t0), BC3 256² (t1), 64² cubemap (t2), scene copy 2149 (t3, refreshed by Copy at EID 13790 just before), 512×288 BGRA8 (t4), 1710 512×256 RGBA16 (t5), depth 2162 (t6), 8192² shadow map 2105 (t7). CBs `cPSScene` / `cPSObject` / `cPSLight` / `cPSMaterial` / `cPSSystem`.
+
+### Ocean (Mother Base) — `rdc_water_water_ocean_mb.txt` (day) + `rdc_water_water2_ocean_mb.txt` (overcast)
+
+**VERIFIED (both captures, same hashes):**
+
+| Item | Value |
+|---|---|
+| Near ocean | VS `84ab40726916e9fe` / PS `a0f7776719426909`, 210 / 200 draws (EID 22939–23984 day) |
+| Far/unshadowed ocean | VS `c0dc4584a21c76fb` / PS `30a362a39da5b301`, 80 draws; same inputs minus shadow map |
+| Mesh | 312.5 m tiles (`cVSObject` scale), 256 indices each; 21 extra 24-index draws |
+| Vertex texture | VS t0 = 64×64 RGBA32F (res 201831); PS t0 = sibling 64×64 RGBA32F (201834, Copy dst at EID 18 = start of frame) |
+| PS textures | BC1 256² ×2, BC3 128², BC1 512², sky panorama 1710 (512×256 RGBA16), depth 2162, shadow 2105 (near only) |
+| Missing | **no scene copy, no cubemap** → no refraction; reflection = sky panorama only |
+| Order | after SSR (`bdfd…` at 22483) → no SSR on the sea |
+| State | depth test GE, **depth write on**, blend One / InvSrcAlpha |
+| Water height | −23.4 m (`cVSMaterial[0].z` = `cVSObject` row 5 w) |
+
+**HYPOTHESIS:** 64×64 RGBA32F = CPU wave sim (displacement / normals) shared with buoyancy. Splash around struts = particle draws `8b4c56640bbdec9b` / `433e697ab06b3eaa` (scene copy + depth, no depth write).
+
+### River (Afghanistan, waterfall pool) — `rdc_water_water_river_afegan.txt`
+
+**VERIFIED:**
+
+| Item | Value |
+|---|---|
+| River surface | VS `92210d1703fadd70` / PS `ac5ca67fc05aac36`, 6 draws (EID 35744–35793), 30–255 indices each — hand-placed meshes, no vertex texture |
+| PS inputs | BC1 256² (t0, **same texture again at t4** = two-scale/two-phase normals), BC3 512², 64² cubemap, **scene copy 2149** (Copy at 35692), 512×288 BGRA8 (t6), sky panorama 1710, depth 2162, shadow 2105 |
+| Second layer | VS `7764cb7bf24c6b10` / PS `e6fc5fe20701a7cc`, 9 draws on the **same meshes** (index counts 171/255/48 match); BC3 512² ×2, cube, BC1 256×128, sky, depth, shadow; no scene copy → **HYPOTHESIS:** whitewater/foam layer |
+| State | depth test GE, **no depth write**, blend One / InvSrcAlpha |
+
+River = translucent with refraction + depth (absorption) + cube/sky reflection; ocean = opaque-ish displaced grid with sky-only reflection. Different pipelines → different upgrade tracks (ADR-0031 W1 ocean, W7 river).
 
 **HYPOTHESIS:** `a7f926bb5a2ec8a6` is glass or a generic transparent material (meshes are 18–78 indices, within ~5 m of the camera). Fox water probably uses the same scaffolding (scene copy for refraction, depth for absorption, cube for reflection). Confirm with water captures.
 

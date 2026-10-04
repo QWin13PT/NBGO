@@ -4,6 +4,66 @@ Architecture Decision Records. Newest first.
 
 ---
 
+## ADR-0031 — Phase 7 plan: modern water system (FFT ocean, physically based shading, foam, caustics, interaction)
+
+**Status:** proposed (human approval pending)  
+**Date:** 2026-10-05  
+**Phase:** 7 (pulled forward by human 2026-10-04, after GI)
+
+### Goal
+
+Replace Fox's water look with a modern system: multi-cascade FFT waves with real 3D displacement, physically based reflection/refraction, subsurface scattering, foam, caustics, sun glitter + aureole, and interaction with objects. Keep MGSV's palette and Fox's gameplay water (boats, swimming, buoyancy) consistent.
+
+### What Fox does (evidence: `analysis/frames/rdc_water_water_ocean_mb.txt`, EID 22534–24022)
+
+- Ocean = PS `a0f7776719426909` / VS `84ab40726916e9fe` (shadowed, 210 draws) + PS `30a362a39da5b301` / VS `c0dc4584a21c76fb` (same inputs, no shadow map, 80 draws). **VERIFIED** inputs; split near/far is **HYPOTHESIS**.
+- Geometry: 312.5 m tiles, 256 indices each (very coarse). VS displaces with a 64×64 RGBA32F texture uploaded at frame start (EID 18); the PS reads a sibling 64×64 RGBA32F. **HYPOTHESIS:** CPU-side wave sim (so boats/buoyancy match). Sea level −23.4 m at Mother Base (`cVSMaterial[0].z`, object row 5).
+- PS reads 4 BC textures (256² ×2, 128², 512²), sky panorama 1710 (512×256 RGBA16), depth, shadow map. **No scene copy, no cubemap → no refraction; reflection = sky panorama only.**
+- Drawn **after** Fox's SSR pass (22483) → platforms never reflect in the sea. Writes depth, premultiplied blend.
+- Splash around struts: separate particle draws (8b4c…/433e…, scene copy + depth, soft particles). **HYPOTHESIS.**
+- Overcast ocean: same hashes (`rdc_water_water2_ocean_mb.txt`) → stable across weather. **VERIFIED.**
+- River: different pipeline — PS `ac5ca67fc05aac36` on hand-placed meshes, **already has** refraction (scene copy), depth, cube + sky reflection, no vertex waves, no depth write; plus a second layer PS `e6fc5fe20701a7cc` on the same meshes (whitewater, **HYPOTHESIS**). **VERIFIED** inputs (`rdc_water_water_river_afegan.txt`).
+
+### Architecture
+
+- Hook = existing Draw hooks keyed by VS/PS hash (ADR-0003/0027 pattern). At the **first** ocean draw of a frame we run our passes; later ocean draws are skipped (or shader-swapped in W1).
+- All simulation is ours, in compute (`cs_5_0`), world-space, camera-centred → **no motion vectors needed** (foam persistence lives in world-space textures).
+- **Fox's 64×64 waves stay as the base swell** (read the same texture), FFT adds detail on top → our big waves move where Fox's physics thinks the water is. Amplitude of our additions capped (`physics_safe`).
+- Every step: INI toggle + menu entry + F-key A/B against Fox; default off until human-verified.
+
+### Steps (each gated)
+
+| Step | Work | Gate |
+|---|---|---|
+| W0 Recon finish | River + overcast scans; decode the two 64×64 textures (heights? normals? foam?) and the 4 BC textures; Fox water constants (wind dir/speed, colours); deferred vs immediate context of the ocean draws; underwater camera capture; wiki FoxKit water entities | FINDINGS § Water table with hashes, inputs, constant meanings |
+| W1 Shading on Fox geometry | Replace the ocean PS only (same inputs + our extra SRVs): GGX specular, correct Fresnel, **SSR** on water from a scene copy taken at the first ocean draw, sky fallback (panorama 1710), **refraction** + depth absorption (Beer–Lambert) + in-scatter colour, shore foam from depth difference, **sun glitter + aureole** from slope variance (Bruneton ocean BRDF) | A/B: platforms reflect, shallow water shows the bottom, no edge artefacts |
+| W2 FFT simulation | 3 cascades 256² (≈ 250 m / 40 m / 6 m tiles), JONSWAP/Phillips spectrum, wind from Fox constants; IFFT → displacement (xyz) + derivatives + Jacobian; normals into W1 shading (geometry still Fox's) | Stable, no tiling visible at 3 distances; ≤ 0.4 ms |
+| W3 3D waves | Our camera-centred grid (clipmap rings, dense near, coarse far) drawn in place of Fox's tiles; displacement = Fox swell + FFT; writes depth (fog/SSR/DOF stay correct); fades to Fox's waves at the horizon | No cracks/popping; Snake/boats not visibly floating or sinking (human) |
+| W4 Foam + SSS | Whitecaps from Jacobian with temporal persistence; contact foam from depth intersections; foam texture generated at startup; SSS through wave crests (height × sun-behind term), Fox palette | Foam appears on crests and around struts, fades naturally |
+| W5 Caustics | In the sun-pass redirect (ADR-0027): pixels below the water height get a caustic pattern (from last frame's FFT derivatives), depth-faded; optional underwater light shafts | Caustics only underwater, in sun, fade with depth |
+| W6 Interaction | Wave-equation ripple sim (≈ 128 m around the camera, compute); impulses where geometry crosses the water surface in the depth buffer (Snake, boats, struts, bullets on screen) | Walking/swimming leaves ripples; off-screen objects don't (documented limit) |
+| W7 Rivers | Replace PS `ac5c…` (keep Fox's refraction inputs): GGX + SSR + absorption from W1, flow direction from the two-scale normal sampling (decode `cPSMaterial`), whitewater layer `e6fc…` upgraded with W4 foam, caustics from W5; no FFT/3D waves (meshes are hand-placed) | A/B in ≥ 2 rivers + waterfall pool |
+| W8 Edge cases + gate | Underwater camera, rain ripples, night, NVG, cutscenes, iDroid; perf uncapped in `bench_report.md` | AGENTS §8 Phase 7 gate (≥ 4 scenarios) |
+
+### Budget
+
+`40-testing.mdc` says water ≤ 0.7 ms. This scope needs about 1.5 ms on Quality (FFT 0.3, grid + shading 0.6, SSR 0.4, ripples/foam 0.2). Proposal: Performance preset (W1 + W2 normals only) ≤ 0.7 ms; Quality ≤ 1.5 ms. Amend the budget only once measurements exist.
+
+### Risks
+
+- CPU physics stays Fox's: waves larger than Fox's swell → clipping boats/Snake (cap + human check).
+- Replacing geometry: other effects (particles, fog, SSR) read our depth — must match.
+- If the 64×64 data is not heights, the "Fox swell as base" idea falls back to a matched-amplitude FFT.
+- Third-party code: FFT ocean references must be MIT/BSD/Apache (record source in `reference/`), no copied assets.
+
+### Open questions for the human
+
+1. Order: W1 shading first (fastest visible win, low risk) → W2 → W3 (recommended), or FFT/3D waves first?
+2. Wave size: Fox-like calm sea (safe for gameplay) or rougher sea with occasional clipping?
+3. Rivers in this phase, or ocean first and rivers after?
+
+---
+
 ## ADR-0030 — Phase 6 plan: realistic sky, atmosphere and clouds within Fox's art direction
 
 **Status:** proposed (human approval pending)  
