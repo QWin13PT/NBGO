@@ -26,7 +26,10 @@ Older unrecorded session used 1280×800 + 1024×576 (kept as `analysis/frames/mg
 
 **VERIFIED (2026-10-02 Extra High):** three unique `CreateUnorderedAccessView` lines — 1920×1080 `R16G16B16A16_FLOAT`, 1920×1080 `R8_UNORM`, 960×540 `R16G16_FLOAT`. No UAV on BGRA8, depth, or shadow maps.
 
-**HYPOTHESIS:** `liaoBuffer` 2491 is an upsample of half-res BGRA 2269 (EID 8616 `inSourceBuffer`); temporal/history role unproven.
+**VERIFIED (asm dumps, game run 2026-10-04 18:35, `mgsvcs_asm_5c6a1e771eacf073` / `627c7dcb7f702d48` / `5608f1fe758e82ae`):** Fox has two AO terms.
+- `liaoBuffer` 2491 = `SSAOAlphaToRGB_ps` (`5c6a…`, EID 8616): reads **alpha** of half-res 2269, outputs `1 + (saturate(cb5[10].x + cb5[10].y·a) − 1)·cb5[10].w` (threshold, range, strength). Line-integral AO in 2269.a matches video `aB5qxp6SPPQ`.
+- Upsample CS `627c…`: per full-res pixel, 4 half-res `aoBuffer` taps, weights `(9,3,3,1)/16 × (1 − saturate|depthFull − aoBuffer.y|)`, then **`result = min(ao, liao.r)`** → `inOcclusion` 2497. No multiply: GTAO and LIAO do not stack, but LIAO wins wherever it is darker.
+- **`aoBuffer.y` = raw device depth** (Fox generate `o0.y = centerDepth`). Blur CS `5608…`/`5a2b…` weight = `max(1 − cb0[1].x·|y_c − y_t|, 0)` and pass `.y` through. Our GTAO wrote `.y = vis` until 2026-10-04 (wrong edge key for blur + upsample; fixed, test pending).
 
 **VERIFIED (Copies 13428, 13790, 15554):** 2149 is filled by `Copy` **2146 → 2149** (the action tree left Copy `outs=[]`, which is why it looked unwritten). Mid-frame that is this frame’s LDR working copy, not a dedicated velocity map. 15554 at the end may leave 2149 for the next frame (**LIKELY** history; not TAA by itself).
 

@@ -2,6 +2,8 @@
 // GAME_BUILD: 1.0.15.4
 // Spatial GTAO-lite (horizon search) for the SSAO generate slot.
 // Rotates slices with Fox inReflectTex (128²) so the existing blur can denoise.
+// .y = raw device depth, like Fox (o0.y = centerDepth): the blur CS and upsample CS 627c
+// use it as their bilateral edge key. Sky: depth 0 -> (1, 0), as Fox.
 // No temporal (no velocity). No bent normals (combine only reads R8 occlusion).
 // HYPOTHESIS: D24 inDepthBuffer is reversed-Z like scene D32; RGB normals are view-space.
 
@@ -87,14 +89,14 @@ float4 main(float4 position : SV_Position) : SV_Target
     float depth = inDepthBuffer.Load(int3(full_px, 0)).r;
     if (depth < 1e-5 || depth > 0.999)
     {
-        return float4(1.0, 1.0, 0.0, saturate(position.w));
+        return float4(1.0, depth, 0.0, saturate(position.w));
     }
 
     float3 normal = inNormalBuffer.Load(int3(full_px, 0)).xyz * 2.0 - 1.0;
     float nlen = length(normal);
     if (nlen < 1e-4)
     {
-        return float4(1.0, 1.0, 0.0, saturate(position.w));
+        return float4(1.0, depth, 0.0, saturate(position.w));
     }
     normal = normal / nlen;
 
@@ -116,5 +118,5 @@ float4 main(float4 position : SV_Position) : SV_Target
     }
     vis /= (float)kSlices;
     vis = pow(saturate(vis), max((float)MGSVCS_AO_INTENSITY, 0.01));
-    return float4(vis, vis, 0.0, saturate(position.w));
+    return float4(vis, depth, 0.0, saturate(position.w));
 }

@@ -53,7 +53,7 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] Float velocity #6+#7 (all sizes): hung on level load (human 2026-10-04)
 - [x] Float velocity #6 only, width ≥ 1024: loads fine (human 2026-10-04); face still jittery
 - [ ] Foliage dots under DLAA: read Fox foliage PS, confirm dither (HYPOTHESIS) — video `aB5qxp6SPPQ`: 8×8 Bayer texture (we have 4 unique 8×8 BGRA8)
-- [ ] AO stacking: does LIAO (`liaoBuffer`) still multiply in with GTAO on? (video note B). Known: upsample CS `627c…` (EID 8688) reads aoBuffer 2503 **and** liaoBuffer 2491 → `inOcclusion` 2497, so the merge is inside that CS. Built: `dump_asm` covers AO-family PS/CS; awaiting `mgsvcs_asm_627c7dcb7f702d48.txt`
+- [x] AO stacking: **no** — upsample does `min(GTAO, LIAO)` (asm 2026-10-04). Found GTAO bug: `.y` must be depth (blur/upsample edge key); fixed, F8 A/B pending
 - [ ] Indirect upsample: depth-only → depth+normal bilateral (video note C)
 - [ ] (parked) float object velocity: re-target Fox's t3 writers
 
