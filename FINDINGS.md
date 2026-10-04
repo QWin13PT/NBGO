@@ -245,6 +245,8 @@ Change: receiver translucency from Fox's G-buffer (`g_SpecularTexture.w`, `outTr
 **VERIFIED (same session, F3 normal-check view in SMAA's last pass, untinted):** converted G-buffer normals agree with depth-rebuilt normals in GI space: ground green (y agrees, x/z undecided grey), camera-facing walls magenta/white (z agrees), side-facing rock red (x agrees); no channel at black on large surfaces. So the 180°-about-z conversion is right; the problem was magnitude, not orientation.
 Change: intensity applied inside `ssilvb_cs` (indirect view = light actually added), default 1 → 6 (SSRT3 default 10).
 
+**VERIFIED (human 2026-10-04, GI live in menu, Angola outpost, strength 6, radius 5, steps 20, 4 directions, ao_indirect_only 1; screenshot diff off→on):** GI works including colour bleed (bounce view: red on the crate face and Snake's left side next to the red barrel). But the on/off difference was dominated by `ao_indirect_only`: mean +13 levels on **sunlit** ground/pebbles/bushes vs less in shade (chair/table/Snake shadows) = Fox's AO removed from direct sun, not bounce. Human read it as "GI not working, shadows gone". Warm sand bounce is broad and masks the barrel's local red at strength 6. Change: `ao_indirect_only` default 0 so GI on/off is a clean A/B; the AO option is judged separately.
+
 **Parked (human 2026-10-03):** quality bloom (convolution-only) “doesn’t look good.” ADR-0021. Vanilla bloom stays. Next is grade skip-LUT on `47d41359f6b415ce`.
 
 **VERIFIED (human 2026-10-02, `mgsvcs_core.log`):** `[ao] probe=1` ran. Lines `ao probe=1 (replace 5d24a5d512d7ed88)` and `ao probe replaced 5d24a5d512d7ed88`. Hash match at CreatePixelShader works on the field shader.
