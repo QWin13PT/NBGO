@@ -187,7 +187,7 @@ All read variants write **alpha = sqrt(L / 32)**, L = Rec.709 luminance **before
 
 **VERIFIED (human 2026-10-04, F5 A/B; log `smaa compiled (3 passes)`, `smaa targets 2560x1440`, `smaa replaced fxaa draw`):** SMAA 1x in place of Fox FXAA works ("It worked"); F5 toggled 14×, no crash.
 
-**Bug (log 2026-10-04):** first tonemap build never loaded our shader: `tonemap hlsl missing (mgsvcs_shaders94d5…)`. The C path had `` (backspace) instead of `\`. So F11 switched Fox ↔ Fox and the "no difference" result says nothing about fidelity. Fixed; tonemap fidelity is still **untested**.
+**Bug (log 2026-10-04):** first tonemap build never loaded our shader: `tonemap hlsl missing (mgsvcs_shaders<BS>94d5…)`. The C path had a single backslash before b, which C reads as the backspace escape, instead of a double backslash. So F11 switched Fox ↔ Fox and the "no difference" result says nothing about fidelity. Fixed; tonemap fidelity is still **untested**.
 
 **Parked (human 2026-10-03):** quality bloom (convolution-only) “doesn’t look good.” ADR-0021. Vanilla bloom stays. Next is grade skip-LUT on `47d41359f6b415ce`.
 
