@@ -1,10 +1,10 @@
 # STATE
 
-Last updated: 2026-10-03
+Last updated: 2026-10-04
 
 ## Current phase
 
-**Phase 4 — grade/tonemap.** LUT+bloom fidelity **near match** (human 2026-10-03). Residual: bright sky ~+7/255, slightly cool. Grade fidelity **VERIFIED** (human 2026-10-03): our pass = Fox, no visible difference. Grade v1 **VERIFIED** (subtle). Tonemap curves found in combine permutations; alpha = sqrt(L/32) VERIFIED. Open: which permutation is live in free roam.
+**Phase 4.** DLAA **paused** (ADR-0024 amendment). Tonemap combine copy merged (ADR-0025, F11), awaiting fidelity test. Next: spatial AA replacing Fox FXAA (ADR-0026, pending).
 
 ## Game / environment
 
@@ -25,8 +25,11 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] Grade LUT+bloom fidelity (human 2026-10-03: identical)
 - [x] Grade upgrade v1 (human 2026-10-03: subtle, looks good)
 - [x] Tonemap recon: combine permutations + curves (Hable, TppTonemap, none)
-- [ ] Identify live combine permutation in free roam
-- [ ] Tonemap ADR (route A curve edit vs B alpha-luminance recovery)
+- [x] Identify live combine permutation in free roam (`b94d…` DR_VolFog_TppTonemap)
+- [x] Tonemap ADR-0025 (route A, vanilla-exact copy first)
+- [ ] Tonemap fidelity: F11 A/B identical
+- [ ] Tonemap debug view: where the shoulder applies, is the sky from the combine?
+- [ ] Spatial AA replacing Fox FXAA (ADR-0026)
 - [x] DLSS mod source reviewed; velocity/FXAA hashes VERIFIED created (2026-10-03)
 - [x] DLAA (a) observe: velocity + FXAA run 1/frame, deferred, 2560×1440 (human 2026-10-03)
 - [x] DLAA (b) velocity debug view (F7) — objects light up (human 2026-10-03)
@@ -36,7 +39,7 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] DLAA input = FXAA t0: sharper, now *too* sharp (human 2026-10-04) → needs jitter
 - [x] DLAA (d) jitter v1 (global upload patch): hung before menu (human 2026-10-04)
 - [x] DLAA (d) jitter v2: loads fine, static world stable; objects vibrate (human 2026-10-04)
-- [ ] Jitter v2 + float object velocity #6 — deployed, awaiting test
+- [x] Jitter v2 + float object velocity #6: Snake still jitters (human 2026-10-04) → **DLAA paused**
 - [x] DLAA (e) float camera motion runs (log 2026-10-04); Snake still smears slightly
 - [x] DLAA object_bias: 1 = shimmer on Snake (human 2026-10-04); stopgap only, default 0.5
 - [x] Velocity textures = creation #6 (t3) / #7 (rt0), stable over 2 launches
@@ -47,10 +50,10 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 
 ## HUMAN ACTION REQUIRED
 
-Deployed 2026-10-03 (combine census + DLAA observe in one build). Motion Blur On, Post Processing High+. Play ~2 min each: free-roam day, a building interior, (optional) night or Mother Base. Note rough clock time of each change. Copy `mgsvcs_core.log` and new `mgsvcs_asm_*.txt` to `analysis/raw/`.
+Decide SMAA source download (iryoku/smaa, MIT). Optional now: deploy merged build, F11 A/B (tonemap fidelity).
 
 ## Next
 
-Census build ready (`log_combine`, 5 s bind counts per combine hash). Read log → map live hash to curve. Then write the tonemap ADR: replace the live curve (we have its maths) vs recover highlights from alpha. Then 4.4 TAA/SMAA.
+SMAA 1x in place of Fox FXAA `b728ad3ba40157d9` (edge detect → blend weights → neighbourhood blend), toggle vs FXAA. Then tonemap options (hue, debug), then Phase 4 gate / Phase 5.
 
-**Parked (Phase 4):** quality bloom (ADR-0021). **Parked (Phase 5):** screen-space sun shadows (ADR-0015). **Parked (Phase 9):** Community Shaders–style menu (ADR-0020).
+**Parked (Phase 4.4):** DLAA (ADR-0024 amendment 2026-10-04). **Parked (Phase 4):** quality bloom (ADR-0021). **Parked (Phase 5):** screen-space sun shadows (ADR-0015). **Parked (Phase 9):** Community Shaders–style menu (ADR-0020).
