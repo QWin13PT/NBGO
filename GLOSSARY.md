@@ -309,3 +309,7 @@ Fast Approximate Anti-Aliasing. One full-screen pass that finds high-contrast ed
 ## SMAA
 
 Subpixel Morphological Anti-Aliasing. Three passes: find edges, work out each edge's shape (using precomputed lookup tables), then blend only along that shape. Sharper than FXAA because it leaves non-edge detail alone.
+
+## Contact shadows
+
+Short shadows found by stepping from each pixel toward the sun through the depth buffer: if something on screen is in the way, the pixel is shadowed. They catch small details (grass blades, pebbles, folds) that shadow maps are too coarse to see.

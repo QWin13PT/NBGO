@@ -22,6 +22,10 @@ Same pattern as the combine (ADR-0025): one HLSL reimplementing both variants (m
 
 Largest port so far (~540 instructions); a mistake shows as wrong sun lighting, so the A/B gate is essential. Point/spot lights unchanged.
 
+
+### Amendment 2026-10-04 — redirect instead of port
+
+Re-reading the sun PS: o0 is sun-only diffuse, and Fox already scales the sky-reflection part of o1 by the sun shadow. So we do **not** port the 540-instruction shader. At the sun draw (Draw or DrawIndexed hook, PS = either sun hash) we (1) draw Fox's sun PS unchanged into two temporaries (same size/RTV formats, cleared, blend off), then (2) draw `contact_shadows_ps.hlsl` with Fox's VS, blend and depth-stencil state into Fox's two light buffers: temporaries × contact shadow. Fox's code stays the source of truth (exact by construction, both variants covered). Cost: one extra fullscreen pass, two clears, two full-res temporaries. First redirect logs the sun draw's call type, blend and depth-stencil state (evidence). Hotkey **F4**. A real port stays the route for later specular work (GGX, specular occlusion).
 ---
 
 ## ADR-0026 — Phase 4.4 ships SMAA 1x in place of Fox FXAA (DLAA paused)

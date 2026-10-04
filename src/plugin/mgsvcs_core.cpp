@@ -237,6 +237,16 @@ static int g_smaaEnable = 0;
 static volatile int g_smaaLive = 0;
 static int g_smaaHotkey = VK_F5;
 static int g_smaaDebug = 0;
+static int g_csEnable = 0;
+static volatile int g_csLive = 0;
+static int g_csHotkey = VK_F4;
+static int g_csSteps = 16;
+static float g_csLength = 0.30f;
+static float g_csThickness = 0.30f;
+static float g_csStrength = 1.0f;
+static float g_csFadeStart = 30.0f;
+static float g_csFadeRange = 20.0f;
+static int g_csDebug = 0;
 static ID3D11PixelShader* g_toneOrigPs = NULL;
 static ID3D11PixelShader* g_toneAltPs = NULL;
 static ID3D11Device* g_toneDevice = NULL;
@@ -367,6 +377,11 @@ static int grade_armed(void)
     return g_gradeProbe || g_gradeEnable;
 }
 
+static int cs_armed(void)
+{
+    return g_csEnable;
+}
+
 static int smaa_armed(void)
 {
     return g_smaaEnable;
@@ -389,7 +404,7 @@ static int dlaa_armed(void)
 
 static int replacements_armed(void)
 {
-    return ao_armed() || bloom_armed() || grade_armed() || tone_armed() || smaa_armed() || hud_armed() || dlaa_armed();
+    return ao_armed() || bloom_armed() || grade_armed() || tone_armed() || smaa_armed() || cs_armed() || hud_armed() || dlaa_armed();
 }
 
 static void log_core(const char* line);
@@ -1967,6 +1982,7 @@ static ID3D11PixelShader* tone_ps_for_device(ID3D11Device* device)
 }
 
 static void smaa_on_fxaa_created(ID3D11Device* device, ID3D11PixelShader* fxaa);
+static void cs_on_sun_created(ID3D11Device* device, ID3D11PixelShader* ps, uint64_t hash);
 
 static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
     ID3D11Device* self,
@@ -2014,6 +2030,15 @@ static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
             *out_shader != NULL && fnv1a64(bytecode, (size_t)length) == kDlaaFxaaPsHash)
         {
             smaa_on_fxaa_created(self, *out_shader);
+        }
+        if (!g_inCreateMagenta && cs_armed() && bytecode != NULL && length != 0 && out_shader != NULL &&
+            *out_shader != NULL)
+        {
+            uint64_t sun_hash = fnv1a64(bytecode, (size_t)length);
+            if (sun_hash == 0x94ebfbaef8847e35ull || sun_hash == 0x88bb7688e2536007ull)
+            {
+                cs_on_sun_created(self, *out_shader, sun_hash);
+            }
         }
         if (dlaa_armed() && bytecode != NULL && length != 0 && out_shader != NULL && *out_shader != NULL)
         {
@@ -4787,10 +4812,356 @@ static int smaa_draw(ID3D11DeviceContext* ctx, DrawFn draw, UINT count, UINT sta
     return 1;
 }
 
+// ---------------------------------------------------------------------------
+// Contact shadows (ADR-0027, redirect variant). Fox's sun PS (SunLight_DL_CS_ES_ps 94ebfbaef8847e35 /
+// SunLight_DL_CS_ps 88bb7688e2536007) draws unchanged into two temporaries; our PS then writes them into
+// Fox's two light buffers multiplied by a screen-space shadow, with Fox's blend/depth-stencil state.
+static const uint64_t kSunEsPsHash = 0x94ebfbaef8847e35ull;
+static const uint64_t kSunPsHash = 0x88bb7688e2536007ull;
+static ID3D11PixelShader* g_csSunPs[2] = { NULL, NULL };
+static ID3D11PixelShader* g_csPs = NULL;
+static SRWLOCK g_csLock = SRWLOCK_INIT;
+static ID3D11Texture2D* g_csTex[2] = { NULL, NULL };
+static ID3D11RenderTargetView* g_csRtv[2] = { NULL, NULL };
+static ID3D11ShaderResourceView* g_csSrv[2] = { NULL, NULL };
+static UINT g_csW = 0;
+static UINT g_csH = 0;
+static DXGI_FORMAT g_csFmt[2] = { DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN };
+static volatile int g_csFailed = 0;
+static int g_csRanLogged = 0;
+static const UINT kCsSrvSlot = 5;  // t5/t6: unused by Fox's sun PS (VERIFIED bindings)
+
+static void cs_on_sun_created(ID3D11Device* device, ID3D11PixelShader* ps, uint64_t hash)
+{
+    char* src;
+    ID3DBlob* blob = NULL;
+    ID3DBlob* err = NULL;
+    int slot = hash == kSunEsPsHash ? 0 : 1;
+    char defs[8][16];
+    D3D_SHADER_MACRO macros[9];
+
+    if (!cs_armed() || device == NULL || ps == NULL || g_csSunPs[slot] != NULL)
+    {
+        return;
+    }
+    g_csSunPs[slot] = ps;
+    g_csSunPs[slot]->AddRef();
+    log_core(slot == 0 ? "mgsvcs_core: contact shadows captured sun ES 94ebfbaef8847e35"
+                       : "mgsvcs_core: contact shadows captured sun 88bb7688e2536007");
+    if (g_csPs != NULL || g_csFailed)
+    {
+        return;
+    }
+    src = read_whole_file("mgsvcs_shaders\\contact_shadows_ps.hlsl");
+    if (src == NULL)
+    {
+        log_core("mgsvcs_core: contact shadows hlsl missing (mgsvcs_shaders\\contact_shadows_ps.hlsl)");
+        g_csFailed = 1;
+        return;
+    }
+    sprintf_s(defs[0], sizeof(defs[0]), "%d", g_csSteps);
+    sprintf_s(defs[1], sizeof(defs[1]), "%.4f", (double)g_csLength);
+    sprintf_s(defs[2], sizeof(defs[2]), "%.4f", (double)g_csThickness);
+    sprintf_s(defs[3], sizeof(defs[3]), "%.4f", (double)g_csStrength);
+    sprintf_s(defs[4], sizeof(defs[4]), "%.4f", (double)g_csFadeStart);
+    sprintf_s(defs[5], sizeof(defs[5]), "%.4f", (double)g_csFadeRange);
+    sprintf_s(defs[6], sizeof(defs[6]), "%d", g_csDebug ? 1 : 0);
+    macros[0].Name = "MGSVCS_CS_STEPS";
+    macros[1].Name = "MGSVCS_CS_LENGTH";
+    macros[2].Name = "MGSVCS_CS_THICKNESS";
+    macros[3].Name = "MGSVCS_CS_STRENGTH";
+    macros[4].Name = "MGSVCS_CS_FADE_START";
+    macros[5].Name = "MGSVCS_CS_FADE_RANGE";
+    macros[6].Name = "MGSVCS_CS_DEBUG";
+    for (int i = 0; i < 7; ++i)
+    {
+        macros[i].Definition = defs[i];
+    }
+    macros[7].Name = NULL;
+    macros[7].Definition = NULL;
+    if (FAILED(D3DCompile(src, strlen(src), "contact_shadows_ps.hlsl", macros, NULL, "main", "ps_5_0",
+            D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err)))
+    {
+        log_core("mgsvcs_core: contact shadows compile failed");
+        if (err)
+        {
+            log_core((const char*)err->GetBufferPointer());
+            err->Release();
+        }
+        free(src);
+        g_csFailed = 1;
+        return;
+    }
+    free(src);
+    if (err)
+    {
+        err->Release();
+    }
+    g_inCreateMagenta = 1;
+    if (FAILED(g_origCreatePs(device, blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &g_csPs)))
+    {
+        g_csPs = NULL;
+        g_csFailed = 1;
+        log_core("mgsvcs_core: contact shadows create failed");
+    }
+    g_inCreateMagenta = 0;
+    blob->Release();
+    if (g_csPs != NULL)
+    {
+        log_core("mgsvcs_core: contact shadows compiled");
+    }
+}
+
+static void cs_release_targets(void)
+{
+    for (int i = 0; i < 2; ++i)
+    {
+        if (g_csSrv[i] != NULL)
+        {
+            g_csSrv[i]->Release();
+        }
+        if (g_csRtv[i] != NULL)
+        {
+            g_csRtv[i]->Release();
+        }
+        if (g_csTex[i] != NULL)
+        {
+            g_csTex[i]->Release();
+        }
+        g_csSrv[i] = NULL;
+        g_csRtv[i] = NULL;
+        g_csTex[i] = NULL;
+        g_csFmt[i] = DXGI_FORMAT_UNKNOWN;
+    }
+    g_csW = 0;
+    g_csH = 0;
+}
+
+// Caller holds g_csLock. Temporaries match Fox's light buffers (size and RTV format).
+static int cs_ensure_locked(ID3D11Device* dev, UINT w, UINT h, const DXGI_FORMAT fmt[2])
+{
+    int ok = 1;
+    if (g_csW == w && g_csH == h && g_csFmt[0] == fmt[0] && g_csFmt[1] == fmt[1])
+    {
+        return 1;
+    }
+    cs_release_targets();
+    for (int i = 0; i < 2 && ok; ++i)
+    {
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = w;
+        td.Height = h;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = fmt[i];
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        ok = SUCCEEDED(dev->CreateTexture2D(&td, NULL, &g_csTex[i])) &&
+            SUCCEEDED(dev->CreateRenderTargetView(g_csTex[i], NULL, &g_csRtv[i])) &&
+            SUCCEEDED(dev->CreateShaderResourceView(g_csTex[i], NULL, &g_csSrv[i]));
+    }
+    if (ok)
+    {
+        char line[128];
+        g_csW = w;
+        g_csH = h;
+        g_csFmt[0] = fmt[0];
+        g_csFmt[1] = fmt[1];
+        sprintf_s(line, sizeof(line), "mgsvcs_core: contact shadows targets %ux%u fmt %u/%u", w, h, (unsigned)fmt[0],
+            (unsigned)fmt[1]);
+        log_core(line);
+    }
+    else
+    {
+        cs_release_targets();
+        g_csFailed = 1;
+        log_core("mgsvcs_core: contact shadows target creation failed (sun stays vanilla)");
+    }
+    return ok;
+}
+
+static void cs_log_states_once(ID3D11DeviceContext* ctx, int indexed, UINT count)
+{
+    ID3D11BlendState* bs = NULL;
+    ID3D11DepthStencilState* ds = NULL;
+    FLOAT f[4];
+    UINT mask = 0;
+    UINT ref = 0;
+    D3D11_BLEND_DESC bd = {};
+    D3D11_DEPTH_STENCIL_DESC dd = {};
+    char line[256];
+    ctx->OMGetBlendState(&bs, f, &mask);
+    ctx->OMGetDepthStencilState(&ds, &ref);
+    if (bs != NULL)
+    {
+        bs->GetDesc(&bd);
+        bs->Release();
+    }
+    if (ds != NULL)
+    {
+        ds->GetDesc(&dd);
+        ds->Release();
+    }
+    sprintf_s(line, sizeof(line),
+        "mgsvcs_core: sun draw %s(%u) blend=%d src=%d dst=%d op=%d (rt1 blend=%d) depth=%d write=%d func=%d "
+        "stencil=%d ref=%u",
+        indexed ? "DrawIndexed" : "Draw", count, bs != NULL ? (int)bd.RenderTarget[0].BlendEnable : -1,
+        (int)bd.RenderTarget[0].SrcBlend, (int)bd.RenderTarget[0].DestBlend, (int)bd.RenderTarget[0].BlendOp,
+        (int)bd.RenderTarget[1].BlendEnable, ds != NULL ? (int)dd.DepthEnable : -1, (int)dd.DepthWriteMask,
+        (int)dd.DepthFunc, (int)dd.StencilEnable, ref);
+    log_core(line);
+}
+
+typedef void (*CsDrawFn)(ID3D11DeviceContext* ctx, void* fn, UINT a, UINT b, INT c);
+
+static void cs_issue_draw(ID3D11DeviceContext* ctx, void* fn, UINT a, UINT b, INT c)
+{
+    reinterpret_cast<DrawFn>(fn)(ctx, a, b);
+    (void)c;
+}
+
+static void cs_issue_draw_indexed(ID3D11DeviceContext* ctx, void* fn, UINT a, UINT b, INT c)
+{
+    reinterpret_cast<DrawIndexedFn>(fn)(ctx, a, b, c);
+}
+
+// Returns 1 when the sun draw was redirected through contact shadows.
+static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c, int indexed)
+{
+    ID3D11RenderTargetView* rtv[2] = { NULL, NULL };
+    ID3D11DepthStencilView* dsv = NULL;
+    ID3D11ShaderResourceView* oldSrv[2] = { NULL, NULL };
+    ID3D11BlendState* oldBlend = NULL;
+    FLOAT oldFactor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    UINT oldMask = 0xffffffff;
+    ID3D11PixelShader* sun;
+    ID3D11Device* dev = NULL;
+    D3D11_TEXTURE2D_DESC td = {};
+    DXGI_FORMAT fmt[2] = { DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN };
+    const FLOAT zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    int ok = 1;
+
+    if (!g_csLive || g_csFailed || g_csPs == NULL || fn == NULL || g_origPSSet == NULL || t_lastPsCtx != ctx ||
+        t_lastPs == NULL || (t_lastPs != g_csSunPs[0] && t_lastPs != g_csSunPs[1]))
+    {
+        return 0;
+    }
+    sun = t_lastPs;
+    ctx->OMGetRenderTargets(2, rtv, &dsv);
+    for (int i = 0; i < 2 && ok; ++i)
+    {
+        ID3D11Resource* res = NULL;
+        ID3D11Texture2D* tex = NULL;
+        D3D11_RENDER_TARGET_VIEW_DESC rd = {};
+        if (rtv[i] == NULL)
+        {
+            ok = 0;
+            break;
+        }
+        rtv[i]->GetDesc(&rd);
+        fmt[i] = rd.Format;
+        rtv[i]->GetResource(&res);
+        if (res != NULL && SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex)) && tex != NULL)
+        {
+            D3D11_TEXTURE2D_DESC d = {};
+            tex->GetDesc(&d);
+            if (i == 0)
+            {
+                td = d;
+            }
+            else if (d.Width != td.Width || d.Height != td.Height)
+            {
+                ok = 0;
+            }
+            tex->Release();
+        }
+        if (res != NULL)
+        {
+            res->Release();
+        }
+    }
+    ok = ok && td.Width != 0;
+    if (ok)
+    {
+        ctx->GetDevice(&dev);
+    }
+    AcquireSRWLockExclusive(&g_csLock);
+    ok = ok && dev != NULL && cs_ensure_locked(dev, td.Width, td.Height, fmt);
+    if (dev != NULL)
+    {
+        dev->Release();
+    }
+    if (!ok)
+    {
+        ReleaseSRWLockExclusive(&g_csLock);
+        for (int i = 0; i < 2; ++i)
+        {
+            if (rtv[i] != NULL)
+            {
+                rtv[i]->Release();
+            }
+        }
+        if (dsv != NULL)
+        {
+            dsv->Release();
+        }
+        return 0;
+    }
+    if (!g_csRanLogged)
+    {
+        g_csRanLogged = 1;
+        cs_log_states_once(ctx, indexed, a);
+    }
+
+    ctx->OMGetBlendState(&oldBlend, oldFactor, &oldMask);
+    ctx->PSGetShaderResources(kCsSrvSlot, 2, oldSrv);
+
+    // 1) Fox's sun, unchanged, into our temporaries (overwrite: same values Fox would output).
+    ctx->ClearRenderTargetView(g_csRtv[0], zero);
+    ctx->ClearRenderTargetView(g_csRtv[1], zero);
+    ctx->OMSetRenderTargets(2, g_csRtv, dsv);
+    ctx->OMSetBlendState(NULL, zero, 0xffffffff);
+    issue(ctx, fn, a, b, c);
+
+    // 2) Ours into Fox's buffers with Fox's blend state: temporaries x contact shadow.
+    ctx->OMSetRenderTargets(2, rtv, dsv);
+    ctx->OMSetBlendState(oldBlend, oldFactor, oldMask);
+    g_origPSSet(ctx, g_csPs, NULL, 0);
+    ctx->PSSetShaderResources(kCsSrvSlot, 2, g_csSrv);
+    issue(ctx, fn, a, b, c);
+    ReleaseSRWLockExclusive(&g_csLock);
+
+    // Restore as if Fox's sun had drawn.
+    ctx->PSSetShaderResources(kCsSrvSlot, 2, oldSrv);
+    g_origPSSet(ctx, sun, NULL, 0);
+    for (int i = 0; i < 2; ++i)
+    {
+        if (oldSrv[i] != NULL)
+        {
+            oldSrv[i]->Release();
+        }
+        rtv[i]->Release();
+    }
+    if (oldBlend != NULL)
+    {
+        oldBlend->Release();
+    }
+    if (dsv != NULL)
+    {
+        dsv->Release();
+    }
+    return 1;
+}
+
 static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UINT start)
 {
     DrawFn orig = reinterpret_cast<DrawFn>(find_vtable_orig(g_drawOrig, self));
     dlaa_observe_draw(self, 0, count);
+    if (cs_draw(self, cs_issue_draw, reinterpret_cast<void*>(orig), count, start, 0, 0))
+    {
+        return;
+    }
     if (smaa_draw(self, orig, count, start))
     {
         return;
@@ -4816,6 +5187,10 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
 {
     DrawIndexedFn orig = reinterpret_cast<DrawIndexedFn>(find_vtable_orig(g_drawIndexedOrig, self));
     dlaa_observe_draw(self, 1, count);
+    if (cs_draw(self, cs_issue_draw_indexed, reinterpret_cast<void*>(orig), count, start, base, 1))
+    {
+        return;
+    }
     if (orig != NULL)
     {
         JitterScope jitter(self);
@@ -4825,7 +5200,7 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
 
 static void patch_context_draws(void* ctx)
 {
-    if (!dlaa_armed() && !smaa_armed())
+    if (!dlaa_armed() && !smaa_armed() && !cs_armed())
     {
         return;
     }
@@ -5369,6 +5744,7 @@ static DWORD WINAPI ao_toggle_thread(LPVOID param)
     int prev_grade = 0;
     int prev_tone = 0;
     int prev_smaa = 0;
+    int prev_cs = 0;
     int prev_dlaa = 0;
     int prev_dlaa_toggle = 0;
     (void)param;
@@ -5414,6 +5790,19 @@ static DWORD WINAPI ao_toggle_thread(LPVOID param)
                 MessageBeep(g_gradeLive ? MB_ICONEXCLAMATION : MB_OK);
             }
             prev_grade = down ? 1 : 0;
+        }
+        if (cs_armed())
+        {
+            down = (GetAsyncKeyState(g_csHotkey) & 0x8000) != 0;
+            if (down && !prev_cs)
+            {
+                char line[96];
+                g_csLive = g_csLive ? 0 : 1;
+                sprintf_s(line, sizeof(line), "mgsvcs_core: contact shadows live=%d (hotkey)", g_csLive);
+                log_core(line);
+                MessageBeep(g_csLive ? MB_ICONASTERISK : MB_OK);
+            }
+            prev_cs = down ? 1 : 0;
         }
         if (smaa_armed())
         {
@@ -5761,6 +6150,47 @@ static void read_ini(void)
                     g_gradeSaturation = 2.0f;
                 }
             }
+            else if (_stricmp(section, "contact_shadows") == 0 && strstr(line, "hotkey"))
+            {
+                g_csHotkey = parse_hotkey(eq + 1);
+            }
+            else if (_stricmp(section, "contact_shadows") == 0 && strstr(line, "enable"))
+            {
+                g_csEnable = atoi(eq + 1) != 0;
+            }
+            else if (_stricmp(section, "contact_shadows") == 0 && strstr(line, "steps"))
+            {
+                g_csSteps = atoi(eq + 1);
+                g_csSteps = g_csSteps < 4 ? 4 : (g_csSteps > 64 ? 64 : g_csSteps);
+            }
+            else if (_stricmp(section, "contact_shadows") == 0 && strstr(line, "length"))
+            {
+                g_csLength = (float)atof(eq + 1);
+                g_csLength = g_csLength < 0.02f ? 0.02f : (g_csLength > 5.0f ? 5.0f : g_csLength);
+            }
+            else if (_stricmp(section, "contact_shadows") == 0 && strstr(line, "thickness"))
+            {
+                g_csThickness = (float)atof(eq + 1);
+                g_csThickness = g_csThickness < 0.01f ? 0.01f : (g_csThickness > 5.0f ? 5.0f : g_csThickness);
+            }
+            else if (_stricmp(section, "contact_shadows") == 0 && strstr(line, "strength"))
+            {
+                g_csStrength = (float)atof(eq + 1);
+                g_csStrength = g_csStrength < 0.0f ? 0.0f : (g_csStrength > 1.0f ? 1.0f : g_csStrength);
+            }
+            else if (_stricmp(section, "contact_shadows") == 0 && strstr(line, "fade_start"))
+            {
+                g_csFadeStart = (float)atof(eq + 1);
+            }
+            else if (_stricmp(section, "contact_shadows") == 0 && strstr(line, "fade_range"))
+            {
+                g_csFadeRange = (float)atof(eq + 1);
+                g_csFadeRange = g_csFadeRange < 0.1f ? 0.1f : g_csFadeRange;
+            }
+            else if (_stricmp(section, "contact_shadows") == 0 && strstr(line, "debug"))
+            {
+                g_csDebug = atoi(eq + 1) != 0;
+            }
             else if (_stricmp(section, "smaa") == 0 && strstr(line, "hotkey"))
             {
                 g_smaaHotkey = parse_hotkey(eq + 1);
@@ -5805,6 +6235,7 @@ static void read_ini(void)
     g_gradeLive = grade_armed();
     g_toneLive = tone_armed();
     g_smaaLive = smaa_armed();
+    g_csLive = cs_armed();
 }
 
 static HWND create_dummy_window(HINSTANCE inst)
