@@ -4,7 +4,7 @@ Last updated: 2026-10-04
 
 ## Current phase
 
-**Phase 4.** DLAA **paused** (ADR-0024 amendment). Tonemap combine copy merged (ADR-0025, F11), awaiting fidelity test. SMAA 1x **VERIFIED** (F5). Tonemap copy: first build never loaded (path bug), fixed; F11 now cycles ours → debug → Fox. Awaiting fidelity test.
+**Phase 4.** DLAA **paused** (ADR-0024 amendment). Tonemap combine copy merged (ADR-0025, F11), awaiting fidelity test. SMAA 1x **VERIFIED** (F5). Tonemap copy fidelity **VERIFIED**. Debug view now also draws Fox's curve params (T, T+b, a·b²) as bars top-right. Awaiting debug screenshot.
 
 ## Game / environment
 
@@ -27,7 +27,7 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] Tonemap recon: combine permutations + curves (Hable, TppTonemap, none)
 - [x] Identify live combine permutation in free roam (`b94d…` DR_VolFog_TppTonemap)
 - [x] Tonemap ADR-0025 (route A, vanilla-exact copy first)
-- [ ] Tonemap fidelity: F11 A/B identical
+- [x] Tonemap fidelity: F11 A/B identical (human 2026-10-04, log confirms ours loaded)
 - [ ] Tonemap debug view: where the shoulder applies, is the sky from the combine?
 - [x] SMAA 1x built (ADR-0026, F5)
 - [x] SMAA in-game A/B vs Fox FXAA (human 2026-10-04: works)
@@ -51,7 +51,7 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 
 ## HUMAN ACTION REQUIRED
 
-Deploy. Log must show `tonemap combine compiled (+debug view)`. F11 cycle at the sunny cliff: ours vs Fox identical? Debug view screenshot (where magenta/cyan appear, sky included?).
+Deploy. Sunny cliff with sky: F11 to debug view (alert beep), one screenshot (bars top-right must be visible). Optional second: a shaded/indoor spot.
 
 ## Next
 

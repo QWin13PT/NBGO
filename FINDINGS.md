@@ -189,6 +189,8 @@ All read variants write **alpha = sqrt(L / 32)**, L = Rec.709 luminance **before
 
 **Bug (log 2026-10-04):** first tonemap build never loaded our shader: `tonemap hlsl missing (mgsvcs_shaders<BS>94d5…)`. The C path had a single backslash before b, which C reads as the backspace escape, instead of a double backslash. So F11 switched Fox ↔ Fox and the "no difference" result says nothing about fidelity. Fixed; tonemap fidelity is still **untested**.
 
+**VERIFIED (human 2026-10-04 + log `tonemap combine compiled (+debug view)`, `tonemap bind-time swap active`, F11 cycled 0/1/2):** our `b94d5406d4afc98b` copy with `hue = 0` looks identical to Fox. Fidelity gate for ADR-0025 step 1 passed.
+
 **Parked (human 2026-10-03):** quality bloom (convolution-only) “doesn’t look good.” ADR-0021. Vanilla bloom stays. Next is grade skip-LUT on `47d41359f6b415ce`.
 
 **VERIFIED (human 2026-10-02, `mgsvcs_core.log`):** `[ao] probe=1` ran. Lines `ao probe=1 (replace 5d24a5d512d7ed88)` and `ao probe replaced 5d24a5d512d7ed88`. Hash match at CreatePixelShader works on the field shader.

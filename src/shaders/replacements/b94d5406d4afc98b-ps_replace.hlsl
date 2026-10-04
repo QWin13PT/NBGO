@@ -110,6 +110,33 @@ float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Targ
     {
         rgb = lerp(rgb, float3(1.0, 0.0, 1.0), 0.5);
     }
+
+    // Parameter readout as bars in the top-right corner, measurable from a screenshot.
+    // Black panel; each row has a red tick at value 1.0 (256 px from the left edge), so
+    // value = bar length / tick distance, whatever the screenshot scale.
+    //   row 0 white  = T (end of the linear part)
+    //   row 1 yellow = T + b (asymptote: brightest value the curve can output)
+    //   row 2 green  = a * b * b (1.0 means the shoulder joins the line smoothly)
+    float2 screen = 1.0 / g_sys[2].zw;
+    float2 q = position.xy - float2(screen.x - 560.0, 24.0);
+    if (q.x >= 0.0 && q.x < 540.0 && q.y >= 0.0 && q.y < 84.0)
+    {
+        float row = floor(q.y / 28.0);
+        float inRow = q.y - row * 28.0;
+        float x = q.x - 10.0;
+        float values[3] = { p.y, p.y + p.z, p.x * p.z * p.z };
+        float3 colours[3] = { float3(1.0, 1.0, 1.0), float3(1.0, 1.0, 0.0), float3(0.0, 1.0, 0.0) };
+        float v = values[(int)row];
+        rgb = float3(0.0, 0.0, 0.0);
+        if (inRow >= 6.0 && inRow < 22.0 && x >= 0.0 && x < min(v, 2.0) * 256.0)
+        {
+            rgb = colours[(int)row];
+        }
+        if (abs(x - 256.0) < 1.5)
+        {
+            rgb = float3(1.0, 0.0, 0.0);
+        }
+    }
 #endif
 
     return float4(rgb, alpha);
