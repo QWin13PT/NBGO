@@ -269,7 +269,7 @@ static int g_giAoSource = 2;                 // 0 = GTAO/Fox AO input, 1 = visib
 static float g_giAoStrength = 1.0f;          // power on the bitmask AO
 static float g_giMultiBounce = 0.5f;         // 0..1 last frame's bounce fed back into the gather
 static float g_giAmbient = 1.0f;             // scale on non-sun diffuse (ambient + lamps); needs the sun split
-static int g_toneCurve = 0;                  // 0 = Fox TppTonemap, 1 = Gran Turismo (Uchimura) curve
+static int g_toneCurve = 1;                  // 0 = Fox TppTonemap, 1 = Gran Turismo (Uchimura) curve
 static float g_gtMax = 1.0f;                 // GT: max brightness P
 static float g_gtContrast = 1.0f;            // GT: contrast a
 static float g_gtLinStart = 0.22f;           // GT: linear section start m
