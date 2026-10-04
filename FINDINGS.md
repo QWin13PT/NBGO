@@ -236,6 +236,9 @@ Output reaches 1.0 only for HDR input x ≈ 4.2 (`T + b − b²/(x − T + b) = 
 
 **WITHDRAWN (human 2026-10-04):** the "x and z negated" reading of the axis diagnostic was wrong. The diagnostic wrote its colours into the diffuse light buffer, which the combine multiplies by albedo (and fog), so "white" showed as orange/beige and was misread. `light_axis = -1 1 -1` made it worse (looking down: everything shadowed; shadows on the wrong side). **LIKELY instead:** Fox's sun PS forms `H = normalize(-E + L)` with `E` from the same depth reconstruction we use, so the light direction and the reconstructed position share one space → `light_axis = 1 1 1`. Lesson: debug views must be drawn after lighting/grading (now: raw mask in SMAA's last pass).
 
+**VERIFIED (human 2026-10-04, raw-mask view in SMAA's last pass, Angola, `light_axis 1 1 1`):** Bend contact shadows work: shadows fall away from the sun (same direction as Snake's shadow-map shadow), dark at contact points, bush interiors, under gear; open ground white. Human: "Looks much better", but grass shadows should be lighter (thin, translucent). Minor: small black wedges behind pebbles and at rock/tree silhouettes in the mask (barely visible in the lit image).
+Change: receiver translucency from Fox's G-buffer (`g_SpecularTexture.w`, `outTranslucent` in the sun PS) scales shadow strength (`foliage = 0.35`). The mask view now shows the **applied** darkness (composite writes 1 − shadow to a third target with a plain-write blend for that slot).
+
 **Parked (human 2026-10-03):** quality bloom (convolution-only) “doesn’t look good.” ADR-0021. Vanilla bloom stays. Next is grade skip-LUT on `47d41359f6b415ce`.
 
 **VERIFIED (human 2026-10-02, `mgsvcs_core.log`):** `[ao] probe=1` ran. Lines `ao probe=1 (replace 5d24a5d512d7ed88)` and `ao probe replaced 5d24a5d512d7ed88`. Hash match at CreatePixelShader works on the field shader.

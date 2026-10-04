@@ -249,7 +249,7 @@ static float g_csAxis[3] = { 1.0f, 1.0f, 1.0f };
 static float g_csStrength = 1.0f;
 static float g_csFadeStart = 30.0f;
 static float g_csFadeRange = 20.0f;
-static int g_csDebug = 0;
+static float g_csFoliage = 0.35f;
 static ID3D11PixelShader* g_toneOrigPs = NULL;
 static ID3D11PixelShader* g_toneAltPs = NULL;
 static ID3D11Device* g_toneDevice = NULL;
@@ -4868,7 +4868,7 @@ static int smaa_draw(ID3D11DeviceContext* ctx, DrawFn draw, UINT count, UINT sta
 static const uint64_t kSunEsPsHash = 0x94ebfbaef8847e35ull;
 static const uint64_t kSunPsHash = 0x88bb7688e2536007ull;
 static ID3D11PixelShader* g_csSunPs[2] = { NULL, NULL };
-static ID3D11PixelShader* g_csPsMode[3] = { NULL, NULL, NULL };   // normal, mask view, axis diagnostic
+static ID3D11PixelShader* g_csPsMode[1] = { NULL };   // composite
 static ID3D11ComputeShader* g_csSetupCs = NULL;
 static ID3D11ComputeShader* g_csBendCs = NULL;
 static SRWLOCK g_csLock = SRWLOCK_INIT;
@@ -4878,6 +4878,11 @@ static ID3D11ShaderResourceView* g_csSrv[2] = { NULL, NULL };
 static ID3D11Texture2D* g_csMaskTex = NULL;
 static ID3D11UnorderedAccessView* g_csMaskUav = NULL;
 static ID3D11ShaderResourceView* g_csMaskSrv = NULL;
+static ID3D11Texture2D* g_csDarkTex = NULL;            // applied darkness (1 - shadow), for the mask view
+static ID3D11RenderTargetView* g_csDarkRtv = NULL;
+static ID3D11ShaderResourceView* g_csDarkSrv = NULL;
+static ID3D11BlendState* g_csBlendFox = NULL;          // Fox's sun blend state the cache below was built from
+static ID3D11BlendState* g_csBlendOurs = NULL;         // same for targets 0/1, plain write for target 2
 static ID3D11Buffer* g_csSetupCb = NULL;
 static ID3D11Buffer* g_csArgs = NULL;
 static ID3D11UnorderedAccessView* g_csArgsUav = NULL;
@@ -4961,34 +4966,31 @@ static void cs_on_sun_created(ID3D11Device* device, ID3D11PixelShader* ps, uint6
     }
 
     g_inCreateMagenta = 1;
-    // Composite PS, three modes.
+    // Composite PS.
     sprintf_s(defs[0], sizeof(defs[0]), "%.4f", (double)g_csStrength);
     sprintf_s(defs[1], sizeof(defs[1]), "%.4f", (double)g_csFadeStart);
     sprintf_s(defs[2], sizeof(defs[2]), "%.4f", (double)g_csFadeRange);
+    sprintf_s(defs[3], sizeof(defs[3]), "%.4f", (double)g_csFoliage);
     macros[0].Name = "MGSVCS_CS_STRENGTH";
     macros[0].Definition = defs[0];
     macros[1].Name = "MGSVCS_CS_FADE_START";
     macros[1].Definition = defs[1];
     macros[2].Name = "MGSVCS_CS_FADE_RANGE";
     macros[2].Definition = defs[2];
-    macros[3].Name = "MGSVCS_CS_DEBUG";
+    macros[3].Name = "MGSVCS_CS_FOLIAGE";
     macros[3].Definition = defs[3];
     macros[4].Name = NULL;
     macros[4].Definition = NULL;
-    for (int mode = 0; mode < 3 && !g_csFailed; ++mode)
+    if (!cs_compile(device, "contact_shadows_ps.hlsl", "ps_5_0", macros, &blob) ||
+        FAILED(g_origCreatePs(device, blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &g_csPsMode[0])))
     {
-        sprintf_s(defs[3], sizeof(defs[3]), "%d", mode == 0 ? (g_csDebug ? 1 : 0) : mode);
-        if (!cs_compile(device, "contact_shadows_ps.hlsl", "ps_5_0", macros, &blob) ||
-            FAILED(g_origCreatePs(device, blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &g_csPsMode[mode])))
-        {
-            g_csPsMode[mode] = NULL;
-            g_csFailed = 1;
-        }
-        if (blob != NULL)
-        {
-            blob->Release();
-            blob = NULL;
-        }
+        g_csPsMode[0] = NULL;
+        g_csFailed = 1;
+    }
+    if (blob != NULL)
+    {
+        blob->Release();
+        blob = NULL;
     }
     // Bend setup + main compute shaders.
     if (!g_csFailed)
@@ -5037,7 +5039,7 @@ static void cs_on_sun_created(ID3D11Device* device, ID3D11PixelShader* ps, uint6
     }
     g_inCreateMagenta = 0;
     log_core(g_csFailed ? "mgsvcs_core: contact shadows disabled (shader build failed, sun stays vanilla)"
-                        : "mgsvcs_core: contact shadows compiled (Bend SSS + 3 composite modes)");
+                        : "mgsvcs_core: contact shadows compiled (Bend SSS + composite)");
 }
 
 static void cs_release_targets(void)
@@ -5050,6 +5052,9 @@ static void cs_release_targets(void)
         g_csFmt[i] = DXGI_FORMAT_UNKNOWN;
     }
     cs_release((IUnknown**)&g_csMaskSrv);
+    cs_release((IUnknown**)&g_csDarkSrv);
+    cs_release((IUnknown**)&g_csDarkRtv);
+    cs_release((IUnknown**)&g_csDarkTex);
     cs_release((IUnknown**)&g_csMaskUav);
     cs_release((IUnknown**)&g_csMaskTex);
     cs_release((IUnknown**)&g_csSetupCb);
@@ -5161,6 +5166,10 @@ static int cs_ensure_locked(ID3D11Device* dev, UINT w, UINT h, const DXGI_FORMAT
         ok = SUCCEEDED(dev->CreateTexture2D(&td, NULL, &g_csMaskTex)) &&
             SUCCEEDED(dev->CreateUnorderedAccessView(g_csMaskTex, NULL, &g_csMaskUav)) &&
             SUCCEEDED(dev->CreateShaderResourceView(g_csMaskTex, NULL, &g_csMaskSrv));
+        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        ok = ok && SUCCEEDED(dev->CreateTexture2D(&td, NULL, &g_csDarkTex)) &&
+            SUCCEEDED(dev->CreateRenderTargetView(g_csDarkTex, NULL, &g_csDarkRtv)) &&
+            SUCCEEDED(dev->CreateShaderResourceView(g_csDarkTex, NULL, &g_csDarkSrv));
     }
     if (ok)
     {
@@ -5320,6 +5329,56 @@ static void cs_issue_draw_indexed(ID3D11DeviceContext* ctx, void* fn, UINT a, UI
     reinterpret_cast<DrawIndexedFn>(fn)(ctx, a, b, c);
 }
 
+// Fox's sun blend state for targets 0/1, plus a plain write to our darkness target 2 (so a zero write
+// mask or Fox's additive mode on an unused slot cannot hide it). Cached per Fox state. Lock held.
+static ID3D11BlendState* cs_blend_locked(ID3D11Device* dev, ID3D11BlendState* fox)
+{
+    D3D11_BLEND_DESC bd = {};
+    if (fox == g_csBlendFox && g_csBlendOurs != NULL)
+    {
+        return g_csBlendOurs;
+    }
+    cs_release((IUnknown**)&g_csBlendOurs);
+    cs_release((IUnknown**)&g_csBlendFox);
+    if (fox != NULL)
+    {
+        fox->GetDesc(&bd);
+    }
+    else
+    {
+        bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+        bd.RenderTarget[0].DestBlend = D3D11_BLEND_ZERO;
+        bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+        bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+        bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
+        bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    }
+    if (!bd.IndependentBlendEnable)
+    {
+        // Without independent blending every target uses slot 0's settings.
+        for (int i = 1; i < 8; ++i)
+        {
+            bd.RenderTarget[i] = bd.RenderTarget[0];
+        }
+        bd.IndependentBlendEnable = TRUE;
+    }
+    bd.RenderTarget[2] = bd.RenderTarget[0];
+    bd.RenderTarget[2].BlendEnable = FALSE;
+    bd.RenderTarget[2].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    if (FAILED(dev->CreateBlendState(&bd, &g_csBlendOurs)))
+    {
+        g_csBlendOurs = NULL;
+        return NULL;
+    }
+    g_csBlendFox = fox;
+    if (fox != NULL)
+    {
+        fox->AddRef();
+    }
+    return g_csBlendOurs;
+}
+
 // Returns 1 when the sun draw was redirected through contact shadows.
 static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c, int indexed)
 {
@@ -5329,6 +5388,8 @@ static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
     ID3D11ShaderResourceView* depth = NULL;
     ID3D11Buffer* foxCb[2] = { NULL, NULL };
     ID3D11BlendState* oldBlend = NULL;
+    ID3D11BlendState* ourBlend = NULL;
+    ID3D11RenderTargetView* rtv3[3];
     FLOAT oldFactor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     UINT oldMask = 0xffffffff;
     ID3D11PixelShader* sun;
@@ -5391,6 +5452,12 @@ static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
     }
     AcquireSRWLockExclusive(&g_csLock);
     ok = ok && dev != NULL && cs_ensure_locked(dev, td.Width, td.Height, fmt);
+    if (ok)
+    {
+        ctx->OMGetBlendState(&oldBlend, oldFactor, &oldMask);
+        ourBlend = cs_blend_locked(dev, oldBlend);
+        ok = ourBlend != NULL;
+    }
     if (dev != NULL)
     {
         dev->Release();
@@ -5406,7 +5473,6 @@ static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         // 1+2) Bend screen-space shadow mask.
         cs_run_bend(ctx, foxCb, depth);
 
-        ctx->OMGetBlendState(&oldBlend, oldFactor, &oldMask);
         ctx->PSGetShaderResources(kCsSrvSlot, 3, oldSrv);
 
         // 3) Fox's sun, unchanged, into our temporaries (overwrite: same values Fox would output).
@@ -5419,9 +5485,13 @@ static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         ctx->OMSetBlendState(NULL, zero, 0xffffffff);
         issue(ctx, fn, a, b, c);
 
-        // 4) Ours into Fox's buffers with Fox's blend state: temporaries x mask.
-        ctx->OMSetRenderTargets(2, rtv, dsv);
-        ctx->OMSetBlendState(oldBlend, oldFactor, oldMask);
+        // 4) Ours into Fox's buffers with Fox's blend state: temporaries x mask; target 2 = darkness.
+        ctx->ClearRenderTargetView(g_csDarkRtv, zero);
+        rtv3[0] = rtv[0];
+        rtv3[1] = rtv[1];
+        rtv3[2] = g_csDarkRtv;
+        ctx->OMSetRenderTargets(3, rtv3, dsv);
+        ctx->OMSetBlendState(ourBlend, oldFactor, oldMask);
         g_origPSSet(ctx, composite, NULL, 0);
         srv[0] = g_csSrv[0];
         srv[1] = g_csSrv[1];
@@ -5430,6 +5500,8 @@ static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         issue(ctx, fn, a, b, c);
 
         // Restore as if Fox's sun had drawn.
+        ctx->OMSetRenderTargets(2, rtv, dsv);
+        ctx->OMSetBlendState(oldBlend, oldFactor, oldMask);
         ctx->PSSetShaderResources(kCsSrvSlot, 3, oldSrv);
         g_origPSSet(ctx, sun, NULL, 0);
     }
@@ -5453,7 +5525,7 @@ static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
 // Mask view for SMAA's last pass: Bend's mask, only while F4 is on the mask view.
 static ID3D11ShaderResourceView* cs_mask_view_srv(void)
 {
-    return (g_csLive == 2 && !g_csFailed) ? g_csMaskSrv : NULL;
+    return (g_csLive == 2 && !g_csFailed) ? g_csDarkSrv : NULL;
 }
 
 static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UINT start)
@@ -6520,9 +6592,10 @@ static void read_ini(void)
                 g_csFadeRange = (float)atof(eq + 1);
                 g_csFadeRange = g_csFadeRange < 0.1f ? 0.1f : g_csFadeRange;
             }
-            else if (_stricmp(section, "contact_shadows") == 0 && strstr(line, "debug"))
+            else if (_stricmp(section, "contact_shadows") == 0 && strstr(line, "foliage"))
             {
-                g_csDebug = atoi(eq + 1) != 0;
+                g_csFoliage = (float)atof(eq + 1);
+                g_csFoliage = g_csFoliage < 0.0f ? 0.0f : (g_csFoliage > 1.0f ? 1.0f : g_csFoliage);
             }
             else if (_stricmp(section, "smaa") == 0 && strstr(line, "hotkey"))
             {
