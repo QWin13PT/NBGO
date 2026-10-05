@@ -58,20 +58,6 @@ float4x4 Inverse(float4x4 m)
     return r;
 }
 
-// River surface at world xz from the flow map (point sample): x = surface height, y = coverage.
-float2 RiverSurfaceAt(float2 xz)
-{
-    float2 uv = (xz - RiverFlowOrigin()) / g_w10.z;
-    if (any(uv < 0.0) || any(uv >= 1.0))
-    {
-        return 0.0;
-    }
-    uint w, h;
-    g_riverFlow.GetDimensions(w, h);
-    float4 f = g_riverFlow.Load(int3(int2(uv * float2(w, h)), 0));
-    return float2(f.w, f.b);
-}
-
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {

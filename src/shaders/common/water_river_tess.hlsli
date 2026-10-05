@@ -55,7 +55,7 @@ cbuffer cMgsvcsWater : register(b12)
     float4 g_w7;
     float4 g_w8;
     float4 g_w9;   // z river wave amplitude (m), w tessellation target edge (pixels)
-    float4 g_w10;  // x debug (1 = red tint + forced waves, 2 = gates: green waves on, blue faded), z flow map size (m), w valid
+    float4 g_w10;  // x debug (1 forced waves, 2 gates, 3 flow map), w flow map in use
     float4 g_w11;  // x assumed flow speed (m/s), y wavelength scale, zw per-draw uv velocity (0 = from the mesh)
     float4 g_w12;  // x interaction height scale (field metres -> surface), y interaction field valid
 };
@@ -132,28 +132,59 @@ float RiverHeight(float2 xz, float t)
            GradNoise(float3(xz / 0.45, t * 0.90 + 3.3)) * 0.12;
 }
 
-// World xz of the flow map's corner: centred on the camera, from Fox's own scene constants, so the map
-// pass and the domain shader agree without the CPU knowing where the camera is.
-float2 RiverFlowOrigin()
+// The flow map is anchored to the world, not the camera: texel = world cell (0.5 m) mod 256, so it
+// stays valid across frames and each river draw adds itself when Fox draws it (Fox streams river
+// vertices through a per-frame ring buffer: a copy for later is not reliable, in-game 2026-10-05).
+// b = 1 + the 128 m world tile that wrote the texel, so data left over from 128 m away never reads as river.
+#define FLOW_N 256
+#define FLOW_CELL 0.5
+#define FLOW_TILE (FLOW_N * FLOW_CELL)
+
+float RiverFlowStamp(int2 tile)
 {
-    return floor(FoxEye().xz) - g_w10.z * 0.5;
+    return 1.0 + float((tile.x + 2048) * 4096 + (tile.y + 2048));   // exact in float32 (< 2^24)
 }
 
-// Flow (m/s, world xz) from the flow map, smoothed over ~3 m so seams between river meshes blend.
+// Texel for world cell c, with x,y = flow (m/s), z = coverage (0/1), w = surface height.
+float4 RiverFlowCell(int2 c)
+{
+    float4 f = g_riverFlow.Load(int3(c & (FLOW_N - 1), 0));
+    int2 tile = int2(floor(float2(c) / FLOW_N));
+    bool ok = abs(f.b - RiverFlowStamp(tile)) < 0.5;
+    return ok ? float4(f.rg, 1.0, f.a) : 0.0;
+}
+
+// Bilinear over valid texels: flow premultiplied by coverage (fades to still water at the banks).
+float4 RiverFlowBilinear(float2 xz)
+{
+    float2 p = xz / FLOW_CELL - 0.5;
+    int2 i = int2(floor(p));
+    float2 f = p - float2(i);
+    float4 a = RiverFlowCell(i);
+    float4 b = RiverFlowCell(i + int2(1, 0));
+    float4 c = RiverFlowCell(i + int2(0, 1));
+    float4 d = RiverFlowCell(i + int2(1, 1));
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
+// Flow (m/s, world xz), smoothed over ~3 m so seams between river meshes blend.
 float2 RiverFlowAt(float2 xz)
 {
-    if (g_w10.w < 0.5 || g_w10.z <= 0.0)
+    if (g_w10.w < 0.5)
     {
         return 0.0;
     }
-    float2 uv = (xz - RiverFlowOrigin()) / g_w10.z;
-    float e = 1.5 / g_w10.z;
-    float4 f = g_riverFlow.SampleLevel(g_riverFlowSampler, uv, 0) +
-               g_riverFlow.SampleLevel(g_riverFlowSampler, uv + float2(e, 0), 0) +
-               g_riverFlow.SampleLevel(g_riverFlowSampler, uv - float2(e, 0), 0) +
-               g_riverFlow.SampleLevel(g_riverFlowSampler, uv + float2(0, e), 0) +
-               g_riverFlow.SampleLevel(g_riverFlowSampler, uv - float2(0, e), 0);
-    return f.rg / 5.0;   // premultiplied by coverage: fades to still water at the banks
+    float e = 1.5;
+    float2 f = RiverFlowBilinear(xz).rg + RiverFlowBilinear(xz + float2(e, 0)).rg + RiverFlowBilinear(xz - float2(e, 0)).rg +
+               RiverFlowBilinear(xz + float2(0, e)).rg + RiverFlowBilinear(xz - float2(0, e)).rg;
+    return f / 5.0;
+}
+
+// River surface at world xz (nearest texel): x = height, y = coverage.
+float2 RiverSurfaceAt(float2 xz)
+{
+    float4 f = RiverFlowCell(int2(floor(xz / FLOW_CELL)));
+    return float2(f.w, f.z);
 }
 
 #define RIVER_FLOW_PERIOD 1.6
@@ -228,8 +259,7 @@ RiverCP RiverDomain(RiverPC pc, float3 b, const OutputPatch<RiverCP, 3> p)
     if (g_w10.x > 2.5)
     {
         // flow map view: green = river found in the flow map here, red = not
-        float2 fuv = (wp.xz - RiverFlowOrigin()) / g_w10.z;
-        float cov = g_riverFlow.SampleLevel(g_riverFlowSampler, fuv, 0).b;
+        float cov = RiverSurfaceAt(wp.xz).y;
         o.color.rgb *= cov > 0.5 ? float3(0.4, 1.0, 0.4) : float3(1.0, 0.3, 0.3);
     }
     else if (g_w10.x > 1.5)

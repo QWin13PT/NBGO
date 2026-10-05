@@ -476,7 +476,7 @@ int main(int argc, char** argv)
             D3D11_VIEWPORT fvp = { 0.0f, 0.0f, 256.0f, 256.0f, 0.0f, 1.0f };
             g_ctx->RSSetViewports(1, &fvp);
             g_ctx->OMSetRenderTargets(1, &flowRtv, nullptr);
-            g_ctx->DrawIndexed(dr.count, dr.start, dr.base);
+            g_ctx->DrawIndexedInstanced(dr.count, 4, dr.start, dr.base, 0);   // 2x2 world tiles (toroidal map)
             ++flowDraws;
         }
         g_ctx->ClearState();

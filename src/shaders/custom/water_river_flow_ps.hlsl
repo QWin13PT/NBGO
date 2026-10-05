@@ -12,10 +12,15 @@ struct FlowVSOut
     float2 uv : TEXCOORD1;
     float3 normal : TEXCOORD2;
     float3 tangent : TEXCOORD3;
+    nointerpolation float4 tile : TEXCOORD4;
 };
 
 float4 main(FlowVSOut i) : SV_Target
 {
+    if (any(abs(i.world.xz - i.tile.zw) > FLOW_TILE * 0.5))
+    {
+        discard;   // only the 128 m around the camera: farther river would alias onto these texels
+    }
     if (normalize(i.normal).y < 0.6)
     {
         discard;   // waterfalls and steep sections keep their own look
@@ -45,5 +50,6 @@ float4 main(FlowVSOut i) : SV_Target
         axis *= dot(axis, dPdu) >= 0.0 ? 1.0 : -1.0;
         flow = -axis * g_w11.x;
     }
-    return float4(flow, 1.0, i.world.y);   // a: river surface height (obstacles test against it)
+    // b: stamp of this world tile (validates the texel), a: river surface height (obstacles test against it)
+    return float4(flow, RiverFlowStamp(int2(i.tile.xy)), i.world.y);
 }
