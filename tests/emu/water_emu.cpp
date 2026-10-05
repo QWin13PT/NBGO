@@ -8,6 +8,7 @@
 // Writes captures/results/emu_<capture>_{before,fox,ours,diff}.png (raw .bgra + tests/emu/emu_png.py).
 
 #include <d3d11.h>
+#include <d3dcompiler.h>
 #include <dxgi.h>
 #include <cstdio>
 #include <cstdlib>
@@ -20,8 +21,39 @@
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "d3dcompiler.lib")
 
 static ID3D11Device* g_dev = nullptr;
+
+// ---------------------------------------------------------------- our shaders (3D river)
+// Includes resolve from src/shaders/common (as the plugin's flat mgsvcs_shaders folder does).
+class CommonInclude : public ID3DInclude
+{
+public:
+    HRESULT __stdcall Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID, LPCVOID* data, UINT* bytes) override
+    {
+        std::ifstream f(std::string("src\\shaders\\common\\") + name, std::ios::binary);
+        if (!f) return E_FAIL;
+        std::string* s = new std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        *data = s->data();
+        *bytes = (UINT)s->size();
+        return S_OK;
+    }
+    HRESULT __stdcall Close(LPCVOID) override { return S_OK; }
+};
+
+static ID3DBlob* CompileOurs(const wchar_t* file, const char* target)
+{
+    CommonInclude inc;
+    ID3DBlob* b = nullptr;
+    ID3DBlob* e = nullptr;
+    if (FAILED(D3DCompileFromFile(file, nullptr, &inc, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &e)))
+    {
+        printf("compile failed %ls\n%s\n", file, e ? (const char*)e->GetBufferPointer() : "");
+        return nullptr;
+    }
+    return b;
+}
 static ID3D11DeviceContext* g_ctx = nullptr;
 static std::string g_dir;
 
@@ -320,6 +352,30 @@ int main(int argc, char** argv)
     }
     SaveBgra(rt.tex, outDir + "\\emu_" + cap + "_before.bgra");
 
+    // 3D river: EMU_TESS=<wave amplitude m> (0 = tessellate without displacement, must equal Fox)
+    const char* tessEnv = getenv("EMU_TESS");
+    float tessAmp = tessEnv ? (float)atof(tessEnv) : -1.0f;
+    float tessTime = getenv("EMU_TIME") ? (float)atof(getenv("EMU_TIME")) : 10.0f;
+    float tessPx = getenv("EMU_TESS_PX") ? (float)atof(getenv("EMU_TESS_PX")) : 10.0f;
+    ID3D11HullShader* hs = nullptr;
+    ID3D11DomainShader* ds = nullptr;
+    ID3D11Buffer* waterCb = nullptr;
+    if (tessAmp >= 0.0f)
+    {
+        ID3DBlob* hb = CompileOurs(L"src\\shaders\\custom\\water_river_tess_hs.hlsl", "hs_5_0");
+        ID3DBlob* db = CompileOurs(L"src\\shaders\\custom\\water_river_tess_ds.hlsl", "ds_5_0");
+        if (!hb || !db) return 1;
+        g_dev->CreateHullShader(hb->GetBufferPointer(), hb->GetBufferSize(), nullptr, &hs);
+        g_dev->CreateDomainShader(db->GetBufferPointer(), db->GetBufferSize(), nullptr, &ds);
+        float wp[40] = {};
+        wp[0] = 31.0f;
+        wp[1] = tessTime;
+        wp[38] = tessAmp;
+        wp[39] = tessPx;
+        std::vector<char> v((char*)wp, (char*)wp + sizeof(wp));
+        waterCb = MakeBuffer(v, D3D11_BIND_CONSTANT_BUFFER);
+        printf("3D river: amplitude %.3f m, time %.2f s, target edge %.1f px\n", tessAmp, tessTime, tessPx);
+    }
     for (auto& dr : g_draws)
     {
         std::vector<char> vsb = ReadFile("sh_" + dr.vs + ".dxbc"), psb = ReadFile("sh_" + dr.ps + ".dxbc");
@@ -345,7 +401,8 @@ int main(int argc, char** argv)
             printf("input layout failed EID %d\n", dr.eid);
         g_ctx->ClearState();
         g_ctx->IASetInputLayout(il);
-        g_ctx->IASetPrimitiveTopology(Topo(dr.topo));
+        g_ctx->IASetPrimitiveTopology((hs && (dr.vs == "92210d1703fadd70" || dr.vs == "7764cb7bf24c6b10"))
+            ? D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST : Topo(dr.topo));
         for (auto& v : dr.vbs)
         {
             ID3D11Buffer* b = MakeBuffer(ReadFile("buf_" + std::to_string(v.id) + ".bin"), D3D11_BIND_VERTEX_BUFFER);
@@ -357,10 +414,23 @@ int main(int argc, char** argv)
             ID3D11Buffer* b = MakeBuffer(ReadFile("buf_" + std::to_string(dr.ib) + ".bin"), D3D11_BIND_INDEX_BUFFER);
             g_ctx->IASetIndexBuffer(b, (DXGI_FORMAT)dr.ibFmt, dr.ibOff);
         }
+        bool tessThis = hs && (dr.vs == "92210d1703fadd70" || dr.vs == "7764cb7bf24c6b10");
         for (auto& c : dr.cbs)
         {
             ID3D11Buffer* b = MakeBuffer(ReadFile(c.file), D3D11_BIND_CONSTANT_BUFFER);
             if (c.stage == "VS") g_ctx->VSSetConstantBuffers(c.slot, 1, &b); else g_ctx->PSSetConstantBuffers(c.slot, 1, &b);
+            if (tessThis && c.stage == "VS" && c.slot == 2)
+            {
+                g_ctx->HSSetConstantBuffers(2, 1, &b);
+                g_ctx->DSSetConstantBuffers(2, 1, &b);
+            }
+        }
+        if (tessThis)
+        {
+            g_ctx->HSSetShader(hs, nullptr, 0);
+            g_ctx->DSSetShader(ds, nullptr, 0);
+            g_ctx->HSSetConstantBuffers(12, 1, &waterCb);
+            g_ctx->DSSetConstantBuffers(12, 1, &waterCb);
         }
         for (auto& v : dr.srvs)
         {
@@ -433,7 +503,8 @@ int main(int argc, char** argv)
         else
             g_ctx->DrawInstanced(dr.count, dr.inst, dr.start, dr.startInst);
     }
-    SaveBgra(rt.tex, outDir + "\\emu_" + cap + "_ours.bgra");
+    std::string tag = getenv("EMU_TAG") ? getenv("EMU_TAG") : "";
+    SaveBgra(rt.tex, outDir + "\\emu_" + cap + "_ours" + tag + ".bgra");
     // reference after the same draws, from RenderDoc
     std::vector<char> after = ReadFile("ref_after.bin");
     if (!after.empty())

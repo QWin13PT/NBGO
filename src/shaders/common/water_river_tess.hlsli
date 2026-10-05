@@ -1,0 +1,183 @@
+#ifndef MGSVCS_WATER_RIVER_TESS_HLSLI
+#define MGSVCS_WATER_RIVER_TESS_HLSLI
+
+// GAME_BUILD: 1.0.15.4
+// 3D rivers (ADR-0031 amendment 3): tessellate Fox's own river meshes (TppPrimRiverTl / Ol draws are
+// triangle lists) and displace them, keeping Fox's vertex and pixel shaders. The control point is
+// exactly Fox's river VS output (VS 92210d1703fadd70 / 7764cb7bf24c6b10, identical signatures), so the
+// hull shader passes it through and the domain shader hands Fox's pixel shader the same inputs, with
+// position-dependent ones recomputed and the tangent frame tilted to match the displacement.
+
+struct RiverCP
+{
+    float4 color : COLOR0;
+    float4 pos : SV_Position;     // clip space
+    float2 uv0 : TEXCOORD0;
+    float2 uv1 : TEXCOORD5;
+    float3 t1 : TEXCOORD1;        // z = view distance (clip w)
+    float4 t2 : TEXCOORD2;        // cascade-0 shadow position
+    float4 t3 : TEXCOORD3;
+    float3 world : TEXCOORD4;     // world position
+    float3 tbn0 : TEXCOORD6;
+    float3 tbn1 : TEXCOORD7;
+    float3 tbn2 : TEXCOORD8;
+};
+
+struct RiverPC
+{
+    float edge[3] : SV_TessFactor;
+    float inside : SV_InsideTessFactor;
+};
+
+// Fox's VS scene constants (same buffer the VS reads, b2).
+cbuffer cVSScene : register(b2)
+{
+    float4 g_pv[4];
+    float4 g_proj[4];
+    float4 g_view[4];
+    float4 g_shadowProj[4];
+    float4 g_shadowProj2[4];
+    float4 g_eyepos;
+    float4 g_projParam;
+    float4 g_viewportSize;   // xy = viewport size
+};
+
+// Our settings (b12, same buffer as the water pixel shaders).
+cbuffer cMgsvcsWater : register(b12)
+{
+    float4 g_w0;   // y time
+    float4 g_w1;
+    float4 g_w2;
+    float4 g_w3;
+    float4 g_w4;
+    float4 g_w5;
+    float4 g_w6;
+    float4 g_w7;
+    float4 g_w8;
+    float4 g_w9;   // z river wave amplitude (m), w tessellation target edge (pixels)
+};
+
+#define TESS_MAX_DIST 50.0
+#define WAVE_FADE_START 25.0
+
+float4 ClipOf(float3 p)
+{
+    float4 q = float4(p, 1.0);
+    return float4(dot(g_pv[0], q), dot(g_pv[1], q), dot(g_pv[2], q), dot(g_pv[3], q));
+}
+
+// ---- smooth 3D gradient noise (world xz + time), analytic-free: gradient by finite differences
+float3 Hash33(float3 p)
+{
+    p = frac(p * float3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return frac((p.xxy + p.yxx) * p.zyx) * 2.0 - 1.0;
+}
+
+float GradNoise(float3 p)
+{
+    float3 i = floor(p);
+    float3 f = frac(p);
+    float3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    float n000 = dot(Hash33(i + float3(0, 0, 0)), f - float3(0, 0, 0));
+    float n100 = dot(Hash33(i + float3(1, 0, 0)), f - float3(1, 0, 0));
+    float n010 = dot(Hash33(i + float3(0, 1, 0)), f - float3(0, 1, 0));
+    float n110 = dot(Hash33(i + float3(1, 1, 0)), f - float3(1, 1, 0));
+    float n001 = dot(Hash33(i + float3(0, 0, 1)), f - float3(0, 0, 1));
+    float n101 = dot(Hash33(i + float3(1, 0, 1)), f - float3(1, 0, 1));
+    float n011 = dot(Hash33(i + float3(0, 1, 1)), f - float3(0, 1, 1));
+    float n111 = dot(Hash33(i + float3(1, 1, 1)), f - float3(1, 1, 1));
+    return lerp(lerp(lerp(n000, n100, u.x), lerp(n010, n110, u.x), u.y),
+                lerp(lerp(n001, n101, u.x), lerp(n011, n111, u.x), u.y), u.z);
+}
+
+// Calm river surface height (metres, before amplitude): three octaves, slowly evolving.
+float RiverHeight(float2 xz, float t)
+{
+    return GradNoise(float3(xz / 2.4, t * 0.30)) * 0.60 +
+           GradNoise(float3(xz / 1.0, t * 0.55 + 7.1)) * 0.28 +
+           GradNoise(float3(xz / 0.45, t * 0.90 + 3.3)) * 0.12;
+}
+
+// ---- hull
+RiverPC RiverPatchConstants(InputPatch<RiverCP, 3> p)
+{
+    RiverPC o;
+    float target = max(g_w9.w, 2.0);
+    float2 vp = g_viewportSize.xy;
+    float2 s[3];
+    bool nearAny = false;
+    bool flatAll = true;
+    [unroll]
+    for (int k = 0; k < 3; ++k)
+    {
+        float w = max(p[k].pos.w, 1e-3);
+        s[k] = p[k].pos.xy / w * 0.5 * vp;
+        nearAny = nearAny || (p[k].pos.w < TESS_MAX_DIST && p[k].pos.w > 0.0);
+        flatAll = flatAll && (normalize(p[k].tbn2).y > 0.6);
+    }
+    bool on = nearAny && flatAll && g_w9.z > 0.0;
+    o.edge[0] = on ? clamp(length(s[1] - s[2]) / target, 1.0, 32.0) : 1.0;
+    o.edge[1] = on ? clamp(length(s[2] - s[0]) / target, 1.0, 32.0) : 1.0;
+    o.edge[2] = on ? clamp(length(s[0] - s[1]) / target, 1.0, 32.0) : 1.0;
+    o.inside = (o.edge[0] + o.edge[1] + o.edge[2]) / 3.0;
+    return o;
+}
+
+// ---- domain
+RiverCP RiverDomain(RiverPC pc, float3 b, const OutputPatch<RiverCP, 3> p)
+{
+    RiverCP o;
+#define BARY(f) (p[0].f * b.x + p[1].f * b.y + p[2].f * b.z)
+    o.color = BARY(color);
+    o.uv0 = BARY(uv0);
+    o.uv1 = BARY(uv1);
+    o.t1 = BARY(t1);
+    o.t2 = BARY(t2);
+    o.t3 = BARY(t3);
+    o.tbn0 = BARY(tbn0);
+    o.tbn1 = BARY(tbn1);
+    o.tbn2 = BARY(tbn2);
+    float3 wp = BARY(world);
+    float4 clip0 = BARY(pos);
+#undef BARY
+    float3 n = normalize(o.tbn2);
+    float dist = length(wp - g_eyepos.xyz);
+    float amp = g_w9.z * saturate(1.0 - (dist - WAVE_FADE_START) / (TESS_MAX_DIST - WAVE_FADE_START)) * saturate((n.y - 0.6) * 5.0);
+    if (amp > 0.0)
+    {
+        float t = g_w0.y;
+        float e = 0.05;
+        float h = RiverHeight(wp.xz, t);
+        float hx = RiverHeight(wp.xz + float2(e, 0.0), t);
+        float hz = RiverHeight(wp.xz + float2(0.0, e), t);
+        float2 grad = float2(hx - h, hz - h) / e * amp;
+        float3 disp = n * (h * amp);
+        // shading: tilt Fox's tangent frame to the displaced surface (its PS lights through it)
+        float3 n2 = normalize(n - float3(grad.x, 0.0, grad.y));
+        float3 axis = cross(n, n2);
+        float s = length(axis);
+        if (s > 1e-5)
+        {
+            float c = dot(n, n2);
+            axis /= s;
+            // Rodrigues rotation of each frame vector (keeps their lengths)
+            o.tbn0 = o.tbn0 * c + cross(axis, o.tbn0) * s + axis * dot(axis, o.tbn0) * (1.0 - c);
+            o.tbn1 = o.tbn1 * c + cross(axis, o.tbn1) * s + axis * dot(axis, o.tbn1) * (1.0 - c);
+            o.tbn2 = o.tbn2 * c + cross(axis, o.tbn2) * s + axis * dot(axis, o.tbn2) * (1.0 - c);
+        }
+        wp += disp;
+        float4 clip = ClipOf(wp);
+        // keep Fox's own interpolated values where nothing moved; shift the position-dependent ones
+        o.pos = clip0 + (clip - ClipOf(wp - disp));
+        o.t1.z += (clip.w - ClipOf(wp - disp).w);
+    }
+    else
+    {
+        o.pos = clip0;
+    }
+    o.world = wp;
+    return o;
+}
+
+#endif
