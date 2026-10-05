@@ -1,10 +1,10 @@
 # STATE
 
-Last updated: 2026-10-05
+Last updated: 2026-10-06
 
 ## Current phase
 
-**Phase 7 water v1 built overnight (pulled forward by human), awaiting first in-game test** — ADR-0031 + amendment, checklist below.
+**Phase 7 water: river v2 + unified plan (plan approved 2026-10-05, `~/.claude/plans/structured-orbiting-garden.md`)** — ADR-0031 + amendments, checklist below. 2026-10-06 overnight: flow-map root cause fixed (own input layout), caustics on everything near water, ocean weather/swell, rain rings; all awaiting in-game test.
 
 **Phase 6 — sky, atmosphere, clouds (planning).** Phase 5 gate passed (human 2026-10-04): contact shadows (Bend) + GI package (SSILVB, bitmask AO, AO on indirect, multi-bounce, ambient level), menu-tunable. Open, non-blocking: contact-shadow wedge artefacts, draw-distance blue-coverage check, lamp/ambient split.
 
@@ -87,12 +87,20 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [ ] Map fox3dfw_water_cover_ps (ffb6ee165c26f1ee)
 - [x] River flow reacts to obstacles: world velocity from Fox UV scroll -> field advection (foam/wakes downstream)
 - [x] GPU tests pass: FFT vs numpy (tests/run_water_fft_test.bat), field stability + downstream foam (tests/run_water_field_test.bat)
-- [ ] Not built: underwater camera, rain ripples, night/NVG check, cutscene check
+- [x] 3D rivers: Fox river / overlay draws tessellated (HS/DS), Fox VS/PS kept; works in-game (human 2026-10-05, debug views)
+- [x] Flow map empty in-game: root cause = reused Fox input layout with our VS (registers shifted); own layout (emulator repro: 0 vs 24066 texels)
+- [x] Obstacles from depth (above the surface only) -> field river mode (waves on open->obstacle change, bow waves) -> 3D surface
+- [x] Caustics on everything near water (combine): refracted under water, reflected onto bridges/rocks, sunlit-water check; emulator EMU_COMBINE (combine copy = Fox at caustics 0, mean diff 0.13)
+- [x] Fox PS cPSScene rows 8..10 = inverse view (FINDINGS); fixed in water_common / river ripple / SWE
+- [x] Ocean: weather wind (rain x1.6, clouds, gusts), real swell (11 s, 0..1.2 m), cascade 0 = 1 km; FFT test PASS
+- [x] Rain drops ring rivers + sea (field impulses, rain level from Fox's rain combine)
+- [ ] In-game test (human): river wakes, caustics, rain rings, ocean weather/swell
+- [ ] Not built: underwater camera, night/NVG check, cutscene check, water detail pass (impact-only foam), wetness, RainFilter combine support
 - [x] In-game menu (ADR-0028) steps 1–3: **VERIFIED** human 2026-10-04 ("works great"; log: menu visible, 6 live AO recompiles, Save). Corner HUD now off by default. deploy.py keeps menu-saved INI values. Next: step 4 (live sliders for the rest) / 5 (presets)
 
 ## HUMAN ACTION REQUIRED
 
-Deploy again; visit a river (Afghanistan/Africa): stand by rocks, walk through the water; MB sea for comparison; screenshots ours/Fox (F2) + mgsvcs_core.log to captures/inbox.
+Test (already deployed 2026-10-06): (1) river: Water > Rivers > 3D river debug "Flow map" should be green; Off, walk through water past rocks -> wakes / ripples; (2) caustics on riverbed + bridge/rock faces near water (Water > Caustics sliders); (3) rain: rings on water, Weather "Rain now" climbs; (4) Mother Base ocean: swell + gusts, F2 A/B. Screenshots; log is read directly.
 
 ## Next
 
