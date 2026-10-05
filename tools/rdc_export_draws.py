@@ -24,7 +24,16 @@ _env = os.environ.get("MGSVCS_RDC", "")
 RDC = os.path.join(ROOT, _env) if _env and not os.path.isabs(_env) else _env
 NAME = os.path.splitext(os.path.basename(RDC))[0]
 RANGE = [int(x) for x in os.environ.get("MGSVCS_EID_RANGE", "0-0").split("-")]
-OUT = os.path.join(ROOT, "captures", "emu", NAME)
+# MGSVCS_EIDS=35020,35105,35744-35887: explicit draws / ranges instead of one range (e.g. sun pass + combine +
+# water, to replay the combine with the sun pass's resources). MGSVCS_EMU_TAG: suffix of the output folder.
+EIDS = set()
+for part in os.environ.get("MGSVCS_EIDS", "").split(","):
+    if "-" in part:
+        lo, hi = part.split("-")
+        EIDS.update(range(int(lo), int(hi) + 1))
+    elif part.strip():
+        EIDS.add(int(part))
+OUT = os.path.join(ROOT, "captures", "emu", NAME + os.environ.get("MGSVCS_EMU_TAG", ""))
 
 # RenderDoc ResourceFormat name -> DXGI_FORMAT value (extend when the log reports an unknown name)
 DXGI = {
@@ -36,7 +45,7 @@ DXGI = {
     "R8G8B8A8_UINT": 30, "R8G8B8A8_SNORM": 31, "R16G16_TYPELESS": 33, "R16G16_FLOAT": 34, "R16G16_UNORM": 35,
     "R16G16_SNORM": 37, "R32_TYPELESS": 39, "D32_FLOAT": 40, "R32_FLOAT": 41, "R32_UINT": 42,
     "R24G8_TYPELESS": 44, "D24S8_TYPELESS": 44, "D24_UNORM_S8_UINT": 45, "D24S8": 45, "R24_UNORM_X8_TYPELESS": 46,
-    "R8G8_UNORM": 49, "R16_FLOAT": 54, "R16_UNORM": 56, "R16_UINT": 57, "R8_UNORM": 61, "R8_UINT": 62, "A8_UNORM": 65,
+    "R8G8_UNORM": 49, "R16_FLOAT": 54, "R16_UNORM": 56, "R16_UINT": 57, "R8_TYPELESS": 60, "R8_UNORM": 61, "R8_UINT": 62, "A8_UNORM": 65,
     "BC1_TYPELESS": 70, "BC1_UNORM": 71, "BC1_SRGB": 72, "BC2_UNORM": 74, "BC3_TYPELESS": 76, "BC3_UNORM": 77,
     "BC3_SRGB": 78, "BC4_UNORM": 80, "BC5_UNORM": 83, "BC5_SNORM": 84, "B8G8R8A8_UNORM": 87, "B8G8R8X8_UNORM": 88,
     "B8G8R8A8_TYPELESS": 90, "B8G8R8A8_SRGB": 91, "BC7_UNORM": 98, "BC7_SRGB": 99, "BC6H_UF16": 95,
@@ -89,7 +98,8 @@ def run(c):
     try:
         acts = []
         flat(c.GetRootActions(), acts)
-        draws = [a for a in acts if (int(a.flags) & int(rd.ActionFlags.Drawcall)) and RANGE[0] <= a.eventId <= RANGE[1]]
+        draws = [a for a in acts if (int(a.flags) & int(rd.ActionFlags.Drawcall)) and
+                 ((a.eventId in EIDS) if EIDS else (RANGE[0] <= a.eventId <= RANGE[1]))]
         texs = {int(t.resourceId): t for t in c.GetTextures()}
         bufs = {int(b.resourceId): b for b in c.GetBuffers()}
         done_tex, done_buf, done_sh = set(), set(), set()

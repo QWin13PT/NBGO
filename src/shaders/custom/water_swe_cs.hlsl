@@ -103,8 +103,8 @@ void observe_main(uint3 id : SV_DispatchThreadID)
     float viewZ = g_projParam.z / (d - g_projParam.w);
     float2 ndc = float2(pix.x / size.x * 2.0 - 1.0, 1.0 - pix.y / size.y * 2.0);
     float3 v = float3(ndc.x * viewZ / g_proj[0].x, ndc.y * viewZ / g_proj[1].y, viewZ);
-    // view rows are orthonormal: world = eye + transpose(R) v
-    float3 wp = g_eyepos.xyz + g_view[0].xyz * v.x + g_view[1].xyz * v.y + g_view[2].xyz * v.z;
+    // b2 is Fox's PIXEL cPSScene: g_view = camera -> world (VERIFIED 2026-10-06), so world = eye + R v
+    float3 wp = g_eyepos.xyz + float3(dot(g_view[0].xyz, v), dot(g_view[1].xyz, v), dot(g_view[2].xyz, v));
     int2 c = int2(floor(wp.xz / g_s0.x));
     float4 ter = TerrainAt(c);
     uint surfAge = (uint)ter.z & 4095u;

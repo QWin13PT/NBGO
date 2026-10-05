@@ -2004,7 +2004,9 @@ static ID3D11PixelShader* tone_compile(ID3D11Device* device, const char* src, in
     macros[3].Definition = gi_int_def;
     macros[4].Name = NULL;
     macros[4].Definition = NULL;
-    if (FAILED(D3DCompile(src, strlen(src), "b94d5406d4afc98b-ps_replace.hlsl", macros, NULL, "main",
+    // Source name with its folder + the standard include handler: the GI variant includes water_caustics.hlsli.
+    if (FAILED(D3DCompile(src, strlen(src), "mgsvcs_shaders\\b94d5406d4afc98b-ps_replace.hlsl", macros,
+            D3D_COMPILE_STANDARD_FILE_INCLUDE, "main",
             "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err)))
     {
         log_core("mgsvcs_core: tonemap compile failed");
@@ -5632,6 +5634,15 @@ static ID3D11ComputeShader* g_giCsNormals = NULL;   // diagnostic variant (live 
 static ID3D11ComputeShader* g_giBlurCs = NULL;
 static SRWLOCK g_giLock = SRWLOCK_INIT;
 static ID3D11ShaderResourceView* g_giNormalSrv = NULL;   // Fox G-buffer normal, from this frame's sun draw
+// Also kept at the sun draw, for caustics in the combine (water_caustics.hlsli): Fox's shadow map (t3), its
+// comparison sampler (s15) and a copy of the sun's cPSLight (b3: direction, colour, shadow fade). cPSLight is
+// reused by later lights, so it is copied while the sun's values are bound.
+static ID3D11ShaderResourceView* g_sunShadowSrv = NULL;
+static ID3D11SamplerState* g_sunShadowSmp = NULL;
+static ID3D11Buffer* g_sunLightCopy = NULL;
+static int g_sunLightCopied = 0;
+static int water_caustics_prepare(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, ID3D11ShaderResourceView** surf,
+    ID3D11ShaderResourceView** fftSlope, ID3D11Buffer** waterCb);   // mgsvcs_water.h
 static ID3D11Texture2D* g_giTex[2] = { NULL, NULL };     // 0 = raw, 1 = blurred (half res RGBA16F)
 static ID3D11UnorderedAccessView* g_giUav[2] = { NULL, NULL };
 static ID3D11ShaderResourceView* g_giSrv[2] = { NULL, NULL };
@@ -5751,9 +5762,49 @@ static void gi_note_sun_draw(ID3D11DeviceContext* ctx)
         return;
     }
     ctx->PSGetShaderResources(0, 1, &n);
+    ID3D11ShaderResourceView* sh = NULL;
+    ID3D11SamplerState* smp = NULL;
+    ID3D11Buffer* light = NULL;
+    ctx->PSGetShaderResources(3, 1, &sh);
+    ctx->PSGetSamplers(15, 1, &smp);
+    ctx->PSGetConstantBuffers(3, 1, &light);
     AcquireSRWLockExclusive(&g_giLock);
     gi_release((IUnknown**)&g_giNormalSrv);
     g_giNormalSrv = n;   // keeps the reference from PSGetShaderResources
+    gi_release((IUnknown**)&g_sunShadowSrv);
+    g_sunShadowSrv = sh;
+    gi_release((IUnknown**)&g_sunShadowSmp);
+    g_sunShadowSmp = smp;
+    if (light != NULL)
+    {
+        D3D11_BUFFER_DESC ld = {};
+        light->GetDesc(&ld);
+        if (g_sunLightCopy == NULL)
+        {
+            ID3D11Device* dev = NULL;
+            ctx->GetDevice(&dev);
+            if (dev != NULL)
+            {
+                D3D11_BUFFER_DESC cd = {};
+                cd.ByteWidth = ld.ByteWidth;
+                cd.Usage = D3D11_USAGE_DEFAULT;
+                cd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+                dev->CreateBuffer(&cd, NULL, &g_sunLightCopy);
+                dev->Release();
+            }
+        }
+        if (g_sunLightCopy != NULL)
+        {
+            D3D11_BUFFER_DESC cd = {};
+            g_sunLightCopy->GetDesc(&cd);
+            if (cd.ByteWidth == ld.ByteWidth)
+            {
+                ctx->CopyResource(g_sunLightCopy, light);
+                g_sunLightCopied = 1;
+            }
+        }
+        light->Release();
+    }
     ReleaseSRWLockExclusive(&g_giLock);
 }
 
@@ -6070,7 +6121,44 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         ctx->PSGetConstantBuffers(12, 1, &oldPsCb12);
         ctx->PSSetShaderResources(kGiPsSlot, 3, psIn);
         ctx->PSSetConstantBuffers(12, 1, &g_giParamsCb);
+        // Caustics near water (water_caustics.hlsli): t17 surface map, t18 normal, t19 shadow map, s12, b11, b13.
+        ID3D11ShaderResourceView* surf = NULL;
+        ID3D11ShaderResourceView* fftSlope = NULL;
+        ID3D11Buffer* waterCb = NULL;
+        ID3D11ShaderResourceView* oldCa[4] = { NULL, NULL, NULL, NULL };
+        ID3D11SamplerState* oldCaSmp = NULL;
+        ID3D11Buffer* oldCaCb[3] = { NULL, NULL, NULL };   // b11, b12 (unused), b13
+        int caustics = g_sunLightCopied && g_sunShadowSrv != NULL && g_sunShadowSmp != NULL &&
+            water_caustics_prepare(ctx, sceneCb, &surf, &fftSlope, &waterCb);
+        if (caustics)
+        {
+            ID3D11ShaderResourceView* ca[4] = { surf, g_giNormalSrv, g_sunShadowSrv, fftSlope };
+            ctx->PSGetShaderResources(17, 4, oldCa);
+            ctx->PSGetSamplers(12, 1, &oldCaSmp);
+            ctx->PSGetConstantBuffers(11, 1, &oldCaCb[0]);
+            ctx->PSGetConstantBuffers(13, 1, &oldCaCb[2]);
+            ctx->PSSetShaderResources(17, 4, ca);
+            ctx->PSSetSamplers(12, 1, &g_sunShadowSmp);
+            ctx->PSSetConstantBuffers(11, 1, &waterCb);
+            ctx->PSSetConstantBuffers(13, 1, &g_sunLightCopy);
+        }
         issue(ctx, fn, a, b, c);
+        if (caustics)
+        {
+            ctx->PSSetShaderResources(17, 4, oldCa);
+            ctx->PSSetSamplers(12, 1, &oldCaSmp);
+            ctx->PSSetConstantBuffers(11, 1, &oldCaCb[0]);
+            ctx->PSSetConstantBuffers(13, 1, &oldCaCb[2]);
+            for (int i = 0; i < 4; ++i)
+            {
+                gi_release((IUnknown**)&oldCa[i]);
+            }
+            for (int i = 0; i < 3; ++i)
+            {
+                gi_release((IUnknown**)&oldCaCb[i]);
+            }
+            gi_release((IUnknown**)&oldCaSmp);
+        }
         ctx->PSSetShaderResources(kGiPsSlot, 3, oldPs);
         ctx->PSSetConstantBuffers(12, 1, &oldPsCb12);
     }

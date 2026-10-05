@@ -42,12 +42,12 @@ public:
     HRESULT __stdcall Close(LPCVOID) override { return S_OK; }
 };
 
-static ID3DBlob* CompileOurs(const wchar_t* file, const char* target)
+static ID3DBlob* CompileOurs(const wchar_t* file, const char* target, const D3D_SHADER_MACRO* macros = nullptr)
 {
     CommonInclude inc;
     ID3DBlob* b = nullptr;
     ID3DBlob* e = nullptr;
-    if (FAILED(D3DCompileFromFile(file, nullptr, &inc, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &e)))
+    if (FAILED(D3DCompileFromFile(file, macros, &inc, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &e)))
     {
         printf("compile failed %ls\n%s\n", file, e ? (const char*)e->GetBufferPointer() : "");
         return nullptr;
@@ -381,17 +381,21 @@ int main(int argc, char** argv)
         const float flowSize = 128.0f;
         const char* flowEnv = getenv("EMU_FLOW");   // assumed flow speed m/s; 0 = no flow map (still water)
         float flowSpeed = flowEnv ? (float)atof(flowEnv) : 1.0f;
-        float wp[48] = {};
+        float wp[56] = {};
         wp[0] = 31.0f;
         wp[1] = tessTime;
         wp[38] = tessAmp;
         wp[39] = tessPx;
-        wp[40] = floorf(eye[0] - flowSize * 0.5f);
-        wp[41] = floorf(eye[2] - flowSize * 0.5f);
+        wp[40] = getenv("EMU_DEBUG") ? (float)atof(getenv("EMU_DEBUG")) : 0.0f;   // g_w10.x debug view
         wp[42] = flowSize;
         wp[43] = flowSpeed > 0.0f ? 1.0f : 0.0f;
         wp[44] = flowSpeed;
         wp[45] = getenv("EMU_WAVE_SCALE") ? (float)atof(getenv("EMU_WAVE_SCALE")) : 1.0f;
+        // caustics (EMU_COMBINE): g_w13 = surface map valid, ocean, underwater strength, reflected strength
+        bool combineMode = getenv("EMU_COMBINE") != nullptr;
+        wp[52] = combineMode ? 1.0f : 0.0f;
+        wp[54] = getenv("EMU_CAUSTIC_UNDER") ? (float)atof(getenv("EMU_CAUSTIC_UNDER")) : 1.0f;
+        wp[55] = getenv("EMU_CAUSTIC_REFLECT") ? (float)atof(getenv("EMU_CAUSTIC_REFLECT")) : 1.0f;
         std::vector<char> v((char*)wp, (char*)wp + sizeof(wp));
         waterCb = MakeBuffer(v, D3D11_BIND_CONSTANT_BUFFER);
         printf("3D river: amplitude %.3f m, time %.2f s, target edge %.1f px, flow %.2f m/s, eye %.1f %.1f %.1f\n",
@@ -556,8 +560,126 @@ int main(int argc, char** argv)
             printf("obstacles: marks written (depth %s)\n", depth ? "ok" : "MISSING");
         }
     }
+    // EMU_COMBINE: replay Fox's lighting combine with our copy (GI variant) + caustics (water_caustics.hlsli),
+    // using the exported sun pass's resources (G-buffer normal t0, shadow map t3, cPSLight b3, sampler s15).
+    // EMU_CAUSTIC_UNDER=0 EMU_CAUSTIC_REFLECT=0 must reproduce Fox's combine.
+    ID3D11PixelShader* combinePs = nullptr;
+    ID3D11ShaderResourceView* surfSrv = nullptr;
+    ID3D11ShaderResourceView* caNormal = nullptr;
+    ID3D11ShaderResourceView* caShadow = nullptr;
+    ID3D11ShaderResourceView* caSunOnly = nullptr;
+    ID3D11ShaderResourceView* caDark = nullptr;
+    ID3D11SamplerState* caCmp = nullptr;
+    ID3D11Buffer* caLight = nullptr;
+    ID3D11Buffer* caParams = nullptr;
+    if (getenv("EMU_COMBINE") && waterCb)
+    {
+        D3D_SHADER_MACRO gi[] = { { "MGSVCS_TONE_GI", "1" }, { nullptr, nullptr } };
+        ID3DBlob* cb = CompileOurs(L"src\\shaders\\replacements\\b94d5406d4afc98b-ps_replace.hlsl", "ps_5_0", gi);
+        ID3DBlob* sb = CompileOurs(L"src\\shaders\\custom\\water_surface_cs.hlsl", "cs_5_0");
+        if (!cb || !sb) return 1;
+        g_dev->CreatePixelShader(cb->GetBufferPointer(), cb->GetBufferSize(), nullptr, &combinePs);
+        ID3D11ComputeShader* scs = nullptr;
+        g_dev->CreateComputeShader(sb->GetBufferPointer(), sb->GetBufferSize(), nullptr, &scs);
+        ID3D11Buffer* psScene = nullptr;
+        for (auto& dr : g_draws)
+        {
+            if (dr.ps == "94ebfbaef8847e35" || dr.ps == "88bb7688e2536007")
+            {
+                for (auto& sv : dr.srvs)
+                {
+                    if (sv.stage == "PS" && sv.slot == 0) caNormal = MakeSrv(sv);
+                    if (sv.stage == "PS" && sv.slot == 3) caShadow = MakeSrv(sv);
+                }
+                for (auto& sm : dr.smps)
+                    if (sm.stage == "PS" && sm.slot == 15) caCmp = MakeSampler(sm);
+                for (auto& c : dr.cbs)
+                    if (c.stage == "PS" && c.slot == 3) caLight = MakeBuffer(ReadFile(c.file), D3D11_BIND_CONSTANT_BUFFER);
+            }
+            if (dr.ps == "b94d5406d4afc98b")
+            {
+                for (auto& c : dr.cbs)
+                    if (c.stage == "PS" && c.slot == 2) psScene = MakeBuffer(ReadFile(c.file), D3D11_BIND_CONSTANT_BUFFER);
+                for (auto& sv : dr.srvs)
+                    if (sv.stage == "PS" && sv.slot == 9) caSunOnly = MakeSrv(sv);   // stand-in: all diffuse light
+            }
+        }
+        // "sun pass drew everywhere, no extra darkness" mask for the stand-in sun-only light
+        {
+            std::vector<unsigned char> m((size_t)g_tw * g_th * 2);
+            for (size_t i = 0; i < m.size(); i += 2) { m[i] = 0; m[i + 1] = 255; }
+            D3D11_TEXTURE2D_DESC td = {};
+            td.Width = g_tw;
+            td.Height = g_th;
+            td.MipLevels = td.ArraySize = 1;
+            td.Format = DXGI_FORMAT_R8G8_UNORM;
+            td.SampleDesc.Count = 1;
+            td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            D3D11_SUBRESOURCE_DATA sd = { m.data(), (UINT)g_tw * 2, 0 };
+            ID3D11Texture2D* t = nullptr;
+            g_dev->CreateTexture2D(&td, &sd, &t);
+            g_dev->CreateShaderResourceView(t, nullptr, &caDark);
+        }
+        // water surface map (water_surface_cs) from the flow map
+        D3D11_TEXTURE2D_DESC sdsc = {};
+        sdsc.Width = sdsc.Height = 512;
+        sdsc.MipLevels = sdsc.ArraySize = 1;
+        sdsc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        sdsc.SampleDesc.Count = 1;
+        sdsc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        ID3D11Texture2D* surfTex = nullptr;
+        g_dev->CreateTexture2D(&sdsc, nullptr, &surfTex);
+        ID3D11UnorderedAccessView* surfUav = nullptr;
+        g_dev->CreateUnorderedAccessView(surfTex, nullptr, &surfUav);
+        g_dev->CreateShaderResourceView(surfTex, nullptr, &surfSrv);
+        D3D11_SAMPLER_DESC wsd = {};
+        wsd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        wsd.AddressU = wsd.AddressV = wsd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+        wsd.MaxLOD = D3D11_FLOAT32_MAX;
+        ID3D11SamplerState* wrap = nullptr;
+        g_dev->CreateSamplerState(&wsd, &wrap);
+        g_ctx->ClearState();
+        g_ctx->CSSetShader(scs, nullptr, 0);
+        g_ctx->CSSetConstantBuffers(2, 1, &psScene);
+        g_ctx->CSSetConstantBuffers(12, 1, &waterCb);
+        g_ctx->CSSetShaderResources(0, 1, &flowSrv);
+        ID3D11SamplerState* smps[3] = { flowSmp, wrap, wrap };
+        g_ctx->CSSetSamplers(0, 3, smps);
+        g_ctx->CSSetUnorderedAccessViews(0, 1, &surfUav, nullptr);
+        g_ctx->Dispatch(512 / 8, 512 / 8, 1);
+        g_ctx->ClearState();
+        if (getenv("EMU_SURF_DUMP"))
+        {
+            D3D11_TEXTURE2D_DESC s = sdsc;
+            s.BindFlags = 0;
+            s.Usage = D3D11_USAGE_STAGING;
+            s.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ID3D11Texture2D* st = nullptr;
+            g_dev->CreateTexture2D(&s, nullptr, &st);
+            g_ctx->CopyResource(st, surfTex);
+            D3D11_MAPPED_SUBRESOURCE m;
+            g_ctx->Map(st, 0, D3D11_MAP_READ, 0, &m);
+            FILE* f = nullptr;
+            fopen_s(&f, (outDir + "\\emu_" + cap + "_surf.rgba32f").c_str(), "wb");
+            for (int y = 0; y < 512; ++y) fwrite((char*)m.pData + y * m.RowPitch, 1, 512 * 16, f);
+            fclose(f);
+            g_ctx->Unmap(st, 0);
+        }
+        // GI params (b12): all zero = Fox's maths (no bounce, Fox AO, Fox curve)
+        float gp[24] = {};
+        std::vector<char> gv((char*)gp, (char*)gp + sizeof(gp));
+        caParams = MakeBuffer(gv, D3D11_BIND_CONSTANT_BUFFER);
+        printf("combine: our copy + caustics (normal %s, shadow %s, light %s, cmp %s)\n", caNormal ? "ok" : "MISSING",
+            caShadow ? "ok" : "MISSING", caLight ? "ok" : "MISSING", caCmp ? "ok" : "MISSING");
+    }
     for (auto& dr : g_draws)
     {
+        if (combinePs && (dr.ps == "94ebfbaef8847e35" || dr.ps == "88bb7688e2536007"))
+            continue;   // sun pass: only its resources are used
+        // EMU_SKIP_WATER: do not draw the water surfaces (they refract the CAPTURED scene copy, which predates our
+        // combine changes), to see what the combine put on the riverbed
+        if (getenv("EMU_SKIP_WATER") && (dr.vs == "92210d1703fadd70" || dr.vs == "7764cb7bf24c6b10"))
+            continue;
         std::vector<char> vsb = ReadFile("sh_" + dr.vs + ".dxbc"), psb = ReadFile("sh_" + dr.ps + ".dxbc");
         ID3D11VertexShader* vs = nullptr;
         ID3D11PixelShader* ps = nullptr;
@@ -626,6 +748,18 @@ int main(int argc, char** argv)
         }
         g_ctx->VSSetShader(vs, nullptr, 0);
         g_ctx->PSSetShader(ps, nullptr, 0);
+        if (combinePs && dr.ps == "b94d5406d4afc98b")
+        {
+            g_ctx->PSSetShader(combinePs, nullptr, 0);
+            ID3D11ShaderResourceView* gi3[3] = { nullptr, caSunOnly, caDark };   // t14 GI (none), t15, t16
+            g_ctx->PSSetShaderResources(14, 3, gi3);
+            ID3D11ShaderResourceView* ca[3] = { surfSrv, caNormal, caShadow };   // t17..t19
+            g_ctx->PSSetShaderResources(17, 3, ca);
+            g_ctx->PSSetSamplers(12, 1, &caCmp);
+            g_ctx->PSSetConstantBuffers(11, 1, &waterCb);
+            g_ctx->PSSetConstantBuffers(12, 1, &caParams);
+            g_ctx->PSSetConstantBuffers(13, 1, &caLight);
+        }
         D3D11_BLEND_DESC bd = {};
         bd.RenderTarget[0].BlendEnable = dr.blend[0];
         bd.RenderTarget[0].SrcBlend = (D3D11_BLEND)dr.blend[1];

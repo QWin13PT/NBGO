@@ -19,7 +19,8 @@ cbuffer cPSScene : register(b2)
 {
     float4 g_pv[4];           // m_projectionView rows: clip = (dot(g_pv[0], p), ...)
     float4 g_proj[4];
-    float4 g_view[4];         // view = (dot(g_view[0], p), ...), +z forward
+    float4 g_view[4];         // PIXEL-shader cPSScene: INVERSE view (camera -> world): world = (dot(g_view[0], v), ...) + w column = eye
+                              // (VERIFIED 2026-10-06, river capture: the VS cVSScene has the view itself here)
     float4 g_shadowProj[4];
     float4 g_shadowProj2[4];  // cascade transforms (columns x,y,z = cascades 1..3, w = scale)
     float4 g_eyepos;
@@ -197,7 +198,9 @@ float WFoxSunShadow(Texture2D shadowTex, float3 shadowPos, float viewRange)
 float3 WShadowPosOfWorld(float3 p)
 {
     float4 q = float4(p, 1.0);
-    float4 v = float4(dot(g_view[0], q), dot(g_view[1], q), dot(g_view[2], q), 1.0);
+    // view = R^T (world - eye), with g_view = camera -> world (rows R, w column eye)
+    float3 d = p - float3(g_view[0].w, g_view[1].w, g_view[2].w);
+    float4 v = float4(g_view[0].xyz * d.x + g_view[1].xyz * d.y + g_view[2].xyz * d.z, 1.0);
     float4 sp = float4(dot(g_shadowProj[0], v), dot(g_shadowProj[1], v), dot(g_shadowProj[2], v), dot(g_shadowProj[3], v));
     return sp.xyz / sp.w;
 }

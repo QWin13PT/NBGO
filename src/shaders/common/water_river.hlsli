@@ -148,8 +148,9 @@ RiverOut RiverMain(RiverIn i)
         float base = g_rvRipple.Sample(g_samplerLinearWrap, rippleUv).x;
         float right = g_rvRipple.Sample(g_samplerLinearWrap, rippleUv + float2(g_mat[2].z, 0.0)).x;
         float bottom = g_rvRipple.Sample(g_samplerLinearWrap, rippleUv + float2(0.0, g_mat[2].w)).x;
-        float3 camX = normalize(float3(g_view[0].x, 0.0, g_view[0].z));
-        float3 camZ = normalize(float3(g_view[2].x, 0.0, g_view[2].z));
+        // camera axes in world = columns of the PS inverse view (g_view = camera -> world)
+        float3 camX = normalize(float3(g_view[0].x, 0.0, g_view[2].x));
+        float3 camZ = normalize(float3(g_view[0].z, 0.0, g_view[2].z));
         float2 g = float2(base - right, base - bottom);
         float3 rippleN = normalize(float3(g.x, 2.0 - max(abs(g.x), abs(g.y)), g.y));
         float2 add = float2(dot(camX, rippleN), dot(camZ, rippleN)) * g_mat[2].y * rippleAmt;

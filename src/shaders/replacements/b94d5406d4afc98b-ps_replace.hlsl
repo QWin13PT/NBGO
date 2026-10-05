@@ -31,7 +31,7 @@ cbuffer cPSSystem : register(b0)
 };
 cbuffer cPSScene : register(b2)
 {
-    float4 g_scene[26];     // [21] = m_projectionParam, [25].x = invLogFarDistance, [25].y = fog normalize
+    float4 g_scene[30];     // [21] = m_projectionParam, [25].x = invLogFarDistance, [25].y = fog normalize
 };
 cbuffer cPSMaterial : register(b4)
 {
@@ -53,6 +53,7 @@ Texture2D inOcclusion : register(t13);
 Texture2D g_gi : register(t14);        // half res: rgb = indirect diffuse light, a = occluded fraction
 Texture2D g_sunDiffuse : register(t15); // contact-shadow redirect: this frame's sun-only diffuse
 Texture2D g_csDarkness : register(t16); // r = darkness applied to that sun, g = 1 where the sun pass drew
+#include "water_caustics.hlsli"             // caustics near water: t17..t19, s12, b11, b13 (unbound -> off)
 
 // Edge-aware upsample: the 4 nearest half-res texels, bilinear weights x view-depth similarity
 // (each texel's depth read from the full-res depth at its centre). rgb = bounce, a = occlusion.
@@ -184,6 +185,15 @@ float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Targ
     else
     {
         hdr = aoUse * (spec + diff * albedo) + gi * albedo;
+    }
+    if (g_giP2.x < 0.5 && depth > 0.0)
+    {
+        // Caustics near rivers and the ocean (water_caustics.hlsli): refracted sun under water modulates
+        // Fox's own sun-only light; reflected sun from the waves lights what is above and beside the water.
+        int2 cpx = int2(position.xy);
+        float2 cdark = g_csDarkness.Load(int3(cpx, 0)).rg;
+        float3 csun = cdark.g > 0.5 ? min(g_sunDiffuse.Load(int3(cpx, 0)).rgb * (1.0 - cdark.r), diff) : 0.0;
+        hdr += WaterCausticLight(uv, cpx, viewZ, csun) * albedo;
     }
     if (g_giP2.x > 2.5)
     {

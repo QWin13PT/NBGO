@@ -323,6 +323,9 @@ static void menu_save(void)
     ok &= ini_set_float("water", "river_flow_speed", g_waterRiverFlowSpeed);
     ok &= ini_set_float("water", "river_tess_px", g_waterRiverTessPx);
     ok &= ini_set_int("water", "river_interact", g_waterRiverInteract);
+    ok &= ini_set_int("water", "caustics_light", g_waterCausticLight);
+    ok &= ini_set_float("water", "caustics_under", g_waterCausticUnder);
+    ok &= ini_set_float("water", "caustics_reflect", g_waterCausticReflect);
     ok &= ini_set_float("water", "river_interact_height", g_waterRiverInteractHeight);
     ok &= ini_set_float("water", "caustics", g_waterCaustics);
     ok &= ini_set_int("water", "interaction", g_waterInteract);
@@ -562,6 +565,20 @@ static void menu_draw_ui(void)
                 ImGui::SliderFloat("Whitecap threshold##water", &g_waterFoamBias, 0.0f, 1.2f, "%.2f");
                 ImGui::SliderFloat("Foam lifetime (s)##water", &g_waterFoamDecay, 0.1f, 10.0f, "%.1f");
                 ImGui::SliderFloat("Shore / contact foam width (m)##water", &g_waterShore, 0.05f, 6.0f, "%.2f");
+                ImGui::TreePop();
+            }
+            if (ImGui::TreeNodeEx("Caustics##water", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                bool cl = g_waterCausticLight != 0;
+                if (ImGui::Checkbox("Caustics on everything near water##water", &cl))
+                {
+                    g_waterCausticLight = cl ? 1 : 0;
+                }
+                ImGui::SliderFloat("Under water (riverbed, sea floor)##water", &g_waterCausticUnder, 0.0f, 3.0f, "%.2f");
+                ImGui::SliderFloat("Reflected (bridges, rocks, hulls)##water", &g_waterCausticReflect, 0.0f, 3.0f, "%.2f");
+                menu_help("Light focused by the moving water surface: refracted sun on what is under the water, and sun "
+                    "reflected by the waves onto what is above and beside it (only where that water is in sunlight). "
+                    "1 = physical strength. Needs GI and contact shadows on (the lighting combine).");
                 ImGui::TreePop();
             }
             if (ImGui::TreeNodeEx("Rivers##water", ImGuiTreeNodeFlags_DefaultOpen))

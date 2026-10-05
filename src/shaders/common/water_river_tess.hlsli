@@ -58,6 +58,7 @@ cbuffer cMgsvcsWater : register(b12)
     float4 g_w10;  // x debug (1 forced waves, 2 gates, 3 flow map), w flow map in use
     float4 g_w11;  // x assumed flow speed (m/s), y wavelength scale, zw per-draw uv velocity (0 = from the mesh)
     float4 g_w12;  // x interaction height scale (field metres -> surface), y interaction field valid
+    float4 g_w13;  // caustics: x surface map valid, y ocean present (sea level copied), z underwater strength, w reflected strength
 };
 
 // Interaction field (water_field_cs, river mode): 64 m around the camera, 0.25 m cells, addressed by world
@@ -191,20 +192,18 @@ float2 RiverSurfaceAt(float2 xz)
 
 // Flowing surface: the calm pattern in the flow's frame (crests across the current, shorter along it),
 // carried downstream with two staggered phases (Vlachos flow maps), variance-preserving blend.
+// No rotation into the flow's frame: rotating ABSOLUTE world coordinates (~1500 m) by a direction that varies
+// across the river shears the pattern (0.06 deg of flow change moves it 1.5 m) into straight tear lines in
+// bends (found 2026-10-06 in the caustics, same function). Only the flow-map offset carries it downstream.
 float RiverFlowHeight(float2 xz, float t, float2 flow)
 {
-    float speed = length(flow);
-    float2 d = speed > 1e-3 ? flow / speed : float2(1.0, 0.0);
-    float a = saturate(speed / 0.3);
     float lambda = max(g_w11.y, 0.1);
-    float2 q = float2(dot(xz, d), dot(xz, float2(-d.y, d.x)));
-    float2 stretch = float2(lerp(1.0, 1.5, a), lerp(1.0, 0.7, a)) / lambda;
     float ph0 = frac(t / RIVER_FLOW_PERIOD);
     float ph1 = frac(t / RIVER_FLOW_PERIOD + 0.5);
     float wA = 1.0 - abs(1.0 - 2.0 * ph0);
     float wB = 1.0 - wA;
-    float hA = RiverHeight((q - float2(speed * ph0 * RIVER_FLOW_PERIOD, 0.0)) * stretch, t);
-    float hB = RiverHeight((q - float2(speed * ph1 * RIVER_FLOW_PERIOD, 0.0)) * stretch + 17.3, t);
+    float hA = RiverHeight((xz - flow * (ph0 * RIVER_FLOW_PERIOD)) / lambda, t);
+    float hB = RiverHeight((xz - flow * (ph1 * RIVER_FLOW_PERIOD)) / lambda + 17.3, t);
     return (hA * wA + hB * wB) * rsqrt(max(wA * wA + wB * wB, 1e-4));
 }
 

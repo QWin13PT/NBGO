@@ -85,6 +85,20 @@ static int g_waterRiverFieldRan = 0;
 static ID3D11ComputeShader* g_waterCsRiverObs = NULL;
 static ID3D11ComputeShader* g_waterCsRiverCells = NULL;
 static ID3D11SamplerState* g_waterRiverFieldSmp = NULL;
+// Caustics on everything near water (water_surface_cs + water_caustics.hlsli in the lighting combine)
+static int g_waterCausticLight = 1;
+static float g_waterCausticUnder = 1.0f;     // refracted sun on what is under water
+static float g_waterCausticReflect = 1.0f;   // reflected sun on what is above / beside water
+static ID3D11ComputeShader* g_waterCsSurf = NULL;
+static ID3D11Texture2D* g_waterSurfTex = NULL;
+static ID3D11ShaderResourceView* g_waterSurfSrv = NULL;
+static ID3D11UnorderedAccessView* g_waterSurfUav = NULL;
+static ID3D11SamplerState* g_waterWrapSmp = NULL;
+static ID3D11Buffer* g_waterSeaCb = NULL;    // copy of Fox's ocean cVSObject (m_world row 1 w = sea level)
+static int g_waterSeaCopied = 0;
+static int g_waterSurfRan = 0;
+static int g_waterSeaRecent = 0;
+static int g_waterLoggedCaustics = 0;
 // Diagnostics (water_river_obstacle_cs u2): counters + both camera positions, read back every 5 s.
 static ID3D11Buffer* g_waterRiverDiagBuf = NULL;
 static ID3D11UnorderedAccessView* g_waterRiverDiagUav = NULL;
@@ -359,7 +373,7 @@ static int water_prepare_locked(ID3D11Device* dev)
     if (ok)
     {
         D3D11_BUFFER_DESC bd = {};
-        bd.ByteWidth = 13 * 16;
+        bd.ByteWidth = 14 * 16;
         bd.Usage = D3D11_USAGE_DEFAULT;
         bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         ok = SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_waterCb)) && SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_waterFftCb));
@@ -560,9 +574,9 @@ static void water_on_create_ps(const void* bytecode, SIZE_T length, ID3D11PixelS
     }
 }
 
-static void water_fill_params(float p[52], float time)
+static void water_fill_params(float p[56], float time)
 {
-    memset(p, 0, 52 * sizeof(float));
+    memset(p, 0, 56 * sizeof(float));
     p[0] = 31.0f;
     p[1] = time;
     p[2] = (float)g_waterDebug;
@@ -610,6 +624,14 @@ static void water_fill_params(float p[52], float time)
     p[45] = g_waterRiverWaveScale;
     p[48] = g_waterRiverInteractHeight;   // g_w12: interaction field -> 3D river surface
     p[49] = (float)(g_waterRiverInteract && g_waterInteract && g_waterFieldReady && g_waterRiverFieldRan);
+    p[52] = (float)g_waterSurfRan;             // g_w13: caustics in the combine (water_caustics.hlsli)
+    p[53] = (float)g_waterSeaRecent;
+    p[54] = g_waterCausticUnder;
+    p[55] = g_waterCausticReflect;
+    if (g_waterCausticLight && g_waterSurfRan)
+    {
+        p[21] = 0.0f;   // the in-water caustics of our ocean / river shaders would double them
+    }
 }
 
 // FFT for this frame, on ctx. Saves and restores every CS binding it touches.
@@ -1336,6 +1358,28 @@ static int water_river3d_prepare_locked(ID3D11Device* dev)
         {
             log_core("mgsvcs_core: water river obstacles failed (3D river without interaction)");
         }
+        // caustics: surface map (optional)
+        g_waterCsSurf = water_cs(dev, "water_surface_cs.hlsl", NULL);
+        {
+            D3D11_TEXTURE2D_DESC td = {};
+            td.Width = td.Height = 512;
+            td.MipLevels = td.ArraySize = 1;
+            td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+            td.SampleDesc.Count = 1;
+            td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+            D3D11_SAMPLER_DESC sd = {};
+            sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+            sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+            sd.MaxLOD = D3D11_FLOAT32_MAX;
+            if (g_waterCsSurf == NULL || FAILED(dev->CreateTexture2D(&td, NULL, &g_waterSurfTex)) ||
+                FAILED(dev->CreateShaderResourceView(g_waterSurfTex, NULL, &g_waterSurfSrv)) ||
+                FAILED(dev->CreateUnorderedAccessView(g_waterSurfTex, NULL, &g_waterSurfUav)) ||
+                FAILED(dev->CreateSamplerState(&sd, &g_waterWrapSmp)))
+            {
+                gi_release((IUnknown**)&g_waterSurfUav);
+                log_core("mgsvcs_core: water caustics failed (off)");
+            }
+        }
     }
     if (!ok)
     {
@@ -1534,7 +1578,7 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
         if ((now - g_waterLastRiver3d) > 0.004)
         {
             // new frame: flow map from last frame's river surfaces, then start a fresh list
-            float params[52];
+            float params[56];
             water_fill_params(params, (float)fmod(now, 256.0));
             ctx->UpdateSubresource(g_waterCb, 0, NULL, params, 0, 0);
             g_waterRiverFlowDrawn = 0;
@@ -1647,6 +1691,99 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
     return handled;
 }
 
+// Caustics, at the lighting combine (called from gi_draw before Fox's combine draw): fills the water surface
+// map around the camera (water_surface_cs) from last frame's river map / field / FFT and sea level. Returns 1
+// with the map and our constants to bind (t17, b11), 0 when there is no water near or caustics are off.
+static int water_caustics_prepare(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, ID3D11ShaderResourceView** surf,
+    ID3D11ShaderResourceView** fftSlope, ID3D11Buffer** waterCb)
+{
+    if (!g_waterEnable || g_waterLive == 0 || !g_waterCausticLight || g_waterFailed || sceneCb == NULL)
+    {
+        return 0;
+    }
+    ID3D11Device* dev = NULL;
+    ctx->GetDevice(&dev);
+    if (dev == NULL)
+    {
+        return 0;
+    }
+    int ok = 0;
+    AcquireSRWLockExclusive(&g_waterLock);
+    if (water_prepare_locked(dev) && water_river3d_prepare_locked(dev) && g_waterSurfUav != NULL)
+    {
+        double now = water_now();
+        int river = g_waterRiverFlowValid && g_waterLastRiver3d >= 0.0 && (now - g_waterLastRiver3d) < 2.0;
+        g_waterSeaRecent = g_waterSeaCopied && g_waterLastOcean >= 0.0 && (now - g_waterLastOcean) < 2.0;
+        if (river || g_waterSeaRecent)
+        {
+            float params[56];
+            g_waterSurfRan = 1;
+            water_fill_params(params, (float)fmod(now, 256.0));
+            ctx->UpdateSubresource(g_waterCb, 0, NULL, params, 0, 0);
+
+            ID3D11ComputeShader* oCs = NULL;
+            ID3D11Buffer* oCb[3] = { NULL, NULL, NULL };   // b2, b5, b12
+            ID3D11ShaderResourceView* oSrv[3] = { NULL, NULL, NULL };
+            ID3D11SamplerState* oSmp[3] = { NULL, NULL, NULL };
+            ID3D11UnorderedAccessView* oUav = NULL;
+            ID3D11ShaderResourceView* nullSrv[3] = { NULL, NULL, NULL };
+            ID3D11UnorderedAccessView* nullUav = NULL;
+            ctx->CSGetShader(&oCs, NULL, NULL);
+            ctx->CSGetConstantBuffers(2, 1, &oCb[0]);
+            ctx->CSGetConstantBuffers(5, 1, &oCb[1]);
+            ctx->CSGetConstantBuffers(12, 1, &oCb[2]);
+            ctx->CSGetShaderResources(0, 3, oSrv);
+            ctx->CSGetSamplers(0, 3, oSmp);
+            ctx->CSGetUnorderedAccessViews(0, 1, &oUav);
+            ID3D11ShaderResourceView* srv[3] = { g_waterRiverFlowSrv, g_waterRiverFieldRan ? g_waterFieldSrv[2] : NULL,
+                g_waterFftValid ? g_waterSrv[kWDisp] : NULL };
+            ID3D11SamplerState* smp[3] = { g_waterRiverFlowSmp, g_waterRiverFieldSmp, g_waterWrapSmp };
+            ctx->CSSetShader(g_waterCsSurf, NULL, 0);
+            ctx->CSSetConstantBuffers(2, 1, &sceneCb);
+            ctx->CSSetConstantBuffers(5, 1, &g_waterSeaCb);
+            ctx->CSSetConstantBuffers(12, 1, &g_waterCb);
+            ctx->CSSetShaderResources(0, 3, srv);
+            ctx->CSSetSamplers(0, 3, smp);
+            ctx->CSSetUnorderedAccessViews(0, 1, &g_waterSurfUav, NULL);
+            ctx->Dispatch(512 / 8, 512 / 8, 1);
+            ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
+            ctx->CSSetShaderResources(0, 3, nullSrv);
+            ctx->CSSetShader(oCs, NULL, 0);
+            ctx->CSSetConstantBuffers(2, 1, &oCb[0]);
+            ctx->CSSetConstantBuffers(5, 1, &oCb[1]);
+            ctx->CSSetConstantBuffers(12, 1, &oCb[2]);
+            ctx->CSSetShaderResources(0, 3, oSrv);
+            ctx->CSSetSamplers(0, 3, oSmp);
+            ctx->CSSetUnorderedAccessViews(0, 1, &oUav, NULL);
+            gi_release((IUnknown**)&oCs);
+            for (int i = 0; i < 3; ++i)
+            {
+                gi_release((IUnknown**)&oCb[i]);
+                gi_release((IUnknown**)&oSrv[i]);
+                gi_release((IUnknown**)&oSmp[i]);
+            }
+            gi_release((IUnknown**)&oUav);
+            *surf = g_waterSurfSrv;
+            *fftSlope = (g_waterSeaRecent && g_waterFftValid) ? g_waterSrv[kWSlope] : NULL;
+            *waterCb = g_waterCb;
+            ok = 1;
+            if (!g_waterLoggedCaustics)
+            {
+                g_waterLoggedCaustics = 1;
+                log_core(river ? "mgsvcs_core: water caustics ran at the combine (river)" :
+                                 "mgsvcs_core: water caustics ran at the combine (ocean)");
+            }
+        }
+        else
+        {
+            g_waterSurfRan = 0;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_waterLock);
+    dev->Release();
+    return ok;
+}
+
 static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c, int indexed)
 {
     ID3D11PixelShader* ps;
@@ -1704,10 +1841,40 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
     {
         double now = water_now();
         int newFrame = (now - g_waterLastOcean) > 0.004;
-        float params[52];
+        float params[56];
         if (slot == 0)
         {
             water_remember_near_bindings(ctx);
+        }
+        if (slot < 2)
+        {
+            // sea level for caustics: Fox's tile cVSObject (m_world row 1 w), copied while bound
+            ID3D11Buffer* obj = NULL;
+            ctx->VSGetConstantBuffers(5, 1, &obj);
+            if (obj != NULL)
+            {
+                D3D11_BUFFER_DESC od = {};
+                obj->GetDesc(&od);
+                if (g_waterSeaCb == NULL)
+                {
+                    D3D11_BUFFER_DESC cd = {};
+                    cd.ByteWidth = od.ByteWidth;
+                    cd.Usage = D3D11_USAGE_DEFAULT;
+                    cd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+                    dev->CreateBuffer(&cd, NULL, &g_waterSeaCb);
+                }
+                D3D11_BUFFER_DESC cd = {};
+                if (g_waterSeaCb != NULL)
+                {
+                    g_waterSeaCb->GetDesc(&cd);
+                }
+                if (g_waterSeaCb != NULL && cd.ByteWidth == od.ByteWidth)
+                {
+                    ctx->CopyResource(g_waterSeaCb, obj);
+                    g_waterSeaCopied = 1;
+                }
+                obj->Release();
+            }
         }
         if ((now - g_waterLastAny) > 0.004 && g_waterFieldReady && g_waterInteract)
         {
@@ -1852,6 +2019,9 @@ static float water_clampf(const char* s, float lo, float hi)
 static void water_ini_line(const char* line, const char* val)
 {
     if (strstr(line, "river_3d")) g_waterRiver3d = atoi(val) != 0;
+    else if (strstr(line, "caustics_light")) g_waterCausticLight = atoi(val) != 0;
+    else if (strstr(line, "caustics_under")) g_waterCausticUnder = water_clampf(val, 0.0f, 3.0f);
+    else if (strstr(line, "caustics_reflect")) g_waterCausticReflect = water_clampf(val, 0.0f, 3.0f);
     else if (strstr(line, "river_interact_height")) g_waterRiverInteractHeight = water_clampf(val, 0.0f, 3.0f);
     else if (strstr(line, "river_interact")) g_waterRiverInteract = atoi(val) != 0;
     else if (strstr(line, "river_wave_height")) g_waterRiverWaveAmp = water_clampf(val, 0.0f, 0.6f);
