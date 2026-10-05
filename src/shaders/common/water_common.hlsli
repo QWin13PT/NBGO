@@ -53,6 +53,24 @@ cbuffer cPSObject : register(b5)
 // ---------------------------------------------------------------- our live settings (b12)
 // Filled every frame by the plugin (mgsvcs_water.h, WaterParams). All zero when unbound (offline
 // RenderDoc replay): g_wVersion == 0 selects built-in defaults.
+#ifdef MGSVCS_WATER_EMULATE
+// Offline replay only (tools/rdc_replace_test.py, MGSVCS_DEFINES=MGSVCS_WATER_EMULATE=1): the plugin's
+// default settings as constants, so a capture replays the in-game (online) path. No scene copy / FFT /
+// field / river simulation (those textures do not exist in a capture).
+#ifndef MGSVCS_EMU_DEBUG
+#define MGSVCS_EMU_DEBUG 0
+#endif
+static const float4 g_w0 = float4(31.0, 10.0, MGSVCS_EMU_DEBUG, 1.0);
+static const float4 g_w1 = float4(1.0, 1.1, 0.35, 1.0);
+static const float4 g_w2 = float4(1.0, 1.0, 1.0, 1.0);
+static const float4 g_w3 = float4(1.0, 8.0, 1.5, 1.0);
+static const float4 g_w4 = float4(250.0, 37.0, 5.5, 600.0);
+static const float4 g_w5 = float4(0.0, 1.0, 0.016, 64.0);
+static const float4 g_w6 = float4(1.0, 1.0, 1.0, 1.0);
+static const float4 g_w7 = float4(5.0, 0.0, 0.0, 0.0);
+static const float4 g_w8 = float4(0.0, 128.0, 0.25, 0.35);
+static const float4 g_w9 = float4(0.6, 1.0, 0.0, 0.0);
+#else
 cbuffer cMgsvcsWater : register(b12)
 {
     float4 g_w0;   // x version (31), y time (s, looped), z debug view, w overall intensity
@@ -66,6 +84,7 @@ cbuffer cMgsvcsWater : register(b12)
     float4 g_w8;   // river simulation: x on, y window size (m), z cell (m), w flow-map strength
     float4 g_w9;   // x standing-wave strength, y simulation foam
 };
+#endif
 #define W_VERSION        g_w0.x
 #define W_TIME           g_w0.y
 #define W_DEBUG          ((int)g_w0.z)

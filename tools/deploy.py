@@ -299,7 +299,7 @@ MENU_SAVED_KEYS = {
     ("water", "ripples"),
     ("water", "caustics"),
     ("water", "interaction"),
-    ("water", "simulation"),
+    # ("water", "simulation") not kept: experimental, forced off by the shipped INI (2026-10-05)
     ("water", "sim_flowmap"),
     ("water", "sim_waves"),
     ("water", "sim_foam"),

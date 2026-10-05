@@ -210,7 +210,8 @@ RiverOut RiverMain(RiverIn i)
     float3 L = normalize(g_objLocal[0].xyz);
     float3 sunColor = g_exposure.z * g_objLocal[1].xyz;
     float shadow = WFoxSunShadow(g_rvShadow, i.shadow.xyz, viewZ);
-    float3 amb = g_exposure.z * lerp(g_light[1].xyz, g_light[0].xyz, saturate(N.y * 0.5 + 0.5));
+    // Fox's CalculateHemisphereAmbinetLight exactly: c1 + N.y * c0 (river asm), times exposure.
+    float3 amb = g_exposure.z * (g_light[1].xyz + N.y * g_light[0].xyz);
     float3 weather = g_mat[7].xyz;
 
     // ---- water colour: Fox's per-river base texture x vertex colour
