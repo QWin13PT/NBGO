@@ -112,8 +112,8 @@ float3 SceneLinear(float2 uv, float3 tmParam)
 // Screen-space reflection against Fox's scene depth (t13, no water in it). Returns rgb + hit weight.
 float4 TraceSsr(float3 wp, float3 r, float viewZ, float jitter, float3 tmParam)
 {
-    const int kSteps = 20;
-    float maxDist = clamp(viewZ * 1.5, 30.0, 400.0);
+    const int kSteps = 12;
+    float maxDist = clamp(viewZ * 1.5, 30.0, 300.0);
     float tPrev = 0.0;
     float2 uvHit = 0.0;
     float hit = 0.0;
@@ -143,7 +143,7 @@ float4 TraceSsr(float3 wp, float3 r, float viewZ, float jitter, float3 tmParam)
             float a = tPrev;
             float b = t;
             [unroll]
-            for (int j = 0; j < 5; ++j)
+            for (int j = 0; j < 4; ++j)
             {
                 float m = 0.5 * (a + b);
                 float2 uvm;
@@ -292,7 +292,9 @@ OceanOut OceanMain(OceanIn i)
     float3 sky = SkyRadiance(R, skyZenith, skyHorizon);
     float3 refl = sky;
     float ssrHit = 0.0;
-    if (s.copy && s.ssr > 0.5)
+    // SSR only where the reflection is strong enough to see (Fresnel): looking down at the sea the
+    // water reflects ~2-4 % and the march would cost the most for nothing (preview: 12 of 20 ms).
+    if (s.copy && s.ssr > 0.5 && F > 0.05)
     {
         float4 ssr = TraceSsr(wp, R, viewZ, WIgn(pixel), tmParam);
         refl = lerp(sky, ssr.rgb, ssr.a);

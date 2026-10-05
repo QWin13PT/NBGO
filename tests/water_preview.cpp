@@ -15,11 +15,13 @@
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "d3dcompiler.lib")
+#pragma comment(lib, "dxgi.lib")
+#include <dxgi.h>
 
 static ID3D11Device* g_dev = nullptr;
 static ID3D11DeviceContext* g_ctx = nullptr;
 static const UINT N = 256;
-static const UINT W = 1280, H = 720;
+static const UINT W = 2560, H = 1440;   // game resolution (human: 2560x1440)
 
 struct V3 { float x, y, z; };
 static V3 operator-(V3 a, V3 b) { return { a.x - b.x, a.y - b.y, a.z - b.z }; }
@@ -87,8 +89,25 @@ static ID3D11Buffer* Cb(const void* data, UINT bytes)
 int main(int argc, char** argv)
 {
     std::string out = argc > 1 ? argv[1] : ".";
+    // Pick the adapter with the most dedicated video memory (the RTX on a laptop, like the game uses);
+    // the default adapter of a plain test exe is often the integrated GPU.
+    IDXGIFactory1* fac = nullptr;
+    CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void**)&fac);
+    IDXGIAdapter1* best = nullptr;
+    SIZE_T bestMem = 0;
+    for (UINT i = 0;; ++i)
+    {
+        IDXGIAdapter1* a = nullptr;
+        if (fac->EnumAdapters1(i, &a) != S_OK) break;
+        DXGI_ADAPTER_DESC1 d;
+        a->GetDesc1(&d);
+        if (d.DedicatedVideoMemory > bestMem) { bestMem = d.DedicatedVideoMemory; if (best) best->Release(); best = a; } else a->Release();
+    }
+    DXGI_ADAPTER_DESC1 bd1;
+    best->GetDesc1(&bd1);
+    printf("adapter: %ls\n", bd1.Description);
     D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
-    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &g_dev, nullptr, &g_ctx)))
+    if (FAILED(D3D11CreateDevice(best, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &g_dev, nullptr, &g_ctx)))
         return 1;
 
     // ---------------- FFT (same as the plugin's water_run_fft)
@@ -135,6 +154,20 @@ int main(int argc, char** argv)
     }
     g_ctx->GenerateMips(disp.srv);
     g_ctx->GenerateMips(slope.srv);
+    // GPU timing: one more FFT frame (spectrum -> IFFT x2 -> assemble -> mips)
+    D3D11_QUERY_DESC qd = { D3D11_QUERY_TIMESTAMP_DISJOINT, 0 };
+    ID3D11Query* qDis; g_dev->CreateQuery(&qd, &qDis);
+    qd.Query = D3D11_QUERY_TIMESTAMP;
+    ID3D11Query* qT[4]; for (int i = 0; i < 4; ++i) g_dev->CreateQuery(&qd, &qT[i]);
+    g_ctx->Begin(qDis);
+    g_ctx->End(qT[0]);
+    { ID3D11UnorderedAccessView* u[2] = { a0.uav, b0.uav }; g_ctx->CSSetShader(csSpec, nullptr, 0); g_ctx->CSSetShaderResources(0, 1, &h0.srv); g_ctx->CSSetUnorderedAccessViews(0, 2, u, nullptr); g_ctx->Dispatch(N / 8, N / 8, 3); g_ctx->CSSetUnorderedAccessViews(0, 3, nu, nullptr); g_ctx->CSSetShaderResources(0, 3, ns); }
+    { ID3D11ShaderResourceView* s[2] = { a0.srv, b0.srv }; ID3D11UnorderedAccessView* u[2] = { a1.uav, b1.uav }; g_ctx->CSSetShader(csH, nullptr, 0); g_ctx->CSSetShaderResources(0, 2, s); g_ctx->CSSetUnorderedAccessViews(0, 2, u, nullptr); g_ctx->Dispatch(1, N, 3); g_ctx->CSSetUnorderedAccessViews(0, 3, nu, nullptr); g_ctx->CSSetShaderResources(0, 3, ns); }
+    { ID3D11ShaderResourceView* s[2] = { a1.srv, b1.srv }; ID3D11UnorderedAccessView* u[2] = { a0.uav, b0.uav }; g_ctx->CSSetShader(csV, nullptr, 0); g_ctx->CSSetShaderResources(0, 2, s); g_ctx->CSSetUnorderedAccessViews(0, 2, u, nullptr); g_ctx->Dispatch(1, N, 3); g_ctx->CSSetUnorderedAccessViews(0, 3, nu, nullptr); g_ctx->CSSetShaderResources(0, 3, ns); }
+    { ID3D11ShaderResourceView* s[3] = { a0.srv, b0.srv, foam[ping].srv }; ID3D11UnorderedAccessView* u[3] = { disp.uav, slope.uav, foam[ping ^ 1].uav }; g_ctx->CSSetShader(csAsm, nullptr, 0); g_ctx->CSSetShaderResources(0, 3, s); g_ctx->CSSetUnorderedAccessViews(0, 3, u, nullptr); g_ctx->Dispatch(N / 8, N / 8, 3); g_ctx->CSSetUnorderedAccessViews(0, 3, nu, nullptr); g_ctx->CSSetShaderResources(0, 3, ns); ping ^= 1; }
+    g_ctx->GenerateMips(disp.srv);
+    g_ctx->GenerateMips(slope.srv);
+    g_ctx->End(qT[1]);
 
     // ---------------- camera + synthetic scene (Fox inputs)
     V3 eye = { 0, 9, 0 };
@@ -180,6 +213,10 @@ int main(int argc, char** argv)
     wp[16] = 250; wp[17] = 37; wp[18] = 5.5f; wp[19] = 600;
     wp[20] = 0; wp[21] = 1; wp[22] = 1.0f / 30.0f; wp[23] = 64;
     wp[28] = 90; wp[29] = 1; wp[30] = 1; wp[31] = 0;
+    if (getenv("WP_SSR")) wp[8] = (float)atof(getenv("WP_SSR"));
+    if (getenv("WP_CAUSTICS")) wp[21] = (float)atof(getenv("WP_CAUSTICS"));
+    if (getenv("WP_GLITTER")) wp[12] = (float)atof(getenv("WP_GLITTER"));
+    if (getenv("WP_REFR")) wp[9] = (float)atof(getenv("WP_REFR"));
     ID3D11Buffer* waterCb = Cb(wp, sizeof(wp));
 
     // Scene raycast: seabed y = -12 (sand), pillar radius 5 at (6, *, 45) from y=-12 to +14 (orange), sky grey.
@@ -285,7 +322,20 @@ int main(int argc, char** argv)
     g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     g_ctx->VSSetShader(vs, nullptr, 0);
     g_ctx->PSSetShader(ps, nullptr, 0);
-    g_ctx->Draw((200u - 1u) * 192u * 6u, 0);
+    for (int k = 0; k < 150; ++k) g_ctx->Draw((200u - 1u) * 192u * 6u, 0);   // warm-up: let the GPU clock up
+    g_ctx->End(qT[2]);
+    for (int k = 0; k < 50; ++k) g_ctx->Draw((200u - 1u) * 192u * 6u, 0);
+    g_ctx->End(qT[3]);
+    g_ctx->End(qDis);
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dis;
+    while (g_ctx->GetData(qDis, &dis, sizeof(dis), 0) != S_OK) {}
+    UINT64 t[4];
+    for (int i = 0; i < 4; ++i) while (g_ctx->GetData(qT[i], &t[i], sizeof(UINT64), 0) != S_OK) {}
+    if (!dis.Disjoint)
+    {
+        printf("GPU: FFT frame %.3f ms, ocean draw (grid + PS, 2560x1440, ocean fills ~65%% of screen) %.3f ms\n",
+            (t[1] - t[0]) * 1000.0 / dis.Frequency, (t[3] - t[2]) * 1000.0 / dis.Frequency / 50.0);
+    }
 
     // read back
     rd.BindFlags = 0; rd.Usage = D3D11_USAGE_STAGING; rd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;

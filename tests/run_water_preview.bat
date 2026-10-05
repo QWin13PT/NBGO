@@ -9,7 +9,7 @@ set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 for /f "usebackq tokens=*" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS=%%i"
 call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
 pushd "%ROOT%"
-cl /nologo /O2 /EHsc /W3 "tests\water_preview.cpp" /Fe:"%OUT%\water_preview.exe" /Fo:"%OUT%\\" >nul
+cl /nologo /O2 /EHsc /W3 "tests\water_preview.cpp" /Fe:"%OUT%\water_preview.exe" /Fo:"%OUT%\\"
 if errorlevel 1 (
   echo build failed
   popd
