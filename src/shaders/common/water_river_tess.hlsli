@@ -55,7 +55,15 @@ cbuffer cMgsvcsWater : register(b12)
     float4 g_w7;
     float4 g_w8;
     float4 g_w9;   // z river wave amplitude (m), w tessellation target edge (pixels)
+    float4 g_w10;  // river flow map: xy world xz of its corner, z size (m), w valid (1 = built last frame)
+    float4 g_w11;  // x assumed flow speed (m/s), y wavelength scale, zw per-draw uv velocity (0 = from the mesh)
 };
+
+// River flow map (water_river_flow_*): world-space flow (m/s) in rg, coverage in b, built from the river
+// meshes themselves top-down. Every river and overlay draw reads the same map, so the displacement is a
+// function of world position only (no cracks, overlays stay on the surface).
+Texture2D<float4> g_riverFlow : register(t0);
+SamplerState g_riverFlowSampler : register(s0);
 
 #define TESS_MAX_DIST 50.0
 #define WAVE_FADE_START 25.0
@@ -97,6 +105,44 @@ float RiverHeight(float2 xz, float t)
     return GradNoise(float3(xz / 2.4, t * 0.30)) * 0.60 +
            GradNoise(float3(xz / 1.0, t * 0.55 + 7.1)) * 0.28 +
            GradNoise(float3(xz / 0.45, t * 0.90 + 3.3)) * 0.12;
+}
+
+// Flow (m/s, world xz) from the flow map, smoothed over ~3 m so seams between river meshes blend.
+float2 RiverFlowAt(float2 xz)
+{
+    if (g_w10.w < 0.5 || g_w10.z <= 0.0)
+    {
+        return 0.0;
+    }
+    float2 uv = (xz - g_w10.xy) / g_w10.z;
+    float e = 1.5 / g_w10.z;
+    float4 f = g_riverFlow.SampleLevel(g_riverFlowSampler, uv, 0) +
+               g_riverFlow.SampleLevel(g_riverFlowSampler, uv + float2(e, 0), 0) +
+               g_riverFlow.SampleLevel(g_riverFlowSampler, uv - float2(e, 0), 0) +
+               g_riverFlow.SampleLevel(g_riverFlowSampler, uv + float2(0, e), 0) +
+               g_riverFlow.SampleLevel(g_riverFlowSampler, uv - float2(0, e), 0);
+    return f.rg / 5.0;   // premultiplied by coverage: fades to still water at the banks
+}
+
+#define RIVER_FLOW_PERIOD 1.6
+
+// Flowing surface: the calm pattern in the flow's frame (crests across the current, shorter along it),
+// carried downstream with two staggered phases (Vlachos flow maps), variance-preserving blend.
+float RiverFlowHeight(float2 xz, float t, float2 flow)
+{
+    float speed = length(flow);
+    float2 d = speed > 1e-3 ? flow / speed : float2(1.0, 0.0);
+    float a = saturate(speed / 0.3);
+    float lambda = max(g_w11.y, 0.1);
+    float2 q = float2(dot(xz, d), dot(xz, float2(-d.y, d.x)));
+    float2 stretch = float2(lerp(1.0, 1.5, a), lerp(1.0, 0.7, a)) / lambda;
+    float ph0 = frac(t / RIVER_FLOW_PERIOD);
+    float ph1 = frac(t / RIVER_FLOW_PERIOD + 0.5);
+    float wA = 1.0 - abs(1.0 - 2.0 * ph0);
+    float wB = 1.0 - wA;
+    float hA = RiverHeight((q - float2(speed * ph0 * RIVER_FLOW_PERIOD, 0.0)) * stretch, t);
+    float hB = RiverHeight((q - float2(speed * ph1 * RIVER_FLOW_PERIOD, 0.0)) * stretch + 17.3, t);
+    return (hA * wA + hB * wB) * rsqrt(max(wA * wA + wB * wB, 1e-4));
 }
 
 // ---- hull
@@ -148,9 +194,10 @@ RiverCP RiverDomain(RiverPC pc, float3 b, const OutputPatch<RiverCP, 3> p)
     {
         float t = g_w0.y;
         float e = 0.05;
-        float h = RiverHeight(wp.xz, t);
-        float hx = RiverHeight(wp.xz + float2(e, 0.0), t);
-        float hz = RiverHeight(wp.xz + float2(0.0, e), t);
+        float2 flow = RiverFlowAt(wp.xz);
+        float h = RiverFlowHeight(wp.xz, t, flow);
+        float hx = RiverFlowHeight(wp.xz + float2(e, 0.0), t, flow);
+        float hz = RiverFlowHeight(wp.xz + float2(0.0, e), t, flow);
         float2 grad = float2(hx - h, hz - h) / e * amp;
         float3 disp = n * (h * amp);
         // shading: tilt Fox's tangent frame to the displaced surface (its PS lights through it)

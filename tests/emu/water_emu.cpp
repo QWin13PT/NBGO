@@ -360,6 +360,8 @@ int main(int argc, char** argv)
     ID3D11HullShader* hs = nullptr;
     ID3D11DomainShader* ds = nullptr;
     ID3D11Buffer* waterCb = nullptr;
+    ID3D11ShaderResourceView* flowSrv = nullptr;
+    ID3D11SamplerState* flowSmp = nullptr;
     if (tessAmp >= 0.0f)
     {
         ID3DBlob* hb = CompileOurs(L"src\\shaders\\custom\\water_river_tess_hs.hlsl", "hs_5_0");
@@ -367,14 +369,129 @@ int main(int argc, char** argv)
         if (!hb || !db) return 1;
         g_dev->CreateHullShader(hb->GetBufferPointer(), hb->GetBufferSize(), nullptr, &hs);
         g_dev->CreateDomainShader(db->GetBufferPointer(), db->GetBufferSize(), nullptr, &ds);
-        float wp[40] = {};
+        // flow map window: 128 m around the camera (Fox VS cb2 eyepos, float4 index 20)
+        float eye[3] = {};
+        for (auto& dr : g_draws)
+            for (auto& c : dr.cbs)
+                if (c.stage == "VS" && c.slot == 2 && eye[0] == 0.0f)
+                {
+                    std::vector<char> b = ReadFile(c.file);
+                    if (b.size() >= 84 * 4) memcpy(eye, b.data() + 80 * 4, sizeof(eye));
+                }
+        const float flowSize = 128.0f;
+        const char* flowEnv = getenv("EMU_FLOW");   // assumed flow speed m/s; 0 = no flow map (still water)
+        float flowSpeed = flowEnv ? (float)atof(flowEnv) : 1.0f;
+        float wp[48] = {};
         wp[0] = 31.0f;
         wp[1] = tessTime;
         wp[38] = tessAmp;
         wp[39] = tessPx;
+        wp[40] = floorf(eye[0] - flowSize * 0.5f);
+        wp[41] = floorf(eye[2] - flowSize * 0.5f);
+        wp[42] = flowSize;
+        wp[43] = flowSpeed > 0.0f ? 1.0f : 0.0f;
+        wp[44] = flowSpeed;
+        wp[45] = getenv("EMU_WAVE_SCALE") ? (float)atof(getenv("EMU_WAVE_SCALE")) : 1.0f;
         std::vector<char> v((char*)wp, (char*)wp + sizeof(wp));
         waterCb = MakeBuffer(v, D3D11_BIND_CONSTANT_BUFFER);
-        printf("3D river: amplitude %.3f m, time %.2f s, target edge %.1f px\n", tessAmp, tessTime, tessPx);
+        printf("3D river: amplitude %.3f m, time %.2f s, target edge %.1f px, flow %.2f m/s, eye %.1f %.1f %.1f\n",
+            tessAmp, tessTime, tessPx, flowSpeed, eye[0], eye[1], eye[2]);
+
+        // flow map pre-pass (the plugin uses last frame's map; here all river meshes are known up front)
+        D3D11_TEXTURE2D_DESC fd = {};
+        fd.Width = fd.Height = 256;
+        fd.MipLevels = fd.ArraySize = 1;
+        fd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        fd.SampleDesc.Count = 1;
+        fd.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        ID3D11Texture2D* flowTex = nullptr;
+        g_dev->CreateTexture2D(&fd, nullptr, &flowTex);
+        ID3D11RenderTargetView* flowRtv = nullptr;
+        g_dev->CreateRenderTargetView(flowTex, nullptr, &flowRtv);
+        g_dev->CreateShaderResourceView(flowTex, nullptr, &flowSrv);
+        D3D11_SAMPLER_DESC sd = {};
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_BORDER;
+        sd.MaxLOD = D3D11_FLOAT32_MAX;
+        g_dev->CreateSamplerState(&sd, &flowSmp);
+        ID3DBlob* fvb = CompileOurs(L"src\\shaders\\custom\\water_river_flow_vs.hlsl", "vs_5_0");
+        ID3DBlob* fpb = CompileOurs(L"src\\shaders\\custom\\water_river_flow_ps.hlsl", "ps_5_0");
+        if (!fvb || !fpb) return 1;
+        ID3D11VertexShader* fvs = nullptr;
+        ID3D11PixelShader* fps = nullptr;
+        g_dev->CreateVertexShader(fvb->GetBufferPointer(), fvb->GetBufferSize(), nullptr, &fvs);
+        g_dev->CreatePixelShader(fpb->GetBufferPointer(), fpb->GetBufferSize(), nullptr, &fps);
+        float zero[4] = {};
+        g_ctx->ClearRenderTargetView(flowRtv, zero);
+        int flowDraws = 0;
+        for (auto& dr : g_draws)
+        {
+            if (flowSpeed <= 0.0f || dr.vs != "92210d1703fadd70" || !dr.ib) continue;   // river surfaces, not overlays
+            std::vector<D3D11_INPUT_ELEMENT_DESC> el;
+            for (auto& l : dr.layout)
+            {
+                D3D11_INPUT_ELEMENT_DESC e = {};
+                e.SemanticName = l.name.c_str();
+                e.SemanticIndex = l.idx;
+                e.Format = (DXGI_FORMAT)l.fmt;
+                e.InputSlot = l.slot;
+                e.AlignedByteOffset = l.off;
+                e.InputSlotClass = l.perInst ? D3D11_INPUT_PER_INSTANCE_DATA : D3D11_INPUT_PER_VERTEX_DATA;
+                e.InstanceDataStepRate = l.rate;
+                el.push_back(e);
+            }
+            ID3D11InputLayout* il = nullptr;
+            if (FAILED(g_dev->CreateInputLayout(el.data(), (UINT)el.size(), fvb->GetBufferPointer(), fvb->GetBufferSize(), &il)))
+            {
+                printf("flow layout failed EID %d\n", dr.eid);
+                continue;
+            }
+            g_ctx->ClearState();
+            g_ctx->IASetInputLayout(il);
+            g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            for (auto& vb : dr.vbs)
+            {
+                ID3D11Buffer* b = MakeBuffer(ReadFile("buf_" + std::to_string(vb.id) + ".bin"), D3D11_BIND_VERTEX_BUFFER);
+                UINT stride = vb.stride, off = vb.off;
+                g_ctx->IASetVertexBuffers(vb.slot, 1, &b, &stride, &off);
+            }
+            ID3D11Buffer* ib = MakeBuffer(ReadFile("buf_" + std::to_string(dr.ib) + ".bin"), D3D11_BIND_INDEX_BUFFER);
+            g_ctx->IASetIndexBuffer(ib, (DXGI_FORMAT)dr.ibFmt, dr.ibOff);
+            g_ctx->VSSetShader(fvs, nullptr, 0);
+            g_ctx->PSSetShader(fps, nullptr, 0);
+            g_ctx->VSSetConstantBuffers(12, 1, &waterCb);
+            g_ctx->PSSetConstantBuffers(12, 1, &waterCb);
+            D3D11_RASTERIZER_DESC rd = {};
+            rd.FillMode = D3D11_FILL_SOLID;
+            rd.CullMode = D3D11_CULL_NONE;
+            ID3D11RasterizerState* rs = nullptr;
+            g_dev->CreateRasterizerState(&rd, &rs);
+            g_ctx->RSSetState(rs);
+            D3D11_VIEWPORT fvp = { 0.0f, 0.0f, 256.0f, 256.0f, 0.0f, 1.0f };
+            g_ctx->RSSetViewports(1, &fvp);
+            g_ctx->OMSetRenderTargets(1, &flowRtv, nullptr);
+            g_ctx->DrawIndexed(dr.count, dr.start, dr.base);
+            ++flowDraws;
+        }
+        g_ctx->ClearState();
+        printf("flow map: %d river draws\n", flowDraws);
+        if (getenv("EMU_FLOW_DUMP"))
+        {
+            D3D11_TEXTURE2D_DESC s = fd;
+            s.BindFlags = 0;
+            s.Usage = D3D11_USAGE_STAGING;
+            s.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ID3D11Texture2D* st = nullptr;
+            g_dev->CreateTexture2D(&s, nullptr, &st);
+            g_ctx->CopyResource(st, flowTex);
+            D3D11_MAPPED_SUBRESOURCE m;
+            g_ctx->Map(st, 0, D3D11_MAP_READ, 0, &m);
+            FILE* f = nullptr;
+            fopen_s(&f, (outDir + "\\emu_" + cap + "_flow.rgba16f").c_str(), "wb");
+            for (int y = 0; y < 256; ++y) fwrite((char*)m.pData + y * m.RowPitch, 1, 256 * 8, f);
+            fclose(f);
+            g_ctx->Unmap(st, 0);
+        }
     }
     for (auto& dr : g_draws)
     {
@@ -431,6 +548,8 @@ int main(int argc, char** argv)
             g_ctx->DSSetShader(ds, nullptr, 0);
             g_ctx->HSSetConstantBuffers(12, 1, &waterCb);
             g_ctx->DSSetConstantBuffers(12, 1, &waterCb);
+            g_ctx->DSSetShaderResources(0, 1, &flowSrv);
+            g_ctx->DSSetSamplers(0, 1, &flowSmp);
         }
         for (auto& v : dr.srvs)
         {
