@@ -441,7 +441,11 @@ int main(int argc, char** argv)
                 el.push_back(e);
             }
             ID3D11InputLayout* il = nullptr;
-            if (FAILED(g_dev->CreateInputLayout(el.data(), (UINT)el.size(), fvb->GetBufferPointer(), fvb->GetBufferSize(), &il)))
+            // EMU_FOX_LAYOUT=1 reproduces the 2026-10-05 in-game bug: Fox's layout (built for Fox's VS) with our VS
+            std::vector<char> foxVs = ReadFile("sh_" + dr.vs + ".dxbc");
+            bool foxLayout = getenv("EMU_FOX_LAYOUT") != nullptr;
+            if (FAILED(foxLayout ? g_dev->CreateInputLayout(el.data(), (UINT)el.size(), foxVs.data(), foxVs.size(), &il)
+                                 : g_dev->CreateInputLayout(el.data(), (UINT)el.size(), fvb->GetBufferPointer(), fvb->GetBufferSize(), &il)))
             {
                 printf("flow layout failed EID %d\n", dr.eid);
                 continue;

@@ -6197,13 +6197,14 @@ static void patch_context_draws(void* ctx)
     }
     patch_slot_per_vtable(ctx, kDrawSlot, reinterpret_cast<void*>(&HookDraw), g_drawOrig, "Draw");
     patch_slot_per_vtable(ctx, kDrawIndexedSlot, reinterpret_cast<void*>(&HookDrawIndexed), g_drawIndexedOrig, "DrawIndexed");
-#ifdef MGSVCS_DLAA
     if ((g_dlaaEnable && g_dlaaJitter) || water_armed())
     {
-        // Current VS per context: DLAA jitter, and 3D rivers (Fox's river VS marks river draws).
+        // Current VS per context: DLAA jitter, and 3D rivers (Fox's river VS marks river draws). Not tied to the
+        // DLSS SDK build: without it, 3D rivers would silently never recognise a river draw.
         patch_slot_per_vtable(ctx, kVSSetShaderSlot, reinterpret_cast<void*>(&HookVSSetShader), g_vsSetOrig,
             "VSSetShader");
     }
+#ifdef MGSVCS_DLAA
     if (g_dlaaEnable && g_dlaaJitter)
     {
         patch_slot_per_vtable(ctx, kDrawIndexedInstancedSlot, reinterpret_cast<void*>(&HookDrawIndexedInstanced),

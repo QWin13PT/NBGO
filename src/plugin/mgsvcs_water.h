@@ -65,14 +65,13 @@ static const float kWaterRiverFlowSize = 128.0f;
 static ID3D11HullShader* g_waterRiverHs = NULL;
 static ID3D11DomainShader* g_waterRiverDs = NULL;
 static ID3D11VertexShader* g_waterRiverFlowVs = NULL;
+static ID3D11InputLayout* g_waterRiverFlowIl = NULL;   // Fox's river vertex format, for OUR flow VS
 static ID3D11PixelShader* g_waterRiverFlowPs = NULL;
 static ID3D11Texture2D* g_waterRiverFlowTex = NULL;
 static ID3D11RenderTargetView* g_waterRiverFlowRtv = NULL;
 static ID3D11ShaderResourceView* g_waterRiverFlowSrv = NULL;
 static ID3D11SamplerState* g_waterRiverFlowSmp = NULL;
 static ID3D11RasterizerState* g_waterRiverFlowRs = NULL;
-static ID3D11DepthStencilState* g_waterRiverFlowDss = NULL;
-static ID3D11BlendState* g_waterRiverFlowBs = NULL;
 static int g_waterRiver3dReady = 0;
 static int g_waterRiver3dFailed = 0;
 static int g_waterRiverFlowValid = 0;
@@ -1254,6 +1253,21 @@ static int water_river3d_prepare_locked(ID3D11Device* dev)
         if (b != NULL) b->Release();
         b = water_compile("water_river_flow_vs.hlsl", "vs_5_0", NULL);
         ok = ok && b != NULL && SUCCEEDED(dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), NULL, &g_waterRiverFlowVs));
+        if (ok)
+        {
+            // Our own input layout, built against OUR VS signature. Fox's layout object cannot be reused: it was
+            // built for Fox's VS (COLOR at v1), so with our VS every input register was shifted and the flow PS
+            // discarded every pixel (in-game 2026-10-05: flow map always empty; the emulator built its own and
+            // worked). Fox's river vertex format (captures/emu/water_river_afegan/scene.txt, stride 40):
+            D3D11_INPUT_ELEMENT_DESC el[5] = {
+                { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+                { "COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+                { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 16, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+                { "TEXCOORD", 1, DXGI_FORMAT_R16G16B16A16_FLOAT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+                { "TEXCOORD", 2, DXGI_FORMAT_R16G16B16A16_FLOAT, 0, 32, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+            };
+            ok = SUCCEEDED(dev->CreateInputLayout(el, 5, b->GetBufferPointer(), b->GetBufferSize(), &g_waterRiverFlowIl));
+        }
         if (b != NULL) b->Release();
         b = water_compile("water_river_flow_ps.hlsl", "ps_5_0", NULL);
         ok = ok && b != NULL && SUCCEEDED(dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), NULL, &g_waterRiverFlowPs));
@@ -1281,16 +1295,11 @@ static int water_river3d_prepare_locked(ID3D11Device* dev)
         D3D11_RASTERIZER_DESC rd = {};
         rd.FillMode = D3D11_FILL_SOLID;
         rd.CullMode = D3D11_CULL_NONE;
-        D3D11_DEPTH_STENCIL_DESC dd = {};
-        D3D11_BLEND_DESC bd = {};
-        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
         D3D11_SAMPLER_DESC wd = sd;
         wd.AddressU = wd.AddressV = wd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;   // interaction field is toroidal
         ok = SUCCEEDED(dev->CreateSamplerState(&wd, &g_waterRiverFieldSmp)) &&
             SUCCEEDED(dev->CreateSamplerState(&sd, &g_waterRiverFlowSmp)) &&
-            SUCCEEDED(dev->CreateRasterizerState(&rd, &g_waterRiverFlowRs)) &&
-            SUCCEEDED(dev->CreateDepthStencilState(&dd, &g_waterRiverFlowDss)) &&
-            SUCCEEDED(dev->CreateBlendState(&bd, &g_waterRiverFlowBs));
+            SUCCEEDED(dev->CreateRasterizerState(&rd, &g_waterRiverFlowRs));
     }
     if (ok)
     {
@@ -1351,6 +1360,7 @@ static void water_river_draw_flow(ID3D11DeviceContext* ctx, UINT count, UINT sta
         g_waterRiverFlowCleared = 1;
     }
     D3D11_PRIMITIVE_TOPOLOGY oTopo;
+    ID3D11InputLayout* oIl = NULL;
     ID3D11VertexShader* oVs = NULL;
     ID3D11PixelShader* oPs = NULL;
     ID3D11GeometryShader* oGs = NULL;
@@ -1369,6 +1379,7 @@ static void water_river_draw_flow(ID3D11DeviceContext* ctx, UINT count, UINT sta
     float oBf[4];
     UINT oMask = 0;
     ctx->IAGetPrimitiveTopology(&oTopo);
+    ctx->IAGetInputLayout(&oIl);
     ctx->VSGetShader(&oVs, NULL, NULL);
     ctx->PSGetShader(&oPs, NULL, NULL);
     ctx->GSGetShader(&oGs, NULL, NULL);
@@ -1385,6 +1396,7 @@ static void water_river_draw_flow(ID3D11DeviceContext* ctx, UINT count, UINT sta
     D3D11_VIEWPORT vp = { 0.0f, 0.0f, 256.0f, 256.0f, 0.0f, 1.0f };
     float bf[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->IASetInputLayout(g_waterRiverFlowIl);
     ctx->VSSetShader(g_waterRiverFlowVs, NULL, 0);
     ctx->GSSetShader(NULL, NULL, 0);
     ctx->HSSetShader(NULL, NULL, 0);
@@ -1395,12 +1407,13 @@ static void water_river_draw_flow(ID3D11DeviceContext* ctx, UINT count, UINT sta
     ctx->RSSetState(g_waterRiverFlowRs);
     ctx->RSSetViewports(1, &vp);
     ctx->OMSetRenderTargets(1, &g_waterRiverFlowRtv, NULL);
-    ctx->OMSetDepthStencilState(g_waterRiverFlowDss, 0);
-    ctx->OMSetBlendState(g_waterRiverFlowBs, bf, 0xffffffff);
+    ctx->OMSetDepthStencilState(NULL, 0);   // defaults: no DSV bound; blend off, all channels written
+    ctx->OMSetBlendState(NULL, bf, 0xffffffff);
     ctx->DrawIndexedInstanced(count, 4, start, base, 0);
     g_waterRiverFlowDrawn++;
 
     ctx->IASetPrimitiveTopology(oTopo);
+    ctx->IASetInputLayout(oIl);
     ctx->VSSetShader(oVs, NULL, 0);
     g_origPSSet(ctx, oPs, NULL, 0);
     ctx->GSSetShader(oGs, NULL, 0);
@@ -1413,6 +1426,7 @@ static void water_river_draw_flow(ID3D11DeviceContext* ctx, UINT count, UINT sta
     ctx->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, oRtv, oDsv);
     ctx->OMSetDepthStencilState(oDss, oRef);
     ctx->OMSetBlendState(oBs, oBf, oMask);
+    gi_release((IUnknown**)&oIl);
     gi_release((IUnknown**)&oVs);
     gi_release((IUnknown**)&oPs);
     gi_release((IUnknown**)&oGs);
