@@ -498,7 +498,7 @@ static void menu_draw_ui(void)
             {
                 ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "Water setup failed - see mgsvcs_core.log");
             }
-            ImGui::Combo("View##water", &g_waterDebug, "Final Normals Foam Reflection (red = SSR hit) Water transmittance Slope variance ");
+            ImGui::Combo("View##water", &g_waterDebug, "Final Normals Foam Reflection (red = SSR hit) Water transmittance Slope variance (ocean) River simulation (R foam, G speed, B active) Ripple field foam (river) ");
             if (ImGui::TreeNodeEx("Waves##water", ImGuiTreeNodeFlags_DefaultOpen))
             {
                 bool w3 = g_waterWaves3d != 0;

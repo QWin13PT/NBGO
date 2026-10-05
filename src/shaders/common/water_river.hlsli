@@ -155,8 +155,10 @@ RiverOut RiverMain(RiverIn i)
         if (valid > 0.0)
         {
             float4 f = g_rvField.SampleLevel(g_samplerLinearWrap, wp.xz / g_w5.w, 0) * valid;
-            N = normalize(N + float3(-f.y, 0.0, -f.z));
-            fieldFoam = f.w;
+            // bounded: a misbehaving simulation must never tip the surface sideways (in-game 2026-10-05)
+            float2 fs = clamp(float2(-f.y, -f.z), -0.25, 0.25);
+            N = normalize(N + float3(fs.x, 0.0, fs.y));
+            fieldFoam = min(f.w, 0.5);
         }
     }
     // Waterfall sheets are drawn with this shader too: contact foam / caustics only on flat water.
@@ -193,7 +195,8 @@ RiverOut RiverMain(RiverIn i)
             float2 nB = g_rvNormal.Sample(g_samplerLinearWrap, uvB).wy * 2.0 - 1.0;
             float2 nf = nA * w0 + nB * (1.0 - w0);
             float speedLook = saturate(length(sweVel) * 0.8 + 0.25);
-            float2 add = nf * g_w8.w * speedLook * distFlat - grad * g_w9.x;
+            float2 add = nf * g_w8.w * speedLook * distFlat - clamp(grad * g_w9.x, -0.2, 0.2);
+            add = clamp(add, -0.35, 0.35);
             N = normalize(N + float3(add.x, 0.0, add.y) * sweValid);
         }
     }
@@ -287,7 +290,7 @@ RiverOut RiverMain(RiverIn i)
         float2 fuvB = wp.xz * 0.9 - sweVel * frac(time / 1.6 + 0.5) * 1.6 * 0.9 + 7.3;
         float fw = 1.0 - abs(2.0 * frac(time / 1.6) - 1.0);
         float lace = WValueNoise(fuvA * 2.3) * fw + WValueNoise(fuvB * 2.3) * (1.0 - fw);
-        foam += saturate((sweFoam * 1.6 - (1.0 - lace) * 0.6) * 2.0) * sweValid;
+        foam += saturate((min(sweFoam, 1.0) * 1.2 - (1.0 - lace) * 0.7) * 2.0) * sweValid * 0.8;
     }
     foam = saturate(foam * foamAmt + fieldFoam * streak * 1.5);
     float3 foamColor = (sunColor * saturate(dot(N, L)) * shadow + amb) * 0.85;
@@ -301,6 +304,8 @@ RiverOut RiverMain(RiverIn i)
     else if (debugView == 2) col = float3(foam, contact, rough);
     else if (debugView == 3) col = float3(ssrHit, 0.0, 0.0) + refl * 0.5;
     else if (debugView == 4) col = transmit;
+    else if (debugView == 6) col = float3(sweFoam, length(sweVel) * 0.25, sweValid);   // river simulation
+    else if (debugView == 7) col = float3(fieldFoam, 0.0, 0.0) + abs(N.xzy - float3(0, 0, 1)) * 0.0;
 
     float4 fog = WFoxFog(g_rvFog, pixel, viewZ);
     if (debugView == 0)
@@ -311,7 +316,9 @@ RiverOut RiverMain(RiverIn i)
     float edge = saturate(waterDepth * 6.0);
     RiverOut o;
     o.c0 = float4(col * edge, edge);
-    WMarkContact(wp, waterDepth);
+    // No contact marks from rivers: a shallow riverbed is within the mark range almost everywhere, which
+    // turned whole shallow areas into flickering obstacles (white foam sheets, navy over-tilted normals,
+    // in-game 2026-10-05). The river simulation finds rocks and Snake from its own bed cache instead.
     float2 reportedFlow = 0.0;
     bool hasFlow = false;
     if (online && g_w5.x > 0.5 && flat > 0.5)
