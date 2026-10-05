@@ -79,7 +79,9 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] Offline replay checks: ocean (MB day/overcast, analytic fallback), river 3 tuning passes (refraction, caustics, foam)
 - [ ] **In-game first test (human)**: Mother Base ocean + an Afghanistan/Africa river; F2 A/B; menu Water views
 - [ ] Perf: measure water ms (uncapped) -> bench_report.md
-- [ ] Not built: world-space foam advection downstream of rocks, underwater camera, rain, night/NVG check
+- [x] River flow reacts to obstacles: world velocity from Fox UV scroll -> field advection (foam/wakes downstream)
+- [x] GPU tests pass: FFT vs numpy (tests/run_water_fft_test.bat), field stability + downstream foam (tests/run_water_field_test.bat)
+- [ ] Not built: underwater camera, rain ripples, night/NVG check, cutscene check
 - [x] In-game menu (ADR-0028) steps 1–3: **VERIFIED** human 2026-10-04 ("works great"; log: menu visible, 6 live AO recompiles, Save). Corner HUD now off by default. deploy.py keeps menu-saved INI values. Next: step 4 (live sliders for the rest) / 5 (presets)
 
 ## HUMAN ACTION REQUIRED

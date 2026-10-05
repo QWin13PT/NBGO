@@ -76,7 +76,9 @@ Built (all toggleable, F2 = ours / Fox, menu "Water", INI `[water]`):
 
 Offline verification: `tools/rdc_replace_test.py` replays a capture with our shader swapped in (offline fallback path: analytic waves, no scene copy / FFT) and saves PNGs. In-game behaviour is **UNVERIFIED — needs human test**.
 
-Not done: river flow direction is Fox's UV scroll only (no world-space advection of foam downstream of obstacles); underwater camera; rain; night/NVG check; performance not measured.
+Added later the same night: **river flow** — each river pixel turns the change of Fox's per-material UV scroll since last frame into a world velocity (uv->world from screen derivatives; per-material history in a 64-slot GPU buffer keyed by the material's constants, frame-parity double buffered) and writes it into the field; the field advects heights and foam semi-Lagrangian and bends the flow around obstacles, so foam and wakes trail downstream of rocks and Snake. GPU tests: FFT matches numpy (max rel err 3.5e-5); field stable, foam downstream 43.5 vs upstream 0 (tests/). Spectrum amplitude bug found by the FFT test (Hs 2.5 m -> 1.26 m at 6.5 m/s) fixed; whitecap threshold 0.75.
+
+Not done: underwater camera; rain; night/NVG and cutscene checks; performance not measured.
 
 ---
 
