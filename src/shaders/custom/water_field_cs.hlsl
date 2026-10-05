@@ -28,6 +28,7 @@ RWTexture2D<float4> g_state : register(u0);   // x h, y h previous, z foam, w ob
 RWTexture2D<float4> g_out : register(u1);     // x h, y dh/dx, z dh/dz, w foam
 RWTexture2D<uint> g_marks : register(u2);
 RWBuffer<int> g_centre : register(u3);
+RWTexture2D<uint> g_flowVel : register(u4);   // packed half2 world velocity (m/s) from the river PS, 0 = none
 
 int2 CentreCell()
 {
@@ -48,6 +49,18 @@ float4 Prev(int2 t)
     return g_prev[uint2(t & (FN - 1))];
 }
 
+// Bilinear read of the previous state at a fractional cell position (wraps).
+float4 PrevBilinear(float2 p)
+{
+    float2 f = frac(p);
+    int2 i = int2(floor(p));
+    float4 a = Prev(i);
+    float4 b = Prev(i + int2(1, 0));
+    float4 c = Prev(i + int2(0, 1));
+    float4 d = Prev(i + int2(1, 1));
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
@@ -56,14 +69,40 @@ void main(uint3 id : SV_DispatchThreadID)
     int2 cPrev = int2(g_centre[0], g_centre[1]);
     bool wrapped = any(WorldCell(t, cNow) != WorldCell(t, cPrev)) || (cPrev.x == int(0x7fffffff));
 
-    float4 s = wrapped ? 0.0 : Prev(t);
     float obs = g_marks[id.xy] / 255.0;
+    // River flow: velocity from the river PS (cells it covered last frame), bent around obstacles.
+    uint pv = g_flowVel[id.xy];
+    float2 vel = pv != 0u ? float2(f16tof32(pv & 0xffffu), f16tof32(pv >> 16)) : 0.0;
+    g_flowVel[id.xy] = 0u;
+    float2 back = 0.0;
+    if (!wrapped && any(vel != 0.0))
+    {
+        float2 gObs = float2(Prev(t + int2(1, 0)).w - Prev(t - int2(1, 0)).w, Prev(t + int2(0, 1)).w - Prev(t - int2(0, 1)).w);
+        float gl = length(gObs);
+        if (gl > 1e-3)
+        {
+            float2 n = gObs / gl;                       // points into the obstacle
+            float into = max(dot(vel, n), 0.0);
+            vel = vel - n * into * saturate(gl * 2.0) + float2(-n.y, n.x) * into * 0.3;   // slide around it
+        }
+        back = vel * g_f0.w / g_f0.x;                   // cells travelled this step
+    }
+    float2 src = float2(t) - back;
+    float4 s = wrapped ? 0.0 : (any(back != 0.0) ? PrevBilinear(src) : Prev(t));
     float h = s.x;
     float hp = s.y;
     float lap = 0.0;
     if (!wrapped)
     {
-        lap = Prev(t + int2(1, 0)).x + Prev(t - int2(1, 0)).x + Prev(t + int2(0, 1)).x + Prev(t - int2(0, 1)).x - 4.0 * h;
+        if (any(back != 0.0))
+        {
+            lap = PrevBilinear(src + float2(1, 0)).x + PrevBilinear(src - float2(1, 0)).x +
+                PrevBilinear(src + float2(0, 1)).x + PrevBilinear(src - float2(0, 1)).x - 4.0 * h;
+        }
+        else
+        {
+            lap = Prev(t + int2(1, 0)).x + Prev(t - int2(1, 0)).x + Prev(t + int2(0, 1)).x + Prev(t - int2(0, 1)).x - 4.0 * h;
+        }
     }
     float push = max(obs - s.w, 0.0) * g_f1.x;          // body entering a cell displaces water up
     float hn = (2.0 * h - hp + g_f0.y * lap) * g_f0.z + push;
@@ -71,7 +110,10 @@ void main(uint3 id : SV_DispatchThreadID)
     hn = clamp(hn, -0.6, 0.6);
 
     float decay = exp(-g_f0.w / max(g_f1.z, 0.05));
-    float foam = s.z * decay + obs * g_f1.y * g_f0.w * 6.0 + saturate(abs(hn) * 2.0 - 0.05) * g_f0.w * 3.0;
+    // Foam: made at obstacles (more where water is fast: rocks in a current), on steep ripples; carried
+    // by the advection above, so it trails downstream of rocks and legs.
+    float speed = length(vel);
+    float foam = s.z * decay + obs * g_f1.y * g_f0.w * (6.0 + speed * 6.0) + saturate(abs(hn) * 2.0 - 0.05) * g_f0.w * 3.0;
     foam = saturate(foam);
     float obsKeep = max(obs, s.w * 0.7);                 // remember for the push term (no strobing)
 

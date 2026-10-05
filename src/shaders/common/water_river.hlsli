@@ -267,6 +267,27 @@ RiverOut RiverMain(RiverIn i)
     RiverOut o;
     o.c0 = float4(col * edge, edge);
     WMarkContact(wp, waterDepth);
+    if (online && g_w5.x > 0.5 && flat > 0.5)
+    {
+        // world velocity: pattern moves by -d(offset)/scale in uv; uv -> world from screen derivatives
+        float2 offVel;
+        if (WMaterialOffsetVelocity(off.xy, offVel))
+        {
+            float3 dPdx = ddx(wp);
+            float3 dPdy = ddy(wp);
+            float2 dUdx = ddx(i.uv0);
+            float2 dUdy = ddy(i.uv0);
+            float det = dUdx.x * dUdy.y - dUdx.y * dUdy.x;
+            if (abs(det) > 1e-12)
+            {
+                float3 dPdu = (dUdy.y * dPdx - dUdx.y * dPdy) / det;
+                float3 dPdv = (-dUdy.x * dPdx + dUdx.x * dPdy) / det;
+                float2 uvVel = -offVel / max(sc.x, 1e-3);
+                float3 v = dPdu * uvVel.x + dPdv * uvVel.y;
+                WWriteFlowVelocity(wp, v.xz);
+            }
+        }
+    }
     return o;
 }
 

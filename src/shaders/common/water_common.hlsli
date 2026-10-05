@@ -273,6 +273,55 @@ void WMarkContact(float3 wp, float behind)
     }
 }
 
+// River flow (water_river.hlsli -> water_field_cs). Fox scrolls river normal maps with a per-material
+// offset (cPSMaterial[0]); the change of that offset since last frame, mapped from uv to world with
+// screen derivatives, is the water's world velocity at this pixel.
+//   u2 RWBuffer<uint>: 64 material slots x 2 frame parities x 3 (offset x, offset y, frame stamp)
+//   u3 RWTexture2D<uint>: per field cell, world velocity xz packed as two halves (0 = none)
+RWBuffer<uint> g_flowState : register(u2);
+RWTexture2D<uint> g_flowVel : register(u3);
+
+uint WMaterialSlot()
+{
+    uint h = asuint(g_mat[6].x) * 73856093u ^ asuint(g_mat[6].y) * 19349663u ^ asuint(g_mat[1].x) * 83492791u ^
+        asuint(g_mat[1].z) * 2654435761u ^ asuint(g_mat[2].y) * 40503u;
+    return (h ^ (h >> 13)) & 63u;
+}
+
+// Returns the material's offset velocity (uv units / s) and whether it is valid this frame.
+bool WMaterialOffsetVelocity(float2 offNow, out float2 vel)
+{
+    vel = 0.0;
+    uint frame = (uint)g_w7.x;
+    float dt = g_w5.z;
+    uint slot = WMaterialSlot();
+    uint cur = (slot * 2u + (frame & 1u)) * 3u;
+    uint prv = (slot * 2u + ((frame + 1u) & 1u)) * 3u;
+    float2 offPrev = float2(asfloat(g_flowState[prv]), asfloat(g_flowState[prv + 1u]));
+    uint stamp = g_flowState[prv + 2u];
+    g_flowState[cur] = asuint(offNow.x);
+    g_flowState[cur + 1u] = asuint(offNow.y);
+    g_flowState[cur + 2u] = frame;
+    if (stamp + 1u != frame || dt <= 1e-4)
+    {
+        return false;
+    }
+    float2 d = offNow - offPrev;
+    d -= round(d);   // offsets wrap at 1
+    vel = d / dt;
+    return all(abs(d) < 0.08);
+}
+
+void WWriteFlowVelocity(float3 wp, float2 velXZ)
+{
+    float cell = g_w5.w / 256.0;
+    int2 c = int2(floor(wp.xz / cell));
+    uint2 t = uint2(c & 255);
+    float2 v = clamp(velXZ, -6.0, 6.0);
+    uint packed = f32tof16(v.x) | (f32tof16(v.y) << 16);
+    g_flowVel[t] = packed == 0u ? 1u : packed;
+}
+
 // ---------------------------------------------------------------- lighting
 float WFresnelSchlick(float cosTheta, float f0)
 {
