@@ -369,7 +369,26 @@ River = translucent with refraction + depth (absorption) + cube/sky reflection; 
 | Draw order | **the sky is not in the frame when the ocean draws** (pre-ocean frame of `water2_ocean_mb` is flat grey behind the water) |
 | Fox cbuffer layout | cPSScene: projectionView, projection, view, shadowProjection, shadowProjection2, eyepos [20], projectionParam [21] (viewZ = z / (d - w)), viewport, exposure [23], fogParam[3] [24..26], fogColor, cameraCenterOffset, shadowMapResolutions [29] |
 
-**HYPOTHESIS:** `a7f926bb5a2ec8a6` is glass or a generic transparent material (meshes are 18–78 indices, within ~5 m of the camera). Fox water probably uses the same scaffolding (scene copy for refraction, depth for absorption, cube for reflection). Confirm with water captures.
+~~HYPOTHESIS: `a7f926bb5a2ec8a6` is glass~~ **Corrected 2026-10-05:** the plugin's asm dump names it `Prim_TppRiverModelShHnmRpl_ps` (river-model water), VS `9883214591bdf719`; 2 draws of 48 indices beside the river in the Africa captures. Same scaffolding as the river (scene copy t3, cube t2, ripple **t4**, depth, shadow).
+
+### Recon round 2 (2026-10-05): Africa river, waterfall, rain — `rdc_water_{water_River_africa,water_waterfall_africa,rain_africa}.txt`, `rdc_pixels_*.txt`
+
+New tool: `tools/rdc_pixel_history.py` (which draws changed given pixels; per-draw PickPixel because RenderDoc PixelHistory crashed on these deferred-context captures). Note: PickPixel alternates between two values on consecutive draws in these frames (artefact); read changes across the sequence, not between neighbours.
+
+**VERIFIED:**
+
+| Item | Value |
+|---|---|
+| Africa river | Same shaders as Afghanistan: river `ac5c` (VS `9221…`, 10 draws), overlay `e6fc` (VS `7764…`, 10), model water `a7f9` (VS `9883…`, 2), liquid particles `8b4c` / `433e`. No other river variants seen yet (Tl / TlRpl / TlHnm / Ol / Downwash still never drawn in a capture) |
+| Waterfall (Africa) | The falling sheet is the **river overlay `e6fc` on a vertical mesh** (pixel at the fall: 0.05 → 0.26 at the overlay draw). Base mist / splash: particles `433e` (LiqSprt2Final), `8b4c` (Liquid2Final) and unnamed PS `9bbc91adfb128cf6` (VS `eac18913fd2d3b6d`, 12-index quads). **Downwash shaders are not used** for this waterfall |
+| Rain combine | In rain the lighting combine is **`d7138b85de8a18b7` `DR_TonemapRainFilter_ps`** (EID 19400 in `rain_africa`), replacing `b94d…`: everything hooked on `b94d` (our GI, AO split, tonemap copy) is inactive in rain |
+| Rain combine logic (asm names) | `calcRainColor` per pixel: world position from depth; **floor normal map t0 sampled by world XZ** (`GetTexCoordFromWorldPosXZ`, tiled ripple normals on up-facing surfaces); floor vs wall from the normal (`dirRate`, `dirFlag`, `wallFactor`); **reflection cube t1** along the reflected eye vector (bias −2) mixed by `rainBlendFactor` → `rainColor` (`cPSMaterial[1]`: colour scale/bias); **t2 `inViewportCaptureMap` = a rain depth capture** (`GetRainFilterDepthCapturePixelOffset`, `CalcAlphaFromScreeningTexture`): sheltered points get no rain (matches CGWORLD's rain occlusion) |
+| Rain particles | PS **`5554d5158161b1fe`** (VS `dc5a6086674ecdb1`), 4 draws of 144–384 indices, **additive** (One/One), t0/t1 128² BC3, t2 64² cube, **t3 512² BGRA8** (likely the same rain depth capture), t4 depth: rain streaks. PS `61a1d56467583849` (VS `a777447104d74f62`), one 6-index quad: probably a screen-space rain effect |
+| Wet ground | No extra pass writes the wet path after the G-buffer: wetness is applied in the rain combine (above), not by a separate decal |
+
+**HYPOTHESIS (to verify, high value):** the rain depth capture is a top-down depth/height map of the scene around the player (512²). If it also exists outside rain, it is the missing **terrain / riverbed height source** for water (bathymetry, shorelines, rain shelter for our wetness).
+
+`rain2_africa` scan timed out (RenderDoc replay hang); not needed for the above.
 
 
 ## Hook check

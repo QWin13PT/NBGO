@@ -32,7 +32,8 @@ NAME = os.path.splitext(os.path.basename(RDC))[0]
 OUT = os.path.join(ROOT, "analysis", "frames", "rdc_water_%s.txt" % NAME)
 
 # Known deferred-combine PS hashes (analysis/passes.md). Scan starts after it.
-COMBINE_PS = {0xB94D5406D4AFC98B}
+# b94d DR_VolFog_TppTonemap; in rain Fox uses DR_TonemapRainFilter (d713) / _NoIR (ecc2) instead.
+COMBINE_PS = {0xB94D5406D4AFC98B, 0xD7138B85DE8A18B7, 0xECC2ED5838132F1A}
 CB_FLOAT4_DUMP = 24  # float4 rows dumped per cbuffer for top candidates
 TOP_DETAIL = 12
 
