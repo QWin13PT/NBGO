@@ -275,6 +275,7 @@ MENU_SAVED_KEYS = {
     ("water", "choppiness"),
     ("water", "wind_speed"),
     ("water", "wind_dir"),
+    ("water", "follow_game_wind"),
     ("water", "fetch"),
     ("water", "spread"),
     ("water", "swell"),

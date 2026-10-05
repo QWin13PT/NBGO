@@ -36,7 +36,8 @@ static float g_waterSpec = 1.0f;
 static int g_waterWaves3d = 1;
 static float g_waterFadeEnd = 600.0f;  // 3D displacement fades out by this distance (m)
 static float g_waterWind = 6.5f;       // m/s
-static float g_waterWindDir = 37.0f;   // degrees (Fox's ocean material wind (0.8, 0.6))
+static float g_waterWindDir = 37.0f;   // degrees, used when g_waterFollowWind = 0 (Fox's MB value: (0.8, 0.6))
+static int g_waterFollowWind = 1;      // wind direction from Fox's ocean material (cVSMaterial[1].xy)
 static float g_waterFetch = 80.0f;     // km
 static float g_waterSpread = 6.0f;
 static float g_waterSwell = 0.2f;
@@ -454,6 +455,8 @@ static void water_fill_params(float p[32], float time)
 // FFT for this frame, on ctx. Saves and restores every CS binding it touches.
 static void water_run_fft(ID3D11DeviceContext* ctx, float time, float dt)
 {
+    ID3D11Buffer* foxMat = NULL;     // Fox's ocean VS material at this draw (wind direction)
+    ID3D11Buffer* oldCb4 = NULL;
     ID3D11ComputeShader* oldCs = NULL;
     ID3D11ClassInstance* oldInst[16];
     UINT oldInstCount = 16;
@@ -476,17 +479,22 @@ static void water_run_fft(ID3D11DeviceContext* ctx, float time, float dt)
     cb[16] = time; cb[17] = 256.0f; cb[18] = dt;
     cb[20] = g_waterHeight; cb[21] = g_waterChop; cb[22] = g_waterFoamBias; cb[23] = g_waterFoamDecay;
     cb[24] = 4.0f; cb[25] = g_waterFoam > 0.0f ? 1.0f : 0.0f;
+    cb[26] = (float)g_waterFollowWind;
     ctx->UpdateSubresource(g_waterFftCb, 0, NULL, cb, 0, 0);
 
     ctx->CSGetShader(&oldCs, oldInst, &oldInstCount);
     ctx->CSGetConstantBuffers(13, 1, &oldCb13);
+    ctx->CSGetConstantBuffers(4, 1, &oldCb4);
+    ctx->VSGetConstantBuffers(4, 1, &foxMat);
+    ctx->CSSetConstantBuffers(4, 1, &foxMat);
     ctx->CSGetShaderResources(0, 3, oldSrv);
     ctx->CSGetUnorderedAccessViews(0, 3, oldUav);
     ctx->CSSetConstantBuffers(13, 1, &g_waterFftCb);
     ctx->CSSetShaderResources(0, 3, nullSrv);
 
     key[0] = g_waterWind; key[1] = g_waterWindDir; key[2] = g_waterFetch; key[3] = g_waterSpread; key[4] = g_waterSwell; key[5] = 1.0f;
-    if (!g_waterH0Valid || memcmp(key, g_waterH0Key, sizeof(key)) != 0)
+    // Following the game's wind: rebuild every frame (cheap, ~0.02 ms; the CPU cannot see the value).
+    if (!g_waterH0Valid || g_waterFollowWind || memcmp(key, g_waterH0Key, sizeof(key)) != 0)
     {
         ctx->CSSetShader(g_waterCsInit, NULL, 0);
         ctx->CSSetUnorderedAccessViews(0, 1, &g_waterUav[kWH0], NULL);
@@ -542,6 +550,9 @@ static void water_run_fft(ID3D11DeviceContext* ctx, float time, float dt)
 
     ctx->CSSetShader(oldCs, oldInst, oldInstCount);
     ctx->CSSetConstantBuffers(13, 1, &oldCb13);
+    ctx->CSSetConstantBuffers(4, 1, &oldCb4);
+    gi_release((IUnknown**)&oldCb4);
+    gi_release((IUnknown**)&foxMat);
     ctx->CSSetShaderResources(0, 3, oldSrv);
     ctx->CSSetUnorderedAccessViews(0, 3, oldUav, NULL);
     if (oldCs != NULL)
@@ -1033,6 +1044,7 @@ static void water_ini_line(const char* line, const char* val)
     else if (strstr(line, "specular")) g_waterSpec = water_clampf(val, 0.0f, 4.0f);
     else if (strstr(line, "fade_end")) g_waterFadeEnd = water_clampf(val, 50.0f, 3000.0f);
     else if (strstr(line, "wind_speed")) g_waterWind = water_clampf(val, 0.5f, 25.0f);
+    else if (strstr(line, "follow_game_wind")) g_waterFollowWind = atoi(val) != 0;
     else if (strstr(line, "wind_dir")) g_waterWindDir = water_clampf(val, -360.0f, 360.0f);
     else if (strstr(line, "fetch")) g_waterFetch = water_clampf(val, 1.0f, 1000.0f);
     else if (strstr(line, "spread")) g_waterSpread = water_clampf(val, 1.0f, 30.0f);

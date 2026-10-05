@@ -295,6 +295,7 @@ static void menu_save(void)
     ok &= ini_set_float("water", "choppiness", g_waterChop);
     ok &= ini_set_float("water", "wind_speed", g_waterWind);
     ok &= ini_set_float("water", "wind_dir", g_waterWindDir);
+    ok &= ini_set_int("water", "follow_game_wind", g_waterFollowWind);
     ok &= ini_set_float("water", "fetch", g_waterFetch);
     ok &= ini_set_float("water", "spread", g_waterSpread);
     ok &= ini_set_float("water", "swell", g_waterSwell);
@@ -504,7 +505,15 @@ static void menu_draw_ui(void)
                 ImGui::SliderFloat("Wave height##water", &g_waterHeight, 0.0f, 3.0f, "%.2f");
                 ImGui::SliderFloat("Choppiness##water", &g_waterChop, 0.0f, 2.0f, "%.2f");
                 ImGui::SliderFloat("Wind speed (m/s)##water", &g_waterWind, 0.5f, 25.0f, "%.1f");
-                ImGui::SliderFloat("Wind direction##water", &g_waterWindDir, -180.0f, 180.0f, "%.0f deg");
+                bool fw = g_waterFollowWind != 0;
+                if (ImGui::Checkbox("Wind direction from the game##water", &fw))
+                {
+                    g_waterFollowWind = fw ? 1 : 0;
+                }
+                if (!g_waterFollowWind)
+                {
+                    ImGui::SliderFloat("Wind direction##water", &g_waterWindDir, -180.0f, 180.0f, "%.0f deg");
+                }
                 ImGui::SliderFloat("Fetch (km)##water", &g_waterFetch, 1.0f, 500.0f, "%.0f");
                 ImGui::SliderFloat("Directional spread##water", &g_waterSpread, 1.0f, 30.0f, "%.1f");
                 ImGui::SliderFloat("Swell##water", &g_waterSwell, 0.0f, 1.0f, "%.2f");

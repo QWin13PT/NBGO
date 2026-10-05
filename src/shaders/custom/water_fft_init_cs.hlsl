@@ -14,7 +14,27 @@ cbuffer cMgsvcsWaterFft : register(b13)
     float4 g_wind;     // xy wind direction (normalised), z wind speed (m/s), w fetch (km)
     float4 g_cut;      // per-cascade wavenumber band: cascade c keeps k in [g_cut[c], g_cut[c+1])  (x,y,z,w)
     float4 g_shape;    // x spread exponent s, y swell (0..1, narrows spread), z small-wave damping (m), w amplitude scale
+    float4 g_time;
+    float4 g_post;
+    float4 g_post2;    // z = 1: wind direction from Fox's ocean material (b4)
 };
+
+// Fox's ocean material (cVSMaterial, bound by the plugin at the ocean draw). [1].xy = wind direction
+// in world xz (Primitive_TppFourierOceanHQ_vs: normalised and dotted with the view direction).
+cbuffer cVSMaterial : register(b4)
+{
+    float4 g_foxMat[8];
+};
+
+float2 WindDir()
+{
+    float2 fox = g_foxMat[1].xy;
+    if (g_post2.z > 0.5 && dot(fox, fox) > 0.01)
+    {
+        return normalize(fox);
+    }
+    return g_wind.xy;
+}
 
 RWTexture2DArray<float4> g_h0 : register(u0);
 
@@ -70,7 +90,8 @@ float2 Amplitude(int2 n, uint cascade, float L, float kLo, float kHi)
     float fetchM = max(g_wind.w, 1.0) * 1000.0;
     float omega = sqrt(G * kl);
     float dOmegaDk = G / (2.0 * omega);
-    float theta = atan2(k.y, k.x) - atan2(g_wind.y, g_wind.x);
+    float2 wd = WindDir();
+    float theta = atan2(k.y, k.x) - atan2(wd.y, wd.x);
     float s = max(g_shape.x, 1.0) * (1.0 + 8.0 * saturate(g_shape.y));
     float S = Jonswap(omega, U, fetchM) * Spread(theta, s);
     float dk = 2.0 * PI / L;
