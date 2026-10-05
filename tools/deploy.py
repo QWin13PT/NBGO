@@ -292,7 +292,7 @@ MENU_SAVED_KEYS = {
     ("water", "foam_bias"),
     ("water", "foam_decay"),
     ("water", "shore_width"),
-    ("water", "river"),
+    # ("water", "river") not kept: default changed to Fox (2026-10-05)
     ("water", "river_flow"),
     ("water", "river_foam"),
     ("water", "river_clarity"),

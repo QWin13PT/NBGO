@@ -93,6 +93,22 @@ W9 design (all GPU, world-space toroidal grid around the camera like the interac
 - **Shading**: river normals scrolled by the simulated velocity (two-phase flow map), surface perturbation from the solver for standing waves and wakes, foam generated at obstacles / fast water and advected.
 - Toggle + menu; GPU test (rock in a channel: flow splits, speeds up beside it, wake behind) before any in-game build.
 
+### Amendment 2026-10-05 (3) — rivers: augment Fox's shader instead of replacing it
+
+Human (5th river test, Fox vs ours A/B): ours is not better. Reasons found: our shader drops Fox's
+authored rapids foam (second base texture t4 through mask t5, which also blends transparency /
+reflection); the water body ignores shadow (bright reflection + ambient dominate); SSR with per-pixel
+jitter and no temporal filter makes dots; Fox has no SSR on rivers. Process error: for water we wrote a
+new shader instead of "Fox-exact copy first, then improve" (the rule used for tonemap / lighting).
+
+Decision: rivers default to Fox's shader (river = 0). River v2 keeps Fox's PS as the source of truth:
+- 3D: tessellate Fox's river meshes (triangle lists) and displace in a domain shader that interpolates
+  Fox's own VS outputs, so Fox's PS runs unchanged on real geometry;
+- extras as separate, switchable passes judged against Fox: water-body shadowing, riverbed caustics,
+  impact foam / wakes from the rebuilt simulation, reflected caustics on nearby surfaces, wetness;
+- SSR on rivers only if it can be made clean (no per-pixel jitter without a temporal filter).
+Validation in the frame emulator against Fox before any in-game build.
+
 ---
 
 ## ADR-0030 — Phase 6 plan: realistic sky, atmosphere and clouds within Fox's art direction
