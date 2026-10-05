@@ -14,6 +14,12 @@
 
 #include "water_common.hlsli"
 
+// Fox's TppPrimRiverTl family: TlHnmRpl (ac5c), TlRpl (b1c7), TlHnm (14fc), Tl (f6ee) share inputs, textures
+// and material constants; only the Rpl variants bind the screen-space ripple texture (t6, cb4[2].yzw).
+#ifndef MGSVCS_RIVER_RIPPLE
+#define MGSVCS_RIVER_RIPPLE 1
+#endif
+
 Texture2D g_rvBase : register(t0);
 Texture2D g_rvNormal : register(t1);
 TextureCube g_rvCube : register(t2);
@@ -133,9 +139,10 @@ RiverOut RiverMain(RiverIn i)
     float3 n2 = RvDecodeNormal(g_rvNormal.Sample(g_samplerLinearWrap, off.xy * 1.7 + sc.x * 3.3 * i.uv0 + 0.37).wy);
     // Fine normals alias into speckle at distance (no mip variance here): flatten them with distance.
     float distFlat = lerp(1.0, 0.3, saturate(viewZ / 35.0));
-    float3 nl = normalize(float3((n0.xy + n1.xy + n2.xy * 0.6 * flowDetail * saturate(1.0 - viewZ / 25.0)) * distFlat,
+    float3 nl = normalize(float3((n0.xy + n1.xy + n2.xy * 0.25 * flowDetail * saturate(1.0 - viewZ / 25.0)) * distFlat,
         n0.z * n1.z));
     float3 N = normalize(nl.x * i.tbn0 + nl.y * i.tbn1 + nl.z * i.tbn2);
+#if MGSVCS_RIVER_RIPPLE
     {
         float2 rippleUv = pixel / g_renderInfo.xy;
         float base = g_rvRipple.Sample(g_samplerLinearWrap, rippleUv).x;
@@ -148,6 +155,7 @@ RiverOut RiverMain(RiverIn i)
         float2 add = float2(dot(camX, rippleN), dot(camZ, rippleN)) * g_mat[2].y * rippleAmt;
         N = normalize(N + float3(add.x, 0.0, add.y));
     }
+#endif
     float fieldFoam = 0.0;
     if (online && g_w5.x > 0.5)
     {
@@ -262,13 +270,17 @@ RiverOut RiverMain(RiverIn i)
     if (ssrOn)
     {
         float4 ssr = RvSsr(wp, R, WIgn(pixel));
+        // fade screen-space reflections where the surface is rough (they scatter into noise) and far away
+        float calm = saturate(1.0 - length(N.xz - normalize(i.tbn2).xz) * 4.0) * saturate(1.0 - viewZ / 80.0);
+        ssr.a *= calm;
         refl = lerp(refl, ssr.rgb, ssr.a);
         ssrHit = ssr.a;
     }
 
     // ---- sun specular + glitter
     float3 spec = WSunSpecular(N, V, L, 0.006, 0.02, sunColor) * specBoost;
-    if (glitter > 0.0)
+    // Calm river (human 2026-10-05: "too much noise / distracting reflections"): no glitter sparkles on rivers.
+    if (false && glitter > 0.0)
     {
         float2 cell = floor(wp.xz * 14.0);
         float flick = floor(time * 8.0);
@@ -286,7 +298,10 @@ RiverOut RiverMain(RiverIn i)
     float rough = saturate(length(nl.xy) * 1.6 - 0.25);
     float ring = contact * contact * smoothstep(0.4, 0.8, streak + contact * 0.25);
     float whitewater = saturate(rough * streak - 0.45) * lerp(1.2, 0.5, flat);
-    float foam = ring + whitewater;
+    // Human 2026-10-05: banks all white; foam should only appear where water hits a hard surface.
+    // Shallow-based (ring) and noise-based (whitewater) foam are off; Fox's own overlay layer (Ol)
+    // still draws its authored whitewater. Impact foam comes with the river v2 simulation.
+    float foam = 0.0 * (ring + whitewater);
     if (sweValid > 0.0)
     {
         float2 fuvA = wp.xz * 0.9 - sweVel * frac(time / 1.6) * 1.6 * 0.9;

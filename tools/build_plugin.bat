@@ -74,6 +74,9 @@ copy /Y "%ROOT%\src\shaders\common\water_river.hlsli" "%ROOT%\dist\mgsvcs_shader
 copy /Y "%ROOT%\src\shaders\replacements\a0f7776719426909-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\replacements\30a362a39da5b301-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\replacements\ac5ca67fc05aac36-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\replacements\b1c7dd688928e3c6-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\replacements\14fce022f2506642-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\replacements\f6eec3b1d0aefa41-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\water_fft_init_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\water_fft_spectrum_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\water_fft_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul

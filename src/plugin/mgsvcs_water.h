@@ -59,8 +59,12 @@ static float g_waterSweFoam = 1.0f;
 static SRWLOCK g_waterLock = SRWLOCK_INIT;
 static int g_waterFailed = 0;
 static int g_waterReady = 0;
-static ID3D11PixelShader* g_waterFoxPs[3] = { NULL, NULL, NULL };   // near, far, river (Fox originals)
-static ID3D11PixelShader* g_waterOurPs[3] = { NULL, NULL, NULL };   // ours for the same slots
+// slots: 0 ocean near, 1 ocean far, 2..5 river Tl family (TlHnmRpl, TlRpl, TlHnm, Tl)
+static const int kWaterSlots = 6;
+static ID3D11PixelShader* g_waterFoxPs[6] = { NULL, NULL, NULL, NULL, NULL, NULL };   // Fox originals
+static ID3D11PixelShader* g_waterOurPs[6] = { NULL, NULL, NULL, NULL, NULL, NULL };   // ours for the same slots
+static const uint64_t kWaterSlotHash[6] = { 0xa0f7776719426909ULL, 0x30a362a39da5b301ULL, 0xac5ca67fc05aac36ULL,
+    0xb1c7dd688928e3c6ULL, 0x14fce022f2506642ULL, 0xf6eec3b1d0aefa41ULL };
 static ID3D11VertexShader* g_waterGridVs = NULL;
 static ID3D11ComputeShader* g_waterCsInit = NULL;
 static ID3D11ComputeShader* g_waterCsSpec = NULL;
@@ -284,6 +288,9 @@ static int water_prepare_locked(ID3D11Device* dev)
     g_waterOurPs[0] = water_ps(dev, "a0f7776719426909-ps_replace.hlsl");
     g_waterOurPs[1] = water_ps(dev, "30a362a39da5b301-ps_replace.hlsl");
     g_waterOurPs[2] = water_ps(dev, "ac5ca67fc05aac36-ps_replace.hlsl");
+    g_waterOurPs[3] = water_ps(dev, "b1c7dd688928e3c6-ps_replace.hlsl");
+    g_waterOurPs[4] = water_ps(dev, "14fce022f2506642-ps_replace.hlsl");
+    g_waterOurPs[5] = water_ps(dev, "f6eec3b1d0aefa41-ps_replace.hlsl");
     ok = ok && g_waterOurPs[0] && g_waterOurPs[1];
     {
         ID3DBlob* b = water_compile("water_ocean_grid_vs.hlsl", "vs_5_0", NULL);
@@ -482,7 +489,14 @@ static void water_on_create_ps(const void* bytecode, SIZE_T length, ID3D11PixelS
         return;
     }
     h = fnv1a64(bytecode, (size_t)length);
-    slot = h == kWaterOceanNearPsHash ? 0 : (h == kWaterOceanFarPsHash ? 1 : (h == kWaterRiverPsHash ? 2 : -1));
+    slot = -1;
+    for (int k = 0; k < kWaterSlots; ++k)
+    {
+        if (h == kWaterSlotHash[k])
+        {
+            slot = k;
+        }
+    }
     if (slot < 0)
     {
         return;
@@ -1142,16 +1156,23 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
         return 0;
     }
     ps = t_lastPs;
-    slot = ps == g_waterFoxPs[0] ? 0 : (ps == g_waterFoxPs[1] ? 1 : (ps == g_waterFoxPs[2] ? 2 : -1));
+    slot = -1;
+    for (int k = 0; k < kWaterSlots; ++k)
+    {
+        if (ps == g_waterFoxPs[k])
+        {
+            slot = k;
+        }
+    }
     if (slot < 0)
     {
         return 0;
     }
-    if (slot == 2 && !g_waterRiver)
+    if (slot >= 2 && !g_waterRiver)
     {
         return 0;
     }
-    if (slot == 2 && !g_waterLoggedRiverCall)
+    if (slot >= 2 && !g_waterLoggedRiverCall)
     {
         g_waterLoggedRiverCall = 1;
         log_core("mgsvcs_core: water river draw seen");
@@ -1164,7 +1185,7 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
     AcquireSRWLockExclusive(&g_waterLock);
     // Setup runs on the first water draw of any kind (ocean or river): a river-only map never draws the
     // ocean (in-game 2026-10-05: Afghanistan river stayed Fox because setup only ran from the ocean).
-    if (water_prepare_locked(dev) && (slot != 2 || g_waterOurPs[2] != NULL))
+    if (water_prepare_locked(dev) && (slot < 2 || g_waterOurPs[slot] != NULL))
     {
         double now = water_now();
         int newFrame = (now - g_waterLastOcean) > 0.004;
@@ -1192,7 +1213,7 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
             g_waterFrameIndex += 1.0f;   // one per water frame (ocean or river): river flow stamps
         }
         g_waterLastAny = now;
-        if (slot != 2 && newFrame)
+        if (slot < 2 && newFrame)
         {
             float dt = g_waterLastFft < 0.0 ? 0.016f : (float)(now - g_waterLastFft);
             dt = dt < 0.0f ? 0.0f : (dt > 0.1f ? 0.1f : dt);
@@ -1201,13 +1222,13 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
             water_run_fft(ctx, (float)fmod(now, 256.0), dt);
             g_waterCopyThisFrame = water_copy_scene(ctx, dev);
         }
-        if (slot != 2)
+        if (slot < 2)
         {
             g_waterLastOcean = now;
         }
         water_fill_params(params, (float)fmod(now, 256.0));
         ctx->UpdateSubresource(g_waterCb, 0, NULL, params, 0, 0);
-        if (slot == 2 && (now - g_waterLastRiver) > 0.004 && g_waterSwe && g_waterSweReady)
+        if (slot >= 2 && (now - g_waterLastRiver) > 0.004 && g_waterSwe && g_waterSweReady)
         {
             ID3D11Buffer* sceneCb = NULL;
             ID3D11ShaderResourceView* depth = NULL;
@@ -1230,13 +1251,13 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
             gi_release((IUnknown**)&sceneCb);
             gi_release((IUnknown**)&depth);
         }
-        if (slot == 2)
+        if (slot >= 2)
         {
             g_waterLastRiver = now;
         }
-        if (slot == 2)
+        if (slot >= 2)
         {
-            water_draw_with_ps(ctx, g_waterOurPs[2], ps, issue, fn, a, b, c);
+            water_draw_with_ps(ctx, g_waterOurPs[slot], ps, issue, fn, a, b, c);
             handled = 1;
             if (!g_waterLoggedRiver)
             {
@@ -1263,7 +1284,7 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
             water_draw_with_ps(ctx, g_waterOurPs[slot], ps, issue, fn, a, b, c);
             handled = 1;
         }
-        if (!g_waterLoggedRun && slot != 2)
+        if (!g_waterLoggedRun && slot < 2)
         {
             g_waterLoggedRun = 1;
             char line[160];
