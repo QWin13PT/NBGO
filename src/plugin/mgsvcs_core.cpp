@@ -4528,11 +4528,19 @@ struct JitterScope
     }
 };
 
+// mgsvcs_water.h: Fox draws rivers with DrawIndexedInstanced (found in-game 2026-10-05).
+static int water_draw_dii(ID3D11DeviceContext* self, void* orig, UINT count, UINT instances, UINT start, INT base,
+    UINT startInstance);
+
 static void STDMETHODCALLTYPE HookDrawIndexedInstanced(ID3D11DeviceContext* self, UINT count, UINT instances,
     UINT start, INT base, UINT startInstance)
 {
     DrawIndexedInstancedFn orig = reinterpret_cast<DrawIndexedInstancedFn>(find_vtable_orig(g_diiOrig, self));
     JitterScope jitter(self);
+    if (water_draw_dii(self, reinterpret_cast<void*>(orig), count, instances, start, base, startInstance))
+    {
+        return;
+    }
     if (orig != NULL)
     {
         orig(self, count, instances, start, base, startInstance);
@@ -6206,6 +6214,12 @@ static void patch_context_draws(void* ctx)
             g_executeOrig, "ExecuteCommandList");
     }
 #endif
+    if (water_armed())
+    {
+        // Rivers are instanced draws: hook them for water even without DLAA (idempotent if DLAA did).
+        patch_slot_per_vtable(ctx, kDrawIndexedInstancedSlot, reinterpret_cast<void*>(&HookDrawIndexedInstanced),
+            g_diiOrig, "DrawIndexedInstanced");
+    }
     if (g_dlaaCamera || g_dlaaEnable)
     {
         patch_slot_per_vtable(ctx, kMapSlot, reinterpret_cast<void*>(&HookMap), g_mapOrig, "Map");
