@@ -1,8 +1,10 @@
 # STATE
 
-Last updated: 2026-10-04
+Last updated: 2026-10-05
 
 ## Current phase
+
+**Phase 7 water v1 built overnight (pulled forward by human), awaiting first in-game test** — ADR-0031 + amendment, checklist below.
 
 **Phase 6 — sky, atmosphere, clouds (planning).** Phase 5 gate passed (human 2026-10-04): contact shadows (Bend) + GI package (SSILVB, bitmask AO, AO on indirect, multi-bounce, ambient level), menu-tunable. Open, non-blocking: contact-shadow wedge artefacts, draw-distance blue-coverage check, lamp/ambient split.
 
@@ -71,13 +73,18 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] Water recon script `tools/rdc_find_water.py` runs headless; baseline found Fox forward-transparent path (FINDINGS § Water)
 - [x] Water captures: MB ocean day + overcast, Afghanistan river (human 2026-10-05)
 - [x] Water scan → FINDINGS § Water, passes.md; ADR-0031 proposed (W0–W8)
-- [ ] ADR-0031 approval: order / sea state / rivers timing (human)
-- [ ] W0 remainder: decode 64×64 RGBA32F wave textures + ocean constants; underwater capture
+- [x] W0: Fox ocean = TppFourierOceanHQ (64x64 FFT), river PS decoded; sky drawn after ocean (FINDINGS § Water)
+- [x] ADR-0031 open questions: defaults taken overnight (W1 first, calm sea, rivers included); human can change all in menu
+- [x] Water build v1 (ADR-0031 amendment): FFT 3 cascades, 3D grid, ocean PS, river PS, caustics, interaction field; F2 + menu; compiles + plugin builds
+- [x] Offline replay checks: ocean (MB day/overcast, analytic fallback), river 3 tuning passes (refraction, caustics, foam)
+- [ ] **In-game first test (human)**: Mother Base ocean + an Afghanistan/Africa river; F2 A/B; menu Water views
+- [ ] Perf: measure water ms (uncapped) -> bench_report.md
+- [ ] Not built: world-space foam advection downstream of rocks, underwater camera, rain, night/NVG check
 - [x] In-game menu (ADR-0028) steps 1–3: **VERIFIED** human 2026-10-04 ("works great"; log: menu visible, 6 live AO recompiles, Save). Corner HUD now off by default. deploy.py keeps menu-saved INI values. Next: step 4 (live sliders for the rest) / 5 (presets)
 
 ## HUMAN ACTION REQUIRED
 
-Rename `dinput8.dll.off` back to `dinput8.dll` (IHHook). Answer ADR-0031 open questions.
+First water test: rename dinput8.dll.off -> dinput8.dll, `python tools/deploy.py`, Mother Base sea + a river, F2 A/B, send log + screenshots (see chat).
 
 ## Next
 

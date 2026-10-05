@@ -353,6 +353,22 @@ Recon 2026-10-04/05 (`tools/rdc_find_water.py`), captures `water_ocean_mb`, `wat
 
 River = translucent with refraction + depth (absorption) + cube/sky reflection; ocean = opaque-ish displaced grid with sky-only reflection. Different pipelines → different upgrade tracks (ADR-0031 W1 ocean, W7 river).
 
+### Fox water shaders decoded (2026-10-05, annotated disassembly; `tools/rdc_dump_shader_asm.py`, plugin asm dumps)
+
+**VERIFIED (debug names in the DXBC):**
+
+| Item | Value |
+|---|---|
+| Ocean source | `Primitive_TppFourierOceanHQ_vs/ps.hlsl` — Fox's ocean **is** an FFT ocean, 64x64 (`inDisplacementTexture2`, `inGradientTexture`, RGBA32F) |
+| Ocean VS | displacement sampled at world xz / `m_materials[1].w` (32 m) plus a 0.2x far copy, blended by distance; world from `m_world` (row 1 w = sea level); outputs o1 = (xz / 32, clip w), o2 = (displaced world, wind attenuation), o3 = cascade-0 shadow position |
+| Ocean PS textures | t1 gradient, t2 whitecap, t3 foam noise, t4 normal detail, t5 foam (3 masks), **t12 `g_tex_fog` = 1710 is the VolFog atlas (not a sky panorama)**, t13 depth, t14 shadow |
+| Ocean PS lighting | hand-tuned colours (no sky input): ambient (0.135,0.195,0.255)x exposure adaptation x sun factor x (0.096,0.2,0.38); sky reflection (0.06..0.135, 0.105..0.22, 0.195..0.28); pow fresnel; sun disk pow(LdotR, 5000); SSS; foam from textures; fake "distortion" darkening (no refraction) |
+| Ocean PS output | VolFog applied, then **TppTonemap(`cPSMaterial[4].xyz`) + gamma in-shader**; alpha = saturate((sceneZ - waterZ) / 2), premultiplied; writes SV_Target0/1 |
+| Sun | direction `cPSObject.m_localParam[0]` (cb5[9]); ocean colour exposure.z x `cPSMaterial[7]`; river colour exposure.z x cb5[10] |
+| River PS | two scrolling normal layers (`cPSMaterial[0]` offsets, `[6]` scales), **t6 `inRippleTexture` = Fox screen-space ripples (512x288)**, cubemap t2, scene copy t3 decoded from gamma, hemisphere ambient cb3[0..1], TBN in TEXCOORD6..8, world position TEXCOORD4; **no tonemap**; fog + gamma; soft depth blend |
+| Draw order | **the sky is not in the frame when the ocean draws** (pre-ocean frame of `water2_ocean_mb` is flat grey behind the water) |
+| Fox cbuffer layout | cPSScene: projectionView, projection, view, shadowProjection, shadowProjection2, eyepos [20], projectionParam [21] (viewZ = z / (d - w)), viewport, exposure [23], fogParam[3] [24..26], fogColor, cameraCenterOffset, shadowMapResolutions [29] |
+
 **HYPOTHESIS:** `a7f926bb5a2ec8a6` is glass or a generic transparent material (meshes are 18–78 indices, within ~5 m of the camera). Fox water probably uses the same scaffolding (scene copy for refraction, depth for absorption, cube for reflection). Confirm with water captures.
 
 

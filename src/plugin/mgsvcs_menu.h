@@ -290,6 +290,34 @@ static void menu_save(void)
     ok &= ini_set_float("tonemap", "gt_pedestal", g_gtPedestal);
     ok &= ini_set_float("grade", "contrast", g_gradeContrast);
     ok &= ini_set_float("grade", "saturation", g_gradeSaturation);
+    ok &= ini_set_int("water", "waves_3d", g_waterWaves3d);
+    ok &= ini_set_float("water", "wave_height", g_waterHeight);
+    ok &= ini_set_float("water", "choppiness", g_waterChop);
+    ok &= ini_set_float("water", "wind_speed", g_waterWind);
+    ok &= ini_set_float("water", "wind_dir", g_waterWindDir);
+    ok &= ini_set_float("water", "fetch", g_waterFetch);
+    ok &= ini_set_float("water", "spread", g_waterSpread);
+    ok &= ini_set_float("water", "swell", g_waterSwell);
+    ok &= ini_set_float("water", "fade_end", g_waterFadeEnd);
+    ok &= ini_set_float("water", "detail", g_waterDetail);
+    ok &= ini_set_float("water", "intensity", g_waterIntensity);
+    ok &= ini_set_int("water", "ssr", g_waterSsr);
+    ok &= ini_set_float("water", "refraction", g_waterRefraction);
+    ok &= ini_set_float("water", "clarity", g_waterClarity);
+    ok &= ini_set_float("water", "subsurface", g_waterSss);
+    ok &= ini_set_float("water", "specular", g_waterSpec);
+    ok &= ini_set_float("water", "glitter", g_waterGlitter);
+    ok &= ini_set_float("water", "foam", g_waterFoam);
+    ok &= ini_set_float("water", "foam_bias", g_waterFoamBias);
+    ok &= ini_set_float("water", "foam_decay", g_waterFoamDecay);
+    ok &= ini_set_float("water", "shore_width", g_waterShore);
+    ok &= ini_set_int("water", "river", g_waterRiver);
+    ok &= ini_set_float("water", "river_flow", g_waterRiverFlow);
+    ok &= ini_set_float("water", "river_foam", g_waterRiverFoam);
+    ok &= ini_set_float("water", "river_clarity", g_waterRiverClarity);
+    ok &= ini_set_float("water", "ripples", g_waterRipple);
+    ok &= ini_set_float("water", "caustics", g_waterCaustics);
+    ok &= ini_set_int("water", "interaction", g_waterInteract);
     ok &= ini_set_int("core", "status_hud", g_statusHud);
     sprintf_s(g_menuStatus, sizeof(g_menuStatus), ok ? "Saved to mgsvcs.ini" : "Save failed (mgsvcs.ini missing a section?)");
     g_menuStatusTick = GetTickCount();
@@ -445,6 +473,94 @@ static void menu_draw_ui(void)
         else
         {
             menu_off_note("[gi] enable = 1 (and [tonemap] probe = 1)");
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Water", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        menu_help("FFT ocean (3 wave sizes), real 3D waves, reflections of nearby objects, see-through "
+            "shallow water, foam, glitter and the halo around the sun's reflection; rivers get the same "
+            "lighting plus flowing foam around rocks and Snake. F2 = ours / Fox. All sliders apply live "
+            "except where marked.");
+        if (water_armed())
+        {
+            int live = g_waterLive;
+            ImGui::RadioButton("Ours##water", &live, 1);
+            ImGui::SameLine();
+            ImGui::RadioButton("Fox##water", &live, 0);
+            g_waterLive = live;
+            if (g_waterFailed)
+            {
+                ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "Water setup failed - see mgsvcs_core.log");
+            }
+            ImGui::Combo("View##water", &g_waterDebug, "Final Normals Foam Reflection (red = SSR hit) Water transmittance Slope variance ");
+            if (ImGui::TreeNodeEx("Waves##water", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                bool w3 = g_waterWaves3d != 0;
+                if (ImGui::Checkbox("3D waves (our dense surface)##water", &w3))
+                {
+                    g_waterWaves3d = w3 ? 1 : 0;
+                }
+                ImGui::SliderFloat("Wave height##water", &g_waterHeight, 0.0f, 3.0f, "%.2f");
+                ImGui::SliderFloat("Choppiness##water", &g_waterChop, 0.0f, 2.0f, "%.2f");
+                ImGui::SliderFloat("Wind speed (m/s)##water", &g_waterWind, 0.5f, 25.0f, "%.1f");
+                ImGui::SliderFloat("Wind direction##water", &g_waterWindDir, -180.0f, 180.0f, "%.0f deg");
+                ImGui::SliderFloat("Fetch (km)##water", &g_waterFetch, 1.0f, 500.0f, "%.0f");
+                ImGui::SliderFloat("Directional spread##water", &g_waterSpread, 1.0f, 30.0f, "%.1f");
+                ImGui::SliderFloat("Swell##water", &g_waterSwell, 0.0f, 1.0f, "%.2f");
+                ImGui::SliderFloat("Wave fade distance (m)##water", &g_waterFadeEnd, 50.0f, 3000.0f, "%.0f");
+                ImGui::SliderFloat("Fine ripples##water", &g_waterDetail, 0.0f, 2.0f, "%.2f");
+                menu_help("Wind, fetch (distance the wind blows over open water), spread and swell rebuild "
+                    "the wave spectrum. Fox's boats, buoyancy and swimming do not see our waves: big waves "
+                    "can clip through objects. Height 1 with wind 6-8 is calm and safe.");
+                ImGui::TreePop();
+            }
+            if (ImGui::TreeNodeEx("Look##water", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                ImGui::SliderFloat("Brightness##water", &g_waterIntensity, 0.2f, 2.0f, "%.2f");
+                bool ssr = g_waterSsr != 0;
+                if (ImGui::Checkbox("Reflect nearby objects (SSR)##water", &ssr))
+                {
+                    g_waterSsr = ssr ? 1 : 0;
+                }
+                ImGui::SliderFloat("Refraction##water", &g_waterRefraction, 0.0f, 3.0f, "%.2f");
+                ImGui::SliderFloat("Clarity (m)##water", &g_waterClarity, 0.5f, 40.0f, "%.1f");
+                ImGui::SliderFloat("Subsurface glow##water", &g_waterSss, 0.0f, 4.0f, "%.2f");
+                ImGui::SliderFloat("Sun specular##water", &g_waterSpec, 0.0f, 4.0f, "%.2f");
+                ImGui::SliderFloat("Glitter + aureole##water", &g_waterGlitter, 0.0f, 4.0f, "%.2f");
+                ImGui::SliderFloat("Caustics##water", &g_waterCaustics, 0.0f, 3.0f, "%.2f");
+                bool inter = g_waterInteract != 0;
+                if (ImGui::Checkbox("Interaction (ripples, wakes, contact foam)##water", &inter))
+                {
+                    g_waterInteract = inter ? 1 : 0;
+                }
+                ImGui::TreePop();
+            }
+            if (ImGui::TreeNodeEx("Foam##water", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                ImGui::SliderFloat("Foam amount##water", &g_waterFoam, 0.0f, 3.0f, "%.2f");
+                ImGui::SliderFloat("Whitecap threshold##water", &g_waterFoamBias, 0.0f, 1.2f, "%.2f");
+                ImGui::SliderFloat("Foam lifetime (s)##water", &g_waterFoamDecay, 0.1f, 10.0f, "%.1f");
+                ImGui::SliderFloat("Shore / contact foam width (m)##water", &g_waterShore, 0.05f, 6.0f, "%.2f");
+                ImGui::TreePop();
+            }
+            if (ImGui::TreeNodeEx("Rivers##water", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                bool rv = g_waterRiver != 0;
+                if (ImGui::Checkbox("Our river shading##water", &rv))
+                {
+                    g_waterRiver = rv ? 1 : 0;
+                }
+                ImGui::SliderFloat("Flow detail##water", &g_waterRiverFlow, 0.0f, 3.0f, "%.2f");
+                ImGui::SliderFloat("White water##water", &g_waterRiverFoam, 0.0f, 3.0f, "%.2f");
+                ImGui::SliderFloat("River clarity##water", &g_waterRiverClarity, 0.2f, 4.0f, "%.2f");
+                ImGui::SliderFloat("Ripples##water", &g_waterRipple, 0.0f, 3.0f, "%.2f");
+                ImGui::TreePop();
+            }
+        }
+        else
+        {
+            menu_off_note("[water] enable = 1");
         }
     }
 

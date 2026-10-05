@@ -1,0 +1,1012 @@
+// MGSV-CS water (ADR-0031): FFT ocean, 3D wave surface, our ocean + river shading.
+// Included once from mgsvcs_core.cpp (after the GI block, before the menu). Uses core helpers:
+// log_core, read_whole_file, fnv1a64, gi_release, g_origPSSet, t_lastPs/t_lastPsCtx, CsDrawFn.
+//
+// Per frame, at the first Fox ocean draw (Primitive_TppFourierOceanHQ, PS a0f7…/30a3…):
+//   1. FFT: spectrum -> 2x IFFT (rows, columns) -> assemble (displacement, slopes, foam) -> slope mips
+//   2. copy of the colour target (refraction / SSR source; Fox has no sky in it yet)
+//   3. 3D waves on: draw our camera-centred grid (water_ocean_grid_vs + our ocean PS) once and skip
+//      every Fox ocean tile this frame. 3D waves off: each Fox tile is drawn with our ocean PS.
+// River (PS ac5c…): drawn with our river PS (Fox's inputs + b12).
+// F2 toggles ours / Fox. Everything is restored after each of our draws.
+
+static const uint64_t kWaterOceanNearPsHash = 0xa0f7776719426909ULL;
+static const uint64_t kWaterOceanFarPsHash = 0x30a362a39da5b301ULL;
+static const uint64_t kWaterRiverPsHash = 0xac5ca67fc05aac36ULL;
+static const UINT kWaterFftN = 256;
+static const UINT kWaterSlot = 20;   // t20.. our SRVs in the water pixel shaders
+
+// ---- settings (INI [water], menu)
+static int g_waterEnable = 1;
+static volatile int g_waterLive = 1;   // 0 Fox, 1 ours
+static int g_waterHotkey = VK_F2;
+static int g_waterDebug = 0;           // 0 off, 1 normals, 2 foam, 3 reflection, 4 transmittance, 5 slope variance
+static float g_waterIntensity = 1.0f;
+static float g_waterHeight = 1.0f;     // wave height scale
+static float g_waterChop = 1.1f;       // horizontal (choppy) displacement
+static float g_waterDetail = 0.35f;
+static int g_waterSsr = 1;
+static float g_waterRefraction = 1.0f;
+static float g_waterFoam = 1.0f;
+static float g_waterSss = 1.0f;
+static float g_waterGlitter = 1.0f;
+static float g_waterClarity = 8.0f;    // metres of visibility
+static float g_waterShore = 1.5f;      // shore / contact foam width (m)
+static float g_waterSpec = 1.0f;
+static int g_waterWaves3d = 1;
+static float g_waterFadeEnd = 600.0f;  // 3D displacement fades out by this distance (m)
+static float g_waterWind = 6.5f;       // m/s
+static float g_waterWindDir = 37.0f;   // degrees (Fox's ocean material wind (0.8, 0.6))
+static float g_waterFetch = 80.0f;     // km
+static float g_waterSpread = 6.0f;
+static float g_waterSwell = 0.2f;
+static float g_waterFoamBias = 0.75f;  // Jacobian below this makes whitecaps
+static float g_waterFoamDecay = 2.5f;  // seconds
+static int g_waterRiver = 1;
+static float g_waterRiverFlow = 1.0f;
+static float g_waterRiverFoam = 1.0f;
+static float g_waterRiverClarity = 1.0f;
+static float g_waterRipple = 1.0f;
+static int g_waterInteract = 1;
+static float g_waterCaustics = 1.0f;
+
+// ---- runtime
+static SRWLOCK g_waterLock = SRWLOCK_INIT;
+static int g_waterFailed = 0;
+static int g_waterReady = 0;
+static ID3D11PixelShader* g_waterFoxPs[3] = { NULL, NULL, NULL };   // near, far, river (Fox originals)
+static ID3D11PixelShader* g_waterOurPs[3] = { NULL, NULL, NULL };   // ours for the same slots
+static ID3D11VertexShader* g_waterGridVs = NULL;
+static ID3D11ComputeShader* g_waterCsInit = NULL;
+static ID3D11ComputeShader* g_waterCsSpec = NULL;
+static ID3D11ComputeShader* g_waterCsFftH = NULL;
+static ID3D11ComputeShader* g_waterCsFftV = NULL;
+static ID3D11ComputeShader* g_waterCsAssemble = NULL;
+static ID3D11RasterizerState* g_waterRs = NULL;
+static ID3D11Buffer* g_waterCb = NULL;      // b12 (PS/VS)
+static ID3D11Buffer* g_waterFftCb = NULL;   // b13 (CS)
+// FFT textures (Texture2DArray, 3 cascades)
+static ID3D11Texture2D* g_waterTex[9];      // h0, A0, B0, A1, B1, disp, slope, foam0, foam1
+static ID3D11ShaderResourceView* g_waterSrv[9];
+static ID3D11UnorderedAccessView* g_waterUav[9];
+enum { kWH0 = 0, kWA0, kWB0, kWA1, kWB1, kWDisp, kWSlope, kWFoam0, kWFoam1 };
+static int g_waterFoamPing = 0;
+static int g_waterH0Valid = 0;
+static float g_waterH0Key[6] = { 0, 0, 0, 0, 0, 0 };
+static int g_waterFftValid = 0;
+// interaction field (water_field_cs): state ping-pong, shading output, marks, centre
+static ID3D11ComputeShader* g_waterCsField = NULL;
+static ID3D11ComputeShader* g_waterCsFieldCentre = NULL;
+static ID3D11Buffer* g_waterFieldCb = NULL;
+static ID3D11Texture2D* g_waterFieldTex[4] = { NULL, NULL, NULL, NULL };   // state0, state1, out, marks
+static ID3D11ShaderResourceView* g_waterFieldSrv[3] = { NULL, NULL, NULL };
+static ID3D11UnorderedAccessView* g_waterFieldUav[4] = { NULL, NULL, NULL, NULL };
+static ID3D11Buffer* g_waterCentreBuf = NULL;
+static ID3D11UnorderedAccessView* g_waterCentreUav = NULL;
+static int g_waterFieldPing = 0;
+static int g_waterFieldReady = 0;
+static const float kWaterFieldSize = 64.0f;
+static double g_waterLastAny = -1.0;
+static double g_waterLastField = -1.0;
+// scene copy
+static ID3D11Texture2D* g_waterCopyTex = NULL;
+static ID3D11ShaderResourceView* g_waterCopySrv = NULL;
+static UINT g_waterCopyW = 0, g_waterCopyH = 0;
+static DXGI_FORMAT g_waterCopyFmt = DXGI_FORMAT_UNKNOWN;
+// remembered from near-ocean draws (the far variant binds neither)
+static ID3D11ShaderResourceView* g_waterShadowSrv = NULL;
+static ID3D11Buffer* g_waterLightCb = NULL;
+// frame tracking
+static LARGE_INTEGER g_waterQpcFreq = { 0 };
+static LARGE_INTEGER g_waterQpcStart = { 0 };
+static double g_waterLastOcean = -1.0;
+static double g_waterLastFft = -1.0;
+static int g_waterGridDrawnThisFrame = 0;
+static int g_waterCopyThisFrame = 0;
+static float g_waterFrameIndex = 0.0f;
+static int g_waterLoggedRun = 0;
+static int g_waterLoggedRiver = 0;
+static int g_waterLoggedGrid = 0;
+
+static int water_armed(void)
+{
+    return g_waterEnable;
+}
+
+static double water_now(void)
+{
+    LARGE_INTEGER t;
+    if (g_waterQpcFreq.QuadPart == 0)
+    {
+        QueryPerformanceFrequency(&g_waterQpcFreq);
+        QueryPerformanceCounter(&g_waterQpcStart);
+    }
+    QueryPerformanceCounter(&t);
+    return (double)(t.QuadPart - g_waterQpcStart.QuadPart) / (double)g_waterQpcFreq.QuadPart;
+}
+
+static ID3DBlob* water_compile_entry(const char* file, const char* target, const D3D_SHADER_MACRO* macros, const char* entry)
+{
+    char path[160];
+    char* src;
+    ID3DBlob* blob = NULL;
+    ID3DBlob* err = NULL;
+    sprintf_s(path, sizeof(path), "mgsvcs_shaders\\%s", file);
+    src = read_whole_file(path);
+    if (src == NULL)
+    {
+        char line[200];
+        sprintf_s(line, sizeof(line), "mgsvcs_core: water missing %s", path);
+        log_core(line);
+        return NULL;
+    }
+    if (FAILED(D3DCompile(src, strlen(src), path, macros, D3D_COMPILE_STANDARD_FILE_INCLUDE, entry, target,
+            D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err)))
+    {
+        char line[200];
+        sprintf_s(line, sizeof(line), "mgsvcs_core: water compile failed: %s", file);
+        log_core(line);
+        if (err != NULL)
+        {
+            log_core((const char*)err->GetBufferPointer());
+        }
+        blob = NULL;
+    }
+    if (err != NULL)
+    {
+        err->Release();
+    }
+    free(src);
+    return blob;
+}
+
+static ID3DBlob* water_compile(const char* file, const char* target, const D3D_SHADER_MACRO* macros)
+{
+    return water_compile_entry(file, target, macros, "main");
+}
+
+static ID3D11ComputeShader* water_cs_entry(ID3D11Device* dev, const char* file, const D3D_SHADER_MACRO* macros, const char* entry)
+{
+    ID3D11ComputeShader* cs = NULL;
+    ID3DBlob* b = water_compile_entry(file, "cs_5_0", macros, entry);
+    if (b != NULL)
+    {
+        g_inCreateMagenta = 1;
+        if (FAILED(dev->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), NULL, &cs)))
+        {
+            cs = NULL;
+        }
+        g_inCreateMagenta = 0;
+        b->Release();
+    }
+    return cs;
+}
+
+static ID3D11ComputeShader* water_cs(ID3D11Device* dev, const char* file, const D3D_SHADER_MACRO* macros)
+{
+    return water_cs_entry(dev, file, macros, "main");
+}
+
+static ID3D11PixelShader* water_ps(ID3D11Device* dev, const char* file)
+{
+    ID3D11PixelShader* ps = NULL;
+    ID3DBlob* b = water_compile(file, "ps_5_0", NULL);
+    if (b != NULL)
+    {
+        g_inCreateMagenta = 1;
+        if (FAILED(dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), NULL, &ps)))
+        {
+            ps = NULL;
+        }
+        g_inCreateMagenta = 0;
+        b->Release();
+    }
+    return ps;
+}
+
+static int water_make_array(ID3D11Device* dev, int idx, DXGI_FORMAT fmt, int mips)
+{
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = kWaterFftN;
+    td.Height = kWaterFftN;
+    td.MipLevels = mips ? 0 : 1;
+    td.ArraySize = 3;
+    td.Format = fmt;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | (mips ? D3D11_BIND_RENDER_TARGET : 0);
+    td.MiscFlags = mips ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0;
+    if (FAILED(dev->CreateTexture2D(&td, NULL, &g_waterTex[idx])))
+    {
+        return 0;
+    }
+    D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+    ud.Format = fmt;
+    ud.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY;
+    ud.Texture2DArray.MipSlice = 0;
+    ud.Texture2DArray.FirstArraySlice = 0;
+    ud.Texture2DArray.ArraySize = 3;
+    return SUCCEEDED(dev->CreateShaderResourceView(g_waterTex[idx], NULL, &g_waterSrv[idx])) &&
+        SUCCEEDED(dev->CreateUnorderedAccessView(g_waterTex[idx], &ud, &g_waterUav[idx]));
+}
+
+static int water_prepare_locked(ID3D11Device* dev)
+{
+    if (g_waterReady || g_waterFailed)
+    {
+        return g_waterReady;
+    }
+    D3D_SHADER_MACRO vert[2] = { { "MGSVCS_FFT_VERTICAL", "1" }, { NULL, NULL } };
+    int ok = 1;
+    g_waterCsInit = water_cs(dev, "water_fft_init_cs.hlsl", NULL);
+    g_waterCsSpec = water_cs(dev, "water_fft_spectrum_cs.hlsl", NULL);
+    g_waterCsFftH = water_cs(dev, "water_fft_cs.hlsl", NULL);
+    g_waterCsFftV = water_cs(dev, "water_fft_cs.hlsl", vert);
+    g_waterCsAssemble = water_cs(dev, "water_fft_assemble_cs.hlsl", NULL);
+    ok = g_waterCsInit && g_waterCsSpec && g_waterCsFftH && g_waterCsFftV && g_waterCsAssemble;
+    g_waterOurPs[0] = water_ps(dev, "a0f7776719426909-ps_replace.hlsl");
+    g_waterOurPs[1] = water_ps(dev, "30a362a39da5b301-ps_replace.hlsl");
+    g_waterOurPs[2] = water_ps(dev, "ac5ca67fc05aac36-ps_replace.hlsl");
+    ok = ok && g_waterOurPs[0] && g_waterOurPs[1];
+    {
+        ID3DBlob* b = water_compile("water_ocean_grid_vs.hlsl", "vs_5_0", NULL);
+        if (b != NULL)
+        {
+            if (FAILED(dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), NULL, &g_waterGridVs)))
+            {
+                g_waterGridVs = NULL;
+            }
+            b->Release();
+        }
+    }
+    if (ok)
+    {
+        ok = water_make_array(dev, kWH0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0) &&
+            water_make_array(dev, kWA0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0) &&
+            water_make_array(dev, kWB0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0) &&
+            water_make_array(dev, kWA1, DXGI_FORMAT_R32G32B32A32_FLOAT, 0) &&
+            water_make_array(dev, kWB1, DXGI_FORMAT_R32G32B32A32_FLOAT, 0) &&
+            water_make_array(dev, kWDisp, DXGI_FORMAT_R16G16B16A16_FLOAT, 1) &&
+            water_make_array(dev, kWSlope, DXGI_FORMAT_R16G16B16A16_FLOAT, 1) &&
+            water_make_array(dev, kWFoam0, DXGI_FORMAT_R16_FLOAT, 0) &&
+            water_make_array(dev, kWFoam1, DXGI_FORMAT_R16_FLOAT, 0);
+    }
+    if (ok)
+    {
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = 8 * 16;
+        bd.Usage = D3D11_USAGE_DEFAULT;
+        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        ok = SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_waterCb)) && SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_waterFftCb));
+    }
+    if (ok)
+    {
+        // Interaction field: optional (water works without it).
+        int fok = 1;
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = 256;
+        td.Height = 256;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        g_waterCsField = water_cs(dev, "water_field_cs.hlsl", NULL);
+        g_waterCsFieldCentre = water_cs_entry(dev, "water_field_cs.hlsl", NULL, "centre_main");
+        fok = g_waterCsField != NULL && g_waterCsFieldCentre != NULL;
+        for (int i = 0; i < 3 && fok; ++i)
+        {
+            fok = SUCCEEDED(dev->CreateTexture2D(&td, NULL, &g_waterFieldTex[i])) &&
+                SUCCEEDED(dev->CreateShaderResourceView(g_waterFieldTex[i], NULL, &g_waterFieldSrv[i])) &&
+                SUCCEEDED(dev->CreateUnorderedAccessView(g_waterFieldTex[i], NULL, &g_waterFieldUav[i]));
+        }
+        if (fok)
+        {
+            td.Format = DXGI_FORMAT_R32_UINT;
+            td.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+            fok = SUCCEEDED(dev->CreateTexture2D(&td, NULL, &g_waterFieldTex[3])) &&
+                SUCCEEDED(dev->CreateUnorderedAccessView(g_waterFieldTex[3], NULL, &g_waterFieldUav[3]));
+        }
+        if (fok)
+        {
+            int init[2] = { 0x7fffffff, 0x7fffffff };
+            D3D11_BUFFER_DESC bd = {};
+            D3D11_SUBRESOURCE_DATA sd = {};
+            D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+            bd.ByteWidth = sizeof(init);
+            bd.Usage = D3D11_USAGE_DEFAULT;
+            bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+            sd.pSysMem = init;
+            ud.Format = DXGI_FORMAT_R32_SINT;
+            ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+            ud.Buffer.NumElements = 2;
+            fok = SUCCEEDED(dev->CreateBuffer(&bd, &sd, &g_waterCentreBuf)) &&
+                SUCCEEDED(dev->CreateUnorderedAccessView(g_waterCentreBuf, &ud, &g_waterCentreUav));
+        }
+        if (fok)
+        {
+            D3D11_BUFFER_DESC bd = {};
+            bd.ByteWidth = 2 * 16;
+            bd.Usage = D3D11_USAGE_DEFAULT;
+            bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            fok = SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_waterFieldCb));
+        }
+        g_waterFieldReady = fok;
+        log_core(fok ? "mgsvcs_core: water interaction field ready" : "mgsvcs_core: water interaction field failed (off)");
+    }
+    if (ok)
+    {
+        D3D11_RASTERIZER_DESC rd = {};
+        rd.FillMode = D3D11_FILL_SOLID;
+        rd.CullMode = D3D11_CULL_NONE;
+        rd.DepthClipEnable = TRUE;
+        ok = SUCCEEDED(dev->CreateRasterizerState(&rd, &g_waterRs));
+    }
+    if (!ok)
+    {
+        g_waterFailed = 1;
+        log_core("mgsvcs_core: water setup failed (water stays Fox)");
+        return 0;
+    }
+    g_waterReady = 1;
+    log_core(g_waterGridVs != NULL ? "mgsvcs_core: water ready (FFT, ocean, grid)" :
+                                     "mgsvcs_core: water ready (FFT, ocean; no grid VS -> Fox tiles)");
+    if (g_waterOurPs[2] == NULL)
+    {
+        log_core("mgsvcs_core: water river shader missing (river stays Fox)");
+    }
+    return 1;
+}
+
+// Called from HookCreatePixelShader for every Fox pixel shader.
+static void water_on_create_ps(const void* bytecode, SIZE_T length, ID3D11PixelShader* ps)
+{
+    int slot = -1;
+    uint64_t h;
+    if (!water_armed() || bytecode == NULL || length == 0 || ps == NULL)
+    {
+        return;
+    }
+    h = fnv1a64(bytecode, (size_t)length);
+    slot = h == kWaterOceanNearPsHash ? 0 : (h == kWaterOceanFarPsHash ? 1 : (h == kWaterRiverPsHash ? 2 : -1));
+    if (slot < 0)
+    {
+        return;
+    }
+    AcquireSRWLockExclusive(&g_waterLock);
+    if (g_waterFoxPs[slot] != ps)
+    {
+        if (g_waterFoxPs[slot] != NULL)
+        {
+            g_waterFoxPs[slot]->Release();
+        }
+        g_waterFoxPs[slot] = ps;
+        ps->AddRef();
+    }
+    ReleaseSRWLockExclusive(&g_waterLock);
+    {
+        char line[96];
+        sprintf_s(line, sizeof(line), "mgsvcs_core: water captured %016llx", (unsigned long long)h);
+        log_core(line);
+    }
+}
+
+static void water_fill_params(float p[32], float time)
+{
+    memset(p, 0, 32 * sizeof(float));
+    p[0] = 31.0f;
+    p[1] = time;
+    p[2] = (float)g_waterDebug;
+    p[3] = g_waterIntensity;
+    p[4] = g_waterHeight;
+    p[5] = g_waterChop;
+    p[6] = g_waterDetail;
+    p[7] = (float)(g_waterWaves3d && g_waterGridVs != NULL);
+    p[8] = (float)g_waterSsr;
+    p[9] = g_waterRefraction;
+    p[10] = g_waterFoam;
+    p[11] = g_waterSss;
+    p[12] = g_waterGlitter;
+    p[13] = g_waterClarity;
+    p[14] = g_waterShore;
+    p[15] = g_waterSpec;
+    p[16] = 250.0f;
+    p[17] = 37.0f;
+    p[18] = 5.5f;
+    p[19] = g_waterFadeEnd;
+    p[20] = (float)(g_waterInteract && g_waterFieldReady && g_waterLastField >= 0.0);
+    p[21] = g_waterCaustics;
+    p[23] = kWaterFieldSize;
+    p[24] = g_waterRiverFlow;
+    p[25] = g_waterRiverFoam;
+    p[26] = g_waterRiverClarity;
+    p[27] = g_waterRipple;
+    p[28] = g_waterFrameIndex;
+    p[29] = (float)g_waterCopyThisFrame;
+    p[30] = (float)g_waterFftValid;
+    p[31] = 0.0f;
+}
+
+// FFT for this frame, on ctx. Saves and restores every CS binding it touches.
+static void water_run_fft(ID3D11DeviceContext* ctx, float time, float dt)
+{
+    ID3D11ComputeShader* oldCs = NULL;
+    ID3D11ClassInstance* oldInst[16];
+    UINT oldInstCount = 16;
+    ID3D11Buffer* oldCb13 = NULL;
+    ID3D11ShaderResourceView* oldSrv[3] = { NULL, NULL, NULL };
+    ID3D11UnorderedAccessView* oldUav[3] = { NULL, NULL, NULL };
+    ID3D11ShaderResourceView* nullSrv[3] = { NULL, NULL, NULL };
+    ID3D11UnorderedAccessView* nullUav[3] = { NULL, NULL, NULL };
+    float cb[32];
+    float key[6];
+    const float pi = 3.14159265f;
+    float L0 = 250.0f, L1 = 37.0f, L2 = 5.5f;
+    float dirRad = g_waterWindDir * pi / 180.0f;
+
+    memset(cb, 0, sizeof(cb));
+    cb[0] = L0; cb[1] = L1; cb[2] = L2; cb[3] = 1337.0f;
+    cb[4] = cosf(dirRad); cb[5] = sinf(dirRad); cb[6] = g_waterWind; cb[7] = g_waterFetch;
+    cb[8] = 0.0f; cb[9] = 2.0f * pi / L1 * 6.0f; cb[10] = 2.0f * pi / L2 * 6.0f; cb[11] = 1e6f;
+    cb[12] = g_waterSpread; cb[13] = g_waterSwell; cb[14] = 0.01f; cb[15] = 1.0f;
+    cb[16] = time; cb[17] = 256.0f; cb[18] = dt;
+    cb[20] = g_waterHeight; cb[21] = g_waterChop; cb[22] = g_waterFoamBias; cb[23] = g_waterFoamDecay;
+    cb[24] = 4.0f; cb[25] = g_waterFoam > 0.0f ? 1.0f : 0.0f;
+    ctx->UpdateSubresource(g_waterFftCb, 0, NULL, cb, 0, 0);
+
+    ctx->CSGetShader(&oldCs, oldInst, &oldInstCount);
+    ctx->CSGetConstantBuffers(13, 1, &oldCb13);
+    ctx->CSGetShaderResources(0, 3, oldSrv);
+    ctx->CSGetUnorderedAccessViews(0, 3, oldUav);
+    ctx->CSSetConstantBuffers(13, 1, &g_waterFftCb);
+    ctx->CSSetShaderResources(0, 3, nullSrv);
+
+    key[0] = g_waterWind; key[1] = g_waterWindDir; key[2] = g_waterFetch; key[3] = g_waterSpread; key[4] = g_waterSwell; key[5] = 1.0f;
+    if (!g_waterH0Valid || memcmp(key, g_waterH0Key, sizeof(key)) != 0)
+    {
+        ctx->CSSetShader(g_waterCsInit, NULL, 0);
+        ctx->CSSetUnorderedAccessViews(0, 1, &g_waterUav[kWH0], NULL);
+        ctx->Dispatch(kWaterFftN / 8, kWaterFftN / 8, 3);
+        ctx->CSSetUnorderedAccessViews(0, 3, nullUav, NULL);
+        memcpy(g_waterH0Key, key, sizeof(key));
+        g_waterH0Valid = 1;
+    }
+    {
+        ID3D11UnorderedAccessView* u[2] = { g_waterUav[kWA0], g_waterUav[kWB0] };
+        ctx->CSSetShader(g_waterCsSpec, NULL, 0);
+        ctx->CSSetShaderResources(0, 1, &g_waterSrv[kWH0]);
+        ctx->CSSetUnorderedAccessViews(0, 2, u, NULL);
+        ctx->Dispatch(kWaterFftN / 8, kWaterFftN / 8, 3);
+        ctx->CSSetUnorderedAccessViews(0, 3, nullUav, NULL);
+        ctx->CSSetShaderResources(0, 3, nullSrv);
+    }
+    {
+        ID3D11ShaderResourceView* s[2] = { g_waterSrv[kWA0], g_waterSrv[kWB0] };
+        ID3D11UnorderedAccessView* u[2] = { g_waterUav[kWA1], g_waterUav[kWB1] };
+        ctx->CSSetShader(g_waterCsFftH, NULL, 0);
+        ctx->CSSetShaderResources(0, 2, s);
+        ctx->CSSetUnorderedAccessViews(0, 2, u, NULL);
+        ctx->Dispatch(1, kWaterFftN, 3);
+        ctx->CSSetUnorderedAccessViews(0, 3, nullUav, NULL);
+        ctx->CSSetShaderResources(0, 3, nullSrv);
+    }
+    {
+        ID3D11ShaderResourceView* s[2] = { g_waterSrv[kWA1], g_waterSrv[kWB1] };
+        ID3D11UnorderedAccessView* u[2] = { g_waterUav[kWA0], g_waterUav[kWB0] };
+        ctx->CSSetShader(g_waterCsFftV, NULL, 0);
+        ctx->CSSetShaderResources(0, 2, s);
+        ctx->CSSetUnorderedAccessViews(0, 2, u, NULL);
+        ctx->Dispatch(1, kWaterFftN, 3);
+        ctx->CSSetUnorderedAccessViews(0, 3, nullUav, NULL);
+        ctx->CSSetShaderResources(0, 3, nullSrv);
+    }
+    {
+        int prev = g_waterFoamPing ? kWFoam1 : kWFoam0;
+        int next = g_waterFoamPing ? kWFoam0 : kWFoam1;
+        ID3D11ShaderResourceView* s[3] = { g_waterSrv[kWA0], g_waterSrv[kWB0], g_waterSrv[prev] };
+        ID3D11UnorderedAccessView* u[3] = { g_waterUav[kWDisp], g_waterUav[kWSlope], g_waterUav[next] };
+        ctx->CSSetShader(g_waterCsAssemble, NULL, 0);
+        ctx->CSSetShaderResources(0, 3, s);
+        ctx->CSSetUnorderedAccessViews(0, 3, u, NULL);
+        ctx->Dispatch(kWaterFftN / 8, kWaterFftN / 8, 3);
+        ctx->CSSetUnorderedAccessViews(0, 3, nullUav, NULL);
+        ctx->CSSetShaderResources(0, 3, nullSrv);
+        g_waterFoamPing ^= 1;
+    }
+    ctx->GenerateMips(g_waterSrv[kWDisp]);
+    ctx->GenerateMips(g_waterSrv[kWSlope]);
+
+    ctx->CSSetShader(oldCs, oldInst, oldInstCount);
+    ctx->CSSetConstantBuffers(13, 1, &oldCb13);
+    ctx->CSSetShaderResources(0, 3, oldSrv);
+    ctx->CSSetUnorderedAccessViews(0, 3, oldUav, NULL);
+    if (oldCs != NULL)
+    {
+        oldCs->Release();
+    }
+    for (UINT i = 0; i < oldInstCount && i < 16; ++i)
+    {
+        if (oldInst[i] != NULL)
+        {
+            oldInst[i]->Release();
+        }
+    }
+    gi_release((IUnknown**)&oldCb13);
+    for (int i = 0; i < 3; ++i)
+    {
+        gi_release((IUnknown**)&oldSrv[i]);
+        gi_release((IUnknown**)&oldUav[i]);
+    }
+    g_waterFftValid = 1;
+}
+
+// Interaction field step (previous frame's marks -> waves, foam). sceneCb = Fox cPSScene (eye position).
+static void water_run_field(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, float dt)
+{
+    ID3D11ComputeShader* oldCs = NULL;
+    ID3D11ClassInstance* oldInst[16];
+    UINT oldInstCount = 16;
+    ID3D11Buffer* oldCb[2] = { NULL, NULL };   // b2, b13
+    ID3D11ShaderResourceView* oldSrv = NULL;
+    ID3D11UnorderedAccessView* oldUav[4] = { NULL, NULL, NULL, NULL };
+    ID3D11UnorderedAccessView* nullUav[4] = { NULL, NULL, NULL, NULL };
+    ID3D11ShaderResourceView* nullSrv = NULL;
+    float cb[8];
+    int prev = g_waterFieldPing;
+    int next = prev ^ 1;
+    cb[0] = kWaterFieldSize / 256.0f;
+    cb[1] = 0.12f;          // wave speed^2 (cells per step, < 0.5 for stability)
+    cb[2] = 0.985f;         // damping per step
+    cb[3] = dt;
+    cb[4] = 0.25f;          // obstacle push
+    cb[5] = 1.0f;           // foam from obstacles
+    cb[6] = 3.0f;           // foam decay (s)
+    cb[7] = g_waterRipple;  // ripple slope scale
+    ctx->UpdateSubresource(g_waterFieldCb, 0, NULL, cb, 0, 0);
+
+    ctx->CSGetShader(&oldCs, oldInst, &oldInstCount);
+    ctx->CSGetConstantBuffers(2, 1, &oldCb[0]);
+    ctx->CSGetConstantBuffers(13, 1, &oldCb[1]);
+    ctx->CSGetShaderResources(0, 1, &oldSrv);
+    ctx->CSGetUnorderedAccessViews(0, 4, oldUav);
+
+    {
+        ID3D11UnorderedAccessView* u[4] = { g_waterFieldUav[next], g_waterFieldUav[2], g_waterFieldUav[3], g_waterCentreUav };
+        ctx->CSSetConstantBuffers(2, 1, &sceneCb);
+        ctx->CSSetConstantBuffers(13, 1, &g_waterFieldCb);
+        ctx->CSSetShaderResources(0, 1, &g_waterFieldSrv[prev]);
+        ctx->CSSetUnorderedAccessViews(0, 4, u, NULL);
+        ctx->CSSetShader(g_waterCsField, NULL, 0);
+        ctx->Dispatch(256 / 8, 256 / 8, 1);
+        ctx->CSSetShader(g_waterCsFieldCentre, NULL, 0);
+        ctx->Dispatch(1, 1, 1);
+    }
+    ctx->CSSetUnorderedAccessViews(0, 4, nullUav, NULL);
+    ctx->CSSetShaderResources(0, 1, &nullSrv);
+    g_waterFieldPing = next;
+
+    ctx->CSSetShader(oldCs, oldInst, oldInstCount);
+    ctx->CSSetConstantBuffers(2, 1, &oldCb[0]);
+    ctx->CSSetConstantBuffers(13, 1, &oldCb[1]);
+    ctx->CSSetShaderResources(0, 1, &oldSrv);
+    ctx->CSSetUnorderedAccessViews(0, 4, oldUav, NULL);
+    if (oldCs != NULL)
+    {
+        oldCs->Release();
+    }
+    for (UINT i = 0; i < oldInstCount && i < 16; ++i)
+    {
+        if (oldInst[i] != NULL)
+        {
+            oldInst[i]->Release();
+        }
+    }
+    gi_release((IUnknown**)&oldCb[0]);
+    gi_release((IUnknown**)&oldCb[1]);
+    gi_release((IUnknown**)&oldSrv);
+    for (int i = 0; i < 4; ++i)
+    {
+        gi_release((IUnknown**)&oldUav[i]);
+    }
+}
+
+// Copy of the current colour target 0 (the frame so far, without water) for refraction / SSR.
+static int water_copy_scene(ID3D11DeviceContext* ctx, ID3D11Device* dev)
+{
+    ID3D11RenderTargetView* rtv = NULL;
+    ID3D11Resource* res = NULL;
+    ID3D11Texture2D* tex = NULL;
+    D3D11_TEXTURE2D_DESC td = {};
+    D3D11_RENDER_TARGET_VIEW_DESC rd = {};
+    int ok = 0;
+    ctx->OMGetRenderTargets(1, &rtv, NULL);
+    if (rtv == NULL)
+    {
+        return 0;
+    }
+    rtv->GetDesc(&rd);
+    rtv->GetResource(&res);
+    if (res != NULL && SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex)) && tex != NULL)
+    {
+        tex->GetDesc(&td);
+        if (td.SampleDesc.Count == 1 && td.ArraySize == 1)
+        {
+            if (g_waterCopyTex == NULL || td.Width != g_waterCopyW || td.Height != g_waterCopyH || td.Format != g_waterCopyFmt)
+            {
+                D3D11_TEXTURE2D_DESC cd = td;
+                D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+                gi_release((IUnknown**)&g_waterCopySrv);
+                gi_release((IUnknown**)&g_waterCopyTex);
+                cd.MipLevels = 1;
+                cd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                cd.Usage = D3D11_USAGE_DEFAULT;
+                cd.CPUAccessFlags = 0;
+                cd.MiscFlags = 0;
+                sd.Format = rd.Format;
+                sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+                sd.Texture2D.MipLevels = 1;
+                if (SUCCEEDED(dev->CreateTexture2D(&cd, NULL, &g_waterCopyTex)) &&
+                    SUCCEEDED(dev->CreateShaderResourceView(g_waterCopyTex, &sd, &g_waterCopySrv)))
+                {
+                    g_waterCopyW = td.Width;
+                    g_waterCopyH = td.Height;
+                    g_waterCopyFmt = td.Format;
+                }
+                else
+                {
+                    gi_release((IUnknown**)&g_waterCopySrv);
+                    gi_release((IUnknown**)&g_waterCopyTex);
+                }
+            }
+            if (g_waterCopyTex != NULL && td.MipLevels == 1)
+            {
+                ctx->CopyResource(g_waterCopyTex, tex);
+                ok = 1;
+            }
+            else if (g_waterCopyTex != NULL)
+            {
+                ctx->CopySubresourceRegion(g_waterCopyTex, 0, 0, 0, 0, tex, 0, NULL);
+                ok = 1;
+            }
+        }
+        tex->Release();
+    }
+    if (res != NULL)
+    {
+        res->Release();
+    }
+    rtv->Release();
+    return ok;
+}
+
+// Binds our SRVs/cbuffer on the pixel stage, draws with ps, restores Fox's bindings.
+static void water_draw_with_ps(ID3D11DeviceContext* ctx, ID3D11PixelShader* ps, ID3D11PixelShader* foxPs,
+    CsDrawFn issue, void* fn, UINT a, UINT b, INT c)
+{
+    ID3D11ShaderResourceView* oldSrv[5] = { NULL, NULL, NULL, NULL, NULL };
+    ID3D11Buffer* oldCb = NULL;
+    ID3D11ShaderResourceView* srv[5];
+    srv[0] = g_waterCopyThisFrame ? g_waterCopySrv : NULL;
+    srv[1] = g_waterFftValid ? g_waterSrv[kWDisp] : NULL;
+    srv[2] = g_waterFftValid ? g_waterSrv[kWSlope] : NULL;
+    srv[3] = g_waterFftValid ? g_waterSrv[g_waterFoamPing ? kWFoam1 : kWFoam0] : NULL;
+    srv[4] = (g_waterFieldReady && g_waterInteract) ? g_waterFieldSrv[2] : NULL;
+    ID3D11UnorderedAccessView* oldOmUav = NULL;
+    ID3D11RenderTargetView* rtv2[2] = { NULL, NULL };
+    int marks = 0;
+    ctx->PSGetShaderResources(kWaterSlot, 5, oldSrv);
+    ctx->PSGetConstantBuffers(12, 1, &oldCb);
+    ctx->PSSetShaderResources(kWaterSlot, 5, srv);
+    ctx->PSSetConstantBuffers(12, 1, &g_waterCb);
+    if (srv[4] != NULL)
+    {
+        // Marks UAV in output slot 1 (our shaders write SV_Target0 only). Only with one colour target.
+        ctx->OMGetRenderTargets(2, rtv2, NULL);
+        if (rtv2[0] != NULL && rtv2[1] == NULL)
+        {
+            ctx->OMGetRenderTargetsAndUnorderedAccessViews(0, NULL, NULL, 1, 1, &oldOmUav);
+            ctx->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, NULL, NULL,
+                1, 1, &g_waterFieldUav[3], NULL);
+            marks = 1;
+        }
+        gi_release((IUnknown**)&rtv2[0]);
+        gi_release((IUnknown**)&rtv2[1]);
+    }
+    g_origPSSet(ctx, ps, NULL, 0);
+    issue(ctx, fn, a, b, c);
+    g_origPSSet(ctx, foxPs, NULL, 0);
+    if (marks)
+    {
+        ctx->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, NULL, NULL,
+            1, 1, &oldOmUav, NULL);
+        gi_release((IUnknown**)&oldOmUav);
+    }
+    ctx->PSSetShaderResources(kWaterSlot, 5, oldSrv);
+    ctx->PSSetConstantBuffers(12, 1, &oldCb);
+    for (int i = 0; i < 5; ++i)
+    {
+        gi_release((IUnknown**)&oldSrv[i]);
+    }
+    gi_release((IUnknown**)&oldCb);
+}
+
+static void water_issue_grid(ID3D11DeviceContext* ctx, void* fn, UINT a, UINT b, INT c)
+{
+    (void)a;
+    (void)b;
+    (void)c;
+    // Rings x segments quads, 6 vertices each (water_ocean_grid_vs.hlsl RINGS / SEGMENTS).
+    reinterpret_cast<DrawFn>(fn)(ctx, (200u - 1u) * 192u * 6u, 0);
+}
+
+// Our 3D wave surface, drawn once per frame in place of every Fox ocean tile.
+static void water_draw_grid(ID3D11DeviceContext* ctx, int nearPs, DrawFn drawFn)
+{
+    ID3D11VertexShader* oldVs = NULL;
+    ID3D11ClassInstance* oldInst[16];
+    UINT oldInstCount = 16;
+    ID3D11InputLayout* oldIl = NULL;
+    D3D11_PRIMITIVE_TOPOLOGY oldTopo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    ID3D11RasterizerState* oldRs = NULL;
+    ID3D11ShaderResourceView* oldVsSrv = NULL;
+    ID3D11Buffer* oldVsCb = NULL;
+    ID3D11ShaderResourceView* oldShadow = NULL;
+    ID3D11Buffer* oldLight = NULL;
+    ID3D11PixelShader* foxPs = t_lastPs;
+    ID3D11PixelShader* ps = g_waterOurPs[1];
+    int bindShadow = 0;
+
+    if (nearPs)
+    {
+        ps = g_waterOurPs[0];
+    }
+    else if (g_waterShadowSrv != NULL && g_waterLightCb != NULL)
+    {
+        ps = g_waterOurPs[0];   // far tile first: borrow the shadow map + light cb seen on near tiles
+        bindShadow = 1;
+    }
+    ctx->VSGetShader(&oldVs, oldInst, &oldInstCount);
+    ctx->IAGetInputLayout(&oldIl);
+    ctx->IAGetPrimitiveTopology(&oldTopo);
+    ctx->RSGetState(&oldRs);
+    ctx->VSGetShaderResources(21, 1, &oldVsSrv);
+    ctx->VSGetConstantBuffers(12, 1, &oldVsCb);
+    if (bindShadow)
+    {
+        ctx->PSGetShaderResources(14, 1, &oldShadow);
+        ctx->PSGetConstantBuffers(3, 1, &oldLight);
+        ctx->PSSetShaderResources(14, 1, &g_waterShadowSrv);
+        ctx->PSSetConstantBuffers(3, 1, &g_waterLightCb);
+    }
+    ctx->VSSetShader(g_waterGridVs, NULL, 0);
+    ctx->IASetInputLayout(NULL);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->RSSetState(g_waterRs);
+    ctx->VSSetShaderResources(21, 1, &g_waterSrv[kWDisp]);
+    ctx->VSSetConstantBuffers(12, 1, &g_waterCb);
+
+    water_draw_with_ps(ctx, ps, foxPs, water_issue_grid, reinterpret_cast<void*>(drawFn), 0, 0, 0);
+
+    ctx->VSSetShader(oldVs, oldInst, oldInstCount);
+    ctx->IASetInputLayout(oldIl);
+    ctx->IASetPrimitiveTopology(oldTopo);
+    ctx->RSSetState(oldRs);
+    ctx->VSSetShaderResources(21, 1, &oldVsSrv);
+    ctx->VSSetConstantBuffers(12, 1, &oldVsCb);
+    if (bindShadow)
+    {
+        ctx->PSSetShaderResources(14, 1, &oldShadow);
+        ctx->PSSetConstantBuffers(3, 1, &oldLight);
+    }
+    if (oldVs != NULL)
+    {
+        oldVs->Release();
+    }
+    for (UINT i = 0; i < oldInstCount && i < 16; ++i)
+    {
+        if (oldInst[i] != NULL)
+        {
+            oldInst[i]->Release();
+        }
+    }
+    gi_release((IUnknown**)&oldIl);
+    gi_release((IUnknown**)&oldRs);
+    gi_release((IUnknown**)&oldVsSrv);
+    gi_release((IUnknown**)&oldVsCb);
+    gi_release((IUnknown**)&oldShadow);
+    gi_release((IUnknown**)&oldLight);
+}
+
+static void water_remember_near_bindings(ID3D11DeviceContext* ctx)
+{
+    ID3D11ShaderResourceView* sh = NULL;
+    ID3D11Buffer* lc = NULL;
+    ctx->PSGetShaderResources(14, 1, &sh);
+    ctx->PSGetConstantBuffers(3, 1, &lc);
+    if (sh != NULL && sh != g_waterShadowSrv)
+    {
+        gi_release((IUnknown**)&g_waterShadowSrv);
+        g_waterShadowSrv = sh;
+        sh = NULL;
+    }
+    if (lc != NULL && lc != g_waterLightCb)
+    {
+        gi_release((IUnknown**)&g_waterLightCb);
+        g_waterLightCb = lc;
+        lc = NULL;
+    }
+    gi_release((IUnknown**)&sh);
+    gi_release((IUnknown**)&lc);
+}
+
+// Returns 1 when the draw was handled (drawn by us, or skipped because our grid replaced it).
+static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c, int indexed)
+{
+    ID3D11PixelShader* ps;
+    int slot;
+    ID3D11Device* dev = NULL;
+    int handled = 0;
+    if (!g_waterEnable || g_waterLive == 0 || g_waterFailed || fn == NULL || g_origPSSet == NULL ||
+        t_lastPsCtx != ctx || t_lastPs == NULL)
+    {
+        return 0;
+    }
+    ps = t_lastPs;
+    slot = ps == g_waterFoxPs[0] ? 0 : (ps == g_waterFoxPs[1] ? 1 : (ps == g_waterFoxPs[2] ? 2 : -1));
+    if (slot < 0)
+    {
+        return 0;
+    }
+    if (slot == 2 && (!g_waterRiver || g_waterOurPs[2] == NULL))
+    {
+        return 0;
+    }
+    ctx->GetDevice(&dev);
+    if (dev == NULL)
+    {
+        return 0;
+    }
+    AcquireSRWLockExclusive(&g_waterLock);
+    if (water_prepare_locked(dev))
+    {
+        double now = water_now();
+        int newFrame = (now - g_waterLastOcean) > 0.004;
+        float params[32];
+        if (slot == 0)
+        {
+            water_remember_near_bindings(ctx);
+        }
+        if ((now - g_waterLastAny) > 0.004 && g_waterFieldReady && g_waterInteract)
+        {
+            ID3D11Buffer* sceneCb = NULL;
+            ctx->PSGetConstantBuffers(2, 1, &sceneCb);
+            if (sceneCb != NULL)
+            {
+                float fdt = g_waterLastField < 0.0 ? 0.016f : (float)(now - g_waterLastField);
+                fdt = fdt < 0.0f ? 0.0f : (fdt > 0.1f ? 0.1f : fdt);
+                water_run_field(ctx, sceneCb, fdt);
+                g_waterLastField = now;
+                sceneCb->Release();
+            }
+        }
+        g_waterLastAny = now;
+        if (slot != 2 && newFrame)
+        {
+            float dt = g_waterLastFft < 0.0 ? 0.016f : (float)(now - g_waterLastFft);
+            dt = dt < 0.0f ? 0.0f : (dt > 0.1f ? 0.1f : dt);
+            g_waterLastFft = now;
+            g_waterFrameIndex += 1.0f;
+            g_waterGridDrawnThisFrame = 0;
+            water_run_fft(ctx, (float)fmod(now, 256.0), dt);
+            g_waterCopyThisFrame = water_copy_scene(ctx, dev);
+        }
+        if (slot != 2)
+        {
+            g_waterLastOcean = now;
+        }
+        water_fill_params(params, (float)fmod(now, 256.0));
+        ctx->UpdateSubresource(g_waterCb, 0, NULL, params, 0, 0);
+        if (slot == 2)
+        {
+            water_draw_with_ps(ctx, g_waterOurPs[2], ps, issue, fn, a, b, c);
+            handled = 1;
+            if (!g_waterLoggedRiver)
+            {
+                g_waterLoggedRiver = 1;
+                log_core("mgsvcs_core: water river drawn with ours (first time)");
+            }
+        }
+        else if (g_waterWaves3d && g_waterGridVs != NULL && !indexed)
+        {
+            if (!g_waterGridDrawnThisFrame)
+            {
+                g_waterGridDrawnThisFrame = 1;
+                water_draw_grid(ctx, slot == 0, reinterpret_cast<DrawFn>(fn));
+                if (!g_waterLoggedGrid)
+                {
+                    g_waterLoggedGrid = 1;
+                    log_core("mgsvcs_core: water 3D grid drawn (first time); Fox ocean tiles skipped");
+                }
+            }
+            handled = 1;   // Fox tile skipped: our grid covers the sea
+        }
+        else
+        {
+            water_draw_with_ps(ctx, g_waterOurPs[slot], ps, issue, fn, a, b, c);
+            handled = 1;
+        }
+        if (!g_waterLoggedRun && slot != 2)
+        {
+            g_waterLoggedRun = 1;
+            char line[160];
+            sprintf_s(line, sizeof(line), "mgsvcs_core: water ocean ran (first frame): fft=%d copy=%d %ux%u",
+                g_waterFftValid, g_waterCopyThisFrame, g_waterCopyW, g_waterCopyH);
+            log_core(line);
+        }
+    }
+    ReleaseSRWLockExclusive(&g_waterLock);
+    dev->Release();
+    return handled;
+}
+
+static void water_hotkey(int* prev)
+{
+    int down;
+    if (!water_armed())
+    {
+        return;
+    }
+    down = (GetAsyncKeyState(g_waterHotkey) & 0x8000) != 0;
+    if (down && !*prev)
+    {
+        char line[96];
+        g_waterLive = g_waterLive ? 0 : 1;
+        sprintf_s(line, sizeof(line), "mgsvcs_core: water live=%d (hotkey; 0 Fox, 1 ours)", g_waterLive);
+        log_core(line);
+        MessageBeep(g_waterLive ? MB_ICONASTERISK : MB_OK);
+    }
+    *prev = down ? 1 : 0;
+}
+
+static float water_clampf(const char* s, float lo, float hi)
+{
+    float v = (float)atof(s);
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+// [water] keys. Called from read_ini for lines in the [water] section.
+static void water_ini_line(const char* line, const char* val)
+{
+    if (strstr(line, "river_flow")) g_waterRiverFlow = water_clampf(val, 0.0f, 3.0f);
+    else if (strstr(line, "river_foam")) g_waterRiverFoam = water_clampf(val, 0.0f, 3.0f);
+    else if (strstr(line, "river_clarity")) g_waterRiverClarity = water_clampf(val, 0.2f, 4.0f);
+    else if (strstr(line, "hotkey")) g_waterHotkey = parse_hotkey(val);
+    else if (strstr(line, "debug_view")) g_waterDebug = atoi(val);
+    else if (strstr(line, "enable")) g_waterEnable = atoi(val) != 0;
+    else if (strstr(line, "waves_3d")) g_waterWaves3d = atoi(val) != 0;
+    else if (strstr(line, "intensity")) g_waterIntensity = water_clampf(val, 0.2f, 2.0f);
+    else if (strstr(line, "wave_height")) g_waterHeight = water_clampf(val, 0.0f, 3.0f);
+    else if (strstr(line, "choppiness")) g_waterChop = water_clampf(val, 0.0f, 2.0f);
+    else if (strstr(line, "detail")) g_waterDetail = water_clampf(val, 0.0f, 2.0f);
+    else if (strstr(line, "ssr")) g_waterSsr = atoi(val) != 0;
+    else if (strstr(line, "refraction")) g_waterRefraction = water_clampf(val, 0.0f, 3.0f);
+    else if (strstr(line, "foam_bias")) g_waterFoamBias = water_clampf(val, 0.0f, 1.2f);
+    else if (strstr(line, "foam_decay")) g_waterFoamDecay = water_clampf(val, 0.1f, 10.0f);
+    else if (strstr(line, "foam")) g_waterFoam = water_clampf(val, 0.0f, 3.0f);
+    else if (strstr(line, "subsurface")) g_waterSss = water_clampf(val, 0.0f, 4.0f);
+    else if (strstr(line, "glitter")) g_waterGlitter = water_clampf(val, 0.0f, 4.0f);
+    else if (strstr(line, "clarity")) g_waterClarity = water_clampf(val, 0.5f, 40.0f);
+    else if (strstr(line, "shore_width")) g_waterShore = water_clampf(val, 0.05f, 6.0f);
+    else if (strstr(line, "specular")) g_waterSpec = water_clampf(val, 0.0f, 4.0f);
+    else if (strstr(line, "fade_end")) g_waterFadeEnd = water_clampf(val, 50.0f, 3000.0f);
+    else if (strstr(line, "wind_speed")) g_waterWind = water_clampf(val, 0.5f, 25.0f);
+    else if (strstr(line, "wind_dir")) g_waterWindDir = water_clampf(val, -360.0f, 360.0f);
+    else if (strstr(line, "fetch")) g_waterFetch = water_clampf(val, 1.0f, 1000.0f);
+    else if (strstr(line, "spread")) g_waterSpread = water_clampf(val, 1.0f, 30.0f);
+    else if (strstr(line, "swell")) g_waterSwell = water_clampf(val, 0.0f, 1.0f);
+    else if (strstr(line, "river")) g_waterRiver = atoi(val) != 0;
+    else if (strstr(line, "ripples")) g_waterRipple = water_clampf(val, 0.0f, 3.0f);
+    else if (strstr(line, "interaction")) g_waterInteract = atoi(val) != 0;
+    else if (strstr(line, "caustics")) g_waterCaustics = water_clampf(val, 0.0f, 3.0f);
+}

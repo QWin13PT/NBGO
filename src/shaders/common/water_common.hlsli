@@ -1,0 +1,311 @@
+#ifndef MGSVCS_WATER_COMMON_HLSLI
+#define MGSVCS_WATER_COMMON_HLSLI
+
+// GAME_BUILD: 1.0.15.4
+// Shared code for our water shaders (ADR-0031). Fox layouts and helper maths are rewritten from the
+// debug-annotated disassembly of Primitive_TppFourierOceanHQ_{vs,ps} (ocean, a0f7776719426909) and
+// the river shader (ac5ca67fc05aac36); see FINDINGS § Water. Nothing here is copied source.
+
+// ---------------------------------------------------------------- Fox constant buffers (PS side)
+cbuffer cPSSystem : register(b0)
+{
+    float4 g_sysParam;
+    float4 g_renderInfo;      // xy = render target size
+    float4 g_renderBuffer;    // zw = 1 / size (texture coordinate scale)
+    float4 g_dominantLightDir;
+};
+
+cbuffer cPSScene : register(b2)
+{
+    float4 g_pv[4];           // m_projectionView rows: clip = (dot(g_pv[0], p), ...)
+    float4 g_proj[4];
+    float4 g_view[4];         // view = (dot(g_view[0], p), ...), +z forward
+    float4 g_shadowProj[4];
+    float4 g_shadowProj2[4];  // cascade transforms (columns x,y,z = cascades 1..3, w = scale)
+    float4 g_eyepos;
+    float4 g_projParam;       // zw: viewZ = z / (depth - w)
+    float4 g_viewportSize;
+    float4 g_exposure;        // z = current exposure value
+    float4 g_fogParam[3];     // [1].x = 1 / log2(far), [1].y = fog normalise factor
+    float4 g_fogColor;
+    float4 g_cameraCenterOffset;
+    float4 g_shadowMapRes;    // x = shadow atlas resolution
+};
+
+cbuffer cPSLight : register(b3)
+{
+    float4 g_light[11];       // [0],[1] hemisphere ambient factors; [8] sun shadow fade (x inv range, y neg ratio, w offset)
+};
+
+cbuffer cPSMaterial : register(b4)
+{
+    float4 g_mat[8];
+};
+
+cbuffer cPSObject : register(b5)
+{
+    float4 g_objViewWorld[4];
+    float4 g_objWorld[4];
+    float4 g_objUseWeight;
+    float4 g_objLocal[4];     // [0].xyz sun direction (world, towards the sun), [1].xyz sun colour (river)
+};
+
+// ---------------------------------------------------------------- our live settings (b12)
+// Filled every frame by the plugin (mgsvcs_water.h, WaterParams). All zero when unbound (offline
+// RenderDoc replay): g_wVersion == 0 selects built-in defaults.
+cbuffer cMgsvcsWater : register(b12)
+{
+    float4 g_w0;   // x version (31), y time (s, looped), z debug view, w overall intensity
+    float4 g_w1;   // x wave height scale, y choppiness, z detail normal strength, w 3D waves on
+    float4 g_w2;   // x SSR on, y refraction strength, z foam amount, w subsurface strength
+    float4 g_w3;   // x sun glitter, y water clarity (m), z shore foam width (m), w specular boost
+    float4 g_w4;   // cascade tile sizes (m): x, y, z; w = displacement fade end (m)
+    float4 g_w5;   // x interaction on, y field origin x, z field origin z, w field size (m)
+    float4 g_w6;   // river: x flow detail, y foam amount, z clarity scale, w ripple strength
+    float4 g_w7;   // x frame index, y scene copy valid, z FFT valid, w water height (ocean)
+};
+#define W_VERSION        g_w0.x
+#define W_TIME           g_w0.y
+#define W_DEBUG          ((int)g_w0.z)
+#define W_ONLINE         (g_w0.x > 0.5)
+
+// ---------------------------------------------------------------- samplers (Fox's, same slots)
+SamplerState g_samplerPointClamp : register(s9);
+SamplerState g_samplerLinearWrap : register(s10);
+SamplerState g_samplerLinearClamp : register(s11);
+SamplerState g_samplerAnisoWrap : register(s12);
+SamplerComparisonState g_samplerShadowCmp : register(s15);
+
+static const float W_PI = 3.14159265;
+
+// ---------------------------------------------------------------- tiny helpers
+float WSat(float x) { return saturate(x); }
+
+float3 WWorldToClipXYW(float3 p, out float w)
+{
+    float4 q = float4(p, 1.0);
+    float4 c = float4(dot(g_pv[0], q), dot(g_pv[1], q), dot(g_pv[2], q), dot(g_pv[3], q));
+    w = c.w;
+    return c.xyz;
+}
+
+// World point -> texture uv (0..1, y down) and view depth. Returns false when behind the camera.
+bool WProjectToUv(float3 p, out float2 uv, out float viewZ)
+{
+    float4 q = float4(p, 1.0);
+    float4 c = float4(dot(g_pv[0], q), dot(g_pv[1], q), dot(g_pv[2], q), dot(g_pv[3], q));
+    viewZ = c.w;
+    uv = float2(0.5, 0.5);
+    if (c.w <= 1e-3)
+    {
+        return false;
+    }
+    float2 ndc = c.xy / c.w;
+    uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    return true;
+}
+
+// Fox ReconstructViewZ: reversed-Z depth -> positive view distance along the view axis.
+float WViewZFromDepth(float d)
+{
+    return g_projParam.z / (d - g_projParam.w);
+}
+
+// ---------------------------------------------------------------- Fox volumetric fog (VolFog atlas t12)
+// 128 depth slices of 32x? cells packed 32 across x 4 down, log2 depth encoding.
+float4 WFoxFog(Texture2D fogTex, float2 pixel, float viewZ)
+{
+    float2 clip = (pixel / g_renderInfo.xy) * float2(2.0, -2.0) + float2(-1.0, 1.0);
+    float z = saturate(log2(max(viewZ, 1e-4)) * g_fogParam[1].x) * 127.0;
+    float2 uvBase = clip * float2(0.014648, 0.123047) + float2(0.015625, 0.125);
+    float z0 = floor(z);
+    float z1 = floor(min(z + 1.0, 127.0));
+    float2 off0 = float2(frac(z0 / 32.0) * 32.0, floor(z0 / 32.0)) * float2(0.03125, 0.25);
+    float2 off1 = float2(frac(z1 / 32.0) * 32.0, floor(z1 / 32.0)) * float2(0.03125, 0.25);
+    float4 c0 = fogTex.SampleLevel(g_samplerLinearClamp, uvBase + off0, 0);
+    float4 c1 = fogTex.SampleLevel(g_samplerLinearClamp, uvBase + off1, 0);
+    float4 fog = lerp(c0, c1, frac(z));
+    fog.rgb *= g_fogParam[1].y;
+    return fog;   // colour = fog.rgb + colour * fog.a
+}
+
+// ---------------------------------------------------------------- Fox cascaded sun shadow (t14)
+// Returns Fox's "shadow rate" (1 = lit) for an interpolated cascade-0 shadow position.
+float WFoxSunShadow(Texture2D shadowTex, float3 shadowPos, float viewRange)
+{
+    float res = max(g_shadowMapRes.x, 1.0);
+    float2 halfPix = 0.5 / res;
+    float scale = g_shadowProj2[0].w;
+    float area = (1.0 - 4.0 / res);
+    area *= area;
+    float4 c0 = float4(shadowPos, 0.0);
+    float4 cx = float4(g_shadowProj2[0].x, g_shadowProj2[1].x, g_shadowProj2[2].x, g_shadowProj2[3].x);
+    float4 cy = float4(g_shadowProj2[0].y, g_shadowProj2[1].y, g_shadowProj2[2].y, g_shadowProj2[3].y);
+    float4 cz = float4(g_shadowProj2[0].z, g_shadowProj2[1].z, g_shadowProj2[2].z, g_shadowProj2[3].z);
+    float4 c1 = float4(cx.xyz + shadowPos * cx.w, 1.0);
+    float4 c2 = float4(cy.xyz + shadowPos * cy.w, 2.0);
+    float4 c3 = float4(cz.xyz + shadowPos * cz.w, 3.0);
+    c0.z = scale * (c0.z + 1.0);
+    c1.z = scale * (c1.z + 1.0);
+    c2.z = scale * (c2.z + 1.0);
+    c3.z = scale * (c3.z + 1.0);
+    float in0 = (all(c0.xy * c0.xy <= area) && c0.z >= 0.0) ? 1.0 : 0.0;
+    float in1 = (all(c1.xy * c1.xy <= area) && c1.z >= 0.0) ? 1.0 : 0.0;
+    float in2 = (all(c2.xy * c2.xy <= area) && c2.z >= 0.0) ? 1.0 : 0.0;
+    float4 r = c3;
+    r = in2 > 0.5 ? c2 : r;
+    r = in1 > 0.5 ? c1 : r;
+    r = in0 > 0.5 ? c0 : r;
+    float level = r.w;
+    float2 uv = r.xy * 0.5 + 0.5;
+    uv.y = 1.0 - uv.y;
+    uv *= 0.5;
+    uv = min(uv, 1.0 - halfPix * 2.0);
+    float oy = saturate(level - 1.0);
+    float2 offs = float2(level * 0.5 - oy, oy * 0.5);
+    uv += offs + halfPix;
+    float cmp = shadowTex.SampleCmpLevelZero(g_samplerShadowCmp, uv, max(r.z, 1e-6));
+    float sh = (1.0 - cmp);
+    sh *= sh;
+    float fade = saturate(g_light[8].x * (viewRange + g_light[8].y));
+    float outShadow = fade * (1.0 - sh) + sh;
+    return saturate(outShadow - g_light[8].w);
+}
+
+// Cascade-0 shadow position of any world point (same transform Fox's ocean VS uses).
+float3 WShadowPosOfWorld(float3 p)
+{
+    float4 q = float4(p, 1.0);
+    float4 v = float4(dot(g_view[0], q), dot(g_view[1], q), dot(g_view[2], q), 1.0);
+    float4 sp = float4(dot(g_shadowProj[0], v), dot(g_shadowProj[1], v), dot(g_shadowProj[2], v), dot(g_shadowProj[3], v));
+    return sp.xyz / sp.w;
+}
+
+// Caustic focusing from the convergence of refracted sun rays (Jacobian of the ray map):
+// a ray through a surface with slope s lands displaced by depth * k * s (k ~ 1 - 1/1.33), so light
+// is concentrated by 1 / det(I + depth * k * dS/dx). dsdx = (dsx/dx, dsz/dz, dsx/dz).
+float WCausticFromSlopeDerivs(float3 dsdx, float depth)
+{
+    float k = depth * 0.25;
+    float a = 1.0 + k * dsdx.x;
+    float d = 1.0 + k * dsdx.y;
+    float b = k * dsdx.z;
+    float det = a * d - b * b;
+    return clamp(1.0 / max(abs(det), 0.15), 0.0, 4.0);
+}
+
+// ---------------------------------------------------------------- Fox tonemap + gamma (post-combine targets)
+// TppTonemap: linear below a, rational shoulder above. p = (k, a, c), with k * c^2 = 1 (C1 continuous).
+float3 WTppTonemap(float3 x, float3 p)
+{
+    float k = max(p.x, 1e-4);
+    float a = p.y;
+    float c = max(p.z, 1e-4);
+    float3 hi = a + c - 1.0 / (k * (x + c - a));
+    return x <= a ? x : hi;
+}
+
+float3 WTppTonemapInverse(float3 y, float3 p)
+{
+    float k = max(p.x, 1e-4);
+    float a = p.y;
+    float c = max(p.z, 1e-4);
+    float3 ycl = min(y, a + c - 1e-3);
+    float3 hi = 1.0 / (k * (a + c - ycl)) - c + a;
+    return y <= a ? y : hi;
+}
+
+float3 WFoxGammaEncode(float3 c)
+{
+    c = max(c, 0.0);
+    float3 lo = c * 12.92;
+    float3 hi = 1.055 * exp2(log2(max(c, 1e-5)) * 0.416667) - 0.055;
+    return c <= 0.003131 ? lo : hi;
+}
+
+float3 WGammaDecode(float3 s)
+{
+    s = saturate(s);
+    float3 lo = s / 12.92;
+    float3 hi = pow((s + 0.055) / 1.055, 2.4);
+    return s <= 0.04045 ? lo : hi;
+}
+
+// ---------------------------------------------------------------- hashing / noise
+float WHash12(float2 p)
+{
+    float3 p3 = frac(float3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.x + p3.y) * p3.z);
+}
+
+float WIgn(float2 pixel)   // interleaved gradient noise (Jimenez 2014)
+{
+    return frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
+}
+
+float WValueNoise(float2 p)
+{
+    float2 i = floor(p);
+    float2 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = WHash12(i);
+    float b = WHash12(i + float2(1, 0));
+    float c = WHash12(i + float2(0, 1));
+    float d = WHash12(i + float2(1, 1));
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
+// ---------------------------------------------------------------- interaction marks (water_field_cs)
+// Geometry just under the surface at this pixel (rocks, banks, struts, legs) marks its world cell.
+// UAV u1 (bound by the plugin with the colour target in slot 0; our shaders write SV_Target0 only).
+RWTexture2D<uint> g_marks : register(u1);
+
+void WMarkContact(float3 wp, float behind)
+{
+    if (W_ONLINE && g_w5.x > 0.5 && behind >= 0.0 && behind < 0.35)
+    {
+        float cell = g_w5.w / 256.0;
+        int2 c = int2(floor(wp.xz / cell));
+        uint2 t = uint2(c & 255);
+        uint v = uint(saturate(1.0 - behind / 0.35) * 255.0);
+        InterlockedMax(g_marks[t], v);
+    }
+}
+
+// ---------------------------------------------------------------- lighting
+float WFresnelSchlick(float cosTheta, float f0)
+{
+    float m = saturate(1.0 - cosTheta);
+    float m2 = m * m;
+    return f0 + (1.0 - f0) * m2 * m2 * m;
+}
+
+// GGX distribution with alpha^2 = a2.
+float WGgxD(float nh, float a2)
+{
+    float d = nh * nh * (a2 - 1.0) + 1.0;
+    return a2 / max(W_PI * d * d, 1e-7);
+}
+
+float WSmithG1(float nx, float a2)
+{
+    return 2.0 * nx / max(nx + sqrt(a2 + (1.0 - a2) * nx * nx), 1e-5);
+}
+
+// Sun specular (radiance) for a directional light of irradiance sunColor, with the sun's angular radius
+// folded into the roughness so the disk does not alias to a single pixel.
+float3 WSunSpecular(float3 n, float3 v, float3 l, float a2, float f0, float3 sunColor)
+{
+    float3 h = normalize(v + l);
+    float nl = saturate(dot(n, l));
+    float nv = saturate(dot(n, v)) + 1e-4;
+    float nh = saturate(dot(n, h));
+    float vh = saturate(dot(v, h));
+    float D = WGgxD(nh, a2);
+    float G = WSmithG1(nl, a2) * WSmithG1(nv, a2);
+    float F = WFresnelSchlick(vh, f0);
+    return sunColor * (D * G * F / (4.0 * nv)) * nl;
+}
+
+#endif

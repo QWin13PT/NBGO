@@ -62,6 +62,22 @@ Replace Fox's water look with a modern system: multi-cascade FFT waves with real
 2. Wave size: Fox-like calm sea (safe for gameplay) or rougher sea with occasional clipping?
 3. Rivers in this phase, or ocean first and rivers after?
 
+### Amendment 2026-10-05 — first full build (human asleep; asked for "the most features possible, testable on waking")
+
+Open questions answered by defaults (human can change all of them in the menu): W1 first but everything built; calm sea (wind 6.5 m/s, height 1); rivers included (human asked for RDR2 / Crimson Desert-style rivers that react to rocks and the player).
+
+Built (all toggleable, F2 = ours / Fox, menu "Water", INI `[water]`):
+1. **FFT ocean** (W2): 3 cascades 256^2 (250 / 37 / 5.5 m), JONSWAP + cosine-power spread, looping dispersion (256 s), Stockham-style radix-2 IFFT in groupshared, ping-pong (no typed UAV loads); outputs displacement + Jacobian, slopes + squared slopes (mipmapped -> LEAN variance), persistent whitecap foam.
+2. **3D waves** (W3): our camera-centred polar grid (200 rings x 192 segments, 0.35 m near -> 25 km) drawn once per frame at the first Fox ocean draw, every Fox tile skipped; FFT displacement filtered by vertex spacing, faded out by `fade_end`. Uses Fox's VS cbuffers (sea level from the tile's world matrix). Off = Fox tiles with our PS.
+3. **Ocean shading** (W1/W4): GGX sun with LEAN variance (aureole widens with distance), sun glitter (sparse animated micro-facets), aureole lobe, Fresnel, **SSR** against Fox's depth + a copy of the frame taken before the ocean, sky = Fox's palette blended into Fox's far fog (the sky is not in the frame yet), **refraction + Beer-Lambert absorption**, subsurface glow on crests, foam (Jacobian whitecaps + shore/contact foam on Fox's foam texture), Fox VolFog + TppTonemap + gamma kept exactly.
+4. **River shading** (W7): same lighting model in Fox's display space, SSR on Fox's scene copy over Fox's cubemap, refraction + absorption tinted by Fox's per-river base colour, a third flow-scrolled normal layer, Fox's ripple texture kept, white water where rocks/banks/legs break the surface, carried by Fox's UV scroll.
+5. **Caustics** (W5, changed): computed in the water shaders on what is seen through the water (ray-convergence Jacobian of the FFT slopes / river normal map, masked by Fox's cascade shadow at the bed point) instead of in the sun pass: no extra hook, and only visible through water anyway.
+6. **Interaction** (W6): 64 m toroidal world-space height field (0.25 m cells) around the camera, GPU-centred from Fox's eye position; water PS mark cells where geometry breaks the surface (UAV, atomic max, early depth); damped wave equation with obstacle walls, push from moving bodies (wakes), foam around obstacles; fed back as slopes + foam into both shaders.
+
+Offline verification: `tools/rdc_replace_test.py` replays a capture with our shader swapped in (offline fallback path: analytic waves, no scene copy / FFT) and saves PNGs. In-game behaviour is **UNVERIFIED — needs human test**.
+
+Not done: river flow direction is Fox's UV scroll only (no world-space advection of foam downstream of obstacles); underwater camera; rain; night/NVG check; performance not measured.
+
 ---
 
 ## ADR-0030 — Phase 6 plan: realistic sky, atmosphere and clouds within Fox's art direction

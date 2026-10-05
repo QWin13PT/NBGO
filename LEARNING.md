@@ -72,3 +72,12 @@
 - Contact shadows: Bend Studio's algorithm (Apache-2.0); foliage lightened via Fox's own translucency value.
 - GI: visibility bitmask (SSRT3, MIT) gives bounce + AO in one pass. AO now darkens ambient, not sunlight; multi-bounce reuses last frame.
 - Impact comes as much from AO on ambient light as from bounce light, which is how Community Shaders' SSGI looks so strong.
+
+## Phase 7 water (started 2026-10-05)
+
+- Fox's ocean is already an FFT ocean, just tiny (64x64) on very coarse 312 m tiles; the shader's debug names told us everything it reads.
+- Fox draws the sky after the ocean, so water can't reflect the real sky from the current frame: we blend Fox's own sky colours into Fox's far fog instead.
+- Rivers are a different shader that already gets a copy of the scene: refraction there was "free".
+- RenderDoc can replay a capture with our shader swapped in and save a picture: we could tune the river without the game running.
+- Distant detail must be smoothed on purpose, or it turns into speckle (river normals, ocean sun reflection via LEAN).
+

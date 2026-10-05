@@ -325,3 +325,44 @@ A small open-source (MIT) library for drawing tool menus inside a game: windows,
 ## Window procedure (WndProc) / subclassing
 
 The function Windows calls for every mouse move, key press and other message sent to a window. "Subclassing" puts our function in front of the game's so the menu can see input first, and keep it from the game while the menu is open.
+
+## FFT ocean (Tessendorf waves)
+
+Ocean waves made by adding up thousands of simple waves of different sizes and directions. A "spectrum" (here JONSWAP, measured from real seas) says how tall waves of each size are for a given wind; a Fast Fourier Transform (FFT) turns that list into a height map in one go, every frame. Fox's own ocean already did this at 64x64; ours uses three 256x256 maps (250 m, 37 m and 5.5 m tiles) so both big swells and small chop exist.
+
+## Cascade (waves)
+
+One of several wave maps that each cover a different size range, layered on top of each other so the sea doesn't visibly repeat.
+
+## Choppiness / Jacobian
+
+Real wave crests are sharp because water moves sideways too. "Choppiness" adds that sideways push. The Jacobian measures how much the surface gets squeezed; where it folds over (Jacobian below about 0.5) a real wave would break, so that is where whitecap foam is spawned.
+
+## Screen-space reflections (SSR)
+
+Reflections found by stepping along the mirrored view ray through the depth buffer until it hits something already on screen, then reusing that pixel's colour. Cheap and exact for visible objects; anything off screen falls back to a sky colour.
+
+## Refraction / absorption (Beer-Lambert)
+
+Seeing through water: the image underneath is bent slightly by the waves (refraction), and dimmed and tinted the deeper the light travels through water, red first, then green (absorption, Beer-Lambert law: light falls off exponentially with distance).
+
+## Caustics
+
+The moving bright lines on a pool floor: waves act like many small lenses, focusing sunlight in some spots and spreading it in others.
+
+## Sun glitter / aureole
+
+Glitter: the sparkles where individual wave facets point the sun straight at you. Aureole: the wide, softer halo of reflected sunlight around the sun's reflection, made by the many tilted facets further away.
+
+## LEAN mapping
+
+Storing both the average slope and the average squared slope of a surface in a mip-mapped texture, so distant pixels know how "rough" the sub-pixel waves are. Gives distant water the right wide, soft sun reflection instead of flickering.
+
+## Unordered access view (UAV)
+
+A way for a shader to write to arbitrary places in a texture (not just its own pixel). Our water shaders use one to mark where objects break the surface, for the ripple simulation.
+
+## Wave equation (ripples)
+
+A tiny physics simulation on a grid: each cell's height is pulled toward its neighbours', so a disturbance spreads out as rings. Obstacles act as walls (waves bounce), moving bodies push water up (wakes).
+

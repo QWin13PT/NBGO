@@ -68,6 +68,18 @@ copy /Y "%ROOT%\src\shaders\custom\bend_sss_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders
 copy /Y "%ROOT%\src\shaders\common\bend_sss_gpu.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\ssilvb_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\ssilvb_blur_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\common\water_common.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\common\water_ocean.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\common\water_river.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\replacements\a0f7776719426909-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\replacements\30a362a39da5b301-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\replacements\ac5ca67fc05aac36-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\water_fft_init_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\water_fft_spectrum_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\water_fft_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\water_fft_assemble_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\water_ocean_grid_vs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\water_field_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 if exist "%ROOT%\third_party\dlss-runtime\nvngx_dlss.dll" (
   if not exist "%ROOT%\dist\mgsvcs_dlss" mkdir "%ROOT%\dist\mgsvcs_dlss"
   copy /Y "%ROOT%\third_party\dlss-runtime\nvngx_dlss.dll" "%ROOT%\dist\mgsvcs_dlss\" >nul

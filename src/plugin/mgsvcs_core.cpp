@@ -438,10 +438,13 @@ static int dlaa_armed(void)
     return g_dlaaObserve || g_dlaaDebugView || g_dlaaCamera || g_dlaaEnable;
 }
 
+static int water_armed(void);   // mgsvcs_water.h
+static void water_on_create_ps(const void* bytecode, SIZE_T length, ID3D11PixelShader* ps);
+
 static int replacements_armed(void)
 {
     return ao_armed() || bloom_armed() || grade_armed() || tone_armed() || smaa_armed() || cs_armed() || gi_armed() || hud_armed() ||
-        dlaa_armed() || g_menuEnable;
+        dlaa_armed() || water_armed() || g_menuEnable;
 }
 
 static void log_core(const char* line);
@@ -2094,6 +2097,10 @@ static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
     {
         record_pixel_shader(bytecode, length);
         maybe_dump_ps_asm(bytecode, length);
+        if (!g_inCreateMagenta && out_shader != NULL && *out_shader != NULL)
+        {
+            water_on_create_ps(bytecode, length, *out_shader);
+        }
         if (g_logCombine && bytecode != NULL && length != 0 && out_shader != NULL && *out_shader != NULL)
         {
             int role = lighting_role(bytecode, length);
@@ -6087,6 +6094,8 @@ static ID3D11ShaderResourceView* gi_view_srv(void)
     return (g_giLive == 4 && !g_giFailed) ? g_giSrv[1] : NULL;   // normal check only
 }
 
+static int parse_hotkey(const char* s);
+#include "mgsvcs_water.h"
 #include "mgsvcs_menu.h"
 
 static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UINT start)
@@ -6094,6 +6103,10 @@ static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UI
     DrawFn orig = reinterpret_cast<DrawFn>(find_vtable_orig(g_drawOrig, self));
     dlaa_observe_draw(self, 0, count);
     gi_note_sun_draw(self);
+    if (water_draw(self, cs_issue_draw, reinterpret_cast<void*>(orig), count, start, 0, 0))
+    {
+        return;
+    }
     if (cs_draw(self, cs_issue_draw, reinterpret_cast<void*>(orig), count, start, 0, 0))
     {
         return;
@@ -6136,6 +6149,10 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
     DrawIndexedFn orig = reinterpret_cast<DrawIndexedFn>(find_vtable_orig(g_drawIndexedOrig, self));
     dlaa_observe_draw(self, 1, count);
     gi_note_sun_draw(self);
+    if (water_draw(self, cs_issue_draw_indexed, reinterpret_cast<void*>(orig), count, start, base, 1))
+    {
+        return;
+    }
     if (cs_draw(self, cs_issue_draw_indexed, reinterpret_cast<void*>(orig), count, start, base, 1))
     {
         return;
@@ -6161,7 +6178,7 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
 
 static void patch_context_draws(void* ctx)
 {
-    if (!dlaa_armed() && !smaa_armed() && !cs_armed() && !gi_armed() && !tone_armed() && !g_menuEnable)
+    if (!dlaa_armed() && !smaa_armed() && !cs_armed() && !gi_armed() && !tone_armed() && !water_armed() && !g_menuEnable)
     {
         return;
     }
@@ -6726,11 +6743,13 @@ static DWORD WINAPI ao_toggle_thread(LPVOID param)
     int prev_dlaa = 0;
     int prev_dlaa_toggle = 0;
     int prev_menu = 0;
+    int prev_water = 0;
     (void)param;
     for (;;)
     {
         int down;
         Sleep(50);
+        water_hotkey(&prev_water);
         if (g_menuEnable)
         {
             down = (GetAsyncKeyState(g_menuHotkey) & 0x8000) != 0;
@@ -6939,6 +6958,11 @@ static void read_ini(void)
             eq = strchr(line, '=');
             if (eq == NULL)
             {
+                continue;
+            }
+            if (_stricmp(section, "water") == 0)
+            {
+                water_ini_line(line, eq + 1);
                 continue;
             }
             if (_stricmp(section, "menu") == 0)
