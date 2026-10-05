@@ -299,6 +299,10 @@ MENU_SAVED_KEYS = {
     ("water", "ripples"),
     ("water", "caustics"),
     ("water", "interaction"),
+    ("water", "simulation"),
+    ("water", "sim_flowmap"),
+    ("water", "sim_waves"),
+    ("water", "sim_foam"),
 }
 
 

@@ -80,6 +80,7 @@ copy /Y "%ROOT%\src\shaders\custom\water_fft_cs.hlsl" "%ROOT%\dist\mgsvcs_shader
 copy /Y "%ROOT%\src\shaders\custom\water_fft_assemble_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\water_ocean_grid_vs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\water_field_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\water_swe_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 if exist "%ROOT%\third_party\dlss-runtime\nvngx_dlss.dll" (
   if not exist "%ROOT%\dist\mgsvcs_dlss" mkdir "%ROOT%\dist\mgsvcs_dlss"
   copy /Y "%ROOT%\third_party\dlss-runtime\nvngx_dlss.dll" "%ROOT%\dist\mgsvcs_dlss\" >nul

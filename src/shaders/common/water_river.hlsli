@@ -25,6 +25,7 @@ Texture2D g_rvFog : register(t12);
 Texture2D g_rvDepth : register(t13);
 Texture2D g_rvShadow : register(t14);
 Texture2D g_rvField : register(t24);
+Texture2D g_rvSwe : register(t25);        // river simulation: x surface perturbation, yz velocity, w foam
 
 struct RiverIn
 {
@@ -160,6 +161,42 @@ RiverOut RiverMain(RiverIn i)
     }
     // Waterfall sheets are drawn with this shader too: contact foam / caustics only on flat water.
     float flat = saturate((normalize(i.tbn2).y - 0.6) * 5.0);
+    // ---- river simulation: flow around rocks (velocity-scrolled ripples), standing waves, white water
+    float2 sweVel = 0.0;
+    float sweFoam = 0.0;
+    float sweValid = 0.0;
+    if (online && g_w8.x > 0.5)
+    {
+        float halfSize = g_w8.y * 0.5;
+        sweValid = saturate((halfSize - 4.0 - max(abs(wp.x - g_eyepos.x), abs(wp.z - g_eyepos.z))) / 6.0) * flat;
+        if (sweValid > 0.0)
+        {
+            float2 suvw = wp.xz / g_w8.y;
+            float e = g_w8.z / g_w8.y;
+            float4 o = g_rvSwe.SampleLevel(g_samplerLinearWrap, suvw, 0);
+            float px = g_rvSwe.SampleLevel(g_samplerLinearWrap, suvw + float2(e, 0), 0).x -
+                g_rvSwe.SampleLevel(g_samplerLinearWrap, suvw - float2(e, 0), 0).x;
+            float pz = g_rvSwe.SampleLevel(g_samplerLinearWrap, suvw + float2(0, e), 0).x -
+                g_rvSwe.SampleLevel(g_samplerLinearWrap, suvw - float2(0, e), 0).x;
+            sweVel = o.yz;
+            sweFoam = o.w * g_w9.y;
+            float2 grad = float2(px, pz) / (2.0 * g_w8.z);
+            // two-phase flow map: detail ripples carried by the simulated velocity
+            const float period = 1.6;
+            float ph0 = frac(time / period);
+            float ph1 = frac(time / period + 0.5);
+            float w0 = 1.0 - abs(2.0 * ph0 - 1.0);
+            float2 baseUv = wp.xz / 1.6;
+            float2 uvA = baseUv - sweVel * ph0 * period / 1.6;
+            float2 uvB = baseUv - sweVel * ph1 * period / 1.6 + 0.5;
+            float2 nA = g_rvNormal.Sample(g_samplerLinearWrap, uvA).wy * 2.0 - 1.0;
+            float2 nB = g_rvNormal.Sample(g_samplerLinearWrap, uvB).wy * 2.0 - 1.0;
+            float2 nf = nA * w0 + nB * (1.0 - w0);
+            float speedLook = saturate(length(sweVel) * 0.8 + 0.25);
+            float2 add = nf * g_w8.w * speedLook * distFlat - grad * g_w9.x;
+            N = normalize(N + float3(add.x, 0.0, add.y) * sweValid);
+        }
+    }
     float nv = saturate(dot(N, V));
     // Reflections use a smoother normal further away (a distant reflection is a blurred band).
     float3 Nr = normalize(lerp(N, normalize(i.tbn2), saturate(viewZ / 30.0) * 0.6));
@@ -244,6 +281,14 @@ RiverOut RiverMain(RiverIn i)
     float ring = contact * contact * smoothstep(0.4, 0.8, streak + contact * 0.25);
     float whitewater = saturate(rough * streak - 0.45) * lerp(1.2, 0.5, flat);
     float foam = ring + whitewater;
+    if (sweValid > 0.0)
+    {
+        float2 fuvA = wp.xz * 0.9 - sweVel * frac(time / 1.6) * 1.6 * 0.9;
+        float2 fuvB = wp.xz * 0.9 - sweVel * frac(time / 1.6 + 0.5) * 1.6 * 0.9 + 7.3;
+        float fw = 1.0 - abs(2.0 * frac(time / 1.6) - 1.0);
+        float lace = WValueNoise(fuvA * 2.3) * fw + WValueNoise(fuvB * 2.3) * (1.0 - fw);
+        foam += saturate((sweFoam * 1.6 - (1.0 - lace) * 0.6) * 2.0) * sweValid;
+    }
     foam = saturate(foam * foamAmt + fieldFoam * streak * 1.5);
     float3 foamColor = (sunColor * saturate(dot(N, L)) * shadow + amb) * 0.85;
 
@@ -267,6 +312,8 @@ RiverOut RiverMain(RiverIn i)
     RiverOut o;
     o.c0 = float4(col * edge, edge);
     WMarkContact(wp, waterDepth);
+    float2 reportedFlow = 0.0;
+    bool hasFlow = false;
     if (online && g_w5.x > 0.5 && flat > 0.5)
     {
         // world velocity: pattern moves by -d(offset)/scale in uv; uv -> world from screen derivatives
@@ -285,8 +332,14 @@ RiverOut RiverMain(RiverIn i)
                 float2 uvVel = -offVel / max(sc.x, 1e-3);
                 float3 v = dPdu * uvVel.x + dPdv * uvVel.y;
                 WWriteFlowVelocity(wp, v.xz);
+                reportedFlow = v.xz;
+                hasFlow = true;
             }
         }
+    }
+    if (flat > 0.5)
+    {
+        WSweReport(wp, reportedFlow, hasFlow);
     }
     return o;
 }

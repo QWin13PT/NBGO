@@ -319,6 +319,10 @@ static void menu_save(void)
     ok &= ini_set_float("water", "ripples", g_waterRipple);
     ok &= ini_set_float("water", "caustics", g_waterCaustics);
     ok &= ini_set_int("water", "interaction", g_waterInteract);
+    ok &= ini_set_int("water", "simulation", g_waterSwe);
+    ok &= ini_set_float("water", "sim_flowmap", g_waterSweFlowMap);
+    ok &= ini_set_float("water", "sim_waves", g_waterSweWaves);
+    ok &= ini_set_float("water", "sim_foam", g_waterSweFoam);
     ok &= ini_set_int("core", "status_hud", g_statusHud);
     sprintf_s(g_menuStatus, sizeof(g_menuStatus), ok ? "Saved to mgsvcs.ini" : "Save failed (mgsvcs.ini missing a section?)");
     g_menuStatusTick = GetTickCount();
@@ -564,6 +568,20 @@ static void menu_draw_ui(void)
                 ImGui::SliderFloat("White water##water", &g_waterRiverFoam, 0.0f, 3.0f, "%.2f");
                 ImGui::SliderFloat("River clarity##water", &g_waterRiverClarity, 0.2f, 4.0f, "%.2f");
                 ImGui::SliderFloat("Ripples##water", &g_waterRipple, 0.0f, 3.0f, "%.2f");
+                bool sim = g_waterSwe != 0;
+                if (ImGui::Checkbox("River simulation (flow around rocks)##water", &sim))
+                {
+                    g_waterSwe = sim ? 1 : 0;
+                }
+                if (g_waterSwe)
+                {
+                    ImGui::SliderFloat("Flowing ripples##water", &g_waterSweFlowMap, 0.0f, 2.0f, "%.2f");
+                    ImGui::SliderFloat("Standing waves##water", &g_waterSweWaves, 0.0f, 3.0f, "%.2f");
+                    ImGui::SliderFloat("Simulated white water##water", &g_waterSweFoam, 0.0f, 3.0f, "%.2f");
+                }
+                menu_help("Shallow-water simulation in 128 m around you: water piles up against rocks, speeds "
+                    "up beside them and leaves a wake; ripples and foam follow the simulated flow. Rocks and banks "
+                    "are learned from what is on screen.");
                 ImGui::TreePop();
             }
         }

@@ -80,7 +80,11 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [ ] **In-game first test (human)**: Mother Base ocean + an Afghanistan/Africa river; F2 A/B; menu Water views
 - [x] Offline perf (RTX 4060, 1440p, tests/run_water_preview.bat): FFT 0.17 ms, ocean 1.7 ms (0.9 without SSR) -> bench_report.md
 - [x] Offline full-pipeline preview: foam brightness + whitecap shape fixed
-- [ ] In-game perf (uncapped) incl. river + interaction
+- [x] In-game first run (log 2026-10-05 11:58): water ready, FFT + grid + copy + field run, no errors; river not visited yet; no screenshots yet
+- [x] Wind direction from the game (Fox ocean material)
+- [x] River shallow-water simulation W9 (bed cache from depth, Fox surface/flow coupling, solver, flow-mapped ripples + foam); GPU test PASS (speed 1.48 beside rock vs 1.26 upstream, wake 0.81, foam downstream 7.8 vs 3.1)
+- [ ] In-game perf (uncapped) incl. river + interaction + simulation
+- [ ] Map fox3dfw_water_cover_ps (ffb6ee165c26f1ee)
 - [x] River flow reacts to obstacles: world velocity from Fox UV scroll -> field advection (foam/wakes downstream)
 - [x] GPU tests pass: FFT vs numpy (tests/run_water_fft_test.bat), field stability + downstream foam (tests/run_water_field_test.bat)
 - [ ] Not built: underwater camera, rain ripples, night/NVG check, cutscene check
@@ -88,7 +92,7 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 
 ## HUMAN ACTION REQUIRED
 
-First water test: rename dinput8.dll.off -> dinput8.dll, `python tools/deploy.py`, Mother Base sea + a river, F2 A/B, send log + screenshots (see chat).
+Deploy again; visit a river (Afghanistan/Africa): stand by rocks, walk through the water; MB sea for comparison; screenshots ours/Fox (F2) + mgsvcs_core.log to captures/inbox.
 
 ## Next
 

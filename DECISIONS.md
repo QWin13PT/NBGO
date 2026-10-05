@@ -80,6 +80,19 @@ Added later the same night: **river flow** — each river pixel turns the change
 
 Not done: underwater camera; rain; night/NVG and cutscene checks; performance not measured.
 
+### Amendment 2026-10-05 (2) — v2 plan after the first in-game run
+
+In-game (log 2026-10-05 11:58, two sessions): water ready, FFT + 3D grid + scene copy run, interaction field ready, no errors. Visual feedback pending. Human asked to continue improving; references discussed: FluidFlux (shallow-water equations), FluidNinja (2D Navier-Stokes), KWS2 (FFT + dynamic flow simulation), three.js demos (height-field waves + ray-traced caustics in controlled scenes). Our v1 ocean is Crest-class; rivers are the weak part.
+
+Order: (1) wind direction from the game [done: cVSMaterial[1].xy, spectrum rebuilt per frame]; (2) **river shallow-water simulation (W9)**; (3) underwater rendering; (4) sky reflection from a later-frame sky copy; (5) wind strength / rain after weather recon (captures needed); (6) shoreline waves, wetness. Also map `fox3dfw_water_cover_ps` (ffb6ee165c26f1ee, seen in the log): a third Fox water type.
+
+W9 design (all GPU, world-space toroidal grid around the camera like the interaction field):
+- **Bed cache**: a compute pass projects depth-buffer pixels (half res) to world positions and keeps, per cell, the highest geometry within a band around the river surface (bridges / canopy above are ignored): rocks, banks, Snake's legs. Last observation wins, unseen cells keep their value.
+- **Fox surface**: the river PS writes its world height per cell (where the river mesh is), so the solver knows where water is and at what level.
+- **Solver**: shallow-water equations, collocated grid, semi-Lagrangian velocity advection, height from the flux divergence (upwind depth), gravity from the free-surface gradient (Chentanez & Mueller 2010 style); dry cells = obstacles; relaxation of the level toward Fox's surface and of the velocity toward Fox's flow (UV scroll) keeps it consistent with the game.
+- **Shading**: river normals scrolled by the simulated velocity (two-phase flow map), surface perturbation from the solver for standing waves and wakes, foam generated at obstacles / fast water and advected.
+- Toggle + menu; GPU test (rock in a channel: flow splits, speeds up beside it, wake behind) before any in-game build.
+
 ---
 
 ## ADR-0030 — Phase 6 plan: realistic sky, atmosphere and clouds within Fox's art direction

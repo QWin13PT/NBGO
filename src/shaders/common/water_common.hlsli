@@ -63,6 +63,8 @@ cbuffer cMgsvcsWater : register(b12)
     float4 g_w5;   // x interaction on, y field origin x, z field origin z, w field size (m)
     float4 g_w6;   // river: x flow detail, y foam amount, z clarity scale, w ripple strength
     float4 g_w7;   // x frame index, y scene copy valid, z FFT valid, w water height (ocean)
+    float4 g_w8;   // river simulation: x on, y window size (m), z cell (m), w flow-map strength
+    float4 g_w9;   // x standing-wave strength, y simulation foam
 };
 #define W_VERSION        g_w0.x
 #define W_TIME           g_w0.y
@@ -310,6 +312,28 @@ bool WMaterialOffsetVelocity(float2 offNow, out float2 vel)
     d -= round(d);   // offsets wrap at 1
     vel = d / dt;
     return all(abs(d) < 0.08);
+}
+
+// River shallow-water simulation (water_swe_cs): the river PS reports its surface height and Fox's
+// flow per simulation cell (u4, u5); the solver runs at the next frame's first river draw.
+RWTexture2D<uint> g_sweSurf : register(u4);
+RWTexture2D<uint> g_sweFlow : register(u5);
+
+void WSweReport(float3 wp, float2 flowXZ, bool hasFlow)
+{
+    if (!(W_ONLINE && g_w8.x > 0.5))
+    {
+        return;
+    }
+    int2 c = int2(floor(wp.xz / g_w8.z));
+    uint2 t = uint2(c & 511);
+    InterlockedMax(g_sweSurf[t], (uint)clamp((wp.y + 3000.0) * 256.0, 1.0, 4294967040.0));
+    if (hasFlow)
+    {
+        float2 v = clamp(flowXZ, -6.0, 6.0);
+        uint packed = f32tof16(v.x) | (f32tof16(v.y) << 16);
+        g_sweFlow[t] = packed == 0u ? 1u : packed;
+    }
 }
 
 void WWriteFlowVelocity(float3 wp, float2 velXZ)
