@@ -136,7 +136,6 @@ static int g_waterLoggedRun = 0;
 static int g_waterLoggedRiver = 0;
 static int g_waterLoggedGrid = 0;
 static int g_waterLoggedRiverCall = 0;
-static void water_issue_dii(ID3D11DeviceContext* ctx, void* fn, UINT a, UINT b, INT c);
 
 static int water_armed(void)
 {
@@ -1105,15 +1104,14 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
     {
         return 0;
     }
+    if (slot == 2 && !g_waterRiver)
+    {
+        return 0;
+    }
     if (slot == 2 && !g_waterLoggedRiverCall)
     {
         g_waterLoggedRiverCall = 1;
-        log_core(issue == water_issue_dii ? "mgsvcs_core: water river draw seen (DrawIndexedInstanced)" :
-            (indexed ? "mgsvcs_core: water river draw seen (DrawIndexed)" : "mgsvcs_core: water river draw seen (Draw)"));
-    }
-    if (slot == 2 && (!g_waterRiver || g_waterOurPs[2] == NULL))
-    {
-        return 0;
+        log_core("mgsvcs_core: water river draw seen");
     }
     ctx->GetDevice(&dev);
     if (dev == NULL)
@@ -1121,7 +1119,9 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
         return 0;
     }
     AcquireSRWLockExclusive(&g_waterLock);
-    if (water_prepare_locked(dev))
+    // Setup runs on the first water draw of any kind (ocean or river): a river-only map never draws the
+    // ocean (in-game 2026-10-05: Afghanistan river stayed Fox because setup only ran from the ocean).
+    if (water_prepare_locked(dev) && (slot != 2 || g_waterOurPs[2] != NULL))
     {
         double now = water_now();
         int newFrame = (now - g_waterLastOcean) > 0.004;
@@ -1232,23 +1232,6 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
     ReleaseSRWLockExclusive(&g_waterLock);
     dev->Release();
     return handled;
-}
-
-// Instanced draws (Fox's rivers): carry the two extra arguments through water_draw's 3-argument issue.
-static __declspec(thread) UINT t_waterDiiInstances = 1;
-static __declspec(thread) UINT t_waterDiiStartInstance = 0;
-
-static void water_issue_dii(ID3D11DeviceContext* ctx, void* fn, UINT a, UINT b, INT c)
-{
-    reinterpret_cast<DrawIndexedInstancedFn>(fn)(ctx, a, t_waterDiiInstances, b, c, t_waterDiiStartInstance);
-}
-
-static int water_draw_dii(ID3D11DeviceContext* self, void* orig, UINT count, UINT instances, UINT start, INT base,
-    UINT startInstance)
-{
-    t_waterDiiInstances = instances;
-    t_waterDiiStartInstance = startInstance;
-    return water_draw(self, water_issue_dii, orig, count, start, base, 1);
 }
 
 static void water_hotkey(int* prev)
