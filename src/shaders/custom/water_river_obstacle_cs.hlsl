@@ -19,6 +19,9 @@
 Texture2D<float> g_depth : register(t1);
 RWTexture2D<uint> g_marks : register(u0);
 RWTexture2D<uint> g_flowVel : register(u1);
+// diagnostics (plugin log every 5 s): [0] px with depth, [1] in window, [2] over river, [3] obstacle,
+// [4] open water, [5] flow map coverage at the eye, [8..10] eye from m_view, [11..13] m_eyepos
+RWBuffer<uint> g_diag : register(u2);
 
 #define FIELD_N 256
 #define FIELD_CELL 0.25
@@ -75,6 +78,17 @@ void main(uint3 id : SV_DispatchThreadID)
     uint w, h;
     g_depth.GetDimensions(w, h);
     uint2 px = id.xy * 2u;
+    if (all(id.xy == 0u))
+    {
+        float3 e = FoxEye();
+        g_diag[8] = asuint(e.x);
+        g_diag[9] = asuint(e.y);
+        g_diag[10] = asuint(e.z);
+        g_diag[11] = asuint(g_eyepos.x);
+        g_diag[12] = asuint(g_eyepos.y);
+        g_diag[13] = asuint(g_eyepos.z);
+        g_diag[5] = uint(RiverSurfaceAt(e.xz).y > 0.5);
+    }
     if (px.x >= w || px.y >= h || g_w10.w < 0.5)
     {
         return;
@@ -84,19 +98,23 @@ void main(uint3 id : SV_DispatchThreadID)
     {
         return;   // sky / cleared
     }
+    InterlockedAdd(g_diag[0], 1u);
     float2 ndc = float2((px.x + 0.5) / w * 2.0 - 1.0, 1.0 - (px.y + 0.5) / h * 2.0);
-    float4x4 pv = float4x4(g_pv[0], g_pv[1], g_pv[2], g_pv[3]);   // rows: clip = pv * world
+    float4x4 pv = mul(float4x4(g_proj[0], g_proj[1], g_proj[2], g_proj[3]),
+        float4x4(g_view[0], g_view[1], g_view[2], g_view[3]));   // rows: clip = proj * view * world (as Fox's VS)
     float4 q = mul(Inverse(pv), float4(ndc, d, 1.0));
     float3 p = q.xyz / q.w;
-    if (any(abs(p.xz - g_eyepos.xz) > FIELD_N * FIELD_CELL * 0.5 - 1.0))
+    if (any(abs(p.xz - FoxEye().xz) > FIELD_N * FIELD_CELL * 0.5 - 1.0))
     {
         return;   // outside the field window
     }
+    InterlockedAdd(g_diag[1], 1u);
     float2 s = RiverSurfaceAt(p.xz);
     if (s.y < 0.5)
     {
         return;   // no river here
     }
+    InterlockedAdd(g_diag[2], 1u);
     float dy = p.y - s.x;
     uint bits = 0u;
     if (dy > -0.06 && dy < 0.6)
@@ -108,6 +126,10 @@ void main(uint3 id : SV_DispatchThreadID)
         bits = 256u;          // riverbed under open water
     }
     int2 c = int2(floor(p.xz / FIELD_CELL));
+    if (bits != 0u)
+    {
+        InterlockedAdd(g_diag[bits == 255u ? 3 : 4], 1u);
+    }
     if (bits == 255u)
     {
         // a body pushes the water around it, not only the cell it stands in: 3x3 cells (0.75 m)
@@ -130,7 +152,7 @@ void main(uint3 id : SV_DispatchThreadID)
 // World cell represented by texel t for a window centred on the camera's cell (as water_field_cs).
 int2 WorldCell(int2 t)
 {
-    int2 lo = int2(floor(g_eyepos.xz / FIELD_CELL)) - FIELD_N / 2;
+    int2 lo = int2(floor(FoxEye().xz / FIELD_CELL)) - FIELD_N / 2;
     int2 m = lo & (FIELD_N - 1);
     int2 dd = (t - m) & (FIELD_N - 1);
     return lo + dd;

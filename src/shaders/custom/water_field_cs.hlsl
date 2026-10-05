@@ -34,6 +34,13 @@ RWTexture2D<uint> g_flowVel : register(u4);   // packed half2 world velocity (m/
 
 int2 CentreCell()
 {
+    if (g_f2.x > 0.5)
+    {
+        // river mode: b2 is Fox's VS scene (m_view at [8..10]); camera = -R^T t, as water_river_obstacle_cs
+        float3 t = float3(g_scene[8].w, g_scene[9].w, g_scene[10].w);
+        float3 eye = -(g_scene[8].xyz * t.x + g_scene[9].xyz * t.y + g_scene[10].xyz * t.z);
+        return int2(floor(eye.xz / g_f0.x));
+    }
     return int2(floor(g_scene[20].xz / g_f0.x));
 }
 

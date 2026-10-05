@@ -6110,6 +6110,7 @@ static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UI
     {
         water_try_dump(self);
     }
+    water_try_dump_after_execute(self);   // also polls 3D river diagnostics (immediate context only)
     gi_note_sun_draw(self);
     if (water_draw(self, cs_issue_draw, reinterpret_cast<void*>(orig), count, start, 0, 0))
     {

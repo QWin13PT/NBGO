@@ -86,6 +86,12 @@ static int g_waterRiverFieldRan = 0;
 static ID3D11ComputeShader* g_waterCsRiverObs = NULL;
 static ID3D11ComputeShader* g_waterCsRiverCells = NULL;
 static ID3D11SamplerState* g_waterRiverFieldSmp = NULL;
+// Diagnostics (water_river_obstacle_cs u2): counters + both camera positions, read back every 5 s.
+static ID3D11Buffer* g_waterRiverDiagBuf = NULL;
+static ID3D11UnorderedAccessView* g_waterRiverDiagUav = NULL;
+static ID3D11Buffer* g_waterRiverDiagStaging = NULL;
+static volatile LONG g_waterRiverDiagPending = 0;
+static double g_waterRiverDiagT = -1.0;
 static LONG g_waterRiver3dDraws[2] = { 0, 0 };   // surface, overlay (since last log)
 static double g_waterRiver3dLogT = -1.0;
 
@@ -1308,6 +1314,26 @@ static int water_river3d_prepare_locked(ID3D11Device* dev)
         // optional: without it the river is 3D but does not react
         g_waterCsRiverObs = water_cs(dev, "water_river_obstacle_cs.hlsl", NULL);
         g_waterCsRiverCells = water_cs_entry(dev, "water_river_obstacle_cs.hlsl", NULL, "cells_main");
+        {
+            D3D11_BUFFER_DESC bd = {};
+            bd.ByteWidth = 16 * 4;
+            bd.Usage = D3D11_USAGE_DEFAULT;
+            bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+            D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+            ud.Format = DXGI_FORMAT_R32_UINT;
+            ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+            ud.Buffer.NumElements = 16;
+            D3D11_BUFFER_DESC sd2 = bd;
+            sd2.Usage = D3D11_USAGE_STAGING;
+            sd2.BindFlags = 0;
+            sd2.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            if (FAILED(dev->CreateBuffer(&bd, NULL, &g_waterRiverDiagBuf)) ||
+                FAILED(dev->CreateUnorderedAccessView(g_waterRiverDiagBuf, &ud, &g_waterRiverDiagUav)) ||
+                FAILED(dev->CreateBuffer(&sd2, NULL, &g_waterRiverDiagStaging)))
+            {
+                gi_release((IUnknown**)&g_waterRiverDiagUav);
+            }
+        }
         if (g_waterCsRiverObs == NULL || g_waterCsRiverCells == NULL)
         {
             log_core("mgsvcs_core: water river obstacles failed (3D river without interaction)");
@@ -1439,17 +1465,24 @@ static void water_river_obstacles(ID3D11DeviceContext* ctx, ID3D11Buffer* vsScen
     ID3D11ComputeShader* oCs = NULL;
     ID3D11Buffer* oCb[2] = { NULL, NULL };
     ID3D11ShaderResourceView* oSrv[2] = { NULL, NULL };
-    ID3D11UnorderedAccessView* oUav[2] = { NULL, NULL };
+    ID3D11UnorderedAccessView* oUav[3] = { NULL, NULL, NULL };
     ID3D11ShaderResourceView* nullSrv[2] = { NULL, NULL };
-    ID3D11UnorderedAccessView* nullUav[2] = { NULL, NULL };
+    ID3D11UnorderedAccessView* nullUav[3] = { NULL, NULL, NULL };
+    double now = water_now();
+    int diag = g_waterRiverDiagUav != NULL && g_waterRiverDiagPending == 0 && (now - g_waterRiverDiagT) > 5.0;
+    if (diag)
+    {
+        UINT zero[4] = { 0, 0, 0, 0 };
+        ctx->ClearUnorderedAccessViewUint(g_waterRiverDiagUav, zero);
+    }
     ctx->CSGetShader(&oCs, NULL, NULL);
     ctx->CSGetConstantBuffers(2, 1, &oCb[0]);
     ctx->CSGetConstantBuffers(12, 1, &oCb[1]);
     ctx->CSGetShaderResources(0, 2, oSrv);
-    ctx->CSGetUnorderedAccessViews(0, 2, oUav);
+    ctx->CSGetUnorderedAccessViews(0, 3, oUav);
     {
         ID3D11ShaderResourceView* srv[2] = { g_waterRiverFlowSrv, depth };
-        ID3D11UnorderedAccessView* uav[2] = { g_waterFieldUav[3], g_waterFlowVelUav };
+        ID3D11UnorderedAccessView* uav[3] = { g_waterFieldUav[3], g_waterFlowVelUav, diag ? g_waterRiverDiagUav : NULL };
         D3D11_TEXTURE2D_DESC dd = {};
         ID3D11Resource* r = NULL;
         depth->GetResource(&r);
@@ -1461,24 +1494,33 @@ static void water_river_obstacles(ID3D11DeviceContext* ctx, ID3D11Buffer* vsScen
         ctx->CSSetConstantBuffers(2, 1, &vsScene);
         ctx->CSSetConstantBuffers(12, 1, &g_waterCb);
         ctx->CSSetShaderResources(0, 2, srv);
-        ctx->CSSetUnorderedAccessViews(0, 2, uav, NULL);
+        ctx->CSSetUnorderedAccessViews(0, 3, uav, NULL);
         ctx->CSSetShader(g_waterCsRiverObs, NULL, 0);
         ctx->Dispatch((dd.Width / 2 + 7) / 8, (dd.Height / 2 + 7) / 8, 1);
         ctx->CSSetShader(g_waterCsRiverCells, NULL, 0);
         ctx->Dispatch(256 / 8, 256 / 8, 1);
     }
-    ctx->CSSetUnorderedAccessViews(0, 2, nullUav, NULL);
+    ctx->CSSetUnorderedAccessViews(0, 3, nullUav, NULL);
     ctx->CSSetShaderResources(0, 2, nullSrv);
+    if (diag)
+    {
+        ctx->CopyResource(g_waterRiverDiagStaging, g_waterRiverDiagBuf);
+        g_waterRiverDiagT = now;
+        InterlockedExchange(&g_waterRiverDiagPending, 1);
+    }
     ctx->CSSetShader(oCs, NULL, 0);
     ctx->CSSetConstantBuffers(2, 1, &oCb[0]);
     ctx->CSSetConstantBuffers(12, 1, &oCb[1]);
     ctx->CSSetShaderResources(0, 2, oSrv);
-    ctx->CSSetUnorderedAccessViews(0, 2, oUav, NULL);
+    ctx->CSSetUnorderedAccessViews(0, 3, oUav, NULL);
     gi_release((IUnknown**)&oCs);
     for (int i = 0; i < 2; ++i)
     {
         gi_release((IUnknown**)&oCb[i]);
         gi_release((IUnknown**)&oSrv[i]);
+    }
+    for (int i = 0; i < 3; ++i)
+    {
         gi_release((IUnknown**)&oUav[i]);
     }
 }
@@ -1551,7 +1593,7 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
                     fdt = fdt < 0.0f ? 0.0f : (fdt > 0.05f ? 0.05f : fdt);
                     water_river_obstacles(ctx, vsScene, depth);
                     g_waterFieldRiverMode = 1;
-                    water_run_field(ctx, psScene, fdt);
+                    water_run_field(ctx, vsScene, fdt);   // river mode: camera from Fox's VS view matrix
                     g_waterFieldRiverMode = 0;
                     g_waterFieldDt = fdt;
                     g_waterLastField = now;
@@ -1945,8 +1987,35 @@ static void water_try_dump(ID3D11DeviceContext* ctx)
     g_waterDumpState = 0;
 }
 
+// Reads the obstacle diagnostics copied by water_river_obstacles (immediate context, >0.5 s later so the
+// GPU is done; never waits).
+static void water_river_diag_poll(ID3D11DeviceContext* ctx)
+{
+    if (g_waterRiverDiagPending == 0 || ctx->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE ||
+        (water_now() - g_waterRiverDiagT) < 0.5)
+    {
+        return;
+    }
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(ctx->Map(g_waterRiverDiagStaging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)))
+    {
+        return;
+    }
+    const UINT* u = (const UINT*)m.pData;
+    float f[6];
+    memcpy(f, u + 8, sizeof(f));
+    char line[400];
+    sprintf_s(line, sizeof(line), "mgsvcs_core: water river obstacles: %u px with depth, %u in field window, %u over river, "
+        "%u obstacle, %u open water; flow map cover at eye %u; eye(view) %.1f %.1f %.1f  m_eyepos %.1f %.1f %.1f; field ran %d",
+        u[0], u[1], u[2], u[3], u[4], u[5], f[0], f[1], f[2], f[3], f[4], f[5], g_waterRiverFieldRan);
+    ctx->Unmap(g_waterRiverDiagStaging, 0);
+    log_core(line);
+    InterlockedExchange(&g_waterRiverDiagPending, 0);
+}
+
 static void water_try_dump_after_execute(ID3D11DeviceContext* ctx)
 {
+    water_river_diag_poll(ctx);
     if (g_waterDumpState == 2)
     {
         water_try_dump(ctx);

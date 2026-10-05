@@ -77,10 +77,26 @@ SamplerState g_riverFlowSampler : register(s0);
 #define TESS_MAX_DIST 50.0
 #define WAVE_FADE_START 25.0
 
-float4 ClipOf(float3 p)
+// Exactly what Fox's river VS does: clip = m_projection * (m_view * world). In-game, m_projectionView
+// and m_eyepos did not match the world the river is drawn in (2026-10-05: a fade from m_eyepos removed
+// every wave, obstacles found nothing), so everything here uses m_view / m_projection only.
+float4 ViewOf(float3 p)
 {
     float4 q = float4(p, 1.0);
-    return float4(dot(g_pv[0], q), dot(g_pv[1], q), dot(g_pv[2], q), dot(g_pv[3], q));
+    return float4(dot(g_view[0], q), dot(g_view[1], q), dot(g_view[2], q), dot(g_view[3], q));
+}
+
+float4 ClipOf(float3 p)
+{
+    float4 v = ViewOf(p);
+    return float4(dot(g_proj[0], v), dot(g_proj[1], v), dot(g_proj[2], v), dot(g_proj[3], v));
+}
+
+// Camera position from the (rigid) view matrix: eye = -R^T t.
+float3 FoxEye()
+{
+    float3 t = float3(g_view[0].w, g_view[1].w, g_view[2].w);
+    return -(g_view[0].xyz * t.x + g_view[1].xyz * t.y + g_view[2].xyz * t.z);
 }
 
 // ---- smooth 3D gradient noise (world xz + time), analytic-free: gradient by finite differences
@@ -120,7 +136,7 @@ float RiverHeight(float2 xz, float t)
 // pass and the domain shader agree without the CPU knowing where the camera is.
 float2 RiverFlowOrigin()
 {
-    return floor(g_eyepos.xz) - g_w10.z * 0.5;
+    return floor(FoxEye().xz) - g_w10.z * 0.5;
 }
 
 // Flow (m/s, world xz) from the flow map, smoothed over ~3 m so seams between river meshes blend.
