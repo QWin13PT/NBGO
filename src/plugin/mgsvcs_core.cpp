@@ -6197,10 +6197,14 @@ static void patch_context_draws(void* ctx)
     patch_slot_per_vtable(ctx, kDrawSlot, reinterpret_cast<void*>(&HookDraw), g_drawOrig, "Draw");
     patch_slot_per_vtable(ctx, kDrawIndexedSlot, reinterpret_cast<void*>(&HookDrawIndexed), g_drawIndexedOrig, "DrawIndexed");
 #ifdef MGSVCS_DLAA
-    if (g_dlaaEnable && g_dlaaJitter)
+    if ((g_dlaaEnable && g_dlaaJitter) || water_armed())
     {
+        // Current VS per context: DLAA jitter, and 3D rivers (Fox's river VS marks river draws).
         patch_slot_per_vtable(ctx, kVSSetShaderSlot, reinterpret_cast<void*>(&HookVSSetShader), g_vsSetOrig,
             "VSSetShader");
+    }
+    if (g_dlaaEnable && g_dlaaJitter)
+    {
         patch_slot_per_vtable(ctx, kDrawIndexedInstancedSlot, reinterpret_cast<void*>(&HookDrawIndexedInstanced),
             g_diiOrig, "DrawIndexedInstanced");
         patch_slot_per_vtable(ctx, kDrawInstancedSlot, reinterpret_cast<void*>(&HookDrawInstanced), g_diOrig,
@@ -6328,7 +6332,7 @@ static void patch_qi_device(ID3D11Device* device, int device1_plus)
             patch_slot(extra, kCreateTexture2DSlot, reinterpret_cast<void*>(&HookCreateTexture2D),
                 reinterpret_cast<void**>(&g_origCreateTex2D));
         }
-        if (g_dlaaEnable && g_dlaaJitter)
+        if ((g_dlaaEnable && g_dlaaJitter) || water_armed())
         {
             patch_slot(extra, kCreateVertexShaderSlot, reinterpret_cast<void*>(&HookCreateVertexShader),
                 reinterpret_cast<void**>(&g_origCreateVs));
@@ -6364,7 +6368,7 @@ static void patch_device_family(ID3D11Device* device)
         patch_slot(device, kCreateTexture2DSlot, reinterpret_cast<void*>(&HookCreateTexture2D),
             reinterpret_cast<void**>(&g_origCreateTex2D));
     }
-    if (g_dlaaEnable && g_dlaaJitter)
+    if ((g_dlaaEnable && g_dlaaJitter) || water_armed())
     {
         patch_slot(device, kCreateVertexShaderSlot, reinterpret_cast<void*>(&HookCreateVertexShader),
             reinterpret_cast<void**>(&g_origCreateVs));
