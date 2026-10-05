@@ -1,0 +1,448 @@
+// Water frame emulator (ADR-0031 river v2). Rebuilds an exported range of a RenderDoc capture
+// (tools/rdc_export_draws.py -> captures/emu/<capture>/) on the real GPU: Fox's own shaders, meshes,
+// textures, constant buffers and states, drawn over the frame as it was before the first exported draw.
+// Milestone 1: output identical to RenderDoc's (ref_after.bin). Then our river work is inserted here
+// and judged against Fox before any in-game build.
+//
+// Build + run: tests\emu\run_water_emu.bat [capture name]
+// Writes captures/results/emu_<capture>_{before,fox,ours,diff}.png (raw .bgra + tests/emu/emu_png.py).
+
+#include <d3d11.h>
+#include <dxgi.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <string>
+#include <vector>
+#include <fstream>
+#include <sstream>
+
+#pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "dxgi.lib")
+
+static ID3D11Device* g_dev = nullptr;
+static ID3D11DeviceContext* g_ctx = nullptr;
+static std::string g_dir;
+
+static std::vector<char> ReadFile(const std::string& name)
+{
+    std::ifstream f(g_dir + "\\" + name, std::ios::binary);
+    if (!f)
+    {
+        printf("missing %s\n", name.c_str());
+        return {};
+    }
+    return std::vector<char>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
+// ---------------------------------------------------------------- formats
+static bool IsBlock(int f) { return (f >= 70 && f <= 84) || (f >= 94 && f <= 99); }
+static int BlockBytes(int f) { return (f >= 70 && f <= 72) || (f >= 79 && f <= 81) ? 8 : 16; }
+static int Bpp(int f)
+{
+    if (f >= 1 && f <= 4) return 16;
+    if (f >= 5 && f <= 8) return 12;
+    if (f >= 9 && f <= 22) return 8;
+    if (f >= 23 && f <= 47) return 4;
+    if (f >= 48 && f <= 59) return 2;
+    if (f >= 60 && f <= 65) return 1;
+    if (f >= 85 && f <= 93) return 4;
+    return 4;
+}
+static UINT RowPitch(int f, UINT w) { return IsBlock(f) ? ((w + 3) / 4) * BlockBytes(f) : w * Bpp(f); }
+static UINT Rows(int f, UINT h) { return IsBlock(f) ? (h + 3) / 4 : h; }
+static bool IsDepthTypeless(int f) { return f == 19 || f == 44 || f == 39; }
+
+struct Tex
+{
+    int fmt = 0, w = 0, h = 0, depth = 1, arr = 1, mips = 1, cube = 0;
+    ID3D11Texture2D* tex = nullptr;
+};
+static std::map<int, Tex> g_tex;
+
+static void CreateTex(int id, Tex& t, bool rtv)
+{
+    D3D11_TEXTURE2D_DESC d = {};
+    d.Width = t.w;
+    d.Height = t.h;
+    d.MipLevels = t.mips;
+    d.ArraySize = t.arr;
+    d.Format = (DXGI_FORMAT)t.fmt;
+    d.SampleDesc.Count = 1;
+    d.Usage = D3D11_USAGE_DEFAULT;
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE | (IsDepthTypeless(t.fmt) ? D3D11_BIND_DEPTH_STENCIL : 0) |
+        (rtv ? D3D11_BIND_RENDER_TARGET : 0);
+    d.MiscFlags = t.cube ? D3D11_RESOURCE_MISC_TEXTURECUBE : 0;
+    std::vector<std::vector<char>> blobs;
+    std::vector<D3D11_SUBRESOURCE_DATA> sd;
+    for (int s = 0; s < t.arr; ++s)
+    {
+        for (int m = 0; m < t.mips; ++m)
+        {
+            UINT mw = t.w >> m ? t.w >> m : 1;
+            char name[96];
+            sprintf_s(name, "tex_%d_m%d_s%d.bin", id, m, s);
+            blobs.push_back(ReadFile(name));
+            D3D11_SUBRESOURCE_DATA x = {};
+            x.pSysMem = blobs.back().data();
+            x.SysMemPitch = RowPitch(t.fmt, mw);
+            sd.push_back(x);
+        }
+    }
+    bool have = true;
+    for (auto& b : blobs) have = have && !b.empty();
+    // depth-stencil formats cannot take initial data: upload through a staging copy instead
+    HRESULT hr = g_dev->CreateTexture2D(&d, (have && !IsDepthTypeless(t.fmt)) ? sd.data() : nullptr, &t.tex);
+    if (FAILED(hr))
+    {
+        printf("CreateTexture2D failed id %d fmt %d %dx%d hr %08lx\n", id, t.fmt, t.w, t.h, hr);
+        return;
+    }
+    if (have && IsDepthTypeless(t.fmt))
+    {
+        D3D11_TEXTURE2D_DESC s2 = d;
+        s2.BindFlags = 0;
+        s2.Usage = D3D11_USAGE_STAGING;
+        s2.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        s2.MiscFlags = 0;
+        ID3D11Texture2D* st = nullptr;
+        if (SUCCEEDED(g_dev->CreateTexture2D(&s2, sd.data(), &st)))
+        {
+            g_ctx->CopyResource(t.tex, st);
+            st->Release();
+        }
+    }
+}
+
+// ---------------------------------------------------------------- scene
+struct Draw
+{
+    int eid = 0, count = 0, start = 0, base = 0, inst = 1, startInst = 0, indexed = 1;
+    std::string topo, vs, ps;
+    struct Cb { std::string stage; int slot; std::string file; };
+    std::vector<Cb> cbs;
+    struct Layout { std::string name; int idx, fmt, slot, off, perInst, rate; };
+    std::vector<Layout> layout;
+    struct Vb { int slot, id, stride, off; };
+    std::vector<Vb> vbs;
+    int ib = 0, ibFmt = 57, ibOff = 0;
+    struct Srv { std::string stage; int slot, id, fmt; std::string dim; int firstMip, numMips, firstSlice, numSlices; };
+    std::vector<Srv> srvs;
+    struct Smp { std::string stage; int slot, minL, magL, mipL, aniso, cmp, au, av, aw, func; float maxAniso, minLod, maxLod; };
+    std::vector<Smp> smps;
+    int blend[8] = {};
+    int depth[11] = {};
+    std::string fill, cull;
+    int ccw = 0, clip = 1;
+    float vp[6] = {};
+    int rtv = 0, rtvFmt = 0, dsv = 0, dsvFmt = 0;
+};
+static std::vector<Draw> g_draws;
+static int g_target = 0, g_targetFmt = 0, g_tw = 0, g_th = 0;
+
+static void Parse()
+{
+    std::ifstream f(g_dir + "\\scene.txt");
+    std::string line;
+    Draw cur;
+    while (std::getline(f, line))
+    {
+        std::istringstream s(line);
+        std::string k;
+        s >> k;
+        if (k == "TEX")
+        {
+            int id;
+            Tex t;
+            s >> id >> t.fmt >> t.w >> t.h >> t.depth >> t.arr >> t.mips >> t.cube;
+            g_tex[id] = t;
+        }
+        else if (k == "DRAW") { cur = Draw(); s >> cur.eid >> cur.count >> cur.start >> cur.base >> cur.inst >> cur.startInst >> cur.indexed; }
+        else if (k == "TOPO") s >> cur.topo;
+        else if (k == "SHADER") { std::string st, h; s >> st >> h; (st == "VS" ? cur.vs : cur.ps) = h; }
+        else if (k == "CB") { Draw::Cb c; s >> c.stage >> c.slot >> c.file; cur.cbs.push_back(c); }
+        else if (k == "LAYOUT") { Draw::Layout l; s >> l.name >> l.idx >> l.fmt >> l.slot >> l.off >> l.perInst >> l.rate; cur.layout.push_back(l); }
+        else if (k == "VB") { Draw::Vb v; s >> v.slot >> v.id >> v.stride >> v.off; cur.vbs.push_back(v); }
+        else if (k == "IB") s >> cur.ib >> cur.ibFmt >> cur.ibOff;
+        else if (k == "SRV") { Draw::Srv v; s >> v.stage >> v.slot >> v.id >> v.fmt >> v.dim >> v.firstMip >> v.numMips >> v.firstSlice >> v.numSlices; cur.srvs.push_back(v); }
+        else if (k == "SMP") { Draw::Smp v; s >> v.stage >> v.slot >> v.minL >> v.magL >> v.mipL >> v.aniso >> v.cmp >> v.au >> v.av >> v.aw >> v.func >> v.maxAniso >> v.minLod >> v.maxLod; cur.smps.push_back(v); }
+        else if (k == "BLEND") for (int i = 0; i < 8; ++i) s >> cur.blend[i];
+        else if (k == "DEPTH") for (int i = 0; i < 11; ++i) s >> cur.depth[i];
+        else if (k == "RAST") s >> cur.fill >> cur.cull >> cur.ccw >> cur.clip;
+        else if (k == "VIEWPORT") for (int i = 0; i < 6; ++i) s >> cur.vp[i];
+        else if (k == "RTV") s >> cur.rtv >> cur.rtvFmt;
+        else if (k == "DSV") s >> cur.dsv >> cur.dsvFmt;
+        else if (k == "END") g_draws.push_back(cur);
+        else if (k == "TARGET") s >> g_target >> g_targetFmt >> g_tw >> g_th;
+    }
+}
+
+static D3D11_PRIMITIVE_TOPOLOGY Topo(const std::string& t)
+{
+    if (t == "TriangleStrip") return D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
+    if (t == "LineList") return D3D11_PRIMITIVE_TOPOLOGY_LINELIST;
+    if (t == "PointList") return D3D11_PRIMITIVE_TOPOLOGY_POINTLIST;
+    return D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+}
+
+static ID3D11Buffer* MakeBuffer(const std::vector<char>& data, UINT bind)
+{
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = (UINT)((data.size() + 15) & ~size_t(15));
+    bd.BindFlags = bind;
+    std::vector<char> padded(bd.ByteWidth, 0);
+    memcpy(padded.data(), data.data(), data.size());
+    D3D11_SUBRESOURCE_DATA sd = { padded.data(), 0, 0 };
+    ID3D11Buffer* b = nullptr;
+    g_dev->CreateBuffer(&bd, &sd, &b);
+    return b;
+}
+
+static ID3D11ShaderResourceView* MakeSrv(const Draw::Srv& v)
+{
+    auto it = g_tex.find(v.id);
+    if (it == g_tex.end() || it->second.tex == nullptr) return nullptr;
+    D3D11_SHADER_RESOURCE_VIEW_DESC d = {};
+    // RenderDoc reports depth views by their depth format; an SRV needs the readable variant.
+    int f = v.fmt == 45 ? 46 : (v.fmt == 20 ? 21 : (v.fmt == 40 ? 41 : v.fmt));
+    d.Format = (DXGI_FORMAT)f;
+    if (v.dim == "TextureCube")
+    {
+        d.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE;
+        d.TextureCube.MostDetailedMip = v.firstMip;
+        d.TextureCube.MipLevels = v.numMips;
+    }
+    else if (v.dim == "Texture2DArray")
+    {
+        d.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+        d.Texture2DArray.MostDetailedMip = v.firstMip;
+        d.Texture2DArray.MipLevels = v.numMips;
+        d.Texture2DArray.FirstArraySlice = v.firstSlice;
+        d.Texture2DArray.ArraySize = v.numSlices;
+    }
+    else
+    {
+        d.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        d.Texture2D.MostDetailedMip = v.firstMip;
+        d.Texture2D.MipLevels = v.numMips;
+    }
+    ID3D11ShaderResourceView* s = nullptr;
+    if (FAILED(g_dev->CreateShaderResourceView(it->second.tex, &d, &s)))
+        printf("SRV failed tex %d fmt %d dim %s\n", v.id, v.fmt, v.dim.c_str());
+    return s;
+}
+
+static ID3D11SamplerState* MakeSampler(const Draw::Smp& v)
+{
+    D3D11_SAMPLER_DESC d = {};
+    if (v.aniso)
+        d.Filter = v.cmp ? D3D11_FILTER_COMPARISON_ANISOTROPIC : D3D11_FILTER_ANISOTROPIC;
+    else
+        d.Filter = (D3D11_FILTER)((v.cmp ? 0x80 : 0) | (v.minL << 4) | (v.magL << 2) | v.mipL);
+    d.AddressU = (D3D11_TEXTURE_ADDRESS_MODE)v.au;
+    d.AddressV = (D3D11_TEXTURE_ADDRESS_MODE)v.av;
+    d.AddressW = (D3D11_TEXTURE_ADDRESS_MODE)v.aw;
+    d.ComparisonFunc = (D3D11_COMPARISON_FUNC)v.func;
+    d.MaxAnisotropy = (UINT)(v.maxAniso < 1 ? 1 : (v.maxAniso > 16 ? 16 : v.maxAniso));
+    d.MinLOD = v.minLod;
+    d.MaxLOD = v.maxLod;
+    ID3D11SamplerState* s = nullptr;
+    g_dev->CreateSamplerState(&d, &s);
+    return s;
+}
+
+static void SaveBgra(ID3D11Texture2D* t, const std::string& path)
+{
+    D3D11_TEXTURE2D_DESC d;
+    t->GetDesc(&d);
+    d.BindFlags = 0;
+    d.Usage = D3D11_USAGE_STAGING;
+    d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    d.MiscFlags = 0;
+    ID3D11Texture2D* st = nullptr;
+    g_dev->CreateTexture2D(&d, nullptr, &st);
+    g_ctx->CopyResource(st, t);
+    D3D11_MAPPED_SUBRESOURCE m;
+    g_ctx->Map(st, 0, D3D11_MAP_READ, 0, &m);
+    FILE* f = nullptr;
+    fopen_s(&f, path.c_str(), "wb");
+    for (UINT y = 0; y < d.Height; ++y) fwrite((char*)m.pData + y * m.RowPitch, 4, d.Width, f);
+    fclose(f);
+    g_ctx->Unmap(st, 0);
+    st->Release();
+}
+
+int main(int argc, char** argv)
+{
+    std::string cap = argc > 1 ? argv[1] : "water_river_afegan";
+    g_dir = "captures\\emu\\" + cap;
+    std::string outDir = argc > 2 ? argv[2] : ".";
+    IDXGIFactory1* fac = nullptr;
+    CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void**)&fac);
+    IDXGIAdapter1* best = nullptr;
+    SIZE_T mem = 0;
+    for (UINT i = 0;; ++i)
+    {
+        IDXGIAdapter1* a;
+        if (fac->EnumAdapters1(i, &a) != S_OK) break;
+        DXGI_ADAPTER_DESC1 d;
+        a->GetDesc1(&d);
+        if (d.DedicatedVideoMemory > mem) { mem = d.DedicatedVideoMemory; best = a; }
+    }
+    D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+    if (FAILED(D3D11CreateDevice(best, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &g_dev, nullptr, &g_ctx)))
+    {
+        printf("no device\n");
+        return 1;
+    }
+    Parse();
+    printf("scene: %zu draws, %zu textures, target %d (%dx%d fmt %d)\n", g_draws.size(), g_tex.size(), g_target, g_tw, g_th, g_targetFmt);
+    for (auto& kv : g_tex) CreateTex(kv.first, kv.second, false);
+
+    // colour target: the frame before the first exported draw
+    Tex rt;
+    rt.fmt = g_targetFmt;
+    rt.w = g_tw;
+    rt.h = g_th;
+    {
+        D3D11_TEXTURE2D_DESC d = {};
+        d.Width = g_tw;
+        d.Height = g_th;
+        d.MipLevels = 1;
+        d.ArraySize = 1;
+        d.Format = (DXGI_FORMAT)g_targetFmt;
+        d.SampleDesc.Count = 1;
+        d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        std::vector<char> before = ReadFile("ref_before.bin");
+        D3D11_SUBRESOURCE_DATA sd = { before.data(), (UINT)g_tw * 4, 0 };
+        g_dev->CreateTexture2D(&d, before.empty() ? nullptr : &sd, &rt.tex);
+    }
+    SaveBgra(rt.tex, outDir + "\\emu_" + cap + "_before.bgra");
+
+    for (auto& dr : g_draws)
+    {
+        std::vector<char> vsb = ReadFile("sh_" + dr.vs + ".dxbc"), psb = ReadFile("sh_" + dr.ps + ".dxbc");
+        ID3D11VertexShader* vs = nullptr;
+        ID3D11PixelShader* ps = nullptr;
+        g_dev->CreateVertexShader(vsb.data(), vsb.size(), nullptr, &vs);
+        g_dev->CreatePixelShader(psb.data(), psb.size(), nullptr, &ps);
+        std::vector<D3D11_INPUT_ELEMENT_DESC> el;
+        for (auto& l : dr.layout)
+        {
+            D3D11_INPUT_ELEMENT_DESC e = {};
+            e.SemanticName = l.name.c_str();
+            e.SemanticIndex = l.idx;
+            e.Format = (DXGI_FORMAT)l.fmt;
+            e.InputSlot = l.slot;
+            e.AlignedByteOffset = l.off;
+            e.InputSlotClass = l.perInst ? D3D11_INPUT_PER_INSTANCE_DATA : D3D11_INPUT_PER_VERTEX_DATA;
+            e.InstanceDataStepRate = l.rate;
+            el.push_back(e);
+        }
+        ID3D11InputLayout* il = nullptr;
+        if (FAILED(g_dev->CreateInputLayout(el.data(), (UINT)el.size(), vsb.data(), vsb.size(), &il)))
+            printf("input layout failed EID %d\n", dr.eid);
+        g_ctx->ClearState();
+        g_ctx->IASetInputLayout(il);
+        g_ctx->IASetPrimitiveTopology(Topo(dr.topo));
+        for (auto& v : dr.vbs)
+        {
+            ID3D11Buffer* b = MakeBuffer(ReadFile("buf_" + std::to_string(v.id) + ".bin"), D3D11_BIND_VERTEX_BUFFER);
+            UINT stride = v.stride, off = v.off;
+            g_ctx->IASetVertexBuffers(v.slot, 1, &b, &stride, &off);
+        }
+        if (dr.ib)
+        {
+            ID3D11Buffer* b = MakeBuffer(ReadFile("buf_" + std::to_string(dr.ib) + ".bin"), D3D11_BIND_INDEX_BUFFER);
+            g_ctx->IASetIndexBuffer(b, (DXGI_FORMAT)dr.ibFmt, dr.ibOff);
+        }
+        for (auto& c : dr.cbs)
+        {
+            ID3D11Buffer* b = MakeBuffer(ReadFile(c.file), D3D11_BIND_CONSTANT_BUFFER);
+            if (c.stage == "VS") g_ctx->VSSetConstantBuffers(c.slot, 1, &b); else g_ctx->PSSetConstantBuffers(c.slot, 1, &b);
+        }
+        for (auto& v : dr.srvs)
+        {
+            ID3D11ShaderResourceView* s = MakeSrv(v);
+            if (v.stage == "VS") g_ctx->VSSetShaderResources(v.slot, 1, &s); else g_ctx->PSSetShaderResources(v.slot, 1, &s);
+        }
+        for (auto& v : dr.smps)
+        {
+            ID3D11SamplerState* s = MakeSampler(v);
+            if (v.stage == "VS") g_ctx->VSSetSamplers(v.slot, 1, &s); else g_ctx->PSSetSamplers(v.slot, 1, &s);
+        }
+        g_ctx->VSSetShader(vs, nullptr, 0);
+        g_ctx->PSSetShader(ps, nullptr, 0);
+        D3D11_BLEND_DESC bd = {};
+        bd.RenderTarget[0].BlendEnable = dr.blend[0];
+        bd.RenderTarget[0].SrcBlend = (D3D11_BLEND)dr.blend[1];
+        bd.RenderTarget[0].DestBlend = (D3D11_BLEND)dr.blend[2];
+        bd.RenderTarget[0].BlendOp = (D3D11_BLEND_OP)dr.blend[3];
+        bd.RenderTarget[0].SrcBlendAlpha = (D3D11_BLEND)dr.blend[4];
+        bd.RenderTarget[0].DestBlendAlpha = (D3D11_BLEND)dr.blend[5];
+        bd.RenderTarget[0].BlendOpAlpha = (D3D11_BLEND_OP)dr.blend[6];
+        bd.RenderTarget[0].RenderTargetWriteMask = (UINT8)dr.blend[7];
+        ID3D11BlendState* bs = nullptr;
+        g_dev->CreateBlendState(&bd, &bs);
+        float bf[4] = {};
+        g_ctx->OMSetBlendState(bs, bf, 0xffffffff);
+        D3D11_DEPTH_STENCIL_DESC dd = {};
+        dd.DepthEnable = dr.depth[0];
+        dd.DepthWriteMask = dr.depth[1] ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
+        dd.DepthFunc = (D3D11_COMPARISON_FUNC)dr.depth[2];
+        dd.StencilEnable = dr.depth[3];
+        dd.StencilReadMask = (UINT8)dr.depth[4];
+        dd.StencilWriteMask = (UINT8)dr.depth[5];
+        dd.FrontFace.StencilFunc = (D3D11_COMPARISON_FUNC)dr.depth[6];
+        dd.FrontFace.StencilPassOp = (D3D11_STENCIL_OP)dr.depth[7];
+        dd.FrontFace.StencilFailOp = (D3D11_STENCIL_OP)dr.depth[8];
+        dd.FrontFace.StencilDepthFailOp = (D3D11_STENCIL_OP)dr.depth[9];
+        dd.BackFace = dd.FrontFace;
+        ID3D11DepthStencilState* dss = nullptr;
+        g_dev->CreateDepthStencilState(&dd, &dss);
+        g_ctx->OMSetDepthStencilState(dss, dr.depth[10]);
+        D3D11_RASTERIZER_DESC rd = {};
+        rd.FillMode = dr.fill == "Wireframe" ? D3D11_FILL_WIREFRAME : D3D11_FILL_SOLID;
+        rd.CullMode = dr.cull == "Front" ? D3D11_CULL_FRONT : (dr.cull == "Back" ? D3D11_CULL_BACK : D3D11_CULL_NONE);
+        rd.FrontCounterClockwise = dr.ccw;
+        rd.DepthClipEnable = dr.clip;
+        ID3D11RasterizerState* rs = nullptr;
+        g_dev->CreateRasterizerState(&rd, &rs);
+        g_ctx->RSSetState(rs);
+        D3D11_VIEWPORT vp = { dr.vp[0], dr.vp[1], dr.vp[2], dr.vp[3], dr.vp[4], dr.vp[5] };
+        g_ctx->RSSetViewports(1, &vp);
+        D3D11_RENDER_TARGET_VIEW_DESC rvd = {};
+        rvd.Format = (DXGI_FORMAT)dr.rtvFmt;
+        rvd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        ID3D11RenderTargetView* rtv = nullptr;
+        g_dev->CreateRenderTargetView(rt.tex, &rvd, &rtv);
+        ID3D11DepthStencilView* dsv = nullptr;
+        if (dr.dsv && g_tex.count(dr.dsv) && g_tex[dr.dsv].tex)
+        {
+            D3D11_DEPTH_STENCIL_VIEW_DESC dvd = {};
+            dvd.Format = (DXGI_FORMAT)dr.dsvFmt;
+            dvd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+            dvd.Flags = D3D11_DSV_READ_ONLY_DEPTH | D3D11_DSV_READ_ONLY_STENCIL;   // river reads depth only
+            if (FAILED(g_dev->CreateDepthStencilView(g_tex[dr.dsv].tex, &dvd, &dsv)))
+                printf("DSV failed EID %d fmt %d\n", dr.eid, dr.dsvFmt);
+        }
+        g_ctx->OMSetRenderTargets(1, &rtv, dsv);
+        if (dr.indexed)
+            g_ctx->DrawIndexedInstanced(dr.count, dr.inst, dr.start, dr.base, dr.startInst);
+        else
+            g_ctx->DrawInstanced(dr.count, dr.inst, dr.start, dr.startInst);
+    }
+    SaveBgra(rt.tex, outDir + "\\emu_" + cap + "_ours.bgra");
+    // reference after the same draws, from RenderDoc
+    std::vector<char> after = ReadFile("ref_after.bin");
+    if (!after.empty())
+    {
+        FILE* f = nullptr;
+        fopen_s(&f, (outDir + "\\emu_" + cap + "_fox.bgra").c_str(), "wb");
+        fwrite(after.data(), 1, after.size(), f);
+        fclose(f);
+    }
+    printf("DONE_EMU\n");
+    return 0;
+}
