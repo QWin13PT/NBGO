@@ -584,6 +584,11 @@ static void menu_draw_ui(void)
                     ImGui::SliderFloat("River wave size##water", &g_waterRiverWaveScale, 0.25f, 4.0f, "%.2f");
                     ImGui::SliderFloat("River wave speed (m/s)##water", &g_waterRiverFlowSpeed, 0.0f, 4.0f, "%.2f");
                     ImGui::SliderFloat("Mesh detail (px per triangle)##water", &g_waterRiverTessPx, 4.0f, 40.0f, "%.0f");
+                    bool dbg = g_waterRiver3dDebug != 0;
+                    if (ImGui::Checkbox("3D river debug (red tint, big waves everywhere)##water", &dbg))
+                    {
+                        g_waterRiver3dDebug = dbg ? 1 : 0;
+                    }
                 }
                 menu_help("3D river: Fox's river surface is subdivided near you and moved as real waves that travel "
                     "downstream (Fox's own shading on top). Works with Fox's river shading only.");

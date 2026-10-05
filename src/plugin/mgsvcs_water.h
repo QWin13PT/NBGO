@@ -78,6 +78,9 @@ static int g_waterRiver3dFailed = 0;
 static int g_waterRiverFlowValid = 0;
 static double g_waterLastRiver3d = -1.0;
 static int g_waterLoggedRiver3d = 0;
+static int g_waterRiver3dDebug = 0;
+static LONG g_waterRiver3dDraws[2] = { 0, 0 };   // surface, overlay (since last log)
+static double g_waterRiver3dLogT = -1.0;
 
 // ---- runtime
 static SRWLOCK g_waterLock = SRWLOCK_INIT;
@@ -586,6 +589,7 @@ static void water_fill_params(float p[48], float time)
     p[37] = g_waterSweFoam;
     p[38] = g_waterRiverWaveAmp;   // 3D rivers (water_river_tess.hlsli): g_w9.zw, g_w10, g_w11
     p[39] = g_waterRiverTessPx;
+    p[40] = (float)g_waterRiver3dDebug;
     p[42] = kWaterRiverFlowSize;
     p[43] = (float)g_waterRiverFlowValid;
     p[44] = g_waterRiverFlowSpeed;
@@ -1504,10 +1508,21 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
             ctx->DSSetShaderResources(0, 1, &oSrv);
             ctx->DSSetSamplers(0, 1, &oSmp);
             handled = 1;
+            g_waterRiver3dDraws[surface ? 0 : 1]++;
             if (!g_waterLoggedRiver3d)
             {
                 g_waterLoggedRiver3d = 1;
                 log_core("mgsvcs_core: water 3D river drawn (first time)");
+            }
+            if (now - g_waterRiver3dLogT > 5.0)
+            {
+                char line[200];
+                sprintf_s(line, sizeof(line), "mgsvcs_core: water 3D river last 5 s: %ld surface, %ld overlay draws; "
+                    "flow meshes %d valid %d; amp %.2f px %.0f debug %d", g_waterRiver3dDraws[0], g_waterRiver3dDraws[1],
+                    g_waterRiverMeshCount, g_waterRiverFlowValid, g_waterRiverWaveAmp, g_waterRiverTessPx, g_waterRiver3dDebug);
+                log_core(line);
+                g_waterRiver3dDraws[0] = g_waterRiver3dDraws[1] = 0;
+                g_waterRiver3dLogT = now;
             }
         }
         gi_release((IUnknown**)&scene);

@@ -55,7 +55,7 @@ cbuffer cMgsvcsWater : register(b12)
     float4 g_w7;
     float4 g_w8;
     float4 g_w9;   // z river wave amplitude (m), w tessellation target edge (pixels)
-    float4 g_w10;  // river flow map: z size (m), w valid (1 = built this frame); its corner is RiverFlowOrigin()
+    float4 g_w10;  // x debug (1 = red tint + forced waves everywhere), z flow map size (m), w flow map valid
     float4 g_w11;  // x assumed flow speed (m/s), y wavelength scale, zw per-draw uv velocity (0 = from the mesh)
 };
 
@@ -169,7 +169,8 @@ RiverPC RiverPatchConstants(InputPatch<RiverCP, 3> p)
         nearAny = nearAny || (p[k].pos.w < TESS_MAX_DIST && p[k].pos.w > 0.0);
         flatAll = flatAll && (normalize(p[k].tbn2).y > 0.6);
     }
-    bool on = nearAny && flatAll && g_w9.z > 0.0;
+    bool dbg = g_w10.x > 0.5;
+    bool on = (nearAny || dbg) && (flatAll || dbg) && (g_w9.z > 0.0 || dbg);
     o.edge[0] = on ? clamp(length(s[1] - s[2]) / target, 1.0, 32.0) : 1.0;
     o.edge[1] = on ? clamp(length(s[2] - s[0]) / target, 1.0, 32.0) : 1.0;
     o.edge[2] = on ? clamp(length(s[0] - s[1]) / target, 1.0, 32.0) : 1.0;
@@ -197,6 +198,12 @@ RiverCP RiverDomain(RiverPC pc, float3 b, const OutputPatch<RiverCP, 3> p)
     float3 n = normalize(o.tbn2);
     float dist = length(wp - g_eyepos.xyz);
     float amp = g_w9.z * saturate(1.0 - (dist - WAVE_FADE_START) / (TESS_MAX_DIST - WAVE_FADE_START)) * saturate((n.y - 0.6) * 5.0);
+    if (g_w10.x > 0.5)
+    {
+        // debug: proves this domain shader draws what is on screen (red) and that displacement shows
+        amp = 0.5;
+        o.color.rgb *= float3(1.0, 0.25, 0.25);
+    }
     if (amp > 0.0)
     {
         float t = g_w0.y;
