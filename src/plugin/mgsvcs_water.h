@@ -116,6 +116,14 @@ static double g_waterLastRiver = -1.0;
 static double g_waterLastSwe = -1.0;
 static int g_waterLoggedSwe = 0;
 static const float kWaterSweSize = 128.0f, kWaterSweCell = 0.25f;
+// In-game dump of the simulation state (End key): copied at the next simulation step, written to the
+// game folder from an immediate-context draw ~10 frames later (staging Map on the render thread).
+static int g_waterDumpKey = VK_END;
+static volatile LONG g_waterDumpState = 0;   // 0 idle, 1 requested, 2 copied (waiting), 3 writing
+static float g_waterDumpFrame = 0.0f;
+static int g_waterDumpCount = 0;
+static ID3D11Texture2D* g_waterDumpStaging[4] = { NULL, NULL, NULL, NULL };   // terrain, state, out, field
+static const char* kWaterDumpNames[4] = { "terrain_rgba32f_512", "state_rgba16f_512", "out_rgba16f_512", "field_rgba16f_256" };
 // scene copy
 static ID3D11Texture2D* g_waterCopyTex = NULL;
 static ID3D11ShaderResourceView* g_waterCopySrv = NULL;
@@ -820,6 +828,41 @@ static void water_run_swe(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, ID3D1
     }
     g_waterSweTer = ter;
     g_waterSweSt = st;
+    if (g_waterDumpState == 1)
+    {
+        ID3D11Texture2D* src[4] = { g_waterSweTex[ter], g_waterSweTex[2 + st], g_waterSweTex[4],
+            g_waterFieldReady ? g_waterFieldTex[2] : NULL };
+        ID3D11Device* dev = NULL;
+        ctx->GetDevice(&dev);
+        for (int i = 0; i < 4 && dev != NULL; ++i)
+        {
+            if (src[i] == NULL)
+            {
+                continue;
+            }
+            if (g_waterDumpStaging[i] == NULL)
+            {
+                D3D11_TEXTURE2D_DESC d;
+                src[i]->GetDesc(&d);
+                d.BindFlags = 0;
+                d.Usage = D3D11_USAGE_STAGING;
+                d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                d.MiscFlags = 0;
+                dev->CreateTexture2D(&d, NULL, &g_waterDumpStaging[i]);
+            }
+            if (g_waterDumpStaging[i] != NULL)
+            {
+                ctx->CopyResource(g_waterDumpStaging[i], src[i]);
+            }
+        }
+        if (dev != NULL)
+        {
+            dev->Release();
+        }
+        g_waterDumpFrame = g_waterFrameIndex;
+        g_waterDumpState = 2;
+        log_core("mgsvcs_core: water dump copied (writing in ~10 frames)");
+    }
 
     ctx->CSSetShader(oldCs, oldInst, oldInstCount);
     ctx->CSSetConstantBuffers(2, 1, &oldCb[0]);
@@ -1237,10 +1280,20 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
 static void water_hotkey(int* prev)
 {
     int down;
+    static int prevDump = 0;
     if (!water_armed())
     {
         return;
     }
+    down = (GetAsyncKeyState(g_waterDumpKey) & 0x8000) != 0;
+    if (down && !prevDump && g_waterDumpState == 0)
+    {
+        g_waterDumpState = 1;
+        log_core(g_waterSwe ? "mgsvcs_core: water dump requested (next river frame)" :
+                              "mgsvcs_core: water dump requested, but River simulation is off (turn it on)");
+        MessageBeep(MB_ICONASTERISK);
+    }
+    prevDump = down ? 1 : 0;
     down = (GetAsyncKeyState(g_waterHotkey) & 0x8000) != 0;
     if (down && !*prev)
     {
@@ -1297,5 +1350,62 @@ static void water_ini_line(const char* line, const char* val)
     else if (strstr(line, "caustics")) g_waterCaustics = water_clampf(val, 0.0f, 3.0f);
     else if (strstr(line, "sim_flowmap")) g_waterSweFlowMap = water_clampf(val, 0.0f, 2.0f);
     else if (strstr(line, "sim_waves")) g_waterSweWaves = water_clampf(val, 0.0f, 3.0f);
+    else if (strstr(line, "dump_key")) g_waterDumpKey = parse_hotkey(val);
     else if (strstr(line, "simulation")) g_waterSwe = atoi(val) != 0;
+}
+
+
+// Writes a pending dump from an immediate-context draw (render thread), once the copies are old enough.
+static void water_try_dump(ID3D11DeviceContext* ctx)
+{
+    if (g_waterDumpState != 2 || ctx == NULL || ctx->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE ||
+        g_waterFrameIndex < g_waterDumpFrame + 10.0f)
+    {
+        return;
+    }
+    if (InterlockedCompareExchange(&g_waterDumpState, 3, 2) != 2)
+    {
+        return;
+    }
+    char line[200];
+    int n = ++g_waterDumpCount;
+    for (int i = 0; i < 4; ++i)
+    {
+        D3D11_MAPPED_SUBRESOURCE m;
+        D3D11_TEXTURE2D_DESC d;
+        char path[96];
+        FILE* f = NULL;
+        if (g_waterDumpStaging[i] == NULL)
+        {
+            continue;
+        }
+        g_waterDumpStaging[i]->GetDesc(&d);
+        if (FAILED(ctx->Map(g_waterDumpStaging[i], 0, D3D11_MAP_READ, 0, &m)))
+        {
+            continue;
+        }
+        UINT bpp = d.Format == DXGI_FORMAT_R32G32B32A32_FLOAT ? 16u : 8u;
+        sprintf_s(path, sizeof(path), "mgsvcs_water_dump%d_%s.bin", n, kWaterDumpNames[i]);
+        if (fopen_s(&f, path, "wb") == 0 && f != NULL)
+        {
+            for (UINT y = 0; y < d.Height; ++y)
+            {
+                fwrite((const char*)m.pData + y * m.RowPitch, bpp, d.Width, f);
+            }
+            fclose(f);
+        }
+        ctx->Unmap(g_waterDumpStaging[i], 0);
+    }
+    sprintf_s(line, sizeof(line), "mgsvcs_core: water dump %d written (mgsvcs_water_dump%d_*.bin in the game folder)", n, n);
+    log_core(line);
+    MessageBeep(MB_OK);
+    g_waterDumpState = 0;
+}
+
+static void water_try_dump_after_execute(ID3D11DeviceContext* ctx)
+{
+    if (g_waterDumpState == 2)
+    {
+        water_try_dump(ctx);
+    }
 }

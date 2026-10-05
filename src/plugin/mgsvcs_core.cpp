@@ -4114,6 +4114,7 @@ typedef void(STDMETHODCALLTYPE* ExecuteCommandListFn)(ID3D11DeviceContext* self,
     BOOL restore);
 static VtableOrig g_finishOrig[kMaxDrawVtables];
 static VtableOrig g_executeOrig[kMaxDrawVtables];
+static void water_try_dump_after_execute(ID3D11DeviceContext* ctx);   // mgsvcs_water.h
 static mgsvcs_bridge::Bridge g_bridge;
 static mgsvcs_dlaa::Runtime g_dlaaRuntime(log_core);
 static DWORD g_dlaaLastTick = 0;
@@ -4267,6 +4268,7 @@ static void STDMETHODCALLTYPE HookExecuteCommandList(ID3D11DeviceContext* self, 
 {
     ExecuteCommandListFn orig = reinterpret_cast<ExecuteCommandListFn>(find_vtable_orig(g_executeOrig, self));
     g_bridge.Execute(self, list, restore, reinterpret_cast<mgsvcs_bridge::ExecuteFn>(orig));
+    water_try_dump_after_execute(self);
 }
 #endif
 
@@ -6102,6 +6104,10 @@ static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UI
 {
     DrawFn orig = reinterpret_cast<DrawFn>(find_vtable_orig(g_drawOrig, self));
     dlaa_observe_draw(self, 0, count);
+    if (g_waterDumpState == 2)
+    {
+        water_try_dump(self);
+    }
     gi_note_sun_draw(self);
     if (water_draw(self, cs_issue_draw, reinterpret_cast<void*>(orig), count, start, 0, 0))
     {
@@ -6148,6 +6154,10 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
 {
     DrawIndexedFn orig = reinterpret_cast<DrawIndexedFn>(find_vtable_orig(g_drawIndexedOrig, self));
     dlaa_observe_draw(self, 1, count);
+    if (g_waterDumpState == 2)
+    {
+        water_try_dump(self);
+    }
     gi_note_sun_draw(self);
     if (water_draw(self, cs_issue_draw_indexed, reinterpret_cast<void*>(orig), count, start, base, 1))
     {
@@ -6202,6 +6212,13 @@ static void patch_context_draws(void* ctx)
     {
         patch_slot_per_vtable(ctx, kFinishCommandListSlot, reinterpret_cast<void*>(&HookFinishCommandList),
             g_finishOrig, "FinishCommandList");
+        patch_slot_per_vtable(ctx, kExecuteCommandListSlot, reinterpret_cast<void*>(&HookExecuteCommandList),
+            g_executeOrig, "ExecuteCommandList");
+    }
+    if (water_armed())
+    {
+        // Water dump (End key) is written right after Fox submits a command list on the immediate
+        // context; plain lists pass straight through the bridge.
         patch_slot_per_vtable(ctx, kExecuteCommandListSlot, reinterpret_cast<void*>(&HookExecuteCommandList),
             g_executeOrig, "ExecuteCommandList");
     }
