@@ -45,5 +45,5 @@ float4 main(FlowVSOut i) : SV_Target
         axis *= dot(axis, dPdu) >= 0.0 ? 1.0 : -1.0;
         flow = -axis * g_w11.x;
     }
-    return float4(flow, 1.0, 0.0);
+    return float4(flow, 1.0, i.world.y);   // a: river surface height (obstacles test against it)
 }

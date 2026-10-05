@@ -21,6 +21,8 @@ cbuffer cMgsvcsField : register(b13)
 {
     float4 g_f0;   // x cell size (m), y wave speed^2 (cells), z damping, w dt
     float4 g_f1;   // x obstacle push, y foam from obstacles, z foam decay (s), w ripple slope scale
+    float4 g_f2;   // x river mode (marks from water_river_obstacle_cs: byte 0 obstacle, bit 8 open water seen),
+                   // y bow-wave strength (flow against obstacles)
 };
 
 Texture2D<float4> g_prev : register(t0);
@@ -69,7 +71,10 @@ void main(uint3 id : SV_DispatchThreadID)
     int2 cPrev = int2(g_centre[0], g_centre[1]);
     bool wrapped = any(WorldCell(t, cNow) != WorldCell(t, cPrev)) || (cPrev.x == int(0x7fffffff));
 
-    float obs = g_marks[id.xy] / 255.0;
+    uint mk = g_marks[id.xy];
+    bool riverMode = g_f2.x > 0.5;
+    float obs = riverMode ? (mk & 255u) / 255.0 : mk / 255.0;
+    bool seenOpen = riverMode && (mk & 256u) != 0u;
     // River flow: velocity from the river PS (cells it covered last frame), bent around obstacles.
     uint pv = g_flowVel[id.xy];
     float2 vel = pv != 0u ? float2(f16tof32(pv & 0xffffu), f16tof32(pv >> 16)) : 0.0;
@@ -88,7 +93,12 @@ void main(uint3 id : SV_DispatchThreadID)
         back = vel * g_f0.w / g_f0.x;                   // cells travelled this step
     }
     float2 src = float2(t) - back;
-    float4 s = wrapped ? 0.0 : (any(back != 0.0) ? PrevBilinear(src) : Prev(t));
+    float4 s = wrapped ? float4(0.0, 0.0, 0.0, riverMode ? -1.0 : 0.0) :
+        (any(back != 0.0) ? PrevBilinear(src) : Prev(t));
+    if (riverMode && !wrapped)
+    {
+        s.w = Prev(t).w;   // obstacle memory is about this cell, not carried by the flow
+    }
     float h = s.x;
     float hp = s.y;
     float lap = 0.0;
@@ -104,18 +114,64 @@ void main(uint3 id : SV_DispatchThreadID)
             lap = Prev(t + int2(1, 0)).x + Prev(t - int2(1, 0)).x + Prev(t + int2(0, 1)).x + Prev(t - int2(0, 1)).x - 4.0 * h;
         }
     }
-    float push = max(obs - s.w, 0.0) * g_f1.x;          // body entering a cell displaces water up
+    float push;
+    float wall;
+    float obsKeep;
+    if (riverMode)
+    {
+        // w: -1 never seen, 0 open water, >0 obstacle. Waves only from a seen change: a leg stepping into
+        // open water pushes water up, open water where a leg was fills in (trough: the wake behind it).
+        // Cells not seen this frame (off screen, behind Snake) keep what they were.
+        // Hysteresis: cells at a bank edge flip between "bank" and "bed" as the camera moves (sampling), so
+        // only a cell that was really open water splashes when something enters it, and an obstacle that is
+        // gone fades out over ~10 frames (a gentle trough behind a leg, no noise at banks).
+        float was = s.w;
+        float now;
+        if (obs > 0.0)
+        {
+            now = obs;
+        }
+        else if (seenOpen)
+        {
+            now = was > 0.0 ? was * 0.8 : 0.0;
+            now = now < 0.05 ? 0.0 : now;
+        }
+        else
+        {
+            now = was > 0.0 ? was * 0.97 : was;
+        }
+        push = 0.0;
+        if (now > was && was >= 0.0 && was < 0.1)
+        {
+            push = (now - was) * g_f1.x;          // stepped into open water
+        }
+        else if (now < was && was > 0.0 && seenOpen)
+        {
+            push = (now - was) * g_f1.x * 0.6;    // water filling in where it was
+        }
+        wall = max(now, 0.0);
+        obsKeep = now;
+        // Bow wave: the current piles up against the upstream face of rocks / legs and dips behind them.
+        float gx = max(Prev(t + int2(1, 0)).w, 0.0) - max(Prev(t - int2(1, 0)).w, 0.0);
+        float gz = max(Prev(t + int2(0, 1)).w, 0.0) - max(Prev(t - int2(0, 1)).w, 0.0);
+        push += dot(vel, float2(gx, gz)) * g_f2.y * g_f0.w;
+    }
+    else
+    {
+        push = max(obs - s.w, 0.0) * g_f1.x;             // body entering a cell displaces water up
+        wall = obs;
+        obsKeep = max(obs, s.w * 0.7);                   // remember for the push term (no strobing)
+    }
     float hn = (2.0 * h - hp + g_f0.y * lap) * g_f0.z + push;
-    hn *= (1.0 - obs * 0.85);                            // obstacles are (soft) walls
+    hn *= (1.0 - wall * 0.85);                           // obstacles are (soft) walls
     hn = clamp(hn, -0.6, 0.6);
 
     float decay = exp(-g_f0.w / max(g_f1.z, 0.05));
     // Foam: made at obstacles (more where water is fast: rocks in a current), on steep ripples; carried
     // by the advection above, so it trails downstream of rocks and legs.
     float speed = length(vel);
-    float foam = s.z * decay + obs * g_f1.y * g_f0.w * (6.0 + speed * 6.0) + saturate(abs(hn) * 2.0 - 0.05) * g_f0.w * 3.0;
+    float foam = s.z * decay + wall * g_f1.y * g_f0.w * (6.0 + speed * 6.0) + saturate(abs(hn) * 2.0 - 0.05) * g_f0.w * 3.0;
     foam = saturate(foam);
-    float obsKeep = max(obs, s.w * 0.7);                 // remember for the push term (no strobing)
 
     g_state[id.xy] = float4(hn, h, foam, obsKeep);
 

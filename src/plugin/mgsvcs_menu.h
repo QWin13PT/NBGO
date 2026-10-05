@@ -322,6 +322,8 @@ static void menu_save(void)
     ok &= ini_set_float("water", "river_wave_scale", g_waterRiverWaveScale);
     ok &= ini_set_float("water", "river_flow_speed", g_waterRiverFlowSpeed);
     ok &= ini_set_float("water", "river_tess_px", g_waterRiverTessPx);
+    ok &= ini_set_int("water", "river_interact", g_waterRiverInteract);
+    ok &= ini_set_float("water", "river_interact_height", g_waterRiverInteractHeight);
     ok &= ini_set_float("water", "caustics", g_waterCaustics);
     ok &= ini_set_int("water", "interaction", g_waterInteract);
     ok &= ini_set_int("water", "simulation", g_waterSwe);
@@ -584,11 +586,17 @@ static void menu_draw_ui(void)
                     ImGui::SliderFloat("River wave size##water", &g_waterRiverWaveScale, 0.25f, 4.0f, "%.2f");
                     ImGui::SliderFloat("River wave speed (m/s)##water", &g_waterRiverFlowSpeed, 0.0f, 4.0f, "%.2f");
                     ImGui::SliderFloat("Mesh detail (px per triangle)##water", &g_waterRiverTessPx, 4.0f, 40.0f, "%.0f");
-                    bool dbg = g_waterRiver3dDebug != 0;
-                    if (ImGui::Checkbox("3D river debug (red tint, big waves everywhere)##water", &dbg))
+                    bool ri = g_waterRiverInteract != 0;
+                    if (ImGui::Checkbox("River reacts (wakes, waves at rocks)##water", &ri))
                     {
-                        g_waterRiver3dDebug = dbg ? 1 : 0;
+                        g_waterRiverInteract = ri ? 1 : 0;
                     }
+                    if (g_waterRiverInteract)
+                    {
+                        ImGui::SliderFloat("Wake / ripple height##water", &g_waterRiverInteractHeight, 0.0f, 3.0f, "%.2f");
+                    }
+                    ImGui::Combo("3D river debug##water", &g_waterRiver3dDebug,
+                        "Off\0Red tint, big waves everywhere\0Gates (green = waves on, blue = faded)\0");
                 }
                 menu_help("3D river: Fox's river surface is subdivided near you and moved as real waves that travel "
                     "downstream (Fox's own shading on top). Works with Fox's river shading only.");

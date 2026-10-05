@@ -55,9 +55,18 @@ cbuffer cMgsvcsWater : register(b12)
     float4 g_w7;
     float4 g_w8;
     float4 g_w9;   // z river wave amplitude (m), w tessellation target edge (pixels)
-    float4 g_w10;  // x debug (1 = red tint + forced waves everywhere), z flow map size (m), w flow map valid
+    float4 g_w10;  // x debug (1 = red tint + forced waves, 2 = gates: green waves on, blue faded), z flow map size (m), w valid
     float4 g_w11;  // x assumed flow speed (m/s), y wavelength scale, zw per-draw uv velocity (0 = from the mesh)
+    float4 g_w12;  // x interaction height scale (field metres -> surface), y interaction field valid
 };
+
+// Interaction field (water_field_cs, river mode): 64 m around the camera, 0.25 m cells, addressed by world
+// cell mod 256, so a wrap sampler at world xz / 64 reads it directly. x = height (m).
+Texture2D<float4> g_field : register(t1);
+SamplerState g_fieldSampler : register(s1);
+#define FIELD_SIZE 64.0
+#define FIELD_FADE_START 24.0
+#define FIELD_FADE_END 30.0
 
 // River flow map (water_river_flow_*): world-space flow (m/s) in rg, coverage in b, built from the river
 // meshes themselves top-down. Every river and overlay draw reads the same map, so the displacement is a
@@ -170,7 +179,7 @@ RiverPC RiverPatchConstants(InputPatch<RiverCP, 3> p)
         flatAll = flatAll && (normalize(p[k].tbn2).y > 0.6);
     }
     bool dbg = g_w10.x > 0.5;
-    bool on = (nearAny || dbg) && (flatAll || dbg) && (g_w9.z > 0.0 || dbg);
+    bool on = (nearAny || dbg) && (flatAll || dbg) && (g_w9.z > 0.0 || g_w12.y > 0.5 || dbg);
     o.edge[0] = on ? clamp(length(s[1] - s[2]) / target, 1.0, 32.0) : 1.0;
     o.edge[1] = on ? clamp(length(s[2] - s[0]) / target, 1.0, 32.0) : 1.0;
     o.edge[2] = on ? clamp(length(s[0] - s[1]) / target, 1.0, 32.0) : 1.0;
@@ -196,24 +205,44 @@ RiverCP RiverDomain(RiverPC pc, float3 b, const OutputPatch<RiverCP, 3> p)
     float4 clip0 = BARY(pos);
 #undef BARY
     float3 n = normalize(o.tbn2);
-    float dist = length(wp - g_eyepos.xyz);
-    float amp = g_w9.z * saturate(1.0 - (dist - WAVE_FADE_START) / (TESS_MAX_DIST - WAVE_FADE_START)) * saturate((n.y - 0.6) * 5.0);
-    if (g_w10.x > 0.5)
+    float dist = clip0.w;   // view depth (Fox's own; does not depend on reading the eye position)
+    float flat = saturate((n.y - 0.6) * 5.0);
+    float amp = g_w9.z * saturate(1.0 - (dist - WAVE_FADE_START) / (TESS_MAX_DIST - WAVE_FADE_START)) * flat;
+    float fieldAmp = g_w12.y > 0.5 ? g_w12.x * saturate(1.0 - (dist - FIELD_FADE_START) / (FIELD_FADE_END - FIELD_FADE_START)) * flat : 0.0;
+    if (g_w10.x > 1.5)
+    {
+        o.color.rgb *= amp > 0.0 ? float3(0.4, 1.0, 0.4) : float3(0.4, 0.4, 1.0);   // gates view
+    }
+    else if (g_w10.x > 0.5)
     {
         // debug: proves this domain shader draws what is on screen (red) and that displacement shows
         amp = 0.5;
         o.color.rgb *= float3(1.0, 0.25, 0.25);
     }
-    if (amp > 0.0)
+    if (amp > 0.0 || fieldAmp > 0.0)
     {
         float t = g_w0.y;
         float e = 0.05;
         float2 flow = RiverFlowAt(wp.xz);
-        float h = RiverFlowHeight(wp.xz, t, flow);
-        float hx = RiverFlowHeight(wp.xz + float2(e, 0.0), t, flow);
-        float hz = RiverFlowHeight(wp.xz + float2(0.0, e), t, flow);
-        float2 grad = float2(hx - h, hz - h) / e * amp;
-        float3 disp = n * (h * amp);
+        float h = 0.0, hx = 0.0, hz = 0.0;
+        if (amp > 0.0)
+        {
+            h = RiverFlowHeight(wp.xz, t, flow) * amp;
+            hx = RiverFlowHeight(wp.xz + float2(e, 0.0), t, flow) * amp;
+            hz = RiverFlowHeight(wp.xz + float2(0.0, e), t, flow) * amp;
+        }
+        float2 grad = float2(hx - h, hz - h) / e;
+        if (fieldAmp > 0.0)
+        {
+            // wakes, ripples and bow waves from the interaction field
+            float fe = FIELD_SIZE / 256.0;
+            float f0 = g_field.SampleLevel(g_fieldSampler, wp.xz / FIELD_SIZE, 0).x;
+            float fx = g_field.SampleLevel(g_fieldSampler, (wp.xz + float2(fe, 0.0)) / FIELD_SIZE, 0).x;
+            float fz = g_field.SampleLevel(g_fieldSampler, (wp.xz + float2(0.0, fe)) / FIELD_SIZE, 0).x;
+            h += f0 * fieldAmp;
+            grad += float2(fx - f0, fz - f0) / fe * fieldAmp;
+        }
+        float3 disp = n * h;
         // shading: tilt Fox's tangent frame to the displaced surface (its PS lights through it)
         float3 n2 = normalize(n - float3(grad.x, 0.0, grad.y));
         float3 axis = cross(n, n2);

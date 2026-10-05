@@ -401,7 +401,7 @@ int main(int argc, char** argv)
         D3D11_TEXTURE2D_DESC fd = {};
         fd.Width = fd.Height = 256;
         fd.MipLevels = fd.ArraySize = 1;
-        fd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        fd.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;   // a = surface height: needs float precision
         fd.SampleDesc.Count = 1;
         fd.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
         ID3D11Texture2D* flowTex = nullptr;
@@ -493,10 +493,63 @@ int main(int argc, char** argv)
             D3D11_MAPPED_SUBRESOURCE m;
             g_ctx->Map(st, 0, D3D11_MAP_READ, 0, &m);
             FILE* f = nullptr;
-            fopen_s(&f, (outDir + "\\emu_" + cap + "_flow.rgba16f").c_str(), "wb");
-            for (int y = 0; y < 256; ++y) fwrite((char*)m.pData + y * m.RowPitch, 1, 256 * 8, f);
+            fopen_s(&f, (outDir + "\\emu_" + cap + "_flow.rgba32f").c_str(), "wb");
+            for (int y = 0; y < 256; ++y) fwrite((char*)m.pData + y * m.RowPitch, 1, 256 * 16, f);
             fclose(f);
             g_ctx->Unmap(st, 0);
+        }
+
+        // obstacles (water_river_obstacle_cs) from the first river draw's depth (PS t13) -> marks dump
+        if (getenv("EMU_OBSTACLES"))
+        {
+            ID3DBlob* ob = CompileOurs(L"src\\shaders\\custom\\water_river_obstacle_cs.hlsl", "cs_5_0");
+            if (!ob) return 1;
+            ID3D11ComputeShader* ocs = nullptr;
+            g_dev->CreateComputeShader(ob->GetBufferPointer(), ob->GetBufferSize(), nullptr, &ocs);
+            D3D11_TEXTURE2D_DESC md = {};
+            md.Width = md.Height = 256;
+            md.MipLevels = md.ArraySize = 1;
+            md.Format = DXGI_FORMAT_R32_UINT;
+            md.SampleDesc.Count = 1;
+            md.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+            ID3D11Texture2D* marks = nullptr;
+            g_dev->CreateTexture2D(&md, nullptr, &marks);
+            ID3D11UnorderedAccessView* mu = nullptr;
+            g_dev->CreateUnorderedAccessView(marks, nullptr, &mu);
+            UINT zeros[4] = {};
+            g_ctx->ClearUnorderedAccessViewUint(mu, zeros);
+            ID3D11ShaderResourceView* depth = nullptr;
+            ID3D11Buffer* scene = nullptr;
+            for (auto& dr : g_draws)
+            {
+                if (dr.vs != "92210d1703fadd70" || depth) continue;
+                for (auto& sv : dr.srvs)
+                    if (sv.stage == "PS" && sv.slot == 13) depth = MakeSrv(sv);
+                for (auto& c : dr.cbs)
+                    if (c.stage == "VS" && c.slot == 2) scene = MakeBuffer(ReadFile(c.file), D3D11_BIND_CONSTANT_BUFFER);
+            }
+            g_ctx->CSSetShader(ocs, nullptr, 0);
+            g_ctx->CSSetConstantBuffers(2, 1, &scene);
+            g_ctx->CSSetConstantBuffers(12, 1, &waterCb);
+            ID3D11ShaderResourceView* srvs[2] = { flowSrv, depth };
+            g_ctx->CSSetShaderResources(0, 2, srvs);
+            g_ctx->CSSetUnorderedAccessViews(0, 1, &mu, nullptr);
+            g_ctx->Dispatch((g_tw / 2 + 7) / 8, (g_th / 2 + 7) / 8, 1);
+            g_ctx->ClearState();
+            md.BindFlags = 0;
+            md.Usage = D3D11_USAGE_STAGING;
+            md.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ID3D11Texture2D* mst = nullptr;
+            g_dev->CreateTexture2D(&md, nullptr, &mst);
+            g_ctx->CopyResource(mst, marks);
+            D3D11_MAPPED_SUBRESOURCE mm;
+            g_ctx->Map(mst, 0, D3D11_MAP_READ, 0, &mm);
+            FILE* mf = nullptr;
+            fopen_s(&mf, (outDir + "\\emu_" + cap + "_marks.u32").c_str(), "wb");
+            for (int y = 0; y < 256; ++y) fwrite((char*)mm.pData + y * mm.RowPitch, 1, 256 * 4, mf);
+            fclose(mf);
+            g_ctx->Unmap(mst, 0);
+            printf("obstacles: marks written (depth %s)\n", depth ? "ok" : "MISSING");
         }
     }
     for (auto& dr : g_draws)
