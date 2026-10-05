@@ -176,6 +176,8 @@ RiverOut RiverMain(RiverIn i)
             float2 suvw = wp.xz / g_w8.y;
             float e = g_w8.z / g_w8.y;
             float4 o = g_rvSwe.SampleLevel(g_samplerLinearWrap, suvw, 0);
+            // NaN guard: min(NaN, 1) returns 1 on GPUs (IEEE minNum) -> a NaN would render as solid foam
+            o = (o == o) ? o : 0.0;
             float px = g_rvSwe.SampleLevel(g_samplerLinearWrap, suvw + float2(e, 0), 0).x -
                 g_rvSwe.SampleLevel(g_samplerLinearWrap, suvw - float2(e, 0), 0).x;
             float pz = g_rvSwe.SampleLevel(g_samplerLinearWrap, suvw + float2(0, e), 0).x -

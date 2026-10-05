@@ -78,6 +78,10 @@ def main() -> int:
     Image.fromarray((fimg * 255).astype(np.uint8)).save(out / f"water_dump{n}_foam.png")
 
     rc = max(int(river.sum()), 1)
+    for name, arr in (("terrain", ter), ("state", st), ("out", o)):
+        bad = ~np.isfinite(arr)
+        if bad.any():
+            print(f"NaN/Inf in {name}: {bad.any(-1).sum()} cells (channels {np.where(bad.any((0, 1)))[0].tolist()})")
     sp = np.hypot(vel_u, vel_v)[river]
     fsp = np.hypot(fu, fv)[has_fox]
     print(f"river cells {river.sum()} ({river.sum() * 0.0625:.0f} m^2), bed seen recently {(river & (bed_age < 60)).sum()}")

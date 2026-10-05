@@ -56,9 +56,11 @@ static float H2F(unsigned short h)
 }
 static unsigned short F2H(float f)
 {
+    // round-to-zero float -> half with subnormals flushed to zero (no Inf/NaN for |f| < 65504)
     unsigned u; memcpy(&u, &f, 4);
     unsigned sign = (u >> 16) & 0x8000; int exp = (int)((u >> 23) & 255) - 127 + 15; unsigned man = (u >> 13) & 1023;
-    if (f == 0.0f) return (unsigned short)sign;
+    if (exp <= 0) return (unsigned short)sign;
+    if (exp >= 31) return (unsigned short)(sign | 0x7bff);
     return (unsigned short)(sign | (exp << 10) | man);
 }
 static unsigned Enc(float y) { return (unsigned)((y + 3000.0f) * 256.0f); }
@@ -105,6 +107,9 @@ int main()
             mObs[z * SN + x] = chan ? Enc(rock ? 1.2f : 0.0f) : 0u;
             mFlow[z * SN + x] = (chan && !rock) ? pf : 0u;
         }
+    float noise = getenv("SWE_NOISE") ? (float)atof(getenv("SWE_NOISE")) : 0.0f;
+    unsigned rng = 12345u;
+    auto rnd = [&]() { rng = rng * 1664525u + 1013904223u; return (rng >> 8) / 16777216.0f; };
     int tl = 0, sl = 0;
     ID3D11UnorderedAccessView* nu[7] = {};
     ID3D11ShaderResourceView* ns[3] = {};
@@ -114,6 +119,15 @@ int main()
     {
         g_ctx->UpdateSubresource(obs.t, 0, nullptr, mObs.data(), SN * 4, 0);
         g_ctx->UpdateSubresource(surf.t, 0, nullptr, mSurf.data(), SN * 4, 0);
+        if (noise > 0.0f)
+        {
+            for (UINT i = 0; i < SN * SN; ++i)
+            {
+                if (mFlow[i] == 0u) continue;
+                float u = 1.5f * (1.0f + noise * (rnd() * 2 - 1)), v = 1.5f * noise * (rnd() * 2 - 1);
+                mFlow[i] = F2H(u) | (F2H(v) << 16);
+            }
+        }
         g_ctx->UpdateSubresource(flow.t, 0, nullptr, mFlow.data(), SN * 4, 0);
         // merge: terrain[tl] -> terrain[tl^1]; wrapped cells reset state[sl]
         { ID3D11UnorderedAccessView* u[7] = { ter[tl ^ 1].u, st[sl].u, obs.u, surf.u, flow.u, nullptr, centreU };
@@ -133,6 +147,16 @@ int main()
         { ID3D11UnorderedAccessView* u[7] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, centreU };
           g_ctx->CSSetUnorderedAccessViews(0, 7, u, nullptr); g_ctx->CSSetShader(csCentre, nullptr, 0); g_ctx->Dispatch(1, 1, 1);
           g_ctx->CSSetUnorderedAccessViews(0, 7, nu, nullptr); }
+        if (f == 10 || f == 30 || f == 60 || f == 120 || f == 299)
+        {
+            D3D11_TEXTURE2D_DESC td2; out.t->GetDesc(&td2); td2.BindFlags = 0; td2.Usage = D3D11_USAGE_STAGING; td2.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ID3D11Texture2D* s2; g_dev->CreateTexture2D(&td2, nullptr, &s2); g_ctx->CopyResource(s2, out.t);
+            D3D11_MAPPED_SUBRESOURCE m2; g_ctx->Map(s2, 0, D3D11_MAP_READ, 0, &m2);
+            double sum = 0; int cnt = 0, hi = 0;
+            for (int z = 160; z < 352; ++z) for (int x = 0; x < (int)SN; ++x) { float fo = H2F(((unsigned short*)((char*)m2.pData + z * m2.RowPitch))[x * 4 + 3]); sum += fo; ++cnt; if (fo > 0.5f) ++hi; }
+            printf("frame %3d: channel foam mean %.3f, cells > 0.5: %.1f%%\n", f, sum / cnt, 100.0 * hi / cnt);
+            g_ctx->Unmap(s2, 0); s2->Release();
+        }
     }
     // read the shading output
     D3D11_TEXTURE2D_DESC td; out.t->GetDesc(&td); td.BindFlags = 0; td.Usage = D3D11_USAGE_STAGING; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
