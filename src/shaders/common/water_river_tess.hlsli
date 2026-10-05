@@ -55,7 +55,7 @@ cbuffer cMgsvcsWater : register(b12)
     float4 g_w7;
     float4 g_w8;
     float4 g_w9;   // z river wave amplitude (m), w tessellation target edge (pixels)
-    float4 g_w10;  // river flow map: xy world xz of its corner, z size (m), w valid (1 = built last frame)
+    float4 g_w10;  // river flow map: z size (m), w valid (1 = built this frame); its corner is RiverFlowOrigin()
     float4 g_w11;  // x assumed flow speed (m/s), y wavelength scale, zw per-draw uv velocity (0 = from the mesh)
 };
 
@@ -107,6 +107,13 @@ float RiverHeight(float2 xz, float t)
            GradNoise(float3(xz / 0.45, t * 0.90 + 3.3)) * 0.12;
 }
 
+// World xz of the flow map's corner: centred on the camera, from Fox's own scene constants, so the map
+// pass and the domain shader agree without the CPU knowing where the camera is.
+float2 RiverFlowOrigin()
+{
+    return floor(g_eyepos.xz) - g_w10.z * 0.5;
+}
+
 // Flow (m/s, world xz) from the flow map, smoothed over ~3 m so seams between river meshes blend.
 float2 RiverFlowAt(float2 xz)
 {
@@ -114,7 +121,7 @@ float2 RiverFlowAt(float2 xz)
     {
         return 0.0;
     }
-    float2 uv = (xz - g_w10.xy) / g_w10.z;
+    float2 uv = (xz - RiverFlowOrigin()) / g_w10.z;
     float e = 1.5 / g_w10.z;
     float4 f = g_riverFlow.SampleLevel(g_riverFlowSampler, uv, 0) +
                g_riverFlow.SampleLevel(g_riverFlowSampler, uv + float2(e, 0), 0) +

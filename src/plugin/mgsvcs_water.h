@@ -54,6 +54,30 @@ static int g_waterSwe = 0;             // river shallow-water simulation (W9): E
 static float g_waterSweFlowMap = 0.35f;
 static float g_waterSweWaves = 0.6f;
 static float g_waterSweFoam = 1.0f;
+static const uint64_t kWaterRiverVsHash[2] = { 0x92210d1703fadd70ULL, 0x7764cb7bf24c6b10ULL };   // surface, overlay
+static ID3D11VertexShader* g_waterRiverVs[2] = { NULL, NULL };
+static int g_waterRiver3d = 1;
+static float g_waterRiverWaveAmp = 0.12f;     // m
+static float g_waterRiverWaveScale = 1.0f;    // wavelength multiplier
+static float g_waterRiverFlowSpeed = 1.0f;    // m/s, assumed (HYPOTHESIS: Fox's real speed not read yet)
+static float g_waterRiverTessPx = 10.0f;      // target triangle edge on screen
+static const float kWaterRiverFlowSize = 128.0f;
+static ID3D11HullShader* g_waterRiverHs = NULL;
+static ID3D11DomainShader* g_waterRiverDs = NULL;
+static ID3D11VertexShader* g_waterRiverFlowVs = NULL;
+static ID3D11PixelShader* g_waterRiverFlowPs = NULL;
+static ID3D11Texture2D* g_waterRiverFlowTex = NULL;
+static ID3D11RenderTargetView* g_waterRiverFlowRtv = NULL;
+static ID3D11ShaderResourceView* g_waterRiverFlowSrv = NULL;
+static ID3D11SamplerState* g_waterRiverFlowSmp = NULL;
+static ID3D11RasterizerState* g_waterRiverFlowRs = NULL;
+static ID3D11DepthStencilState* g_waterRiverFlowDss = NULL;
+static ID3D11BlendState* g_waterRiverFlowBs = NULL;
+static int g_waterRiver3dReady = 0;
+static int g_waterRiver3dFailed = 0;
+static int g_waterRiverFlowValid = 0;
+static double g_waterLastRiver3d = -1.0;
+static int g_waterLoggedRiver3d = 0;
 
 // ---- runtime
 static SRWLOCK g_waterLock = SRWLOCK_INIT;
@@ -318,7 +342,7 @@ static int water_prepare_locked(ID3D11Device* dev)
     if (ok)
     {
         D3D11_BUFFER_DESC bd = {};
-        bd.ByteWidth = 10 * 16;
+        bd.ByteWidth = 12 * 16;
         bd.Usage = D3D11_USAGE_DEFAULT;
         bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         ok = SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_waterCb)) && SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_waterFftCb));
@@ -519,9 +543,9 @@ static void water_on_create_ps(const void* bytecode, SIZE_T length, ID3D11PixelS
     }
 }
 
-static void water_fill_params(float p[40], float time)
+static void water_fill_params(float p[48], float time)
 {
-    memset(p, 0, 40 * sizeof(float));
+    memset(p, 0, 48 * sizeof(float));
     p[0] = 31.0f;
     p[1] = time;
     p[2] = (float)g_waterDebug;
@@ -560,6 +584,12 @@ static void water_fill_params(float p[40], float time)
     p[35] = g_waterSweFlowMap;
     p[36] = g_waterSweWaves;
     p[37] = g_waterSweFoam;
+    p[38] = g_waterRiverWaveAmp;   // 3D rivers (water_river_tess.hlsli): g_w9.zw, g_w10, g_w11
+    p[39] = g_waterRiverTessPx;
+    p[42] = kWaterRiverFlowSize;
+    p[43] = (float)g_waterRiverFlowValid;
+    p[44] = g_waterRiverFlowSpeed;
+    p[45] = g_waterRiverWaveScale;
 }
 
 // FFT for this frame, on ctx. Saves and restores every CS binding it touches.
@@ -1144,6 +1174,356 @@ static void water_remember_near_bindings(ID3D11DeviceContext* ctx)
 }
 
 // Returns 1 when the draw was handled (drawn by us, or skipped because our grid replaced it).
+// ---- 3D rivers (ADR-0031 amendment 3): Fox's river meshes are tessellated and displaced (hull + domain
+// shader); Fox's own vertex and pixel shaders stay. Waves follow a flow map drawn from last frame's river
+// meshes. Validated in the frame emulator (tests/emu) before this build.
+
+struct WaterRiverMesh
+{
+    ID3D11Buffer* vb;
+    UINT stride, off;
+    ID3D11Buffer* ib;
+    DXGI_FORMAT ibFmt;
+    UINT ibOff;
+    ID3D11InputLayout* il;
+    UINT count, start;
+    INT base;
+};
+static const int kWaterRiverMeshMax = 96;
+static WaterRiverMesh g_waterRiverMeshes[kWaterRiverMeshMax];   // river surfaces drawn this frame (refs held)
+static int g_waterRiverMeshCount = 0;
+
+// Called from HookCreateVertexShader for every Fox vertex shader.
+static void water_on_create_vs(const void* bytecode, SIZE_T length, ID3D11VertexShader* vs)
+{
+    uint64_t h;
+    if (!water_armed() || bytecode == NULL || length == 0 || vs == NULL || g_inCreateMagenta)
+    {
+        return;
+    }
+    h = fnv1a64(bytecode, (size_t)length);
+    for (int k = 0; k < 2; ++k)
+    {
+        if (h == kWaterRiverVsHash[k])
+        {
+            AcquireSRWLockExclusive(&g_waterLock);
+            if (g_waterRiverVs[k] != vs)
+            {
+                if (g_waterRiverVs[k] != NULL)
+                {
+                    g_waterRiverVs[k]->Release();
+                }
+                g_waterRiverVs[k] = vs;
+                vs->AddRef();
+            }
+            ReleaseSRWLockExclusive(&g_waterLock);
+            char line[96];
+            sprintf_s(line, sizeof(line), "mgsvcs_core: water captured river VS %016llx", (unsigned long long)h);
+            log_core(line);
+        }
+    }
+}
+
+static void water_river_mesh_release(WaterRiverMesh* m)
+{
+    gi_release((IUnknown**)&m->vb);
+    gi_release((IUnknown**)&m->ib);
+    gi_release((IUnknown**)&m->il);
+}
+
+static int water_river3d_prepare_locked(ID3D11Device* dev)
+{
+    if (g_waterRiver3dReady || g_waterRiver3dFailed)
+    {
+        return g_waterRiver3dReady;
+    }
+    int ok = 1;
+    g_inCreateMagenta = 1;
+    {
+        ID3DBlob* b = water_compile("water_river_tess_hs.hlsl", "hs_5_0", NULL);
+        ok = ok && b != NULL && SUCCEEDED(dev->CreateHullShader(b->GetBufferPointer(), b->GetBufferSize(), NULL, &g_waterRiverHs));
+        if (b != NULL) b->Release();
+        b = water_compile("water_river_tess_ds.hlsl", "ds_5_0", NULL);
+        ok = ok && b != NULL && SUCCEEDED(dev->CreateDomainShader(b->GetBufferPointer(), b->GetBufferSize(), NULL, &g_waterRiverDs));
+        if (b != NULL) b->Release();
+        b = water_compile("water_river_flow_vs.hlsl", "vs_5_0", NULL);
+        ok = ok && b != NULL && SUCCEEDED(dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), NULL, &g_waterRiverFlowVs));
+        if (b != NULL) b->Release();
+        b = water_compile("water_river_flow_ps.hlsl", "ps_5_0", NULL);
+        ok = ok && b != NULL && SUCCEEDED(dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), NULL, &g_waterRiverFlowPs));
+        if (b != NULL) b->Release();
+    }
+    g_inCreateMagenta = 0;
+    if (ok)
+    {
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = td.Height = 256;
+        td.MipLevels = td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        td.SampleDesc.Count = 1;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        ok = SUCCEEDED(dev->CreateTexture2D(&td, NULL, &g_waterRiverFlowTex)) &&
+            SUCCEEDED(dev->CreateRenderTargetView(g_waterRiverFlowTex, NULL, &g_waterRiverFlowRtv)) &&
+            SUCCEEDED(dev->CreateShaderResourceView(g_waterRiverFlowTex, NULL, &g_waterRiverFlowSrv));
+    }
+    if (ok)
+    {
+        D3D11_SAMPLER_DESC sd = {};
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_BORDER;   // border = no flow
+        sd.MaxLOD = D3D11_FLOAT32_MAX;
+        D3D11_RASTERIZER_DESC rd = {};
+        rd.FillMode = D3D11_FILL_SOLID;
+        rd.CullMode = D3D11_CULL_NONE;
+        D3D11_DEPTH_STENCIL_DESC dd = {};
+        D3D11_BLEND_DESC bd = {};
+        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        ok = SUCCEEDED(dev->CreateSamplerState(&sd, &g_waterRiverFlowSmp)) &&
+            SUCCEEDED(dev->CreateRasterizerState(&rd, &g_waterRiverFlowRs)) &&
+            SUCCEEDED(dev->CreateDepthStencilState(&dd, &g_waterRiverFlowDss)) &&
+            SUCCEEDED(dev->CreateBlendState(&bd, &g_waterRiverFlowBs));
+    }
+    if (!ok)
+    {
+        g_waterRiver3dFailed = 1;
+        log_core("mgsvcs_core: water 3D river setup failed (rivers stay flat)");
+        return 0;
+    }
+    g_waterRiver3dReady = 1;
+    log_core("mgsvcs_core: water 3D river ready (tessellation, flow map)");
+    return 1;
+}
+
+// Draws last frame's river surfaces top-down into the flow map. Saves and restores everything it touches.
+// Fox's VS scene constants (b2) are bound at a river draw; the map is centred on that camera.
+static void water_river_build_flow(ID3D11DeviceContext* ctx)
+{
+    float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    ctx->ClearRenderTargetView(g_waterRiverFlowRtv, zero);
+    g_waterRiverFlowValid = 0;
+    if (g_waterRiverMeshCount == 0)
+    {
+        return;
+    }
+    ID3D11InputLayout* oIl = NULL;
+    D3D11_PRIMITIVE_TOPOLOGY oTopo;
+    ID3D11Buffer* oVb = NULL;
+    UINT oStride = 0, oOff = 0;
+    ID3D11Buffer* oIb = NULL;
+    DXGI_FORMAT oIbFmt;
+    UINT oIbOff = 0;
+    ID3D11VertexShader* oVs = NULL;
+    ID3D11PixelShader* oPs = NULL;
+    ID3D11HullShader* oHs = NULL;
+    ID3D11DomainShader* oDs = NULL;
+    ID3D11Buffer* oVsCb = NULL;
+    ID3D11Buffer* oPsCb = NULL;
+    ID3D11RasterizerState* oRs = NULL;
+    D3D11_VIEWPORT oVp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
+    UINT oVpN = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+    ID3D11RenderTargetView* oRtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
+    ID3D11DepthStencilView* oDsv = NULL;
+    ID3D11DepthStencilState* oDss = NULL;
+    UINT oRef = 0;
+    ID3D11BlendState* oBs = NULL;
+    float oBf[4];
+    UINT oMask = 0;
+    ctx->IAGetInputLayout(&oIl);
+    ctx->IAGetPrimitiveTopology(&oTopo);
+    ctx->IAGetVertexBuffers(0, 1, &oVb, &oStride, &oOff);
+    ctx->IAGetIndexBuffer(&oIb, &oIbFmt, &oIbOff);
+    ctx->VSGetShader(&oVs, NULL, NULL);
+    ctx->PSGetShader(&oPs, NULL, NULL);
+    ctx->HSGetShader(&oHs, NULL, NULL);
+    ctx->DSGetShader(&oDs, NULL, NULL);
+    ctx->VSGetConstantBuffers(12, 1, &oVsCb);
+    ctx->PSGetConstantBuffers(12, 1, &oPsCb);
+    ctx->RSGetState(&oRs);
+    ctx->RSGetViewports(&oVpN, oVp);
+    ctx->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, oRtv, &oDsv);
+    ctx->OMGetDepthStencilState(&oDss, &oRef);
+    ctx->OMGetBlendState(&oBs, oBf, &oMask);
+
+    D3D11_VIEWPORT vp = { 0.0f, 0.0f, 256.0f, 256.0f, 0.0f, 1.0f };
+    float bf[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->VSSetShader(g_waterRiverFlowVs, NULL, 0);
+    ctx->HSSetShader(NULL, NULL, 0);
+    ctx->DSSetShader(NULL, NULL, 0);
+    g_origPSSet(ctx, g_waterRiverFlowPs, NULL, 0);
+    ctx->VSSetConstantBuffers(12, 1, &g_waterCb);
+    ctx->PSSetConstantBuffers(12, 1, &g_waterCb);
+    ctx->RSSetState(g_waterRiverFlowRs);
+    ctx->RSSetViewports(1, &vp);
+    ctx->OMSetRenderTargets(1, &g_waterRiverFlowRtv, NULL);
+    ctx->OMSetDepthStencilState(g_waterRiverFlowDss, 0);
+    ctx->OMSetBlendState(g_waterRiverFlowBs, bf, 0xffffffff);
+    for (int i = 0; i < g_waterRiverMeshCount; ++i)
+    {
+        WaterRiverMesh* m = &g_waterRiverMeshes[i];
+        ctx->IASetInputLayout(m->il);
+        ctx->IASetVertexBuffers(0, 1, &m->vb, &m->stride, &m->off);
+        ctx->IASetIndexBuffer(m->ib, m->ibFmt, m->ibOff);
+        ctx->DrawIndexed(m->count, m->start, m->base);
+    }
+    g_waterRiverFlowValid = 1;
+
+    ctx->IASetInputLayout(oIl);
+    ctx->IASetPrimitiveTopology(oTopo);
+    ctx->IASetVertexBuffers(0, 1, &oVb, &oStride, &oOff);
+    ctx->IASetIndexBuffer(oIb, oIbFmt, oIbOff);
+    ctx->VSSetShader(oVs, NULL, 0);
+    g_origPSSet(ctx, oPs, NULL, 0);
+    ctx->HSSetShader(oHs, NULL, 0);
+    ctx->DSSetShader(oDs, NULL, 0);
+    ctx->VSSetConstantBuffers(12, 1, &oVsCb);
+    ctx->PSSetConstantBuffers(12, 1, &oPsCb);
+    ctx->RSSetState(oRs);
+    ctx->RSSetViewports(oVpN, oVp);
+    ctx->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, oRtv, oDsv);
+    ctx->OMSetDepthStencilState(oDss, oRef);
+    ctx->OMSetBlendState(oBs, oBf, oMask);
+    gi_release((IUnknown**)&oIl);
+    gi_release((IUnknown**)&oVb);
+    gi_release((IUnknown**)&oIb);
+    gi_release((IUnknown**)&oVs);
+    gi_release((IUnknown**)&oPs);
+    gi_release((IUnknown**)&oHs);
+    gi_release((IUnknown**)&oDs);
+    gi_release((IUnknown**)&oVsCb);
+    gi_release((IUnknown**)&oPsCb);
+    gi_release((IUnknown**)&oRs);
+    for (int i = 0; i < D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i)
+    {
+        gi_release((IUnknown**)&oRtv[i]);
+    }
+    gi_release((IUnknown**)&oDsv);
+    gi_release((IUnknown**)&oDss);
+    gi_release((IUnknown**)&oBs);
+}
+
+// Remembers a river surface draw (for next frame's flow map). Lock held.
+static void water_river_remember(ID3D11DeviceContext* ctx, UINT count, UINT start, INT base)
+{
+    WaterRiverMesh m = {};
+    ctx->IAGetVertexBuffers(0, 1, &m.vb, &m.stride, &m.off);
+    ctx->IAGetIndexBuffer(&m.ib, &m.ibFmt, &m.ibOff);
+    ctx->IAGetInputLayout(&m.il);
+    m.count = count;
+    m.start = start;
+    m.base = base;
+    int keep = m.vb != NULL && m.ib != NULL && m.il != NULL && g_waterRiverMeshCount < kWaterRiverMeshMax;
+    for (int i = 0; keep && i < g_waterRiverMeshCount; ++i)
+    {
+        WaterRiverMesh* o = &g_waterRiverMeshes[i];
+        if (o->vb == m.vb && o->ib == m.ib && o->start == m.start && o->count == m.count && o->base == m.base &&
+            o->off == m.off && o->ibOff == m.ibOff)
+        {
+            keep = 0;
+        }
+    }
+    if (keep)
+    {
+        g_waterRiverMeshes[g_waterRiverMeshCount++] = m;
+    }
+    else
+    {
+        water_river_mesh_release(&m);
+    }
+}
+
+// Fox river surface / overlay draw (indexed triangle list) -> tessellated and displaced. Returns 1 if drawn.
+static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDrawFn issue, void* fn, UINT a, UINT b, INT c)
+{
+    D3D11_PRIMITIVE_TOPOLOGY topo;
+    ctx->IAGetPrimitiveTopology(&topo);
+    if (topo != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST)
+    {
+        return 0;
+    }
+    int surface = t_lastVs == g_waterRiverVs[0];
+    int handled = 0;
+    AcquireSRWLockExclusive(&g_waterLock);
+    if (water_prepare_locked(dev) && water_river3d_prepare_locked(dev))
+    {
+        double now = water_now();
+        if ((now - g_waterLastRiver3d) > 0.004)
+        {
+            // new frame: flow map from last frame's river surfaces, then start a fresh list
+            float params[48];
+            water_fill_params(params, (float)fmod(now, 256.0));
+            ctx->UpdateSubresource(g_waterCb, 0, NULL, params, 0, 0);
+            water_river_build_flow(ctx);
+            for (int i = 0; i < g_waterRiverMeshCount; ++i)
+            {
+                water_river_mesh_release(&g_waterRiverMeshes[i]);
+            }
+            g_waterRiverMeshCount = 0;
+            water_fill_params(params, (float)fmod(now, 256.0));   // now with the flow map valid flag
+            ctx->UpdateSubresource(g_waterCb, 0, NULL, params, 0, 0);
+        }
+        g_waterLastRiver3d = now;
+        if (surface)
+        {
+            water_river_remember(ctx, a, b, c);
+        }
+        ID3D11HullShader* oHs = NULL;
+        ID3D11DomainShader* oDs = NULL;
+        ID3D11Buffer* oCb[4] = { NULL, NULL, NULL, NULL };   // HS b2, HS b12, DS b2, DS b12
+        ID3D11ShaderResourceView* oSrv = NULL;
+        ID3D11SamplerState* oSmp = NULL;
+        ID3D11Buffer* scene = NULL;
+        ctx->HSGetShader(&oHs, NULL, NULL);
+        ctx->DSGetShader(&oDs, NULL, NULL);
+        ctx->HSGetConstantBuffers(2, 1, &oCb[0]);
+        ctx->HSGetConstantBuffers(12, 1, &oCb[1]);
+        ctx->DSGetConstantBuffers(2, 1, &oCb[2]);
+        ctx->DSGetConstantBuffers(12, 1, &oCb[3]);
+        ctx->DSGetShaderResources(0, 1, &oSrv);
+        ctx->DSGetSamplers(0, 1, &oSmp);
+        ctx->VSGetConstantBuffers(2, 1, &scene);
+        if (scene != NULL)
+        {
+            ctx->HSSetShader(g_waterRiverHs, NULL, 0);
+            ctx->DSSetShader(g_waterRiverDs, NULL, 0);
+            ctx->HSSetConstantBuffers(2, 1, &scene);
+            ctx->HSSetConstantBuffers(12, 1, &g_waterCb);
+            ctx->DSSetConstantBuffers(2, 1, &scene);
+            ctx->DSSetConstantBuffers(12, 1, &g_waterCb);
+            ctx->DSSetShaderResources(0, 1, &g_waterRiverFlowSrv);
+            ctx->DSSetSamplers(0, 1, &g_waterRiverFlowSmp);
+            ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST);
+            issue(ctx, fn, a, b, c);
+            ctx->IASetPrimitiveTopology(topo);
+            ctx->HSSetShader(oHs, NULL, 0);
+            ctx->DSSetShader(oDs, NULL, 0);
+            ctx->HSSetConstantBuffers(2, 1, &oCb[0]);
+            ctx->HSSetConstantBuffers(12, 1, &oCb[1]);
+            ctx->DSSetConstantBuffers(2, 1, &oCb[2]);
+            ctx->DSSetConstantBuffers(12, 1, &oCb[3]);
+            ctx->DSSetShaderResources(0, 1, &oSrv);
+            ctx->DSSetSamplers(0, 1, &oSmp);
+            handled = 1;
+            if (!g_waterLoggedRiver3d)
+            {
+                g_waterLoggedRiver3d = 1;
+                log_core("mgsvcs_core: water 3D river drawn (first time)");
+            }
+        }
+        gi_release((IUnknown**)&scene);
+        gi_release((IUnknown**)&oHs);
+        gi_release((IUnknown**)&oDs);
+        for (int i = 0; i < 4; ++i)
+        {
+            gi_release((IUnknown**)&oCb[i]);
+        }
+        gi_release((IUnknown**)&oSrv);
+        gi_release((IUnknown**)&oSmp);
+    }
+    ReleaseSRWLockExclusive(&g_waterLock);
+    return handled;
+}
+
 static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c, int indexed)
 {
     ID3D11PixelShader* ps;
@@ -1154,6 +1534,18 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
         t_lastPsCtx != ctx || t_lastPs == NULL)
     {
         return 0;
+    }
+    if (indexed && g_waterRiver3d && !g_waterRiver && t_lastVsCtx == ctx && t_lastVs != NULL &&
+        (t_lastVs == g_waterRiverVs[0] || t_lastVs == g_waterRiverVs[1]))
+    {
+        ctx->GetDevice(&dev);
+        if (dev == NULL)
+        {
+            return 0;
+        }
+        handled = water_river3d_draw(ctx, dev, issue, fn, a, b, c);
+        dev->Release();
+        return handled;
     }
     ps = t_lastPs;
     slot = -1;
@@ -1189,7 +1581,7 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
     {
         double now = water_now();
         int newFrame = (now - g_waterLastOcean) > 0.004;
-        float params[40];
+        float params[48];
         if (slot == 0)
         {
             water_remember_near_bindings(ctx);
@@ -1336,7 +1728,12 @@ static float water_clampf(const char* s, float lo, float hi)
 // [water] keys. Called from read_ini for lines in the [water] section.
 static void water_ini_line(const char* line, const char* val)
 {
-    if (strstr(line, "sim_foam")) g_waterSweFoam = water_clampf(val, 0.0f, 3.0f);
+    if (strstr(line, "river_3d")) g_waterRiver3d = atoi(val) != 0;
+    else if (strstr(line, "river_wave_height")) g_waterRiverWaveAmp = water_clampf(val, 0.0f, 0.6f);
+    else if (strstr(line, "river_wave_scale")) g_waterRiverWaveScale = water_clampf(val, 0.25f, 4.0f);
+    else if (strstr(line, "river_flow_speed")) g_waterRiverFlowSpeed = water_clampf(val, 0.0f, 4.0f);
+    else if (strstr(line, "river_tess_px")) g_waterRiverTessPx = water_clampf(val, 4.0f, 40.0f);
+    else if (strstr(line, "sim_foam")) g_waterSweFoam = water_clampf(val, 0.0f, 3.0f);
     else if (strstr(line, "river_flow")) g_waterRiverFlow = water_clampf(val, 0.0f, 3.0f);
     else if (strstr(line, "river_foam")) g_waterRiverFoam = water_clampf(val, 0.0f, 3.0f);
     else if (strstr(line, "river_clarity")) g_waterRiverClarity = water_clampf(val, 0.2f, 4.0f);

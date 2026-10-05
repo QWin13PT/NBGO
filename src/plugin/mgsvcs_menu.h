@@ -317,6 +317,11 @@ static void menu_save(void)
     ok &= ini_set_float("water", "river_foam", g_waterRiverFoam);
     ok &= ini_set_float("water", "river_clarity", g_waterRiverClarity);
     ok &= ini_set_float("water", "ripples", g_waterRipple);
+    ok &= ini_set_int("water", "river_3d", g_waterRiver3d);
+    ok &= ini_set_float("water", "river_wave_height", g_waterRiverWaveAmp);
+    ok &= ini_set_float("water", "river_wave_scale", g_waterRiverWaveScale);
+    ok &= ini_set_float("water", "river_flow_speed", g_waterRiverFlowSpeed);
+    ok &= ini_set_float("water", "river_tess_px", g_waterRiverTessPx);
     ok &= ini_set_float("water", "caustics", g_waterCaustics);
     ok &= ini_set_int("water", "interaction", g_waterInteract);
     ok &= ini_set_int("water", "simulation", g_waterSwe);
@@ -568,6 +573,20 @@ static void menu_draw_ui(void)
                 ImGui::SliderFloat("White water##water", &g_waterRiverFoam, 0.0f, 3.0f, "%.2f");
                 ImGui::SliderFloat("River clarity##water", &g_waterRiverClarity, 0.2f, 4.0f, "%.2f");
                 ImGui::SliderFloat("Ripples##water", &g_waterRipple, 0.0f, 3.0f, "%.2f");
+                bool r3 = g_waterRiver3d != 0;
+                if (ImGui::Checkbox("3D river surface##water", &r3))
+                {
+                    g_waterRiver3d = r3 ? 1 : 0;
+                }
+                if (g_waterRiver3d)
+                {
+                    ImGui::SliderFloat("River wave height (m)##water", &g_waterRiverWaveAmp, 0.0f, 0.6f, "%.2f");
+                    ImGui::SliderFloat("River wave size##water", &g_waterRiverWaveScale, 0.25f, 4.0f, "%.2f");
+                    ImGui::SliderFloat("River wave speed (m/s)##water", &g_waterRiverFlowSpeed, 0.0f, 4.0f, "%.2f");
+                    ImGui::SliderFloat("Mesh detail (px per triangle)##water", &g_waterRiverTessPx, 4.0f, 40.0f, "%.0f");
+                }
+                menu_help("3D river: Fox's river surface is subdivided near you and moved as real waves that travel "
+                    "downstream (Fox's own shading on top). Works with Fox's river shading only.");
                 bool sim = g_waterSwe != 0;
                 if (ImGui::Checkbox("River simulation (flow around rocks)##water", &sim))
                 {

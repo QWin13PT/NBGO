@@ -460,6 +460,12 @@ int main(int argc, char** argv)
             g_ctx->VSSetShader(fvs, nullptr, 0);
             g_ctx->PSSetShader(fps, nullptr, 0);
             g_ctx->VSSetConstantBuffers(12, 1, &waterCb);
+            for (auto& c : dr.cbs)
+                if (c.stage == "VS" && c.slot == 2)
+                {
+                    ID3D11Buffer* b = MakeBuffer(ReadFile(c.file), D3D11_BIND_CONSTANT_BUFFER);
+                    g_ctx->VSSetConstantBuffers(2, 1, &b);   // Fox scene constants: eye position for the map origin
+                }
             g_ctx->PSSetConstantBuffers(12, 1, &waterCb);
             D3D11_RASTERIZER_DESC rd = {};
             rd.FillMode = D3D11_FILL_SOLID;

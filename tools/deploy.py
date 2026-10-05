@@ -297,6 +297,10 @@ MENU_SAVED_KEYS = {
     ("water", "river_foam"),
     ("water", "river_clarity"),
     ("water", "ripples"),
+    ("water", "river_wave_height"),
+    ("water", "river_wave_scale"),
+    ("water", "river_flow_speed"),
+    ("water", "river_tess_px"),
     ("water", "caustics"),
     ("water", "interaction"),
     # ("water", "simulation") not kept: experimental, forced off by the shipped INI (2026-10-05)

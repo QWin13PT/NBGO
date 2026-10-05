@@ -440,6 +440,7 @@ static int dlaa_armed(void)
 
 static int water_armed(void);   // mgsvcs_water.h
 static void water_on_create_ps(const void* bytecode, SIZE_T length, ID3D11PixelShader* ps);
+static void water_on_create_vs(const void* bytecode, SIZE_T length, ID3D11VertexShader* vs);
 
 static int replacements_armed(void)
 {
@@ -1965,6 +1966,7 @@ static HRESULT STDMETHODCALLTYPE HookCreateVertexShader(ID3D11Device* self, cons
     if (SUCCEEDED(hr) && out != NULL && *out != NULL)
     {
         classify_shader(*out, bytecode, length, 1);
+        water_on_create_vs(bytecode, length, *out);
     }
     return hr;
 }

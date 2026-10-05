@@ -23,7 +23,7 @@ FlowVSOut main(FlowVSIn i)
 {
     FlowVSOut o;
     // HYPOTHESIS: river vertices are already in world space (Fox's VS passes POSITION through as TEXCOORD4)
-    float2 m = (i.pos.xz - g_w10.xy) / g_w10.z;
+    float2 m = (i.pos.xz - RiverFlowOrigin()) / g_w10.z;
     o.pos = float4(m.x * 2.0 - 1.0, 1.0 - m.y * 2.0, 0.5, 1.0);
     o.world = i.pos;
     o.uv = i.uv;
