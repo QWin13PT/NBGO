@@ -92,6 +92,9 @@ static ID3D11UnorderedAccessView* g_waterRiverDiagUav = NULL;
 static ID3D11Buffer* g_waterRiverDiagStaging = NULL;
 static volatile LONG g_waterRiverDiagPending = 0;
 static double g_waterRiverDiagT = -1.0;
+static ID3D11Texture2D* g_waterRiverFlowStaging = NULL;   // flow map copy for the coverage count
+static int g_waterRiverFlowDrawn = 0;                     // meshes drawn into the flow map (last build)
+static char g_waterRiverFlowInfo[200] = "";
 static LONG g_waterRiver3dDraws[2] = { 0, 0 };   // surface, overlay (since last log)
 static double g_waterRiver3dLogT = -1.0;
 
@@ -1327,6 +1330,12 @@ static int water_river3d_prepare_locked(ID3D11Device* dev)
             sd2.Usage = D3D11_USAGE_STAGING;
             sd2.BindFlags = 0;
             sd2.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            D3D11_TEXTURE2D_DESC fs = {};
+            g_waterRiverFlowTex->GetDesc(&fs);
+            fs.BindFlags = 0;
+            fs.Usage = D3D11_USAGE_STAGING;
+            fs.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            dev->CreateTexture2D(&fs, NULL, &g_waterRiverFlowStaging);
             if (FAILED(dev->CreateBuffer(&bd, NULL, &g_waterRiverDiagBuf)) ||
                 FAILED(dev->CreateUnorderedAccessView(g_waterRiverDiagBuf, &ud, &g_waterRiverDiagUav)) ||
                 FAILED(dev->CreateBuffer(&sd2, NULL, &g_waterRiverDiagStaging)))
@@ -1414,6 +1423,15 @@ static void water_river_build_flow(ID3D11DeviceContext* ctx)
     ctx->OMSetRenderTargets(1, &g_waterRiverFlowRtv, NULL);
     ctx->OMSetDepthStencilState(g_waterRiverFlowDss, 0);
     ctx->OMSetBlendState(g_waterRiverFlowBs, bf, 0xffffffff);
+    g_waterRiverFlowDrawn = g_waterRiverMeshCount;
+    {
+        WaterRiverMesh* m = &g_waterRiverMeshes[0];
+        D3D11_BUFFER_DESC vd = {};
+        m->vb->GetDesc(&vd);
+        sprintf_s(g_waterRiverFlowInfo, sizeof(g_waterRiverFlowInfo),
+            "first mesh: %u indices from %u base %d, stride %u off %u, vb %u bytes, ib fmt %d off %u",
+            m->count, m->start, m->base, m->stride, m->off, vd.ByteWidth, (int)m->ibFmt, m->ibOff);
+    }
     for (int i = 0; i < g_waterRiverMeshCount; ++i)
     {
         WaterRiverMesh* m = &g_waterRiverMeshes[i];
@@ -1505,6 +1523,10 @@ static void water_river_obstacles(ID3D11DeviceContext* ctx, ID3D11Buffer* vsScen
     if (diag)
     {
         ctx->CopyResource(g_waterRiverDiagStaging, g_waterRiverDiagBuf);
+        if (g_waterRiverFlowStaging != NULL)
+        {
+            ctx->CopyResource(g_waterRiverFlowStaging, g_waterRiverFlowTex);
+        }
         g_waterRiverDiagT = now;
         InterlockedExchange(&g_waterRiverDiagPending, 1);
     }
@@ -2010,6 +2032,28 @@ static void water_river_diag_poll(ID3D11DeviceContext* ctx)
         u[0], u[1], u[2], u[3], u[4], u[5], f[0], f[1], f[2], f[3], f[4], f[5], g_waterRiverFieldRan);
     ctx->Unmap(g_waterRiverDiagStaging, 0);
     log_core(line);
+    if (g_waterRiverFlowStaging != NULL && SUCCEEDED(ctx->Map(g_waterRiverFlowStaging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)))
+    {
+        int cover = 0;
+        float hmin = 1e9f, hmax = -1e9f;
+        for (int y = 0; y < 256; ++y)
+        {
+            const float* row = (const float*)((const char*)m.pData + y * m.RowPitch);
+            for (int x = 0; x < 256; ++x)
+            {
+                if (row[x * 4 + 2] > 0.5f)
+                {
+                    ++cover;
+                    hmin = row[x * 4 + 3] < hmin ? row[x * 4 + 3] : hmin;
+                    hmax = row[x * 4 + 3] > hmax ? row[x * 4 + 3] : hmax;
+                }
+            }
+        }
+        ctx->Unmap(g_waterRiverFlowStaging, 0);
+        sprintf_s(line, sizeof(line), "mgsvcs_core: water river flow map: %d meshes drawn, %d of 65536 texels covered, "
+            "surface %.1f..%.1f; %s", g_waterRiverFlowDrawn, cover, hmin, hmax, g_waterRiverFlowInfo);
+        log_core(line);
+    }
     InterlockedExchange(&g_waterRiverDiagPending, 0);
 }
 

@@ -225,7 +225,14 @@ RiverCP RiverDomain(RiverPC pc, float3 b, const OutputPatch<RiverCP, 3> p)
     float flat = saturate((n.y - 0.6) * 5.0);
     float amp = g_w9.z * saturate(1.0 - (dist - WAVE_FADE_START) / (TESS_MAX_DIST - WAVE_FADE_START)) * flat;
     float fieldAmp = g_w12.y > 0.5 ? g_w12.x * saturate(1.0 - (dist - FIELD_FADE_START) / (FIELD_FADE_END - FIELD_FADE_START)) * flat : 0.0;
-    if (g_w10.x > 1.5)
+    if (g_w10.x > 2.5)
+    {
+        // flow map view: green = river found in the flow map here, red = not
+        float2 fuv = (wp.xz - RiverFlowOrigin()) / g_w10.z;
+        float cov = g_riverFlow.SampleLevel(g_riverFlowSampler, fuv, 0).b;
+        o.color.rgb *= cov > 0.5 ? float3(0.4, 1.0, 0.4) : float3(1.0, 0.3, 0.3);
+    }
+    else if (g_w10.x > 1.5)
     {
         o.color.rgb *= amp > 0.0 ? float3(0.4, 1.0, 0.4) : float3(0.4, 0.4, 1.0);   // gates view
     }

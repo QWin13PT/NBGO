@@ -596,7 +596,7 @@ static void menu_draw_ui(void)
                         ImGui::SliderFloat("Wake / ripple height##water", &g_waterRiverInteractHeight, 0.0f, 3.0f, "%.2f");
                     }
                     ImGui::Combo("3D river debug##water", &g_waterRiver3dDebug,
-                        "Off\0Red tint, big waves everywhere\0Gates (green = waves on, blue = faded)\0");
+                        "Off\0Red tint, big waves everywhere\0Gates (green = waves on, blue = faded)\0Flow map (green = found, red = missing)\0");
                 }
                 menu_help("3D river: Fox's river surface is subdivided near you and moved as real waves that travel "
                     "downstream (Fox's own shading on top). Works with Fox's river shading only.");
