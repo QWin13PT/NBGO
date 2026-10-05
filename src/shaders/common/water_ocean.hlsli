@@ -284,8 +284,8 @@ OceanOut OceanMain(OceanIn i)
     float3 sunNorm = normalize(max(sunColor, 1e-6));
     float3 sunFactor = lerp(0.35, sunNorm, saturate(dot(eyeFlat, L)));
     float3 ambient = composited * sunFactor * float3(0.096, 0.2, 0.38);
-    float3 skyZenith = float3(0.06, 0.105, 0.195) * exposureAdapt * sunFactor * 4.0;
-    float3 skyHorizon = float3(0.135, 0.22, 0.28) * exposureAdapt * sunFactor * 5.5;
+    float3 skyZenith = float3(0.06, 0.105, 0.195) * exposureAdapt * sunFactor * 3.5;
+    float3 skyHorizon = float3(0.135, 0.22, 0.28) * exposureAdapt * sunFactor * 4.2;
     float3 body = ambient * 1.85;
 
     // ---- reflection: SSR, then sky
@@ -368,9 +368,14 @@ OceanOut OceanMain(OceanIn i)
     float shoreDepth = max(sceneZ - viewZ, 0.0);
     float shore = saturate(1.0 - shoreDepth / s.shoreWidth);
     float shoreFoam = shore * saturate(pattern * 1.5 + shore * shore - 0.2);
-    float capFoam = saturate(whitecap * (0.4 + pattern));
+    // Whitecaps: coverage from the Jacobian history, broken into lacy patches by the foam texture and
+    // pushed onto the crests (height), instead of solid blobs.
+    float crestMask = saturate(height * 0.8 + 0.6);
+    float capFoam = saturate((whitecap * crestMask - (1.0 - pattern) * 0.55) * 2.2);
     float foamCov = saturate((capFoam + shoreFoam) * s.foam);
-    float3 foamColor = sunColor * 0.15 * (0.6 + 0.4 * shadow) + ambient + 0.05;
+    // Fox's foam colour, times the middle of Fox's foam intensity range (1..11): foam is the brightest
+    // thing on the sea (albedo ~0.8), not a grey patch.
+    float3 foamColor = (sunColor * 0.15 * (0.6 + 0.4 * shadow) + ambient + 0.05) * 6.0;
 
     // ---- compose (linear, exposure-adjusted like Fox)
     float3 col = lerp(under, refl, F) + sss;
