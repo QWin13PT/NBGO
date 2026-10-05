@@ -22,7 +22,7 @@ cbuffer cMgsvcsField : register(b13)
     float4 g_f0;   // x cell size (m), y wave speed^2 (cells), z damping, w dt
     float4 g_f1;   // x obstacle push, y foam from obstacles, z foam decay (s), w ripple slope scale
     float4 g_f2;   // x river mode (marks from water_river_obstacle_cs: byte 0 obstacle, bit 8 open water seen),
-                   // y bow-wave strength (flow against obstacles)
+                   // y bow-wave strength (flow against obstacles), z rain (0..3, drops on the water), w frame index
 };
 
 Texture2D<float4> g_prev : register(t0);
@@ -168,6 +168,21 @@ void main(uint3 id : SV_DispatchThreadID)
         push = max(obs - s.w, 0.0) * g_f1.x;             // body entering a cell displaces water up
         wall = obs;
         obsKeep = max(obs, s.w * 0.7);                   // remember for the push term (no strobing)
+    }
+    // Rain: each cell is hit by a drop with probability ~ rain rate x dt (heavy rain ~ 30 drops / m^2 / s on
+    // the 0.25 m cells here); a drop pushes the surface down (crater), the wave equation turns it into a ring.
+    if (g_f2.z > 0.0 && !wrapped)
+    {
+        int2 wc = WorldCell(t, cNow);
+        uint hsh = (uint(wc.x) * 73856093u) ^ (uint(wc.y) * 19349663u) ^ (uint(g_f2.w) * 83492791u);
+        hsh ^= hsh >> 13;
+        hsh *= 0x5bd1e995u;
+        hsh ^= hsh >> 15;
+        float rnd = (hsh & 0xffffu) / 65535.0;
+        if (rnd < g_f2.z * 1.9 * g_f0.w && obs <= 0.0)
+        {
+            push -= 0.03 * (0.5 + ((hsh >> 16) & 0xffu) / 255.0);
+        }
     }
     float hn = (2.0 * h - hp + g_f0.y * lap) * g_f0.z + push;
     hn *= (1.0 - wall * 0.85);                           // obstacles are (soft) walls

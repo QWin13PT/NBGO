@@ -278,7 +278,7 @@ MENU_SAVED_KEYS = {
     ("water", "follow_game_wind"),
     ("water", "fetch"),
     ("water", "spread"),
-    ("water", "swell"),
+    # ("water", "swell") not kept: meaning changed 2026-10-06 (now real swell height, default 0.3)
     ("water", "fade_end"),
     ("water", "detail"),
     ("water", "intensity"),
@@ -304,6 +304,7 @@ MENU_SAVED_KEYS = {
     ("water", "river_interact_height"),
     ("water", "caustics_under"),
     ("water", "caustics_reflect"),
+    ("water", "rain_ripples"),
     ("water", "caustics"),
     ("water", "interaction"),
     # ("water", "simulation") not kept: experimental, forced off by the shipped INI (2026-10-05)

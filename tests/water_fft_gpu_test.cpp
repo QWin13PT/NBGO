@@ -124,6 +124,13 @@ int main(int argc, char** argv)
     cb[4] = cosf(dirRad); cb[5] = sinf(dirRad); cb[6] = 6.5f; cb[7] = 80.0f;
     cb[8] = 0.0f; cb[9] = 2.0f * pi / 37.0f * 6.0f; cb[10] = 2.0f * pi / 5.5f * 6.0f; cb[11] = 1e6f;
     cb[12] = 6.0f; cb[13] = 0.2f; cb[14] = 0.01f; cb[15] = 1.0f;
+    if (getenv("MGSVCS_FFT_PROD"))
+    {
+        // plugin settings since 2026-10-06: 1 km cascade 0, band split at k 0.6, swell slider (0..1 -> 0..1.2 m)
+        cb[0] = 1000.0f;
+        cb[9] = 0.6f;
+        cb[13] = (float)atof(getenv("MGSVCS_FFT_PROD"));
+    }
     cb[16] = 12.34f; cb[17] = 256.0f; cb[18] = 0.016f;
     cb[20] = 1.0f; cb[21] = 1.1f; cb[22] = 0.55f; cb[23] = 2.5f; cb[24] = 4.0f; cb[25] = 1.0f;
     D3D11_BUFFER_DESC bd = {};

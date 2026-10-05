@@ -40,7 +40,7 @@ static float g_waterWindDir = 37.0f;   // degrees, used when g_waterFollowWind =
 static int g_waterFollowWind = 1;      // wind direction from Fox's ocean material (cVSMaterial[1].xy)
 static float g_waterFetch = 80.0f;     // km
 static float g_waterSpread = 6.0f;
-static float g_waterSwell = 0.2f;
+static float g_waterSwell = 0.3f;     // distant-storm swell: 0..1 -> 0..1.2 m significant height (11 s, 30 deg off the wind)
 static float g_waterFoamBias = 0.75f;  // Jacobian below this makes whitecaps
 static float g_waterFoamDecay = 2.5f;  // seconds
 static int g_waterRiver = 0;   // human 2026-10-05: our river shading is not better than Fox -> Fox by default (v2 augments Fox instead)
@@ -87,6 +87,16 @@ static ID3D11ComputeShader* g_waterCsRiverCells = NULL;
 static ID3D11SamplerState* g_waterRiverFieldSmp = NULL;
 // Caustics on everything near water (water_surface_cs + water_caustics.hlsli in the lighting combine)
 static int g_waterCausticLight = 1;
+// Weather -> water (Fox's ocean ignores weather: its waves and material wind are the same clear / overcast,
+// recon 2026-10-06). Rain is detected from Fox's rain lighting combine (DR_TonemapRainFilter d713 / ecc2,
+// drawn every frame while it rains); cloud cover from the ocean material (cVSMaterial[6].x 0.61 clear ->
+// 0.89 overcast, HYPOTHESIS) on the GPU.
+static int g_waterWeather = 1;
+static float g_waterRainLevel = 0.0f;      // 0..1, eases in over ~15 s, out over ~25 s
+static double g_waterRainSeen = -100.0;
+static double g_waterWeatherT = -1.0;
+static ID3D11PixelShader* g_waterRainPs[2] = { NULL, NULL };
+static float g_waterRainRipples = 1.0f;    // rain drops on water (interaction field impulses)
 static float g_waterCausticUnder = 1.0f;     // refracted sun on what is under water
 static float g_waterCausticReflect = 1.0f;   // reflected sun on what is above / beside water
 static ID3D11ComputeShader* g_waterCsSurf = NULL;
@@ -544,6 +554,23 @@ static void water_on_create_ps(const void* bytecode, SIZE_T length, ID3D11PixelS
         return;
     }
     h = fnv1a64(bytecode, (size_t)length);
+    if (h == 0xd7138b85de8a18b7ULL || h == 0xecc2ed5838132f1aULL)
+    {
+        int r = h == 0xd7138b85de8a18b7ULL ? 0 : 1;
+        AcquireSRWLockExclusive(&g_waterLock);
+        if (g_waterRainPs[r] != ps)
+        {
+            if (g_waterRainPs[r] != NULL)
+            {
+                g_waterRainPs[r]->Release();
+            }
+            g_waterRainPs[r] = ps;
+            ps->AddRef();
+        }
+        ReleaseSRWLockExclusive(&g_waterLock);
+        log_core("mgsvcs_core: water captured Fox rain combine (weather)");
+        return;
+    }
     slot = -1;
     for (int k = 0; k < kWaterSlots; ++k)
     {
@@ -593,7 +620,7 @@ static void water_fill_params(float p[56], float time)
     p[13] = g_waterClarity;
     p[14] = g_waterShore;
     p[15] = g_waterSpec;
-    p[16] = 250.0f;
+    p[16] = 1000.0f;   // cascade 0 tile: long enough for 10-12 s swell (~190 m)
     p[17] = 37.0f;
     p[18] = 5.5f;
     p[19] = g_waterFadeEnd;
@@ -634,6 +661,32 @@ static void water_fill_params(float p[56], float time)
     }
 }
 
+// Rain level eases toward 1 while Fox's rain combine is drawn (storm builds), back to 0 after it stops.
+static void water_weather_update(void)
+{
+    double now = water_now();
+    float dt = g_waterWeatherT < 0.0 ? 0.0f : (float)(now - g_waterWeatherT);
+    dt = dt < 0.0f ? 0.0f : (dt > 0.5f ? 0.5f : dt);
+    g_waterWeatherT = now;
+    float target = (now - g_waterRainSeen) < 1.5 ? 1.0f : 0.0f;
+    float tau = target > g_waterRainLevel ? 15.0f : 25.0f;
+    g_waterRainLevel += (target - g_waterRainLevel) * (dt / tau > 1.0f ? 1.0f : dt / tau);
+}
+
+// Wind speed factor: rain storms blow harder (x1.6 at full rain), plus slow gusts (two incommensurate periods,
+// 47 s and 83 s, +-20%). The spectrum is rebuilt every frame and the phases are continuous, so waves grow and
+// calm smoothly.
+static float water_weather_wind_factor(float time)
+{
+    if (!g_waterWeather)
+    {
+        return 1.0f;
+    }
+    water_weather_update();
+    float gust = 1.0f + 0.12f * sinf(time * 6.2831853f / 47.0f) + 0.08f * sinf(time * 6.2831853f / 83.0f + 1.3f);
+    return (1.0f + 0.6f * g_waterRainLevel) * gust;
+}
+
 // FFT for this frame, on ctx. Saves and restores every CS binding it touches.
 static void water_run_fft(ID3D11DeviceContext* ctx, float time, float dt)
 {
@@ -650,18 +703,20 @@ static void water_run_fft(ID3D11DeviceContext* ctx, float time, float dt)
     float cb[32];
     float key[6];
     const float pi = 3.14159265f;
-    float L0 = 250.0f, L1 = 37.0f, L2 = 5.5f;
+    float L0 = 1000.0f, L1 = 37.0f, L2 = 5.5f;   // cascade 0: 1 km (swell, fewer repeats), 3.9 m cells
     float dirRad = g_waterWindDir * pi / 180.0f;
 
     memset(cb, 0, sizeof(cb));
     cb[0] = L0; cb[1] = L1; cb[2] = L2; cb[3] = 1337.0f;
-    cb[4] = cosf(dirRad); cb[5] = sinf(dirRad); cb[6] = g_waterWind; cb[7] = g_waterFetch;
-    cb[8] = 0.0f; cb[9] = 2.0f * pi / L1 * 6.0f; cb[10] = 2.0f * pi / L2 * 6.0f; cb[11] = 1e6f;
+    cb[4] = cosf(dirRad); cb[5] = sinf(dirRad); cb[6] = g_waterWind * water_weather_wind_factor(time); cb[7] = g_waterFetch;
+    // bands: cascade 0 up to k 0.6 (wavelengths > 10.5 m, below its 3.9 m-cell Nyquist), cascade 1 to 2pi/L2*6
+    cb[8] = 0.0f; cb[9] = 0.6f; cb[10] = 2.0f * pi / L2 * 6.0f; cb[11] = 1e6f;
     cb[12] = g_waterSpread; cb[13] = g_waterSwell; cb[14] = 0.01f; cb[15] = 1.0f;
     cb[16] = time; cb[17] = 256.0f; cb[18] = dt;
     cb[20] = g_waterHeight; cb[21] = g_waterChop; cb[22] = g_waterFoamBias; cb[23] = g_waterFoamDecay;
     cb[24] = 4.0f; cb[25] = g_waterFoam > 0.0f ? 1.0f : 0.0f;
     cb[26] = (float)g_waterFollowWind;
+    cb[27] = g_waterWeather ? 0.3f : 0.0f;   // cloud cover -> wind (GPU, from Fox's ocean material)
     ctx->UpdateSubresource(g_waterFftCb, 0, NULL, cb, 0, 0);
 
     ctx->CSGetShader(&oldCs, oldInst, &oldInstCount);
@@ -781,8 +836,8 @@ static void water_run_field(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, flo
     cb[7] = g_waterRipple;  // ripple slope scale
     cb[8] = (float)g_waterFieldRiverMode;   // marks from water_river_obstacle_cs (3D rivers)
     cb[9] = 0.15f;          // bow wave: current piling up against rocks / legs
-    cb[10] = 0.0f;
-    cb[11] = 0.0f;
+    cb[10] = g_waterWeather ? g_waterRainLevel * g_waterRainRipples : 0.0f;   // rain drops on the water
+    cb[11] = g_waterFrameIndex;
     ctx->UpdateSubresource(g_waterFieldCb, 0, NULL, cb, 0, 0);
 
     ctx->CSGetShader(&oldCs, oldInst, &oldInstCount);
@@ -1795,6 +1850,15 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
     {
         return 0;
     }
+    if (t_lastPs == g_waterRainPs[0] || (g_waterRainPs[1] != NULL && t_lastPs == g_waterRainPs[1]))
+    {
+        g_waterRainSeen = water_now();   // it is raining (Fox's rain lighting combine is being drawn)
+        if (!g_waterRiver3d && !g_waterRiver)
+        {
+            water_weather_update();
+        }
+        return 0;
+    }
     if (indexed && g_waterRiver3d && !g_waterRiver && t_lastVsCtx == ctx && t_lastVs != NULL &&
         (t_lastVs == g_waterRiverVs[0] || t_lastVs == g_waterRiverVs[1]))
     {
@@ -2019,6 +2083,8 @@ static float water_clampf(const char* s, float lo, float hi)
 static void water_ini_line(const char* line, const char* val)
 {
     if (strstr(line, "river_3d")) g_waterRiver3d = atoi(val) != 0;
+    else if (strstr(line, "weather_waves")) g_waterWeather = atoi(val) != 0;
+    else if (strstr(line, "rain_ripples")) g_waterRainRipples = water_clampf(val, 0.0f, 3.0f);
     else if (strstr(line, "caustics_light")) g_waterCausticLight = atoi(val) != 0;
     else if (strstr(line, "caustics_under")) g_waterCausticUnder = water_clampf(val, 0.0f, 3.0f);
     else if (strstr(line, "caustics_reflect")) g_waterCausticReflect = water_clampf(val, 0.0f, 3.0f);

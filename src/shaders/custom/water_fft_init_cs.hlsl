@@ -13,10 +13,10 @@ cbuffer cMgsvcsWaterFft : register(b13)
     float4 g_tile;     // tile size (m) per cascade x,y,z; w = seed
     float4 g_wind;     // xy wind direction (normalised), z wind speed (m/s), w fetch (km)
     float4 g_cut;      // per-cascade wavenumber band: cascade c keeps k in [g_cut[c], g_cut[c+1])  (x,y,z,w)
-    float4 g_shape;    // x spread exponent s, y swell (0..1, narrows spread), z small-wave damping (m), w amplitude scale
+    float4 g_shape;    // x spread exponent s, y swell (0..1 -> 0..1.2 m significant height), z small-wave damping (m), w amplitude scale
     float4 g_time;
     float4 g_post;
-    float4 g_post2;    // z = 1: wind direction from Fox's ocean material (b4)
+    float4 g_post2;    // z = 1: wind direction from Fox's ocean material (b4), w = cloud cover -> wind weight
 };
 
 // Fox's ocean material (cVSMaterial, bound by the plugin at the ocean draw). [1].xy = wind direction
@@ -87,13 +87,38 @@ float2 Amplitude(int2 n, uint cascade, float L, float kLo, float kHi)
         return 0.0;
     }
     float U = max(g_wind.z, 0.5);
+    // weather: overcast skies blow harder. Fox's ocean material [6].x goes 0.61 (clear) -> 0.89 (overcast) at
+    // Mother Base (HYPOTHESIS: cloud cover); only used with Fox's material bound (follow-game-wind mode).
+    if (g_post2.z > 0.5 && g_post2.w > 0.0)
+    {
+        U *= 1.0 + g_post2.w * saturate((g_foxMat[6].x - 0.61) / 0.28);
+    }
     float fetchM = max(g_wind.w, 1.0) * 1000.0;
     float omega = sqrt(G * kl);
     float dOmegaDk = G / (2.0 * omega);
     float2 wd = WindDir();
     float theta = atan2(k.y, k.x) - atan2(wd.y, wd.x);
-    float s = max(g_shape.x, 1.0) * (1.0 + 8.0 * saturate(g_shape.y));
+    float s = max(g_shape.x, 1.0);
     float S = Jonswap(omega, U, fetchM) * Spread(theta, s);
+    // Swell: long regular waves from distant storms, independent of the local wind (real seas are almost
+    // always wind sea + swell). Bretschneider spectrum normalised to its significant height (integral =
+    // Hs^2 / 16) with JONSWAP peak enhancement (gamma 5, Goda's 1 - 0.287 ln gamma), peak period 11 s
+    // (~190 m), narrow spreading (s = 24), arriving 30 deg off the wind.
+    float swellHs = 1.2 * saturate(g_shape.y);
+    if (swellHs > 0.0)
+    {
+        float wps = 2.0 * PI / 11.0;
+        float w4s = wps / omega;
+        w4s = w4s * w4s * w4s * w4s;
+        float sig = omega <= wps ? 0.07 : 0.09;
+        float rS = exp(-(omega - wps) * (omega - wps) / (2.0 * sig * sig * wps * wps));
+        const float gam = 5.0;
+        float Ss = (5.0 / 16.0) * swellHs * swellHs * w4s / omega * exp(-1.25 * w4s);   // wp^4 / w^5 = w4s / w
+        Ss *= pow(gam, rS) * (1.0 - 0.287 * log(gam));
+        float2 sd = float2(wd.x * 0.8660 - wd.y * 0.5, wd.x * 0.5 + wd.y * 0.8660);
+        float thetaS = atan2(k.y, k.x) - atan2(sd.y, sd.x);
+        S += Ss * Spread(thetaS, 24.0);
+    }
     float dk = 2.0 * PI / L;
     float damp = exp(-kl * kl * g_shape.z * g_shape.z);
     // variance of the real field = sum 2|h0|^2 = integral of S  ->  |h0|^2 = S dk^2 / 2 (GPU test: tests/water_fft_check.py)

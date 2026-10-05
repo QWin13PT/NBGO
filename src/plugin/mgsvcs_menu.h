@@ -324,6 +324,8 @@ static void menu_save(void)
     ok &= ini_set_float("water", "river_tess_px", g_waterRiverTessPx);
     ok &= ini_set_int("water", "river_interact", g_waterRiverInteract);
     ok &= ini_set_int("water", "caustics_light", g_waterCausticLight);
+    ok &= ini_set_int("water", "weather_waves", g_waterWeather);
+    ok &= ini_set_float("water", "rain_ripples", g_waterRainRipples);
     ok &= ini_set_float("water", "caustics_under", g_waterCausticUnder);
     ok &= ini_set_float("water", "caustics_reflect", g_waterCausticReflect);
     ok &= ini_set_float("water", "river_interact_height", g_waterRiverInteractHeight);
@@ -530,7 +532,7 @@ static void menu_draw_ui(void)
                 }
                 ImGui::SliderFloat("Fetch (km)##water", &g_waterFetch, 1.0f, 500.0f, "%.0f");
                 ImGui::SliderFloat("Directional spread##water", &g_waterSpread, 1.0f, 30.0f, "%.1f");
-                ImGui::SliderFloat("Swell##water", &g_waterSwell, 0.0f, 1.0f, "%.2f");
+                ImGui::SliderFloat("Swell (long waves from distant storms)##water", &g_waterSwell, 0.0f, 1.0f, "%.2f");
                 ImGui::SliderFloat("Wave fade distance (m)##water", &g_waterFadeEnd, 50.0f, 3000.0f, "%.0f");
                 ImGui::SliderFloat("Fine ripples##water", &g_waterDetail, 0.0f, 2.0f, "%.2f");
                 menu_help("Wind, fetch (distance the wind blows over open water), spread and swell rebuild "
@@ -565,6 +567,19 @@ static void menu_draw_ui(void)
                 ImGui::SliderFloat("Whitecap threshold##water", &g_waterFoamBias, 0.0f, 1.2f, "%.2f");
                 ImGui::SliderFloat("Foam lifetime (s)##water", &g_waterFoamDecay, 0.1f, 10.0f, "%.1f");
                 ImGui::SliderFloat("Shore / contact foam width (m)##water", &g_waterShore, 0.05f, 6.0f, "%.2f");
+                ImGui::TreePop();
+            }
+            if (ImGui::TreeNodeEx("Weather##water", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                bool ww = g_waterWeather != 0;
+                if (ImGui::Checkbox("Waves follow the weather (rain, clouds, gusts)##water", &ww))
+                {
+                    g_waterWeather = ww ? 1 : 0;
+                }
+                ImGui::SliderFloat("Rain drops on water##water", &g_waterRainRipples, 0.0f, 3.0f, "%.2f");
+                ImGui::Text("Rain now: %.0f%%", g_waterRainLevel * 100.0f);
+                menu_help("Fox's ocean does not change with the weather. Ours: rain storms build up the wind (x1.6) and "
+                    "the waves with it, overcast skies a little more, slow gusts; rain drops ring the rivers and the sea.");
                 ImGui::TreePop();
             }
             if (ImGui::TreeNodeEx("Caustics##water", ImGuiTreeNodeFlags_DefaultOpen))
