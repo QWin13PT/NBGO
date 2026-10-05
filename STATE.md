@@ -78,7 +78,9 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] Water build v1 (ADR-0031 amendment): FFT 3 cascades, 3D grid, ocean PS, river PS, caustics, interaction field; F2 + menu; compiles + plugin builds
 - [x] Offline replay checks: ocean (MB day/overcast, analytic fallback), river 3 tuning passes (refraction, caustics, foam)
 - [ ] **In-game first test (human)**: Mother Base ocean + an Afghanistan/Africa river; F2 A/B; menu Water views
-- [ ] Perf: measure water ms (uncapped) -> bench_report.md
+- [x] Offline perf (RTX 4060, 1440p, tests/run_water_preview.bat): FFT 0.17 ms, ocean 1.7 ms (0.9 without SSR) -> bench_report.md
+- [x] Offline full-pipeline preview: foam brightness + whitecap shape fixed
+- [ ] In-game perf (uncapped) incl. river + interaction
 - [x] River flow reacts to obstacles: world velocity from Fox UV scroll -> field advection (foam/wakes downstream)
 - [x] GPU tests pass: FFT vs numpy (tests/run_water_fft_test.bat), field stability + downstream foam (tests/run_water_field_test.bat)
 - [ ] Not built: underwater camera, rain ripples, night/NVG check, cutscene check
