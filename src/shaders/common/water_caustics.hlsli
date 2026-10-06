@@ -50,22 +50,36 @@ cbuffer cMgsvcsWaterC : register(b11)
 #define CA_SURF_SIZE 64.0
 #define CA_SURF_CELL (CA_SURF_SIZE / 512.0)
 
-// Fox's PIXEL cPSScene rows 8..10 are the INVERSE view (camera -> world, w column = eye position); the VS
-// cVSScene has the view itself there (VERIFIED 2026-10-06 on the river capture).
+// The combine's cPSScene rows 8..10 are the INVERSE view (camera -> world, w column = eye: VERIFIED
+// 2026-10-06 on the river capture); forward passes hold the view. Decided per draw, as water_common.hlsli.
+bool CaViewIsInverse()
+{
+    return all(abs(float3(g_scene[8].w, g_scene[9].w, g_scene[10].w) - g_scene[20].xyz) < 0.05);
+}
+
 float3 CaViewToWorldDir(float3 v)
 {
-    return float3(dot(g_scene[8].xyz, v), dot(g_scene[9].xyz, v), dot(g_scene[10].xyz, v));
+    if (CaViewIsInverse())
+    {
+        return float3(dot(g_scene[8].xyz, v), dot(g_scene[9].xyz, v), dot(g_scene[10].xyz, v));
+    }
+    return g_scene[8].xyz * v.x + g_scene[9].xyz * v.y + g_scene[10].xyz * v.z;
 }
 
 float3 CaEye()
 {
-    return float3(g_scene[8].w, g_scene[9].w, g_scene[10].w);
+    return g_scene[20].xyz;
 }
 
 float3 CaWorldToView(float3 p)
 {
-    float3 d = p - CaEye();
-    return g_scene[8].xyz * d.x + g_scene[9].xyz * d.y + g_scene[10].xyz * d.z;   // R^T (p - eye)
+    if (CaViewIsInverse())
+    {
+        float3 d = p - CaEye();
+        return g_scene[8].xyz * d.x + g_scene[9].xyz * d.y + g_scene[10].xyz * d.z;   // R^T (p - eye)
+    }
+    float4 q = float4(p, 1.0);
+    return float3(dot(g_scene[8], q), dot(g_scene[9], q), dot(g_scene[10], q));
 }
 
 // World position from screen uv and view depth: Fox's projection has no offsets (x scale [4].x, y scale
@@ -309,6 +323,57 @@ float3 CaOcean(float3 P, float3 eye, float3 L, float3 sunColor, float3 sunLight,
         return sunColor * (F * focus * facing * vis * fade * g_cw[13].w * fadeD);
     }
     return 0.0;
+}
+
+// Waterline weathering on anything standing in the sea (Mother Base legs, hulls): steel in seawater has growth
+// below the surface (algae, barnacles), a wet dark splash zone that follows the waves, barnacle specks in it,
+// and rust streaks running down from it. From world position, sea level and the G-buffer normal; only on
+// steep surfaces (no decks). Returns the albedo to light with. g_cw[12].z = strength (0 = off).
+float3 WaterlineWeathering(float2 uv, int2 px, float viewZ, float3 albedo)
+{
+    if (g_cw[12].z <= 0.0 || g_cw[13].y < 0.5)
+    {
+        return albedo;
+    }
+    float3 P = CaWorldPos(uv, viewZ);
+    float sea = g_cw[7].w != 0.0 ? g_cw[7].w : g_seaObj[5].w;
+    float z = P.y - sea;
+    if (z < -6.0 || z > 6.0 || length(P - CaEye()) > 400.0)
+    {
+        return albedo;
+    }
+    float3 N = CaWorldNormal(px);
+    float steep = saturate((0.75 - abs(N.y)) * 4.0);
+    if (steep <= 0.0)
+    {
+        return albedo;
+    }
+    float amt = g_cw[12].z * steep;
+    // the splash line rides the actual wave height here (surface map, ocean mode: x = FFT height), so the wet
+    // zone rises and falls with the waves near the camera
+    float waveH = 0.0;
+    if (all(abs(P.xz - CaEye().xz) <= CA_SURF_SIZE * 0.5 - 2.0))
+    {
+        float4 sf = CaSurf(P.xz);
+        waveH = sf.z > 1e5 ? clamp(sf.x, -2.0, 2.0) : 0.0;
+    }
+    float zl = z - waveH;
+    float n1 = CaNoise(float3(P.xz * 1.7, P.y * 1.7)) + 0.5;                     // blotches
+    float n2 = CaNoise(float3(P.x * 6.0 + P.z * 6.0, P.y * 0.25, 3.7)) + 0.5;   // vertical streaks (stretched in y)
+    float n3 = CaNoise(float3(P.xz * 23.0, P.y * 23.0)) + 0.5;                  // barnacle specks
+    float3 a = albedo;
+    // below the surface: green-brown growth, thinning with depth
+    float growth = saturate(-zl * 1.5 + 0.3) * saturate(1.0 + zl / 6.0) * saturate(n1 * 1.6 - 0.2);
+    a = lerp(a, float3(0.11, 0.13, 0.07) * (0.7 + 0.6 * n1), growth * 0.85 * amt);
+    // splash zone (-0.3 .. +2.5 m above the waves): wet, darker, with barnacles near the bottom
+    float splash = saturate((zl + 0.3) * 3.0) * saturate((2.5 - zl) * 0.8);
+    a *= lerp(1.0, 0.55 + 0.15 * n1, splash * amt);
+    float barn = saturate((0.8 - zl) * 1.5) * splash * step(0.72, n3);
+    a = lerp(a, float3(0.42, 0.40, 0.36), barn * 0.7 * amt);
+    // rust streaks running down from the splash zone, fading with height
+    float rust = saturate(1.0 - (zl - 0.5) / 4.5) * saturate(zl + 0.5) * saturate(n2 * 2.2 - 0.9);
+    a = lerp(a, float3(0.30, 0.13, 0.05) * (0.7 + 0.5 * n1), rust * 0.75 * amt);
+    return a;
 }
 
 // Light (HDR, before the albedo multiply is applied by the caller) that caustics add at this pixel.

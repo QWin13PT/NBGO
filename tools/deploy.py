@@ -307,6 +307,8 @@ MENU_SAVED_KEYS = {
     ("water", "rain_ripples"),
     ("water", "ocean_type"),
     ("water", "body_brightness"),
+    ("water", "impact_foam"),
+    ("water", "waterline_weathering"),
     ("water", "caustics"),
     ("water", "interaction"),
     # ("water", "simulation") not kept: experimental, forced off by the shipped INI (2026-10-05)

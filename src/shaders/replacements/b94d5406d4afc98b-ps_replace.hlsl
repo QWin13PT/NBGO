@@ -147,6 +147,10 @@ float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Targ
     float3 albedo = inAlbedo.Sample(g_samplerLinear_Wrap, uv).xyz;
     float ao = inOcclusion.Sample(g_samplerLinear_Wrap, uv).x;
 #if MGSVCS_TONE_GI
+    if (depth > 0.0 && g_giP2.x < 0.5)
+    {
+        albedo = WaterlineWeathering(uv, int2(position.xy), viewZ, albedo);   // rust / growth at the sea line
+    }
     float4 giAo = depth > 0.0 ? gi_upsample(uv, viewZ) : 0.0;   // intensity already applied in ssilvb_cs
     float3 gi = giAo.rgb;
     // Bounce saturation: artistic boost of the bounce colour at the same brightness (1 = physical).

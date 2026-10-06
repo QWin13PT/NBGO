@@ -299,6 +299,9 @@ static void menu_save(void)
     ok &= ini_set_float("water", "fetch", g_waterFetch);
     ok &= ini_set_float("water", "spread", g_waterSpread);
     ok &= ini_set_int("water", "ocean_type", g_waterOcean);
+    ok &= ini_set_float("water", "impact_foam", g_waterImpactFoam);
+    ok &= ini_set_int("water", "hide_fox_splash", g_waterHideFoxSplash);
+    ok &= ini_set_float("water", "waterline_weathering", g_waterWeathering);
     ok &= ini_set_float("water", "swell_height", g_waterSwell);
     ok &= ini_set_float("water", "swell_period", g_waterSwellPeriod);
     ok &= ini_set_float("water", "swell_dir", g_waterSwellDir);
@@ -599,6 +602,13 @@ static void menu_draw_ui(void)
                     g_waterPhysBody = pb ? 1 : 0;
                 }
                 ImGui::SliderFloat("Water body brightness##water", &g_waterBodyBright, 0.2f, 5.0f, "%.2f");
+                ImGui::SliderFloat("Waves hitting the legs (foam)##water", &g_waterImpactFoam, 0.0f, 3.0f, "%.2f");
+                bool hs = g_waterHideFoxSplash != 0;
+                if (ImGui::Checkbox("Hide Fox's leg splashes at sea##water", &hs))
+                {
+                    g_waterHideFoxSplash = hs ? 1 : 0;
+                }
+                ImGui::SliderFloat("Rust / sea growth on the legs##water", &g_waterWeathering, 0.0f, 2.0f, "%.2f");
             }
             if (ImGui::TreeNodeEx("Weather##water", ImGuiTreeNodeFlags_DefaultOpen))
             {

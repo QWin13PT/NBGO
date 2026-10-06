@@ -396,6 +396,13 @@ int main(int argc, char** argv)
         wp[52] = combineMode ? 1.0f : 0.0f;
         wp[54] = getenv("EMU_CAUSTIC_UNDER") ? (float)atof(getenv("EMU_CAUSTIC_UNDER")) : 1.0f;
         wp[55] = getenv("EMU_CAUSTIC_REFLECT") ? (float)atof(getenv("EMU_CAUSTIC_REFLECT")) : 1.0f;
+        // ocean: EMU_SEA=<sea level m> (g_w7.w override + g_w13.y ocean present), EMU_WEATHER=<waterline weathering>
+        if (getenv("EMU_SEA"))
+        {
+            wp[31] = (float)atof(getenv("EMU_SEA"));
+            wp[53] = 1.0f;
+        }
+        wp[50] = getenv("EMU_WEATHER") ? (float)atof(getenv("EMU_WEATHER")) : 0.0f;
         std::vector<char> v((char*)wp, (char*)wp + sizeof(wp));
         waterCb = MakeBuffer(v, D3D11_BIND_CONSTANT_BUFFER);
         printf("3D river: amplitude %.3f m, time %.2f s, target edge %.1f px, flow %.2f m/s, eye %.1f %.1f %.1f\n",

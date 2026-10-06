@@ -136,8 +136,13 @@ static float g_waterRiverInteractHeight = 1.0f;
 static int g_waterFieldRiverMode = 0;          // set while the 3D river runs the field
 static int g_waterRiverFieldRan = 0;
 static int g_waterOceanObstacles = 0;          // this frame's ocean field is fed by the obstacle pass
+static double g_waterLastOceanMain = -1.0;
+static double g_waterLastCopyMain = -1.0;
 static int g_waterFieldOceanImpact = 0;        // set while running the field for the ocean
 static float g_waterImpactFoam = 1.0f;         // waves slamming into the Mother Base legs
+static float g_waterWeathering = 1.0f;         // rust / growth / wet splash zone at the sea line (combine)
+static int g_waterHideFoxSplash = 1;           // hide Fox's liquid splash particles while at sea (ours replace them)
+static ID3D11PixelShader* g_waterFoxSplashPs[3] = { NULL, NULL, NULL };
 static ID3D11ComputeShader* g_waterCsRiverObs = NULL;
 static ID3D11ComputeShader* g_waterCsRiverCells = NULL;
 static ID3D11SamplerState* g_waterRiverFieldSmp = NULL;
@@ -614,6 +619,23 @@ static void water_on_create_ps(const void* bytecode, SIZE_T length, ID3D11PixelS
         return;
     }
     h = fnv1a64(bytecode, (size_t)length);
+    if (h == 0x8b4c56640bbdec9bULL || h == 0x433e697ab06b3eaaULL || h == 0x9bbc91adfb128cf6ULL)
+    {
+        // Fox liquid splash / spray particles (Liquid2Final, LiqSprt2Final, unnamed mist; recon 2026-10-05)
+        int k = h == 0x8b4c56640bbdec9bULL ? 0 : (h == 0x433e697ab06b3eaaULL ? 1 : 2);
+        AcquireSRWLockExclusive(&g_waterLock);
+        if (g_waterFoxSplashPs[k] != ps)
+        {
+            if (g_waterFoxSplashPs[k] != NULL)
+            {
+                g_waterFoxSplashPs[k]->Release();
+            }
+            g_waterFoxSplashPs[k] = ps;
+            ps->AddRef();
+        }
+        ReleaseSRWLockExclusive(&g_waterLock);
+        return;
+    }
     if (h == 0xd7138b85de8a18b7ULL || h == 0xecc2ed5838132f1aULL)
     {
         int r = h == 0xd7138b85de8a18b7ULL ? 0 : 1;
@@ -711,6 +733,7 @@ static void water_fill_params(float p[64], float time)
     p[45] = g_waterRiverWaveScale;
     p[48] = g_waterRiverInteractHeight;   // g_w12: interaction field -> 3D river surface
     p[49] = (float)(g_waterRiverInteract && g_waterInteract && g_waterFieldReady && g_waterRiverFieldRan);
+    p[50] = g_waterWeathering;
     p[51] = (float)g_waterOceanObstacles;
     p[52] = (float)g_waterSurfRan;             // g_w13: caustics in the combine (water_caustics.hlsli)
     p[53] = (float)g_waterSeaRecent;
@@ -1748,6 +1771,99 @@ static void water_river_obstacles(ID3D11DeviceContext* ctx, ID3D11Buffer* vsScen
 }
 
 
+// Main view or a side pass? Fox draws water in other passes too (in-game 2026-10-06: an ocean pass from a camera
+// at (0, 1198, 0) ran the per-frame obstacle work; at 1080p rivers drew at 960x540). The main view reads the
+// main depth buffer (the one Fox's lighting combine reads, noted below) or, for half-resolution water, a
+// depth half its width with a matching viewport. Counts per kind for the log.
+static ID3D11Resource* g_waterMainDepth = NULL;   // not referenced (pointer identity only)
+static UINT g_waterMainDepthW = 0;
+static LONG g_waterPassMain = 0, g_waterPassOther = 0;
+static UINT g_waterPassOtherVpW = 0, g_waterPassOtherDepthW = 0;
+
+static void water_note_main_depth(ID3D11DeviceContext* ctx)
+{
+    ID3D11ShaderResourceView* dsrv = NULL;
+    ctx->PSGetShaderResources(11, 1, &dsrv);   // combine t11 = depth
+    if (dsrv != NULL)
+    {
+        ID3D11Resource* r = NULL;
+        dsrv->GetResource(&r);
+        if (r != NULL)
+        {
+            ID3D11Texture2D* t2 = NULL;
+            D3D11_TEXTURE2D_DESC dd = {};
+            if (SUCCEEDED(r->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t2)) && t2 != NULL)
+            {
+                t2->GetDesc(&dd);
+                t2->Release();
+            }
+            g_waterMainDepth = r;
+            g_waterMainDepthW = dd.Width;
+            r->Release();
+        }
+        dsrv->Release();
+    }
+}
+
+static int water_is_main_pass(ID3D11DeviceContext* ctx, int river)
+{
+    D3D11_VIEWPORT vp[1] = {};
+    UINT nvp = 1;
+    ctx->RSGetViewports(&nvp, vp);
+    ID3D11ShaderResourceView* dsrv = NULL;
+    ctx->PSGetShaderResources(13, 1, &dsrv);
+    D3D11_TEXTURE2D_DESC dd = {};
+    ID3D11Resource* r = NULL;
+    if (dsrv != NULL)
+    {
+        dsrv->GetResource(&r);
+        if (r != NULL)
+        {
+            ID3D11Texture2D* t2 = NULL;
+            if (SUCCEEDED(r->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t2)) && t2 != NULL)
+            {
+                t2->GetDesc(&dd);
+                t2->Release();
+            }
+            r->Release();   // identity only
+        }
+        dsrv->Release();
+    }
+    int main;
+    if (g_waterMainDepth != NULL)
+    {
+        main = (r == g_waterMainDepth) ||
+            (nvp > 0 && dd.Width * 2 == g_waterMainDepthW && (UINT)vp[0].Width == dd.Width);
+    }
+    else
+    {
+        main = nvp > 0 && vp[0].Width >= 320.0f && dd.Width == (UINT)vp[0].Width;
+    }
+    if (main)
+    {
+        InterlockedIncrement(&g_waterPassMain);
+        if (river)
+        {
+            InterlockedIncrement(&g_waterRiverDrawsMain);
+            g_waterRiverDepthW = dd.Width;
+            g_waterRiverDepthH = dd.Height;
+        }
+    }
+    else
+    {
+        InterlockedIncrement(&g_waterPassOther);
+        g_waterPassOtherVpW = nvp > 0 ? (UINT)vp[0].Width : 0;
+        g_waterPassOtherDepthW = dd.Width;
+        if (river)
+        {
+            InterlockedIncrement(&g_waterRiverDrawsOther);
+            g_waterRiverOtherW = nvp > 0 ? (UINT)vp[0].Width : 0;
+            g_waterRiverOtherH = nvp > 0 ? (UINT)vp[0].Height : 0;
+        }
+    }
+    return main;
+}
+
 // Fox river surface / overlay draw (indexed triangle list) -> tessellated and displaced. Returns 1 if drawn.
 static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDrawFn issue, void* fn, UINT a, UINT b, INT c)
 {
@@ -1759,46 +1875,7 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
     }
     int surface = t_lastVs == g_waterRiverVs[0];
     int handled = 0;
-    // main pass? viewport as wide as Fox's depth input (PS t13) and at least 1280 px
-    int mainPass = 0;
-    {
-        D3D11_VIEWPORT vp[1] = {};
-        UINT nvp = 1;
-        ctx->RSGetViewports(&nvp, vp);
-        ID3D11ShaderResourceView* dsrv = NULL;
-        ctx->PSGetShaderResources(13, 1, &dsrv);
-        D3D11_TEXTURE2D_DESC dd = {};
-        if (dsrv != NULL)
-        {
-            ID3D11Resource* r = NULL;
-            dsrv->GetResource(&r);
-            if (r != NULL)
-            {
-                ID3D11Texture2D* t2 = NULL;
-                if (SUCCEEDED(r->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t2)) && t2 != NULL)
-                {
-                    t2->GetDesc(&dd);
-                    t2->Release();
-                }
-                r->Release();
-            }
-            dsrv->Release();
-        }
-        // 1080p in-game 2026-10-06: Fox drew every river at 960x540 (half resolution) -> no 1280 minimum
-        mainPass = nvp > 0 && vp[0].Width >= 320.0f && dd.Width == (UINT)vp[0].Width;
-        if (mainPass)
-        {
-            InterlockedIncrement(&g_waterRiverDrawsMain);
-            g_waterRiverDepthW = dd.Width;
-            g_waterRiverDepthH = dd.Height;
-        }
-        else
-        {
-            InterlockedIncrement(&g_waterRiverDrawsOther);
-            g_waterRiverOtherW = nvp > 0 ? (UINT)vp[0].Width : 0;
-            g_waterRiverOtherH = nvp > 0 ? (UINT)vp[0].Height : 0;
-        }
-    }
+    int mainPass = water_is_main_pass(ctx, 1);
     AcquireSRWLockExclusive(&g_waterLock);
     if (water_prepare_locked(dev) && water_river3d_prepare_locked(dev))
     {
@@ -1903,6 +1980,10 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
                     g_waterRiverDrawsMain, g_waterRiverDepthW, g_waterRiverDepthH, g_waterRiverDrawsOther, g_waterRiverOtherW,
                     g_waterRiverOtherH, g_waterRiverWaveAmp, g_waterRiver3dDebug);
                 g_waterRiverDrawsMain = g_waterRiverDrawsOther = 0;
+                sprintf_s(line, sizeof(line), "mgsvcs_core: water passes (5 s): main %ld, other %ld (last other: viewport %u, depth %u; main depth %u)",
+                    g_waterPassMain, g_waterPassOther, g_waterPassOtherVpW, g_waterPassOtherDepthW, g_waterMainDepthW);
+                log_core(line);
+                g_waterPassMain = g_waterPassOther = 0;
                 log_core(line);
                 g_waterRiver3dDraws[0] = g_waterRiver3dDraws[1] = 0;
                 g_waterRiver3dLogT = now;
@@ -2030,8 +2111,25 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
     {
         return 0;
     }
+    if (t_lastPs == g_toneOrigPs && g_toneOrigPs != NULL)
+    {
+        water_note_main_depth(ctx);
+        return 0;
+    }
+    if (g_waterHideFoxSplash && (t_lastPs == g_waterFoxSplashPs[0] || t_lastPs == g_waterFoxSplashPs[1] || t_lastPs == g_waterFoxSplashPs[2]))
+    {
+        // at sea (our ocean drawn this second, no river recently): our wave impacts replace Fox's leg splashes
+        double now = water_now();
+        if (g_waterLastOceanMain >= 0.0 && (now - g_waterLastOceanMain) < 1.0 &&
+            (g_waterLastRiver3d < 0.0 || (now - g_waterLastRiver3d) > 2.0))
+        {
+            return 1;   // handled = not drawn
+        }
+        return 0;
+    }
     if (t_lastPs == g_waterRainPs[0] || (g_waterRainPs[1] != NULL && t_lastPs == g_waterRainPs[1]))
     {
+        water_note_main_depth(ctx);
         g_waterRainSeen = water_now();   // it is raining (Fox's rain lighting combine is being drawn)
         if (!g_waterRiver3d && !g_waterRiver)
         {
@@ -2120,9 +2218,12 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
                 obj->Release();
             }
         }
-        if ((now - g_waterLastAny) > 0.004 && g_waterFieldReady && g_waterInteract && slot < 2 &&
-            g_waterCsRiverObs != NULL && water_river3d_prepare_locked(dev))
+        int oceanObs = slot < 2 && g_waterFieldReady && g_waterInteract && g_waterCsRiverObs != NULL &&
+            water_river3d_prepare_locked(dev);
+        int oceanMain = slot < 2 ? water_is_main_pass(ctx, 0) : 0;
+        if (oceanObs && oceanMain && (now - g_waterLastOceanMain) > 0.004)
         {
+            g_waterLastOceanMain = now;
             // Ocean (Mother Base): obstacles from depth against sea level + FFT waves (legs, hulls, Snake
             // swimming), field in river mode with wave impacts at the legs (foam + slaps synced with the crests)
             ID3D11Buffer* vsScene = NULL;
@@ -2147,7 +2248,7 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
             gi_release((IUnknown**)&vsScene);
             gi_release((IUnknown**)&depth);
         }
-        else if ((now - g_waterLastAny) > 0.004 && g_waterFieldReady && g_waterInteract)
+        else if (!oceanObs && (now - g_waterLastAny) > 0.004 && g_waterFieldReady && g_waterInteract)
         {
             ID3D11Buffer* sceneCb = NULL;
             ctx->PSGetConstantBuffers(2, 1, &sceneCb);
@@ -2172,8 +2273,13 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
             float dt = g_waterLastFft < 0.0 ? 0.016f : (float)(now - g_waterLastFft);
             dt = dt < 0.0f ? 0.0f : (dt > 0.1f ? 0.1f : dt);
             g_waterLastFft = now;
+            water_run_fft(ctx, (float)fmod(now, 256.0), dt);   // camera-independent: any pass may run it
+        }
+        if (slot < 2 && oceanMain && (now - g_waterLastCopyMain) > 0.004)
+        {
+            // main view only: the refraction / SSR scene copy and our 3D grid (side passes keep Fox's tiles)
+            g_waterLastCopyMain = now;
             g_waterGridDrawnThisFrame = 0;
-            water_run_fft(ctx, (float)fmod(now, 256.0), dt);
             g_waterCopyThisFrame = water_copy_scene(ctx, dev);
         }
         if (slot < 2)
@@ -2218,6 +2324,10 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
                 g_waterLoggedRiver = 1;
                 log_core("mgsvcs_core: water river drawn with ours (first time)");
             }
+        }
+        else if (!oceanMain)
+        {
+            handled = 0;   // side pass (map / reflection camera): Fox draws its own sea there
         }
         else if (g_waterWaves3d && g_waterGridVs != NULL && !indexed)
         {
@@ -2291,6 +2401,9 @@ static float water_clampf(const char* s, float lo, float hi)
 static void water_ini_line(const char* line, const char* val)
 {
     if (strstr(line, "river_3d")) g_waterRiver3d = atoi(val) != 0;
+    else if (strstr(line, "waterline_weathering")) g_waterWeathering = water_clampf(val, 0.0f, 2.0f);
+    else if (strstr(line, "hide_fox_splash")) g_waterHideFoxSplash = atoi(val) != 0;
+    else if (strstr(line, "impact_foam")) g_waterImpactFoam = water_clampf(val, 0.0f, 3.0f);
     else if (strstr(line, "ocean_type")) { g_waterOcean = atoi(val); if (g_waterOcean < kWaterOceanCount) water_apply_ocean_preset(g_waterOcean); }
     else if (strstr(line, "swell_height")) g_waterSwell = water_clampf(val, 0.0f, 5.0f);
     else if (strstr(line, "swell_period")) g_waterSwellPeriod = water_clampf(val, 5.0f, 20.0f);

@@ -19,7 +19,8 @@ cbuffer cPSScene : register(b2)
 {
     float4 g_pv[4];           // m_projectionView rows: clip = (dot(g_pv[0], p), ...)
     float4 g_proj[4];
-    float4 g_view[4];         // PIXEL-shader cPSScene: INVERSE view (camera -> world): world = (dot(g_view[0], v), ...) + w column = eye
+    float4 g_view[4];         // view (world -> camera) in forward passes (water draws); the deferred lighting passes'
+                              // cPSScene has the INVERSE here (camera -> world, w column = eye): use WWorldToView
                               // (VERIFIED 2026-10-06, river capture: the VS cVSScene has the view itself here)
     float4 g_shadowProj[4];
     float4 g_shadowProj2[4];  // cascade transforms (columns x,y,z = cascades 1..3, w = scale)
@@ -206,13 +207,38 @@ float WFoxSunShadow(Texture2D shadowTex, float3 shadowPos, float viewRange)
     return saturate(outShadow - g_light[8].w);
 }
 
+// Fox's cPSScene rows 8..10 hold the VIEW in forward passes (the water draws: VERIFIED 2026-10-06 on the MB
+// ocean draw, PS = VS) but the INVERSE view in the deferred lighting passes (the combine). An inverse view
+// has the eye position in its translation column; a view almost never does. Decide per draw.
+bool WViewIsInverse()
+{
+    return all(abs(float3(g_view[0].w, g_view[1].w, g_view[2].w) - g_eyepos.xyz) < 0.05);
+}
+
+float3 WWorldToView(float3 p)
+{
+    if (WViewIsInverse())
+    {
+        float3 d = p - g_eyepos.xyz;
+        return g_view[0].xyz * d.x + g_view[1].xyz * d.y + g_view[2].xyz * d.z;   // R^T (p - eye)
+    }
+    float4 q = float4(p, 1.0);
+    return float3(dot(g_view[0], q), dot(g_view[1], q), dot(g_view[2], q));
+}
+
+float3 WViewDirToWorld(float3 v)
+{
+    if (WViewIsInverse())
+    {
+        return float3(dot(g_view[0].xyz, v), dot(g_view[1].xyz, v), dot(g_view[2].xyz, v));
+    }
+    return g_view[0].xyz * v.x + g_view[1].xyz * v.y + g_view[2].xyz * v.z;   // R^T v
+}
+
 // Cascade-0 shadow position of any world point (same transform Fox's ocean VS uses).
 float3 WShadowPosOfWorld(float3 p)
 {
-    float4 q = float4(p, 1.0);
-    // view = R^T (world - eye), with g_view = camera -> world (rows R, w column eye)
-    float3 d = p - float3(g_view[0].w, g_view[1].w, g_view[2].w);
-    float4 v = float4(g_view[0].xyz * d.x + g_view[1].xyz * d.y + g_view[2].xyz * d.z, 1.0);
+    float4 v = float4(WWorldToView(p), 1.0);
     float4 sp = float4(dot(g_shadowProj[0], v), dot(g_shadowProj[1], v), dot(g_shadowProj[2], v), dot(g_shadowProj[3], v));
     return sp.xyz / sp.w;
 }
