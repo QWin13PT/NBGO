@@ -53,20 +53,20 @@ float4 main(SprayVsOut i) : SV_Target
         // puff broken into wisps (per-particle offset so no two look alike)
         float2 nuv = i.uv * 2.2 + i.seed.x * 37.0;
         float n = SprayNoise(nuv) * 0.6 + SprayNoise(nuv * 2.7 + 5.0) * 0.4;
-        density = saturate((1.0 - r * r) * 1.3) * saturate(n * 1.6 - 0.3) * 0.32;
+        density = saturate((1.0 - r * r) * 1.3) * saturate(n * 1.6 - 0.3) * 0.12;
     }
     else
     {
         // clump of drops: a few cells across, more along the streak (the quad is already stretched, so each
         // round drop becomes a motion streak); denser in the middle of the clump
-        float2 g = float2(i.uv.x * 2.5, i.uv.y * 2.5) + i.seed.x * 91.0;
+        float2 g = float2(i.uv.x * 3.5, i.uv.y * 3.5) + i.seed.x * 91.0;
         float2 cell = floor(g);
         float2 f = frac(g) - 0.5;
         float h = SprayHash(cell);
         float2 off = (float2(SprayHash(cell + 7.1), SprayHash(cell + 3.7)) - 0.5) * 0.5;
         float drop = saturate(1.0 - length((f - off) * float2(1.0, i.seed.w)) / (0.18 + 0.15 * h));
         drop *= step(0.35, h);
-        density = saturate(drop * 1.6) * saturate((1.0 - r) * 2.5) * 0.6 + saturate(1.0 - r) * 0.05;
+        density = saturate(drop * 1.6) * saturate((1.0 - r) * 2.5) * 0.75 + saturate(1.0 - r) * 0.03;
     }
     // soft particle: fade where the spray meets geometry or the water
     float2 pixel = i.pos.xy - 0.5;

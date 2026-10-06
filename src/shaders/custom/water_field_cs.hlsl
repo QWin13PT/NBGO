@@ -34,16 +34,17 @@ cbuffer cVSMaterial : register(b4)
     float4 g_foxMat[8];
 };
 
-// Direction the waves run (as water_fft_init_cs builds the spectrum): Fox's wind reversed when following the
-// game, else the settings' direction.
+// Direction the waves RUN. MEASURED 2026-10-06 (FFT test, height cross-correlation over 0.5 s): our waves
+// travel opposite to the spectrum's wind vector (Tessendorf's h0(k) e^{+i w t} convention), so: Fox's wind as
+// is when following the game (the spectrum uses it reversed), else minus the settings' direction.
 float2 WaveDir()
 {
     float2 fox = g_foxMat[1].xy;
     if (g_f5.z > 0.5 && dot(fox, fox) > 0.01)
     {
-        return -normalize(fox);
+        return normalize(fox);
     }
-    return g_f5.xy;
+    return -g_f5.xy;
 }
 Texture2DArray<float4> g_fft : register(t1);   // our FFT displacement (ocean impacts)
 #ifndef MGSVCS_WATER_SPRAY_HLSLI   // same as water_spray.hlsli (inline: the GPU test compiles this file alone)
@@ -256,8 +257,8 @@ void main(uint3 id : SV_DispatchThreadID)
             hs *= 0x5bd1e995u;
             hs ^= hs >> 15;
             float rnd = (hs & 0xffffu) / 65535.0;
-            // ~4 pairs per second per metre of wall at a full crest, square on (cells are g_f0.x wide)
-            if (rnd < rise * facing * g_f4.w * 4.0 * g_f0.x * g_f0.w)
+            // bursts when a big crest slams in (rise^3), ~6 per second per metre of wall at a full crest square on
+            if (rnd < rise * rise * rise * facing * g_f4.w * 6.0 * g_f0.x * g_f0.w)
             {
                 uint idx;
                 InterlockedAdd(g_sprayCount[0], 2u, idx);   // a droplet clump + a mist puff
@@ -276,8 +277,8 @@ void main(uint3 id : SV_DispatchThreadID)
                 sp.velMax = float4(vel, life);
                 sp.info = float4(0.0, 1.0, r1, 0.0);
                 g_spray[idx] = sp;
-                // mist: slower, rises less, lingers and grows (the fine part of the burst)
-                float mlife = 1.6 + 1.4 * r1;
+                // mist: slower, rises less, lingers and grows (the fine part of the burst); every other burst
+                float mlife = r2 < 0.5 ? 1.0 + 1.0 * r1 : 0.0;
                 sp.posLife = float4(cxz.x, g_seaObj[5].w + crest + 0.3, cxz.y, mlife);
                 sp.velMax = float4(vel * float3(0.5, 0.55, 0.5), mlife);
                 sp.info = float4(1.0, 1.0, r2, 0.0);
@@ -294,11 +295,13 @@ void main(uint3 id : SV_DispatchThreadID)
     hn = clamp(hn, -0.6, 0.6);
 
     float decay = exp(-g_f0.w / max(g_f1.z, 0.05));
-    // Foam: made at obstacles (more where water is fast: rocks in a current), on steep ripples; carried
+    // Foam: made at obstacles (more where water is fast: rocks in a current), on breaking ripples; carried
     // by the advection above, so it trails downstream of rocks and legs.
     float speed = length(vel);
     float foam = s.z * decay + wall * g_f1.y * g_f0.w * (6.0 + speed * 6.0) * (g_f3.w > 0.5 ? 0.0 : 1.0) +
-        saturate(abs(hn) * 2.0 - 0.05) * g_f0.w * 3.0 + impactFoam;
+        saturate(abs(hn) * 4.0 - 0.4) * g_f0.w * 3.0 * (g_f3.w > 0.5 ? 0.0 : 1.0) + impactFoam;
+    // (ripple foam only where the field water breaks: > 10 cm, and not at sea, where foam comes from the
+    // impacts at the legs. At 2.5 cm, rain drops - 3-4.5 cm craters everywhere - whitened the whole 64 m window.)
     foam = saturate(foam);
 
     g_state[id.xy] = float4(hn, h, foam, obsKeep);

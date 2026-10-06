@@ -136,7 +136,7 @@ int main(int argc, char** argv)
         cb[28] = getenv("MGSVCS_FFT_SWELLT") ? (float)atof(getenv("MGSVCS_FFT_SWELLT")) : 11.0f;
         cb[29] = 40.0f;
     }
-    cb[16] = 12.34f; cb[17] = 256.0f; cb[18] = 0.016f;
+    cb[16] = getenv("MGSVCS_FFT_TIME") ? (float)atof(getenv("MGSVCS_FFT_TIME")) : 12.34f; cb[17] = 256.0f; cb[18] = 0.016f;
     cb[20] = 1.0f; cb[21] = 1.1f; cb[22] = 0.55f; cb[23] = 2.5f; cb[24] = 0.5f; cb[25] = 1.0f;
     D3D11_BUFFER_DESC bd = {};
     bd.ByteWidth = sizeof(cb);

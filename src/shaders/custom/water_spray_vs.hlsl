@@ -57,18 +57,18 @@ SprayVsOut main(uint vid : SV_VertexID)
         float3 along = vl > 1e-3 ? vs / vl : up;
         axisB = along;
         axisA = normalize(cross(fwd, along));
-        float w = (0.10 + 0.08 * rnd) * scale * (1.0 + age * 0.6);
+        float w = (0.07 + 0.06 * rnd) * scale * (1.0 + age * 0.6);
         halfA = w;
         halfB = w + vl * 0.035;
         alpha = saturate(age * 12.0) * saturate((1.0 - age) * 3.0);
     }
     else
     {
-        // mist: grows from the burst to a few metres while it thins out
-        float s = (0.35 + 2.2 * sqrt(age)) * (0.7 + 0.6 * rnd) * scale;
+        // mist: grows from the burst to about a metre while it thins out
+        float s = (0.25 + 1.0 * sqrt(age)) * (0.7 + 0.6 * rnd) * min(scale, 2.0);
         halfA = s;
         halfB = s;
-        alpha = saturate(age * 6.0) * saturate((1.0 - age) * 1.6) * 0.55;
+        alpha = saturate(age * 6.0) * saturate((1.0 - age) * 1.6) * 0.5;
     }
     float3 wp = p.posLife.xyz + axisA * (k.x * halfA) + axisB * (k.y * halfB);
     float4 q = float4(wp, 1.0);

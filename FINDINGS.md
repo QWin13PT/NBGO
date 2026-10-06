@@ -392,6 +392,16 @@ New tool: `tools/rdc_pixel_history.py` (which draws changed given pixels; per-dr
 `rain2_africa` scan timed out (RenderDoc replay hang); not needed for the above.
 
 
+### Our ocean: facts measured offline (2026-10-06)
+- **Wave travel direction = minus the spectrum's wind vector** (FFT test at t and t + 0.5 s, height cross-correlation:
+  wind 37 deg -> waves run at -140 / -143 deg in cascades 1 / 2). Tessendorf's h0(k) e^{+i w t} convention. With
+  "follow game wind" the spectrum uses -fox, so the waves run along Fox's ocean-material wind ([1].xy) as is.
+  Anything that needs the direction of travel (impacts, spray) must use that, not the spectrum's vector.
+- **Shadow atlas (t14, 8192^2 D24S8) is written only before the sun pass** (last write EID 21815, MB capture;
+  `tools/rdc_resource_usage.py`); at Fox's far ocean tile (where our grid draws) Fox already binds the atlas, the
+  comparison sampler (s15) and cPSLight with the same fade values as the near tiles (`tools/rdc_bindings_at.py`).
+- **Shadow atlas clears to 0** (= no occluder); depth grows towards the sun.
+
 ## Hook check
 
 **VERIFIED** on English Steam `mgsvtpp.exe` 1.0.15.4 (size 166517760), 2026-10-02.

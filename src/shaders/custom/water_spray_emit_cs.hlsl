@@ -42,16 +42,17 @@ cbuffer cVSMaterial : register(b4)
     float4 g_foxMat[8];
 };
 
-// Direction the waves run (as water_fft_init_cs builds the spectrum): Fox's wind reversed when following the
-// game, else the settings' direction.
+// Direction the waves RUN. MEASURED 2026-10-06 (FFT test, height cross-correlation over 0.5 s): our waves
+// travel opposite to the spectrum's wind vector (Tessendorf's h0(k) e^{+i w t} convention), so: Fox's wind as
+// is when following the game (the spectrum uses it reversed), else minus the settings' direction.
 float2 WaveDir()
 {
     float2 fox = g_foxMat[1].xy;
     if (g_f5.z > 0.5 && dot(fox, fox) > 0.01)
     {
-        return -normalize(fox);
+        return normalize(fox);
     }
-    return g_f5.xy;
+    return -g_f5.xy;
 }
 
 
@@ -166,10 +167,10 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     }
     float footprint = viewZ * 2.0 / (abs(g_proj[0].x) * size.x) * BLOCK;   // metres of wall across the block
-    float scale = clamp(viewZ / 40.0, 1.0, 8.0);
-    float rate = 4.0;                                                        // pairs per second per metre, square on, full crest
+    float scale = clamp(viewZ / 80.0, 1.0, 3.0);
+    float rate = 6.0;                                                        // per second per metre, square on, full crest
     float rnd = (h >> 16) / 65535.0;
-    if (rnd > rise * facing * g_f4.w * rate * footprint * g_f0.w / scale)
+    if (rnd > rise * rise * rise * facing * g_f4.w * rate * footprint * g_f0.w / scale)
     {
         return;
     }
@@ -189,7 +190,7 @@ void main(uint3 id : SV_DispatchThreadID)
     sp.velMax = float4(vel, life);
     sp.info = float4(0.0, scale, r1, 0.0);
     g_spray[idx] = sp;
-    float mlife = 1.6 + 1.4 * r1;
+    float mlife = r2 < 0.5 ? 1.0 + 1.0 * r1 : 0.0;
     sp.posLife = float4(at + float3(0.0, 0.2, 0.0), mlife);
     sp.velMax = float4(vel * float3(0.5, 0.55, 0.5), mlife);
     sp.info = float4(1.0, scale, r2, 0.0);
