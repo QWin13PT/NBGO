@@ -1,9 +1,11 @@
-"""Print the pixel-shader constant buffers, samplers and SRVs bound at given events (resource ids, offsets,
-sampler compare mode), plus the first floats of each constant buffer, to compare bindings between draws.
+"""Print what is BOUND to the pixel shader stage at given events (constant buffers with their g_x[8] row,
+SRVs, samplers with compare mode), whether or not that event's shader uses it. Compares bindings between draws
+(e.g. Fox's far ocean tile, where our grid draws, vs a near tile).
 
 Usage:
   set MGSVCS_RDC=captures\\inbox\\water_ocean_mb.rdc
   set MGSVCS_EIDS=22534,22939
+  set MGSVCS_SLOTS=b3,t14,s15        (optional filter by logical bind name)
   set MGSVCS_RDC_QUIT=1
   "C:\\Program Files\\RenderDoc\\qrenderdoc.exe" --py tools\\rdc_bindings_at.py
 Writes analysis/frames/rdc_bindings_<capture>.txt and prints DONE_BINDINGS.
@@ -21,6 +23,7 @@ RDC = os.path.join(ROOT, _env) if _env and not os.path.isabs(_env) else _env
 NAME = os.path.splitext(os.path.basename(RDC))[0]
 OUT = os.path.join(ROOT, "analysis", "frames", "rdc_bindings_%s.txt" % NAME)
 EIDS = [int(e) for e in os.environ.get("MGSVCS_EIDS", "").split(",") if e.strip()]
+SLOTS = {s.strip() for s in os.environ.get("MGSVCS_SLOTS", "").split(",") if s.strip()}
 
 
 def main():
@@ -35,26 +38,36 @@ def main():
     out = open(OUT, "w", encoding="utf-8")
     for eid in EIDS:
         c.SetFrameEvent(eid, True)
-        d3d = c.GetD3D11PipelineState()
-        ps = d3d.pixelShader
+        d = c.GetD3D11PipelineState()
+        r = rd.DescriptorRange()
+        r.offset = 0
+        r.count = d.descriptorCount
+        r.descriptorSize = d.descriptorByteSize
+        locs = c.GetDescriptorLocations(d.descriptorStore, [r])
+        descs = c.GetDescriptors(d.descriptorStore, [r])
+        smps = c.GetSamplerDescriptors(d.descriptorStore, [r])
         out.write("=== EID %d\n" % eid)
-        for i, cb in enumerate(ps.constantBuffers):
-            if int(cb.resourceId) == 0:
+        for lo, de, sd in zip(locs, descs, smps):
+            if not (int(lo.stageMask) & int(rd.ShaderStageMask.Pixel)):
                 continue
-            data = c.GetBufferData(cb.resourceId, cb.vecOffset * 16, 48 * 16)
-            n = len(data) // 4
-            f = struct.unpack("%df" % n, data[: n * 4])
-            row8 = f[32:36] if n >= 36 else ()
-            out.write("CB b%d res %d off %d count %d  [8]=%s\n" % (i, int(cb.resourceId), cb.vecOffset, cb.vecCount,
-                                                                   " ".join("%.5g" % x for x in row8)))
-        for i, s in enumerate(ps.samplers):
-            if int(s.resourceId) == 0:
+            name = lo.logicalBindName
+            if SLOTS and name not in SLOTS:
                 continue
-            out.write("SMP s%d res %d filter %s cmp %s\n" % (i, int(s.resourceId), str(s.filter.filter), str(s.compareFunction)))
-        for i, v in enumerate(ps.srvs):
-            if int(v.resourceResourceId) == 0:
+            if lo.category == rd.DescriptorCategory.Sampler:
+                if int(getattr(sd, "object", 0)) == 0 and not SLOTS:
+                    continue
+                out.write("%s cmp=%s filter=%s\n" % (name, str(sd.compareFunction).split(".")[-1],
+                                                     str(sd.filter.filter).split(".")[-1]))
                 continue
-            out.write("SRV t%d res %d\n" % (i, int(v.resourceResourceId)))
+            if int(de.resource) == 0:
+                continue
+            line = "%s res=%d off=%d" % (name, int(de.resource), de.byteOffset)
+            if lo.category == rd.DescriptorCategory.ConstantBlock:
+                data = bytes(c.GetBufferData(de.resource, de.byteOffset, 9 * 16))
+                if len(data) >= 9 * 16:
+                    f = struct.unpack("36f", data[:144])
+                    line += " [8]=(%s)" % " ".join("%.5g" % x for x in f[32:36])
+            out.write(line + "\n")
     out.close()
     print("DONE_BINDINGS")
 
