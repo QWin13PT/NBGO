@@ -91,8 +91,8 @@ float3 WorldAt(int2 px, float2 size, out float viewZ)
 
 float WaveHeight(float2 xz)
 {
-    return (g_fft.SampleLevel(g_wrap, float3(xz / g_f3.x, 0), 0).y + g_fft.SampleLevel(g_wrap, float3(xz / g_f3.y, 1), 0).y +
-            g_fft.SampleLevel(g_wrap, float3(xz / g_f3.z, 2), 0).y) * g_f4.x;
+    return g_fft.SampleLevel(g_wrap, float3(xz / g_f3.x, 0), 0).y + g_fft.SampleLevel(g_wrap, float3(xz / g_f3.y, 1), 0).y +
+           g_fft.SampleLevel(g_wrap, float3(xz / g_f3.z, 2), 0).y;   // the FFT already carries the height setting
 }
 
 uint Hash(uint3 v)

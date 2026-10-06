@@ -431,10 +431,14 @@ BarnacleSample CaBarnacles(float2 q, float density)
 //   albedo:   in / out
 //   sunScale: multiply Fox's sun-only diffuse (relit with the barnacle normals)
 //   ambScale: multiply the rest of the diffuse light (cavity occlusion)
-void WaterlineWeathering(float2 uv, int2 px, float viewZ, inout float3 albedo, out float sunScale, out float ambScale)
+Texture2D<float> g_wetLine : register(t21);   // wet line on walls (world height, m), toroidal 64 m field window
+
+void WaterlineWeathering(float2 uv, int2 px, float viewZ, inout float3 albedo, out float sunScale, out float ambScale,
+    out float specScale)
 {
     sunScale = 1.0;
     ambScale = 1.0;
+    specScale = 1.0;
     if (g_cw[12].z <= 0.0 || g_cw[13].y < 0.5)
     {
         return;
@@ -468,9 +472,25 @@ void WaterlineWeathering(float2 uv, int2 px, float viewZ, inout float3 albedo, o
     // below the surface: green-brown growth, thinning with depth
     float growth = saturate(-zl * 1.5 + 0.3) * saturate(1.0 + zl / 6.0) * saturate(n1 * 1.6 - 0.2);
     a = lerp(a, float3(0.11, 0.13, 0.07) * (0.7 + 0.6 * n1), growth * 0.85 * amt);
-    // splash zone (-0.3 .. +2.5 m above the waves): wet, darker
+    // wet: near the camera (the interaction field's 64 m window) the wall is wet up to where the water last
+    // reached - crests, run-up, sheets thrown up by hits - receding as it dries (water_field_cs, weather);
+    // farther away a fixed splash zone (-0.3 .. +2.5 m above the waves). Wet: darker, glossier.
     float splash = saturate((zl + 0.3) * 3.0) * saturate((2.5 - zl) * 0.8);
-    a *= lerp(1.0, 0.55 + 0.15 * n1, splash * amt);
+    float wet = splash;
+    float halfWin = g_cw[5].w * 0.5 - 2.0;
+    float dWin = max(abs(P.x - eye.x), abs(P.z - eye.z));
+    if (g_cw[12].w > 0.5 && g_cw[5].w > 1.0 && dWin < halfWin)
+    {
+        float cell = g_cw[5].w / 256.0;
+        int2 c = int2(floor(P.xz / cell)) & 255;
+        float wetTop = max(max(g_wetLine.Load(int3(c, 0)), g_wetLine.Load(int3((c + int2(1, 0)) & 255, 0))),
+                         max(g_wetLine.Load(int3((c + int2(0, 1)) & 255, 0)), g_wetLine.Load(int3((c - int2(1, 0)) & 255, 0))));
+        wetTop = max(wetTop, g_wetLine.Load(int3((c - int2(0, 1)) & 255, 0)));
+        float wetDyn = z < 0.0 ? 1.0 : saturate((wetTop - P.y) / 0.25);
+        wet = lerp(splash, wetDyn, saturate((halfWin - dWin) / 6.0));
+    }
+    a *= lerp(1.0, 0.55 + 0.15 * n1, wet * amt);
+    specScale = lerp(1.0, 2.0, wet * amt);
     // rust streaks running down from the splash zone, fading with height
     float rust = saturate(1.0 - (zl - 0.5) / 4.5) * saturate(zl + 0.5) * saturate(n2 * 2.2 - 0.9);
     a = lerp(a, float3(0.30, 0.13, 0.05) * (0.7 + 0.5 * n1), rust * 0.75 * amt);

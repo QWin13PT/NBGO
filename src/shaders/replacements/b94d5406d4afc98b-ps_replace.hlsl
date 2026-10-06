@@ -151,8 +151,9 @@ float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Targ
     {
         // rust / growth / barnacles at the sea line: albedo, and the diffuse light relit with the barnacle
         // normals (sun part) and occluded in the crevices (the rest)
-        float wSun, wAmb;
-        WaterlineWeathering(uv, int2(position.xy), viewZ, albedo, wSun, wAmb);
+        float wSun, wAmb, wSpec;
+        WaterlineWeathering(uv, int2(position.xy), viewZ, albedo, wSun, wAmb, wSpec);
+        spec *= wSpec;   // a wet film is glossier
         if (wSun != 1.0 || wAmb != 1.0)
         {
             int2 wpx = int2(position.xy);

@@ -25,7 +25,7 @@ cbuffer cMgsvcsField : register(b13)
                    // y bow-wave strength (flow against obstacles), z rain (0..3, drops on the water), w frame index
     float4 g_f3;   // ocean impacts: xyz FFT cascade tiles (m), w on (FFT bound at t1)
     float4 g_f4;   // x wave height scale, y impact foam, z impact push, w spray amount
-    float4 g_f5;   // xy wave direction (settings), z follow Fox's wind (then from b4)
+    float4 g_f5;   // xy wave direction (settings), z follow Fox's wind (then from b4), w wet walls dry speed (m/s)
 };
 
 // Fox's ocean material (cVSMaterial of the ocean draw, bound by the plugin): [1].xy = wind in world xz
@@ -67,9 +67,19 @@ SamplerState g_fftWrap : register(s0);
 
 float OceanWaveHeight(float2 xz)
 {
-    return (g_fft.SampleLevel(g_fftWrap, float3(xz / g_f3.x, 0), 0).y + g_fft.SampleLevel(g_fftWrap, float3(xz / g_f3.y, 1), 0).y +
-            g_fft.SampleLevel(g_fftWrap, float3(xz / g_f3.z, 2), 0).y) * g_f4.x;
+    // the FFT already carries the wave height setting (assemble CS), as the ocean grid samples it
+    return g_fft.SampleLevel(g_fftWrap, float3(xz / g_f3.x, 0), 0).y + g_fft.SampleLevel(g_fftWrap, float3(xz / g_f3.y, 1), 0).y +
+           g_fft.SampleLevel(g_fftWrap, float3(xz / g_f3.z, 2), 0).y;
 }
+
+// full displacement (x, height, z) of the water whose rest position is xz
+float3 OceanDisp(float2 xz)
+{
+    return g_fft.SampleLevel(g_fftWrap, float3(xz / g_f3.x, 0), 0).xyz + g_fft.SampleLevel(g_fftWrap, float3(xz / g_f3.y, 1), 0).xyz +
+           g_fft.SampleLevel(g_fftWrap, float3(xz / g_f3.z, 2), 0).xyz;
+}
+
+RWTexture2D<float> g_wet : register(u7);   // wet line on walls (world height, m), toroidal like the field
 
 Texture2D<float4> g_prev : register(t0);
 RWTexture2D<float4> g_state : register(u0);   // x h, y h previous, z foam, w obstacle
@@ -234,6 +244,7 @@ void main(uint3 id : SV_DispatchThreadID)
     // water at the leg, and a slap that sends ripples out from the open cells beside it. Synced with the waves
     // because it reads the same FFT the surface is built from.
     float impactFoam = 0.0;
+    float wetLevel = -1e4;   // highest the water reaches on a wall here this frame (world m)
     if (riverMode && g_f3.w > 0.5 && !wrapped)
     {
         float2 cxz = (float2(WorldCell(t, cNow)) + 0.5) * g_f0.x;
@@ -285,6 +296,46 @@ void main(uint3 id : SV_DispatchThreadID)
                 g_spray[idx + 1u] = sp;
             }
         }
+        // Wet line: water climbs a wall above the crest (run-up: the wave's momentum, most on the side it hits;
+        // big crests throw a sheet higher still).
+        if (wallHere > 0.0 || wallNear > 0.0)
+        {
+            float runup = max(crest, 0.0) * (0.5 + 1.0 * facing) + rise * rise * rise * facing * 1.2;
+            wetLevel = g_seaObj[5].w + crest + runup;
+        }
+        // Foam flakes: white water from the hit, carried by the waves (water_spray_cs moves them with the
+        // FFT displacement of the water they sit on) and pushed off the wall, breaking up as it ages.
+        if (g_f4.y > 0.0 && wallHere <= 0.0 && wallNear > 0.0 && rise > 0.1 && facing > 0.05)
+        {
+            uint hf = (uint(t.x) * 19349663u) ^ (uint(t.y) * 83492791u) ^ (uint(g_f2.w) * 73856093u) ^ 0x9e3779b9u;
+            hf ^= hf >> 13;
+            hf *= 0x5bd1e995u;
+            hf ^= hf >> 15;
+            float rf = (hf & 0xffffu) / 65535.0;
+            if (rf < rise * rise * facing * g_f4.y * 14.0 * g_f0.x * g_f0.w)
+            {
+                uint idx;
+                InterlockedAdd(g_sprayCount[0], 2u, idx);
+                idx &= (SPRAY_N - 2u);
+                float r1 = ((hf >> 16) & 0xffu) / 255.0;
+                float r2 = ((hf >> 24) & 0xffu) / 255.0;
+                // rest position of the water at this cell (x = x0 + D(x0), two fixed-point steps)
+                float2 x0 = cxz - OceanDisp(cxz).xz;
+                x0 = cxz - OceanDisp(x0).xz;
+                float life = 5.0 + 4.0 * r1;
+                for (uint k = 0u; k < 2u; ++k)
+                {
+                    float a = (r2 + k * 0.5) * 6.2831853;
+                    float2 jitter = float2(cos(a), sin(a)) * 0.15 * (k + 1);
+                    float2 drift = outward * (0.4 + 0.6 * r1) + float2(-outward.y, outward.x) * (r2 - 0.5) * 0.6;
+                    SprayParticle sp;
+                    sp.posLife = float4(cxz.x, g_seaObj[5].w + crest, cxz.y, life - k * 1.5);
+                    sp.velMax = float4(drift.x, 0.0, drift.y, life - k * 1.5);
+                    sp.info = float4(2.0, 1.0, x0 + jitter);
+                    g_spray[idx + k] = sp;
+                }
+            }
+        }
         if (wallHere <= 0.0 && wallNear > 0.0)
         {
             push += rise * g_f4.z * g_f0.w * (0.3 + 0.7 * facing);
@@ -294,6 +345,14 @@ void main(uint3 id : SV_DispatchThreadID)
     hn *= (1.0 - wall * 0.85);                           // obstacles are (soft) walls
     hn = clamp(hn, -0.6, 0.6);
 
+    // Wet line memory (ocean): rises at once to where the water reached, recedes as the wall dries - g_f5.w
+    // m/s (settings x no rain, from the plugin), slower under cloud (Fox's ocean material, as the spectrum).
+    if (g_f3.w > 0.5)
+    {
+        float cloud = saturate((g_foxMat[6].x - 0.61) / 0.28);
+        float prevWet = wrapped ? -1e4 : g_wet[id.xy];
+        g_wet[id.xy] = max(prevWet - g_f5.w * lerp(1.0, 0.35, cloud) * g_f0.w, wetLevel);
+    }
     float decay = exp(-g_f0.w / max(g_f1.z, 0.05));
     // Foam: made at obstacles (more where water is fast: rocks in a current), on breaking ripples; carried
     // by the advection above, so it trails downstream of rocks and legs.

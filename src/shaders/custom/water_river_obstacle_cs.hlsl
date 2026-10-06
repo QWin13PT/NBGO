@@ -42,7 +42,7 @@ float2 OceanSurfaceAt(float2 xz)
     if (g_w7.z > 0.5)
     {
         h = (g_fftDisp.SampleLevel(g_wrap, float3(xz / g_w4.x, 0), 0).y + g_fftDisp.SampleLevel(g_wrap, float3(xz / g_w4.y, 1), 0).y +
-             g_fftDisp.SampleLevel(g_wrap, float3(xz / g_w4.z, 2), 0).y) * g_w1.x;
+             g_fftDisp.SampleLevel(g_wrap, float3(xz / g_w4.z, 2), 0).y);   // FFT already has the height setting
     }
     return float2(sea + h, 1.0);
 }

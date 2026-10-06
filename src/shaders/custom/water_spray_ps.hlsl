@@ -46,9 +46,18 @@ float4 main(SprayVsOut i) : SV_Target
     {
         discard;
     }
-    bool mist = i.seed.z > 0.5;
+    bool flake = i.seed.z > 1.5;
+    bool mist = i.seed.z > 0.5 && !flake;
     float density;
-    if (mist)
+    if (flake)
+    {
+        // foam patch: dense when fresh, bubbles burst and it opens into lace as it ages
+        float2 nuv = i.uv * 1.8 + i.seed.x * 53.0;
+        float n = SprayNoise(nuv) * 0.55 + SprayNoise(nuv * 2.3 + 3.0) * 0.3 + SprayNoise(nuv * 5.1 + 7.0) * 0.15;
+        float open = 0.3 + 0.4 * i.seed.w;
+        density = saturate((n - open) * 5.0) * saturate((1.0 - r) * 3.0) * 0.9;
+    }
+    else if (mist)
     {
         // puff broken into wisps (per-particle offset so no two look alike)
         float2 nuv = i.uv * 2.2 + i.seed.x * 37.0;
@@ -73,7 +82,7 @@ float4 main(SprayVsOut i) : SV_Target
     float2 suv = (pixel + 0.5) * g_renderBuffer.zw;
     float sceneD = g_sprayDepth.SampleLevel(g_samplerPointClamp, suv, 0).x;
     float sceneZ = sceneD > 0.0 ? WViewZFromDepth(sceneD) : 1e6;
-    float soft = saturate((sceneZ - i.seed.y) / (mist ? 0.8 : 0.25));
+    float soft = saturate((sceneZ - i.seed.y) / (mist ? 0.8 : (flake ? 0.15 : 0.25)));
     float alpha = density * i.world.w * soft;
     if (alpha <= 0.002)
     {
@@ -97,7 +106,12 @@ float4 main(SprayVsOut i) : SV_Target
     float sunVis = WFoxSunShadow(g_sprayShadow, WShadowPosOfWorld(i.world.xyz), i.seed.y) * dayNight;
     float cosT = dot(-V, L);
     float3 col;
-    if (mist)
+    if (flake)
+    {
+        // foam on the water: a white diffuse surface facing up (albedo ~0.8)
+        col = 0.8 * (sunColor * sunVis * saturate(L.y) * 1.1 + skyLight * 1.2);
+    }
+    else if (mist)
     {
         float f = min(4.0 * 3.14159265 * SprayPhase(cosT, 0.7), 5.0);
         col = 0.85 * (sunColor * sunVis * 0.5 * (0.3 + 0.7 * f) + skyLight * 0.8);

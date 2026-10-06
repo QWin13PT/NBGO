@@ -19,6 +19,14 @@ cbuffer cSeaObject : register(b5)
 };
 
 RWStructuredBuffer<SprayParticle> g_spray : register(u0);
+Texture2DArray<float4> g_fft : register(t0);   // our FFT displacement (foam flakes ride the waves)
+SamplerState g_wrap : register(s0);
+
+float3 OceanDisp(float2 xz)
+{
+    return g_fft.SampleLevel(g_wrap, float3(xz / g_f3.x, 0), 0).xyz + g_fft.SampleLevel(g_wrap, float3(xz / g_f3.y, 1), 0).xyz +
+           g_fft.SampleLevel(g_wrap, float3(xz / g_f3.z, 2), 0).xyz;
+}
 
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -33,6 +41,19 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     }
     float dt = g_f0.w;
+    if (p.info.x > 1.5)
+    {
+        // foam flake: sits on the water whose rest position is info.zw, so it moves exactly as the surface does
+        // (x0 + D(x0, t): up and down, and the back-and-forth of the choppy waves), plus a slow drift away from
+        // the wall that dies out (the push of the hit) and the waves' own slow forward creep
+        float2 x0 = p.info.zw + p.velMax.xz * dt;
+        p.velMax.xz *= exp(-dt / 2.5);
+        float3 D = OceanDisp(x0);
+        p.info.zw = x0;
+        p.posLife = float4(x0.x + D.x, g_seaObj[5].w + D.y + 0.02, x0.y + D.z, p.posLife.w - dt);
+        g_spray[id.x] = p;
+        return;
+    }
     float3 v = p.velMax.xyz;
     bool mist = p.info.x > 0.5;
     // droplets (1-3 mm): ballistic with a drag time of ~0.7 s; mist (fine droplets, entrained air): strong drag,

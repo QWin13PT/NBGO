@@ -378,6 +378,21 @@ static volatile DWORD g_lastDlaaEvalTick = 0;
 static ID3D11Resource* volatile g_mainDepth = NULL;
 static volatile LONG g_jitterMisses = 0;
 static volatile int g_dlaaJitterOk = 1;
+// Jitter probe (diagnostic, [dlaa] probe = 1): which jitter index the object-velocity draws and the
+// other jittered draws actually used, and what the object-velocity texture really contains.
+static int g_dlaaProbe = 0;
+// Fox's draws of a frame are recorded after that frame's camera-velocity draw (which closes the frame
+// label), so the geometry carries the jitter of label+1. Measured 2026-10-06: object velocity matches
+// -j[label+1] in 119 of 188 probe lines (offset 0: 4). DLAA must be told the same index.
+static int g_dlaaJitterOffset = 1;
+static volatile LONG g_probeObjByIdx[64];
+static volatile LONG g_probeGbByIdx[64];
+static volatile LONG g_probeLines = 0;
+// DLAA pipeline counters (logged by the probe once a second): where does the post-FXAA step stop?
+static volatile LONG g_dbgFxaaSeen = 0;    // FXAA draws that reached the DLAA hook
+static volatile LONG g_dbgSched = 0;       // successful cuts (action queued)
+static volatile LONG g_dbgRun = 0;         // actions executed on the immediate context
+static volatile LONG g_dbgSkip[6];         // schedule early-outs: 0 state, 1 no finish fn, 2 no rtv/depth, 3 cut failed
 static volatile LONG g_screenW = 0;
 static volatile LONG g_screenH = 0;
 // Default: only #6 (object velocity t3). #7 (rt0) also feeds Fox's motion blur; our float camera
@@ -3912,12 +3927,39 @@ static void dlaa_log_velocity_numbers(ID3D11DeviceContext* ctx)
     log_core(line);
 }
 
+// Jitter probe: log how many object-velocity / other jittered draws carry each frame label around this close.
+static void dlaa_probe_close(LONG k)
+{
+    char line[220];
+    LONG i;
+    g_probeObjByIdx[(k + 32) & 63] = 0;  // slot about to be reused
+    g_probeGbByIdx[(k + 32) & 63] = 0;
+    if (k % 60 != 0 || g_probeLines >= 400)
+    {
+        return;
+    }
+    InterlockedIncrement(&g_probeLines);
+    i = (k - 1) & 63;
+    sprintf_s(line, sizeof(line),
+        "mgsvcs_core: dlaa probe close label=%ld draws obj/other: k-1=%ld/%ld k=%ld/%ld k+1=%ld/%ld | "
+        "fxaa seen=%ld sched=%ld run=%ld skip(state/finish/rtv/cut)=%ld/%ld/%ld/%ld live=%d jitterOk=%d",
+        (long)k, (long)g_probeObjByIdx[i], (long)g_probeGbByIdx[i], (long)g_probeObjByIdx[k & 63],
+        (long)g_probeGbByIdx[k & 63], (long)g_probeObjByIdx[(k + 1) & 63], (long)g_probeGbByIdx[(k + 1) & 63],
+        (long)g_dbgFxaaSeen, (long)g_dbgSched, (long)g_dbgRun, (long)g_dbgSkip[0], (long)g_dbgSkip[1],
+        (long)g_dbgSkip[2], (long)g_dbgSkip[3], (int)g_dlaaLive, (int)g_dlaaJitterOk);
+    log_core(line);
+}
+
 // Velocity draw = end of this frame's geometry. The velocity pass itself is never jittered.
 static void dlaa_close_jitter_frame(ID3D11DeviceContext* ctx)
 {
     ID3D11DepthStencilView* dsv = NULL;
     ID3D11Resource* depth = NULL;
     LONG used = InterlockedExchange(&g_jitteredDraws, 0);
+    if (g_dlaaProbe)
+    {
+        dlaa_probe_close(g_jitterFrame);
+    }
     g_frameJitterIdx = used ? g_jitterFrame : 0;
     InterlockedIncrement(&g_jitterFrame);
     ctx->OMGetRenderTargets(0, NULL, &dsv);
@@ -4136,6 +4178,7 @@ struct DlaaJob
     bool precise = false;
     float jitter_x = 0.0f;
     float jitter_y = 0.0f;
+    LONG jitter_idx = 0;
     ~DlaaJob()
     {
         mgsvcs_dlaa::SafeRelease(object);
@@ -4149,6 +4192,7 @@ struct DlaaJob
 // Runs on the immediate context, between the FXAA prefix and the rest of the frame.
 static void dlaa_run(ID3D11DeviceContext* imm, const DlaaJob& job)
 {
+    InterlockedIncrement(&g_dbgRun);
     DWORD now = GetTickCount();
     float frame_ms = g_dlaaLastTick ? (float)(now - g_dlaaLastTick) : 16.667f;
     bool reset = InterlockedExchange(reinterpret_cast<volatile LONG*>(&g_dlaaResetNext), 0) != 0 ||
@@ -4171,6 +4215,25 @@ static void dlaa_run(ID3D11DeviceContext* imm, const DlaaJob& job)
             sprintf_s(line, sizeof(line), "mgsvcs_core: dlaa evaluations=%llu jitter=(%.3f, %.3f) misses=%ld", n,
                 job.jitter_x, job.jitter_y, (long)g_jitterMisses);
             log_core(line);
+        }
+        if (g_dlaaProbe && job.object != nullptr && job.jitter_idx != 0 && n % 12 == 0)
+        {
+            static int lines = 0;
+            mgsvcs_dlaa::Runtime::ObjectMotionStats st;
+            if (lines < 240 && g_dlaaRuntime.ProbeObjectMotion(imm, job.object, st))
+            {
+                float px, py, nx, ny;
+                char line[256];
+                jitter_sample(job.jitter_idx + 15, &px, &py);  // previous phase in the 16-cycle
+                jitter_sample(job.jitter_idx + 1, &nx, &ny);
+                ++lines;
+                sprintf_s(line, sizeof(line),
+                    "mgsvcs_core: dlaa probe idx=%ld j=(%.3f,%.3f) prev=(%.3f,%.3f) next=(%.3f,%.3f) objN=%u "
+                    "mean=(%.3f,%.3f) sd=(%.3f,%.3f)",
+                    (long)job.jitter_idx, job.jitter_x, job.jitter_y, px, py, nx, ny, st.n, st.mx, st.my, st.sx,
+                    st.sy);
+                log_core(line);
+            }
         }
     }
     else
@@ -4209,14 +4272,17 @@ static void dlaa_schedule(ID3D11DeviceContext* ctx)
     FinishCommandListFn finish;
     std::shared_ptr<DlaaJob> job;
     HRESULT hr;
+    InterlockedIncrement(&g_dbgFxaaSeen);
     if (!g_dlaaEnable || !g_dlaaLive || g_dlaaDebugLive || g_dlaaRuntime.Failed() ||
         g_dlaaMotionSrv == NULL || g_dlaaMotionRes == NULL || ctx->GetType() != D3D11_DEVICE_CONTEXT_DEFERRED)
     {
+        InterlockedIncrement(&g_dbgSkip[0]);
         return;
     }
     finish = reinterpret_cast<FinishCommandListFn>(find_vtable_orig(g_finishOrig, ctx));
     if (finish == NULL)
     {
+        InterlockedIncrement(&g_dbgSkip[1]);
         return;
     }
     job = std::make_shared<DlaaJob>();
@@ -4229,9 +4295,10 @@ static void dlaa_schedule(ID3D11DeviceContext* ctx)
     }
     job->motion = g_dlaaMotionRes;
     job->motion->AddRef();
-    if (g_frameJitterIdx != 0)
+    job->jitter_idx = g_frameJitterIdx != 0 ? g_frameJitterIdx + g_dlaaJitterOffset : 0;
+    if (job->jitter_idx != 0)
     {
-        jitter_sample(g_frameJitterIdx, &job->jitter_x, &job->jitter_y);
+        jitter_sample(job->jitter_idx, &job->jitter_x, &job->jitter_y);
     }
     if (g_dlaaMotionPrecise && g_dlaaVelSrv != NULL && dlaa_read_reproj(job->reproj))
     {
@@ -4247,10 +4314,19 @@ static void dlaa_schedule(ID3D11DeviceContext* ctx)
     }
     if (job->rtv == NULL || job->depth == NULL)
     {
+        InterlockedIncrement(&g_dbgSkip[2]);
         return;
     }
     hr = g_bridge.Cut(ctx, reinterpret_cast<mgsvcs_bridge::FinishFn>(finish),
         [job](ID3D11DeviceContext* imm) { dlaa_run(imm, *job); });
+    if (SUCCEEDED(hr))
+    {
+        InterlockedIncrement(&g_dbgSched);
+    }
+    else
+    {
+        InterlockedIncrement(&g_dbgSkip[3]);
+    }
     if (FAILED(hr) && !g_dlaaCutFailLogged)
     {
         char line[96];
@@ -4422,6 +4498,36 @@ static int ps_reads_main_depth(ID3D11DeviceContext* ctx)
     return found;
 }
 
+// Probe: is this draw writing Fox's object-velocity texture (t3 of the camera pass)?
+static void probe_count_draw(ID3D11DeviceContext* c, LONG frame)
+{
+    ID3D11RenderTargetView* rtv = NULL;
+    ID3D11ShaderResourceView* vel = g_dlaaVelSrv;
+    int is_obj = 0;
+    c->OMGetRenderTargets(1, &rtv, NULL);
+    if (rtv != NULL)
+    {
+        ID3D11Resource* r = NULL;
+        ID3D11Resource* v = NULL;
+        rtv->GetResource(&r);
+        if (vel != NULL)
+        {
+            vel->GetResource(&v);
+        }
+        is_obj = r != NULL && r == v;
+        if (r != NULL)
+        {
+            r->Release();
+        }
+        if (v != NULL)
+        {
+            v->Release();
+        }
+        rtv->Release();
+    }
+    InterlockedIncrement(is_obj ? &g_probeObjByIdx[frame & 63] : &g_probeGbByIdx[frame & 63]);
+}
+
 // Binds jittered b2 for one draw and restores the game's buffers afterwards. Fail-closed:
 // if any needed copy is missing, nothing is changed for this draw.
 struct JitterScope
@@ -4505,6 +4611,10 @@ struct JitterScope
             c->VSSetConstantBuffers(2, 1, &new_vs);
             vs = true;
             InterlockedIncrement(&g_jitteredDraws);
+            if (g_dlaaProbe)
+            {
+                probe_count_draw(c, frame);
+            }
         }
         if (pixel)
         {
@@ -5641,6 +5751,7 @@ static ID3D11ShaderResourceView* g_sunShadowSrv = NULL;
 static ID3D11SamplerState* g_sunShadowSmp = NULL;
 static ID3D11Buffer* g_sunLightCopy = NULL;
 static int g_sunLightCopied = 0;
+static ID3D11ShaderResourceView* water_wet_srv(void);   // wet line on walls (mgsvcs_water.h)
 static int water_caustics_prepare(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, ID3D11ShaderResourceView** surf,
     ID3D11ShaderResourceView** fftSlope, ID3D11Buffer** waterCb, ID3D11Buffer** seaCb);   // mgsvcs_water.h
 static ID3D11Texture2D* g_giTex[2] = { NULL, NULL };     // 0 = raw, 1 = blurred (half res RGBA16F)
@@ -6126,20 +6237,20 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         ID3D11ShaderResourceView* fftSlope = NULL;
         ID3D11Buffer* waterCb = NULL;
         ID3D11Buffer* seaCb = NULL;
-        ID3D11ShaderResourceView* oldCa[4] = { NULL, NULL, NULL, NULL };
+        ID3D11ShaderResourceView* oldCa[5] = { NULL, NULL, NULL, NULL, NULL };
         ID3D11SamplerState* oldCaSmp = NULL;
         ID3D11Buffer* oldCaCb[3] = { NULL, NULL, NULL };   // b11, b5 (sea level), b13
         int caustics = g_sunLightCopied && g_sunShadowSrv != NULL && g_sunShadowSmp != NULL &&
             water_caustics_prepare(ctx, sceneCb, &surf, &fftSlope, &waterCb, &seaCb);
         if (caustics)
         {
-            ID3D11ShaderResourceView* ca[4] = { surf, g_giNormalSrv, g_sunShadowSrv, fftSlope };
-            ctx->PSGetShaderResources(17, 4, oldCa);
+            ID3D11ShaderResourceView* ca[5] = { surf, g_giNormalSrv, g_sunShadowSrv, fftSlope, water_wet_srv() };   // t21: wet line
+            ctx->PSGetShaderResources(17, 5, oldCa);
             ctx->PSGetSamplers(12, 1, &oldCaSmp);
             ctx->PSGetConstantBuffers(11, 1, &oldCaCb[0]);
             ctx->PSGetConstantBuffers(5, 1, &oldCaCb[1]);
             ctx->PSGetConstantBuffers(13, 1, &oldCaCb[2]);
-            ctx->PSSetShaderResources(17, 4, ca);
+            ctx->PSSetShaderResources(17, 5, ca);
             ctx->PSSetSamplers(12, 1, &g_sunShadowSmp);
             ctx->PSSetConstantBuffers(11, 1, &waterCb);
             ctx->PSSetConstantBuffers(5, 1, &seaCb);
@@ -6148,12 +6259,12 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         issue(ctx, fn, a, b, c);
         if (caustics)
         {
-            ctx->PSSetShaderResources(17, 4, oldCa);
+            ctx->PSSetShaderResources(17, 5, oldCa);
             ctx->PSSetSamplers(12, 1, &oldCaSmp);
             ctx->PSSetConstantBuffers(11, 1, &oldCaCb[0]);
             ctx->PSSetConstantBuffers(5, 1, &oldCaCb[1]);
             ctx->PSSetConstantBuffers(13, 1, &oldCaCb[2]);
-            for (int i = 0; i < 4; ++i)
+            for (int i = 0; i < 5; ++i)
             {
                 gi_release((IUnknown**)&oldCa[i]);
             }
@@ -7044,6 +7155,8 @@ static void read_ini(void)
     g_dlaaFloatVel = 0;
     g_dlaaJitter = 1;
     g_dlaaJitterObjFix = 1;
+    g_dlaaProbe = 0;
+    g_dlaaJitterOffset = 1;
     g_dlaaDebugLive = 0;
     g_dlaaHotkey = VK_F7;
     g_tintAlpha = 0.28f;
@@ -7164,6 +7277,14 @@ static void read_ini(void)
                     log_core("mgsvcs_core: dlaa enable=1 ignored: built without the DLSS SDK");
                 }
 #endif
+            }
+            else if (_stricmp(section, "dlaa") == 0 && strstr(line, "probe"))
+            {
+                g_dlaaProbe = atoi(eq + 1) != 0;
+            }
+            else if (_stricmp(section, "dlaa") == 0 && strstr(line, "jitter_offset"))
+            {
+                g_dlaaJitterOffset = atoi(eq + 1);
             }
             else if (_stricmp(section, "dlaa") == 0 && strstr(line, "jitter_object_fix"))
             {
@@ -7534,6 +7655,12 @@ static void read_ini(void)
         }
     }
     fclose(f);
+    if (g_dlaaEnable && g_smaaEnable)
+    {
+        // Both replace Fox's FXAA draw; SMAA returns early, so DLAA would never run (2026-10-06 test).
+        log_core("mgsvcs_core: [dlaa] enable=1 and [smaa] enable=1: DLAA wins, SMAA off");
+        g_smaaEnable = 0;
+    }
     g_aoLive = ao_armed();
     g_bloomLive = bloom_armed();
     g_gradeLive = grade_armed();

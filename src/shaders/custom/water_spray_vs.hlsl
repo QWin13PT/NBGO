@@ -23,7 +23,7 @@ struct SprayVsOut
     float4 pos : SV_Position;
     float2 uv : TEXCOORD0;
     float4 world : TEXCOORD1;   // xyz world, w alpha (life fade)
-    float4 seed : TEXCOORD2;    // x particle hash, y view depth, z kind, w stretch (length / width)
+    float4 seed : TEXCOORD2;    // x particle hash, y view depth, z kind, w stretch (drops) / age (flakes)
 };
 
 SprayVsOut main(uint vid : SV_VertexID)
@@ -48,7 +48,18 @@ SprayVsOut main(uint vid : SV_VertexID)
     float3 axisB = up;
     float halfA, halfB;
     float alpha;
-    if (kind < 0.5)
+    if (kind > 1.5)
+    {
+        // foam flake lying on the water: a patch that spreads a little and breaks up (PS) as it ages
+        float a = rnd * 6.2831853;
+        axisA = float3(cos(a), 0.0, sin(a));
+        axisB = float3(-sin(a), 0.0, cos(a));
+        float s = (0.22 + 0.25 * rnd + 0.35 * age) * scale;
+        halfA = s;
+        halfB = s * (0.6 + 0.4 * frac(rnd * 7.3));
+        alpha = saturate(age * 15.0) * saturate((1.0 - age) * 2.5);
+    }
+    else if (kind < 0.5)
     {
         // droplet clump: stretched along the velocity seen across the view (motion over ~1/30 s)
         float3 v = p.velMax.xyz;
@@ -75,6 +86,7 @@ SprayVsOut main(uint vid : SV_VertexID)
     o.pos = life > 0.0 ? float4(dot(g_pv[0], q), dot(g_pv[1], q), dot(g_pv[2], q), dot(g_pv[3], q)) : float4(0, 0, -1, 1);
     o.uv = k;
     o.world = float4(wp, alpha);
-    o.seed = float4(frac(float(i) * 0.7548777 + p.info.z), o.pos.w, kind, halfB / max(halfA, 1e-3));
+    o.seed = float4(frac(float(i) * 0.7548777 + (kind > 1.5 ? 0.0 : p.info.z)), o.pos.w, kind,
+        kind > 1.5 ? age : halfB / max(halfA, 1e-3));   // w: flakes their age, drops their stretch
     return o;
 }

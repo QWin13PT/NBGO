@@ -308,6 +308,7 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "impact_foam", &g_waterImpactFoam, 0.0f },
     { "water", "spray", &g_waterSpray, 0.0f },
     { "water", "waterline_weathering", &g_waterWeathering, 0.0f },
+    { "water", "wet_dry_speed", &g_waterWetDry, 0.0f },
     { "water", "swell_height", &g_waterSwell, 0.0f },
     { "water", "swell_period", &g_waterSwellPeriod, 0.0f },
     { "water", "swell_dir", &g_waterSwellDir, 0.0f },
@@ -828,6 +829,7 @@ static void menu_draw_ui(void)
                     g_waterHideFoxSplash = hs ? 1 : 0;
                 }
                 ImGui::SliderFloat("Rust / sea growth on the legs##water", &g_waterWeathering, 0.0f, 2.0f, "%.2f");
+                ImGui::SliderFloat("Wet legs: drying speed (cm/s, none in rain)##water", &g_waterWetDry, 0.0f, 20.0f, "%.1f");
                 bool ro = g_waterReflOcclusion != 0;
                 if (ImGui::Checkbox("Reflections blocked by the platform (shadow map)##water", &ro))
                 {

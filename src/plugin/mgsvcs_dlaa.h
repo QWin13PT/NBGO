@@ -5,6 +5,7 @@
 #pragma once
 #include <d3d11.h>
 #include <d3dcompiler.h>
+#include <math.h>
 #include <string>
 #include "nvsdk_ngx.h"
 #include "nvsdk_ngx_helpers.h"
@@ -151,6 +152,108 @@ public:
 
     bool Failed() const { return failed_; }
     unsigned long long Evaluations() const { return evaluations_; }
+
+    // Diagnostic (jitter probe): mean/spread of the decoded object motion over pixels Fox marks as
+    // moving objects (r > 0.5), read back from the object-velocity texture. With the camera and
+    // Snake standing still, the mean is minus the jitter the object-velocity draws used.
+    struct ObjectMotionStats
+    {
+        unsigned n = 0;
+        double mx = 0.0, my = 0.0, sx = 0.0, sy = 0.0;
+    };
+
+    bool ProbeObjectMotion(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* srv, ObjectMotionStats& out)
+    {
+        ID3D11Resource* res = nullptr;
+        D3D11_TEXTURE2D_DESC d = {};
+        D3D11_MAPPED_SUBRESOURCE m = {};
+        if (!srv || !device_)
+        {
+            return false;
+        }
+        srv->GetResource(&res);
+        if (!Describe(res, d))
+        {
+            SafeRelease(res);
+            return false;
+        }
+        const bool is_half = d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT || d.Format == DXGI_FORMAT_R16G16B16A16_TYPELESS;
+        const bool is_byte = d.Format == DXGI_FORMAT_B8G8R8A8_UNORM || d.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS;
+        if (!is_half && !is_byte)
+        {
+            SafeRelease(res);
+            return false;
+        }
+        if (!probe_stage_ || probe_w_ != d.Width || probe_h_ != d.Height || probe_fmt_ != d.Format)
+        {
+            SafeRelease(probe_stage_);
+            D3D11_TEXTURE2D_DESC sd = d;
+            sd.Usage = D3D11_USAGE_STAGING;
+            sd.BindFlags = 0;
+            sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            sd.MiscFlags = 0;
+            if (FAILED(device_->CreateTexture2D(&sd, nullptr, &probe_stage_)))
+            {
+                probe_stage_ = nullptr;
+                SafeRelease(res);
+                return false;
+            }
+            probe_w_ = d.Width;
+            probe_h_ = d.Height;
+            probe_fmt_ = d.Format;
+        }
+        ctx->CopyResource(probe_stage_, res);
+        SafeRelease(res);
+        if (FAILED(ctx->Map(probe_stage_, 0, D3D11_MAP_READ, 0, &m)))
+        {
+            return false;
+        }
+        double sx = 0.0, sy = 0.0, qx = 0.0, qy = 0.0;
+        unsigned n = 0;
+        for (UINT y = 0; y < d.Height; ++y)
+        {
+            const unsigned char* row = static_cast<const unsigned char*>(m.pData) + (size_t)y * m.RowPitch;
+            for (UINT x = 0; x < d.Width; ++x)
+            {
+                float vx, vy;
+                if (is_half)
+                {
+                    const unsigned short* px = reinterpret_cast<const unsigned short*>(row) + (size_t)x * 4;
+                    if (!(px[0] > 0x3800 && px[0] < 0x4000))  // r in (0.5, 2)
+                    {
+                        continue;
+                    }
+                    vx = -(HalfToFloat(px[2]) - 0.5f) * 128.0f;
+                    vy = -(HalfToFloat(px[3]) - 0.5f) * 128.0f;
+                }
+                else
+                {
+                    const unsigned char* px = row + (size_t)x * 4;  // B G R A
+                    if (px[2] < 128)
+                    {
+                        continue;
+                    }
+                    vx = -(px[0] / 255.0f - 0.5f) * 128.0f;
+                    vy = -(px[3] / 255.0f - 0.5f) * 128.0f;
+                }
+                sx += vx;
+                sy += vy;
+                qx += (double)vx * vx;
+                qy += (double)vy * vy;
+                ++n;
+            }
+        }
+        ctx->Unmap(probe_stage_, 0);
+        out.n = n;
+        if (n)
+        {
+            out.mx = sx / n;
+            out.my = sy / n;
+            out.sx = sqrt(fmax(0.0, qx / n - out.mx * out.mx));
+            out.sy = sqrt(fmax(0.0, qy / n - out.my * out.my));
+        }
+        return true;
+    }
 
     // colorRtv: the game's FXAA render-target view; DLAA's result is written through it.
     // colorSrv: optional colour input view (the game's own, e.g. FXAA's input t0). When null,
@@ -304,6 +407,27 @@ public:
     }
 
 private:
+    static float HalfToFloat(unsigned short h)
+    {
+        const unsigned s = (h >> 15) & 1u;
+        const unsigned e = (h >> 10) & 0x1Fu;
+        const unsigned f = h & 0x3FFu;
+        float v;
+        if (e == 0)
+        {
+            v = ldexpf((float)f, -24);
+        }
+        else if (e == 31)
+        {
+            v = f ? 0.0f : 65504.0f;
+        }
+        else
+        {
+            v = ldexpf((float)(f | 0x400u), (int)e - 25);
+        }
+        return s ? -v : v;
+    }
+
     static bool Describe(ID3D11Resource* res, D3D11_TEXTURE2D_DESC& d)
     {
         ID3D11Texture2D* t = nullptr;
@@ -542,6 +666,9 @@ private:
     ID3D11UnorderedAccessView* output_uav_ = nullptr;
     ID3D11ShaderResourceView* output_srv_ = nullptr;
     CachedSrv color_in_, depth_in_, motion_in_;
+    ID3D11Texture2D* probe_stage_ = nullptr;
+    UINT probe_w_ = 0, probe_h_ = 0;
+    DXGI_FORMAT probe_fmt_ = DXGI_FORMAT_UNKNOWN;
 };
 
 }  // namespace mgsvcs_dlaa

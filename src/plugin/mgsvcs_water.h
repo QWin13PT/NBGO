@@ -235,6 +235,12 @@ static int g_waterFftValid = 0;
 static ID3D11ComputeShader* g_waterCsField = NULL;
 static ID3D11ComputeShader* g_waterCsFieldCentre = NULL;
 static ID3D11Buffer* g_waterFieldCb = NULL;
+// wet line on walls (water_field_cs, ocean): world height the water last reached per field cell, drying
+static ID3D11Texture2D* g_waterWetTex = NULL;
+static ID3D11UnorderedAccessView* g_waterWetUav = NULL;
+static ID3D11ShaderResourceView* g_waterWetSrv = NULL;
+static int g_waterWetCleared = 0;
+static float g_waterWetDry = 2.0f;   // cm/s in dry weather (none in rain, slower under cloud)
 static ID3D11Texture2D* g_waterFieldTex[4] = { NULL, NULL, NULL, NULL };   // state0, state1, out, marks
 static ID3D11ShaderResourceView* g_waterFieldSrv[3] = { NULL, NULL, NULL };
 static ID3D11UnorderedAccessView* g_waterFieldUav[4] = { NULL, NULL, NULL, NULL };
@@ -610,6 +616,22 @@ static int water_prepare_locked(ID3D11Device* dev)
             td.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
             fok = SUCCEEDED(dev->CreateTexture2D(&td, NULL, &g_waterFieldTex[3])) &&
                 SUCCEEDED(dev->CreateUnorderedAccessView(g_waterFieldTex[3], NULL, &g_waterFieldUav[3]));
+        }
+        if (fok)
+        {
+            D3D11_TEXTURE2D_DESC wd = {};
+            wd.Width = wd.Height = 256;
+            wd.MipLevels = wd.ArraySize = 1;
+            wd.Format = DXGI_FORMAT_R32_FLOAT;
+            wd.SampleDesc.Count = 1;
+            wd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+            if (FAILED(dev->CreateTexture2D(&wd, NULL, &g_waterWetTex)) ||
+                FAILED(dev->CreateUnorderedAccessView(g_waterWetTex, NULL, &g_waterWetUav)) ||
+                FAILED(dev->CreateShaderResourceView(g_waterWetTex, NULL, &g_waterWetSrv)))
+            {
+                gi_release((IUnknown**)&g_waterWetSrv);   // optional: weathering keeps the fixed splash zone
+                gi_release((IUnknown**)&g_waterWetUav);
+            }
         }
         if (fok)
         {
@@ -1087,7 +1109,7 @@ static void water_run_field(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, flo
     cb[20] = cosf(g_waterWindDir * 3.14159265f / 180.0f);   // wave direction (as water_run_fft), for impacts
     cb[21] = sinf(g_waterWindDir * 3.14159265f / 180.0f);
     cb[22] = (float)g_waterFollowWind;   // then Fox's wind from its ocean material (b4)
-    cb[23] = 0.0f;
+    cb[23] = g_waterWetDry * 0.01f * (1.0f - g_waterRainLevel);   // wet walls dry (m/s): not in rain
     ctx->UpdateSubresource(g_waterFieldCb, 0, NULL, cb, 0, 0);
     ID3D11Buffer* oldCb4 = NULL;
     ID3D11Buffer* foxMat = NULL;
@@ -1111,6 +1133,16 @@ static void water_run_field(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, flo
         ctx->CSSetShaderResources(0, 1, &g_waterFieldSrv[prev]);
         ID3D11ShaderResourceView* fft = g_waterFftValid ? g_waterSrv[kWDisp] : NULL;
         ctx->CSSetShaderResources(1, 1, &fft);
+        if (g_waterFieldOceanImpact && g_waterWetUav != NULL)
+        {
+            if (!g_waterWetCleared)
+            {
+                const FLOAT dry[4] = { -1e4f, -1e4f, -1e4f, -1e4f };
+                ctx->ClearUnorderedAccessViewFloat(g_waterWetUav, dry);
+                g_waterWetCleared = 1;
+            }
+            ctx->CSSetUnorderedAccessViews(7, 1, &g_waterWetUav, NULL);
+        }
         if (g_waterFieldOceanImpact && g_waterSprayReady)
         {
             ID3D11UnorderedAccessView* su[2] = { g_waterSprayUav, g_waterSprayCountUav };
@@ -1127,8 +1159,8 @@ static void water_run_field(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, flo
     }
     ctx->CSSetUnorderedAccessViews(0, 5, nullUav, NULL);
     {
-        ID3D11UnorderedAccessView* nu[2] = { NULL, NULL };
-        ctx->CSSetUnorderedAccessViews(5, 2, nu, NULL);
+        ID3D11UnorderedAccessView* nu[3] = { NULL, NULL, NULL };
+        ctx->CSSetUnorderedAccessViews(5, 3, nu, NULL);
     }
     ctx->CSSetShaderResources(0, 1, &nullSrv);
     ctx->CSSetConstantBuffers(4, 1, &oldCb4);
@@ -1470,12 +1502,23 @@ static void water_spray_simulate(ID3D11DeviceContext* ctx)
     ctx->CSGetConstantBuffers(13, 1, &oCb[0]);
     ctx->CSGetConstantBuffers(5, 1, &oCb[1]);
     ctx->CSGetUnorderedAccessViews(0, 1, &oUav);
+    ID3D11ShaderResourceView* oSrv0 = NULL;
+    ID3D11SamplerState* oSmp0 = NULL;
+    ctx->CSGetShaderResources(0, 1, &oSrv0);
+    ctx->CSGetSamplers(0, 1, &oSmp0);
     ctx->CSSetShader(g_waterCsSpray, NULL, 0);
     ctx->CSSetConstantBuffers(13, 1, &g_waterFieldCb);
     ctx->CSSetConstantBuffers(5, 1, &g_waterSeaCb);
+    ID3D11ShaderResourceView* fft = g_waterFftValid ? g_waterSrv[kWDisp] : NULL;
+    ctx->CSSetShaderResources(0, 1, &fft);
+    ctx->CSSetSamplers(0, 1, &g_waterWrapSmp);
     ctx->CSSetUnorderedAccessViews(0, 1, &g_waterSprayUav, NULL);
     ctx->Dispatch(kWaterSprayN / 64, 1, 1);
     ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
+    ctx->CSSetShaderResources(0, 1, &oSrv0);
+    ctx->CSSetSamplers(0, 1, &oSmp0);
+    gi_release((IUnknown**)&oSrv0);
+    gi_release((IUnknown**)&oSmp0);
     ctx->CSSetShader(oCs, NULL, 0);
     ctx->CSSetConstantBuffers(13, 1, &oCb[0]);
     ctx->CSSetConstantBuffers(5, 1, &oCb[1]);
@@ -2419,6 +2462,11 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
 // Caustics, at the lighting combine (called from gi_draw before Fox's combine draw): fills the water surface
 // map around the camera (water_surface_cs) from last frame's river map / field / FFT and sea level. Returns 1
 // with the map and our constants to bind (t17, b11), 0 when there is no water near or caustics are off.
+static ID3D11ShaderResourceView* water_wet_srv(void)
+{
+    return g_waterWetSrv;
+}
+
 static int water_caustics_prepare(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, ID3D11ShaderResourceView** surf,
     ID3D11ShaderResourceView** fftSlope, ID3D11Buffer** waterCb, ID3D11Buffer** seaCb)
 {
@@ -2836,6 +2884,7 @@ static void water_ini_line(const char* line, const char* val)
 {
     if (strstr(line, "river_3d")) g_waterRiver3d = atoi(val) != 0;
     else if (strstr(line, "waterline_weathering")) g_waterWeathering = water_clampf(val, 0.0f, 2.0f);
+    else if (strstr(line, "wet_dry_speed")) g_waterWetDry = water_clampf(val, 0.0f, 20.0f);
     else if (strstr(line, "hide_fox_splash")) g_waterHideFoxSplash = atoi(val) != 0;
     else if (strstr(line, "reflection_occlusion")) g_waterReflOcclusion = atoi(val) != 0;
     else if (strstr(line, "impact_foam")) g_waterImpactFoam = water_clampf(val, 0.0f, 3.0f);
