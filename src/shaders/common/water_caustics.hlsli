@@ -325,34 +325,138 @@ float3 CaOcean(float3 P, float3 eye, float3 L, float3 sunColor, float3 sunLight,
     return 0.0;
 }
 
-// Waterline weathering on anything standing in the sea (Mother Base legs, hulls): steel in seawater has growth
-// below the surface (algae, barnacles), a wet dark splash zone that follows the waves, barnacle specks in it,
-// and rust streaks running down from it. From world position, sea level and the G-buffer normal; only on
-// steep surfaces (no decks). Returns the albedo to light with. g_cw[12].z = strength (0 = off).
-float3 WaterlineWeathering(float2 uv, int2 px, float viewZ, float3 albedo)
+// ---- barnacles: procedural shells, relit (no POM: the lighting combine cannot move pixels, but it can light
+// a bent normal again). Jittered grid of 3.5 cm cells on two world planes (x and z projections, blended by the
+// surface normal: no shearing on curved legs). Each occupied cell holds a shell: a cone (height ~0.55 x radius)
+// with six wall plates and a diamond-shaped opening. All 9 neighbouring shells are evaluated and the highest
+// wins, so shells overlap into clusters instead of being clipped at cell borders. Shells shrink (rather than
+// switch off) where the density falls, so patch edges never cut a shell in half.
+struct BarnacleSample
 {
+    float2 grad;    // d height / d (u, v), m/m
+    float cover;    // 1 on a shell
+    float wall;     // 0 at the base .. 1 at the top of the wall (base grime)
+    float opening;  // 1 in the shell's opening
+    float occl;     // ambient occlusion 0..1
+    float tint;     // 0 clean .. 1 dirty shell
+    float shade;    // per-shell brightness
+};
+
+BarnacleSample CaBarnacles(float2 q, float density)
+{
+    const float cell = 0.035;
+    const float op = 0.30;
+    float2 p = q / cell;
+    float2 ip = floor(p);
+    BarnacleSample o;
+    o.grad = 0.0;
+    o.cover = 0.0;
+    o.wall = 0.0;
+    o.opening = 0.0;
+    o.tint = 0.0;
+    o.shade = 1.0;
+    float best = -1.0;
+    float edge = 9.0;
+    [unroll]
+    for (int j = -1; j <= 1; ++j)
+    {
+        [unroll]
+        for (int i = -1; i <= 1; ++i)
+        {
+            float2 id = ip + float2(i, j);
+            float4 hh = float4(CaHash33(float3(id, 17.0)), CaHash33(float3(id, 53.0)).x) * 0.5 + 0.5;
+            float w = saturate((density - hh.z) / 0.15);
+            if (w <= 0.0)
+            {
+                continue;
+            }
+            float r = (0.22 + 0.36 * hh.w) * sqrt(w);   // radius in cells
+            float2 dv = p - (id + 0.15 + hh.xy * 0.7);
+            float d = length(dv);
+            edge = min(edge, d - r);
+            float x = d / r;
+            if (x >= 1.0)
+            {
+                continue;
+            }
+            float2 dir = dv / max(d, 1e-4);
+            float th = atan2(dv.y, dv.x);
+            float phi = hh.x * 6.2831853;
+            float H = 0.55 * r * cell;   // shell height, m
+            float sp, cp;
+            sincos(phi, sp, cp);
+            float xo = (abs(dv.x * cp + dv.y * sp) + abs(dv.y * cp - dv.x * sp) * 1.8) / r;
+            float hm;
+            float2 g;
+            float f;
+            if (xo < op)
+            {
+                // opening: slopes down into the shell
+                f = 0.55 + 0.45 * xo / op;
+                hm = H * f;
+                g = dir * (H * 0.45 / op / (r * cell));
+            }
+            else
+            {
+                // outer wall with six plates
+                f = (1.0 - x) / (1.0 - op);
+                float rs = sin(6.0 * th + phi);
+                float ridge = 1.0 + 0.07 * cos(6.0 * th + phi);
+                hm = H * f * ridge;
+                float gr = -H / (1.0 - op) / (r * cell) * ridge;
+                float gt = H * f * (-0.42 * rs) / max(d * cell, 1e-5);
+                g = dir * gr + float2(-dir.y, dir.x) * gt;
+            }
+            if (hm > best)
+            {
+                best = hm;
+                o.grad = g;
+                o.cover = 1.0;
+                o.wall = xo < op ? 0.5 : f;
+                o.opening = saturate((op - xo) / op * 3.0);
+                o.tint = hh.w * 0.5 + frac(hh.z * 7.13) * 0.5;
+                o.shade = 0.85 + 0.3 * frac(hh.z * 3.7);
+            }
+        }
+    }
+    // occlusion: shell bases, and the steel next to a shell
+    o.occl = o.cover > 0.0 ? 0.7 + 0.3 * saturate(o.wall * 2.0) : 0.55 + 0.45 * saturate(edge / 0.25);
+    return o;
+}
+
+// Waterline weathering on anything standing in the sea (Mother Base legs, hulls): steel in seawater has growth
+// below the surface (algae), barnacles in the intertidal band, a wet dark splash zone that follows the waves,
+// and rust streaks running down from it. From world position, sea level and the G-buffer normal; only on steep
+// surfaces (no decks). g_cw[12].z = strength (0 = off).
+//   albedo:   in / out
+//   sunScale: multiply Fox's sun-only diffuse (relit with the barnacle normals)
+//   ambScale: multiply the rest of the diffuse light (cavity occlusion)
+void WaterlineWeathering(float2 uv, int2 px, float viewZ, inout float3 albedo, out float sunScale, out float ambScale)
+{
+    sunScale = 1.0;
+    ambScale = 1.0;
     if (g_cw[12].z <= 0.0 || g_cw[13].y < 0.5)
     {
-        return albedo;
+        return;
     }
     float3 P = CaWorldPos(uv, viewZ);
     float sea = g_cw[7].w != 0.0 ? g_cw[7].w : g_seaObj[5].w;
     float z = P.y - sea;
-    if (z < -6.0 || z > 6.0 || length(P - CaEye()) > 400.0)
+    float3 eye = CaEye();
+    if (z < -6.0 || z > 6.0 || length(P - eye) > 400.0)
     {
-        return albedo;
+        return;
     }
     float3 N = CaWorldNormal(px);
     float steep = saturate((0.75 - abs(N.y)) * 4.0);
     if (steep <= 0.0)
     {
-        return albedo;
+        return;
     }
-    float amt = g_cw[12].z * steep;
-    // the splash line rides the actual wave height here (surface map, ocean mode: x = FFT height), so the wet
-    // zone rises and falls with the waves near the camera
+    float amt = saturate(g_cw[12].z) * steep;
+    // the splash line rides the actual wave height here (surface map, ocean mode: x = FFT height)
     float waveH = 0.0;
-    if (all(abs(P.xz - CaEye().xz) <= CA_SURF_SIZE * 0.5 - 2.0))
+    if (all(abs(P.xz - eye.xz) <= CA_SURF_SIZE * 0.5 - 2.0))
     {
         float4 sf = CaSurf(P.xz);
         waveH = sf.z > 1e5 ? clamp(sf.x, -2.0, 2.0) : 0.0;
@@ -360,20 +464,64 @@ float3 WaterlineWeathering(float2 uv, int2 px, float viewZ, float3 albedo)
     float zl = z - waveH;
     float n1 = CaNoise(float3(P.xz * 1.7, P.y * 1.7)) + 0.5;                     // blotches
     float n2 = CaNoise(float3(P.x * 6.0 + P.z * 6.0, P.y * 0.25, 3.7)) + 0.5;   // vertical streaks (stretched in y)
-    float n3 = CaNoise(float3(P.xz * 23.0, P.y * 23.0)) + 0.5;                  // barnacle specks
     float3 a = albedo;
     // below the surface: green-brown growth, thinning with depth
     float growth = saturate(-zl * 1.5 + 0.3) * saturate(1.0 + zl / 6.0) * saturate(n1 * 1.6 - 0.2);
     a = lerp(a, float3(0.11, 0.13, 0.07) * (0.7 + 0.6 * n1), growth * 0.85 * amt);
-    // splash zone (-0.3 .. +2.5 m above the waves): wet, darker, with barnacles near the bottom
+    // splash zone (-0.3 .. +2.5 m above the waves): wet, darker
     float splash = saturate((zl + 0.3) * 3.0) * saturate((2.5 - zl) * 0.8);
     a *= lerp(1.0, 0.55 + 0.15 * n1, splash * amt);
-    float barn = saturate((0.8 - zl) * 1.5) * splash * step(0.72, n3);
-    a = lerp(a, float3(0.42, 0.40, 0.36), barn * 0.7 * amt);
     // rust streaks running down from the splash zone, fading with height
     float rust = saturate(1.0 - (zl - 0.5) / 4.5) * saturate(zl + 0.5) * saturate(n2 * 2.2 - 0.9);
     a = lerp(a, float3(0.30, 0.13, 0.05) * (0.7 + 0.5 * n1), rust * 0.75 * amt);
-    return a;
+
+    // barnacles: densest in the intertidal band (-1 .. +0.8 m around the waves), in patches
+    float band = saturate((0.8 - zl) * 2.0) * saturate((zl + 2.5) * 0.8);
+    float density = band * saturate(n1 * 1.8 - 0.3) * 0.85;
+    if (density > 0.01)
+    {
+        // detail fades out once a pixel covers more than ~1.5 cm of surface (no shimmer); far away only the
+        // average tint of a barnacle bed remains
+        float3 V = normalize(eye - P);
+        float footprint = viewZ * 2.0 / (abs(g_scene[5].y) * max(g_scene[22].y, 1.0)) / max(abs(dot(N, V)), 0.15);
+        float detail = saturate(2.0 - footprint / 0.012);
+        float3 shellCol = float3(0.50, 0.48, 0.43);
+        if (detail > 0.0)
+        {
+            // two planar projections (x: (z, y), z: (x, y)), weights from the normal
+            float wx = pow(abs(N.x), 4.0);
+            float wz = pow(abs(N.z), 4.0);
+            float ws = max(wx + wz, 1e-4);
+            wx /= ws;
+            wz /= ws;
+            BarnacleSample bx = CaBarnacles(float2(P.z, P.y), density);
+            BarnacleSample bz = CaBarnacles(float2(P.x, P.y) + 7.31, density);
+            float cover = bx.cover * wx + bz.cover * wz;
+            float opening = bx.opening * wx + bz.opening * wz;
+            float occl = bx.occl * wx + bz.occl * wz;
+            float tint = bx.tint * wx + bz.tint * wz;
+            float shade = bx.shade * wx + bz.shade * wz;
+            float wall = bx.wall * wx + bz.wall * wz;
+            // bent normal: grad along the projection plane axes (x plane: u = +z, v = +y; z plane: u = +x, v = +y)
+            float3 g3 = float3(0.0, bx.grad.y, bx.grad.x) * wx + float3(bz.grad.x, bz.grad.y, 0.0) * wz;
+            float3 Nb = normalize(N - (g3 - N * dot(g3, N)));
+            float3 L = normalize(CaViewToWorldDir(g_sunLight[0].xyz));
+            L = L.y < 0.0 ? -L : L;
+            float ndl = max(dot(N, L), 0.0);
+            float ndlB = max(dot(Nb, L), 0.0);
+            float relit = ndl > 0.05 ? clamp(ndlB / ndl, 0.0, 3.0) : 1.0;
+            float k = detail * amt;
+            // shells: off-white calcite, some dirty / algae-stained, grime at the base
+            float3 shell = lerp(shellCol, float3(0.30, 0.29, 0.22), tint * 0.6) * shade * (0.72 + 0.28 * saturate(wall * 3.0));
+            a = lerp(a, shell, cover * k);
+            a = lerp(a, float3(0.05, 0.05, 0.04), opening * k);
+            sunScale = lerp(1.0, relit * lerp(1.0, occl, 0.5), k);
+            ambScale = lerp(1.0, occl, k);
+        }
+        // the far field: average colour of a barnacle bed (shells over darker crevices)
+        a = lerp(a, shellCol * 0.75, density * 0.55 * (1.0 - detail) * amt);
+    }
+    albedo = a;
 }
 
 // Light (HDR, before the albedo multiply is applied by the caller) that caustics add at this pixel.

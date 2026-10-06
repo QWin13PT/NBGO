@@ -149,7 +149,17 @@ float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Targ
 #if MGSVCS_TONE_GI
     if (depth > 0.0 && g_giP2.x < 0.5)
     {
-        albedo = WaterlineWeathering(uv, int2(position.xy), viewZ, albedo);   // rust / growth at the sea line
+        // rust / growth / barnacles at the sea line: albedo, and the diffuse light relit with the barnacle
+        // normals (sun part) and occluded in the crevices (the rest)
+        float wSun, wAmb;
+        WaterlineWeathering(uv, int2(position.xy), viewZ, albedo, wSun, wAmb);
+        if (wSun != 1.0 || wAmb != 1.0)
+        {
+            int2 wpx = int2(position.xy);
+            float2 wd = g_csDarkness.Load(int3(wpx, 0)).rg;
+            float3 wsun = wd.g > 0.5 ? min(g_sunDiffuse.Load(int3(wpx, 0)).rgb * (1.0 - wd.r), diff) : 0.0;
+            diff = (diff - wsun) * wAmb + wsun * wSun;
+        }
     }
     float4 giAo = depth > 0.0 ? gi_upsample(uv, viewZ) : 0.0;   // intensity already applied in ssilvb_cs
     float3 gi = giAo.rgb;
