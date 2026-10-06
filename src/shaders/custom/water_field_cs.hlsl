@@ -24,9 +24,24 @@ cbuffer cMgsvcsField : register(b13)
     float4 g_f2;   // x river mode (marks from water_river_obstacle_cs: byte 0 obstacle, bit 8 open water seen),
                    // y bow-wave strength (flow against obstacles), z rain (0..3, drops on the water), w frame index
     float4 g_f3;   // ocean impacts: xyz FFT cascade tiles (m), w on (FFT bound at t1)
-    float4 g_f4;   // x wave height scale, y impact foam, z impact push
+    float4 g_f4;   // x wave height scale, y impact foam, z impact push, w spray amount
 };
 Texture2DArray<float4> g_fft : register(t1);   // our FFT displacement (ocean impacts)
+#ifndef MGSVCS_WATER_SPRAY_HLSLI   // same as water_spray.hlsli (inline: the GPU test compiles this file alone)
+#define MGSVCS_WATER_SPRAY_HLSLI
+struct SprayParticle
+{
+    float4 posLife;
+    float4 velMax;
+};
+#define SPRAY_N 16384
+#endif
+RWStructuredBuffer<SprayParticle> g_spray : register(u5);   // spray thrown up by impacts (bound with ocean impacts)
+RWBuffer<uint> g_sprayCount : register(u6);
+cbuffer cSeaObject : register(b5)
+{
+    float4 g_seaObj[8];
+};
 SamplerState g_fftWrap : register(s0);
 
 float OceanWaveHeight(float2 xz)
@@ -206,6 +221,34 @@ void main(uint3 id : SV_DispatchThreadID)
         float wallNear = max(max(Prev(t + int2(1, 0)).w, Prev(t - int2(1, 0)).w), max(Prev(t + int2(0, 1)).w, Prev(t - int2(0, 1)).w));
         float rise = saturate(crest * 1.5);   // crest above mean level, ~0.7 m -> full
         impactFoam = max(wallHere, wallNear * 0.8) * rise * g_f4.y * g_f0.w * 4.0;
+        // spray: the crest hitting the leg throws droplets up and away from it (open cells beside the leg)
+        if (g_f4.w > 0.0 && wallHere <= 0.0 && wallNear > 0.0 && rise > 0.15)
+        {
+            uint hs = (uint(t.x) * 73856093u) ^ (uint(t.y) * 19349663u) ^ (uint(g_f2.w) * 83492791u);
+            hs ^= hs >> 13;
+            hs *= 0x5bd1e995u;
+            hs ^= hs >> 15;
+            float rnd = (hs & 0xffffu) / 65535.0;
+            if (rnd < rise * g_f4.w * 0.5)
+            {
+                uint idx;
+                InterlockedAdd(g_sprayCount[0], 1u, idx);
+                idx &= (SPRAY_N - 1u);
+                float gx = max(Prev(t + int2(1, 0)).w, 0.0) - max(Prev(t - int2(1, 0)).w, 0.0);
+                float gz = max(Prev(t + int2(0, 1)).w, 0.0) - max(Prev(t - int2(0, 1)).w, 0.0);
+                float2 away = -float2(gx, gz);
+                away = dot(away, away) > 1e-4 ? normalize(away) : float2(0.0, 0.0);
+                float r1 = ((hs >> 16) & 0xffu) / 255.0;
+                float r2 = ((hs >> 24) & 0xffu) / 255.0;
+                float up = (1.5 + 4.0 * rise) * (0.6 + 0.8 * r1);
+                float3 vel = float3(away * (0.8 + 1.5 * r2) + (float2(r1, r2) - 0.5) * 0.8, up).xzy;
+                float life = 0.9 + 0.9 * r2;
+                SprayParticle sp;
+                sp.posLife = float4(cxz.x, g_seaObj[5].w + crest + 0.1, cxz.y, life);
+                sp.velMax = float4(vel, life);
+                g_spray[idx] = sp;
+            }
+        }
         if (wallHere <= 0.0 && wallNear > 0.0)
         {
             push += rise * g_f4.z * g_f0.w;

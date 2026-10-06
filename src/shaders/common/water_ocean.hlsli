@@ -270,18 +270,21 @@ OceanOut OceanMain(OceanIn i)
     float dayNight = saturate((sunDirAtm.y - 0.04) * 14.0 + 1.0) + saturate(1.0 - (sunDirAtm.y + 0.24) * 14.0) * 0.5;
     dayNight *= dayNight;
 #if MGSVCS_OCEAN_SHADOW
-    // Per-pixel at the displaced surface, 5 taps 15 cm apart (the per-vertex shadow position of the grid
-    // smeared and crawled with the waves). The surface is a mirror: this shadow gates the sun glint /
-    // highlight. The water BODY is shadowed softer (shadowBody, below): its light is scattered at depth.
+    // Per-pixel, at the wave's REST position (undisplaced xz): the choppy displacement moves the surface point
+    // sideways by up to ~0.5 m every frame, which made the lookup jump across shadow edges (flicker); the
+    // shadow seen on water lives in the water body anyway. 9 taps in a fixed rotated pattern, 0.3 m radius
+    // (stable in the world, no screen noise). The water body uses a softer shadow below (shadowBody).
     float shadow = 0.0;
     {
-        const float2 o[5] = { float2(0, 0), float2(0.15, 0), float2(-0.15, 0), float2(0, 0.15), float2(0, -0.15) };
+        float2 xzRest = i.uvz.xy * max(g_mat[1].w, 1.0);
+        const float2 o[9] = { float2(0, 0), float2(0.30, 0.08), float2(-0.08, 0.30), float2(-0.30, -0.08), float2(0.08, -0.30),
+                              float2(0.15, 0.15), float2(-0.15, 0.15), float2(-0.15, -0.15), float2(0.15, -0.15) };
         [unroll]
-        for (int k = 0; k < 5; ++k)
+        for (int k = 0; k < 9; ++k)
         {
-            shadow += WFoxSunShadow(g_foxShadow, WShadowPosOfWorld(wp + float3(o[k].x, 0.0, o[k].y)), viewZ);
+            shadow += WFoxSunShadow(g_foxShadow, WShadowPosOfWorld(float3(xzRest.x + o[k].x, wp.y, xzRest.y + o[k].y)), viewZ);
         }
-        shadow *= 0.2;
+        shadow *= 1.0 / 9.0;
     }
 #else
     float shadow = 1.0;
@@ -448,10 +451,14 @@ OceanOut OceanMain(OceanIn i)
     }
 
     // ---- subsurface glow through thin wave crests (strongest looking towards the sun)
-    float crest = saturate(height * 0.6 + 0.35);
+    // Light only gets through where the wave is thin: the tip of a crest being squeezed into a peak. The FFT's
+    // Jacobian (< 1 where the surface is compressed, 0 where it folds) marks exactly that, and it must also
+    // be a raised part of the wave. Before, any above-average height glowed teal (about half the sea).
+    float squeeze = saturate((0.92 - jac) * 2.5);
+    float crest = squeeze * saturate(height * 1.5 + 0.1);
     float back = pow(saturate(dot(-V, L) * 0.5 + 0.5), 3.0);
     float facing = pow(saturate(1.0 - nv), 2.0);
-    float3 sss = sunColor * float3(0.05, 0.22, 0.15) * (crest * crest) * (back * 0.8 + facing * 0.4) * s.sss * shadow;
+    float3 sss = sunColor * float3(0.05, 0.22, 0.15) * crest * (back * 0.8 + facing * 0.4) * s.sss * shadow * 1.6;
 
     // ---- sun specular: GGX with LEAN variance (aureole widens with distance), plus glitter
     float a2 = clamp(0.0035 + slopeVar, 0.0006, 0.6);
@@ -505,7 +512,8 @@ OceanOut OceanMain(OceanIn i)
     // ---- compose (linear, exposure-adjusted like Fox)
     float3 col = lerp(under, refl, F) + sss;
     // aerated water under and around fresh foam: bubbles scatter light back up (turquoise glow)
-    col += sunColor * (0.35 + 0.65 * shadow) * float3(0.03, 0.13, 0.12) * saturate(fresh * 1.5) * (1.0 - capFoam) * s.sss * dayNight;
+    // only the freshest foam (the breaking crest itself), not the lingering foam history
+    col += sunColor * (0.35 + 0.65 * shadow) * float3(0.03, 0.13, 0.12) * saturate((fresh - 0.6) * 2.5) * squeeze * (1.0 - capFoam) * s.sss * dayNight;
     col = lerp(col, foamColor, foamCov);
     col += spec * (1.0 - foamCov);
     col *= s.intensity;

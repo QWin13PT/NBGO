@@ -142,6 +142,20 @@ static int g_waterFieldOceanImpact = 0;        // set while running the field fo
 static float g_waterImpactFoam = 1.0f;         // waves slamming into the Mother Base legs
 static float g_waterWeathering = 1.0f;         // rust / growth / wet splash zone at the sea line (combine)
 static int g_waterHideFoxSplash = 1;           // hide Fox's liquid splash particles while at sea (ours replace them)
+// Spray particles (water_spray_*): thrown up by wave impacts, simulated and drawn after our ocean
+static float g_waterSpray = 1.0f;
+static ID3D11Buffer* g_waterSprayBuf = NULL;
+static ID3D11UnorderedAccessView* g_waterSprayUav = NULL;
+static ID3D11ShaderResourceView* g_waterSpraySrv = NULL;
+static ID3D11Buffer* g_waterSprayCountBuf = NULL;
+static ID3D11UnorderedAccessView* g_waterSprayCountUav = NULL;
+static ID3D11ComputeShader* g_waterCsSpray = NULL;
+static ID3D11VertexShader* g_waterSprayVs = NULL;
+static ID3D11PixelShader* g_waterSprayPs = NULL;
+static ID3D11DepthStencilState* g_waterSprayDss = NULL;
+static ID3D11BlendState* g_waterSprayBs = NULL;
+static int g_waterSprayReady = 0;
+static const UINT kWaterSprayN = 16384;
 static ID3D11PixelShader* g_waterFoxSplashPs[3] = { NULL, NULL, NULL };
 static ID3D11ComputeShader* g_waterCsRiverObs = NULL;
 static ID3D11ComputeShader* g_waterCsRiverCells = NULL;
@@ -940,7 +954,7 @@ static void water_run_field(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, flo
     cb[16] = g_waterHeight;
     cb[17] = g_waterImpactFoam;
     cb[18] = 0.08f;   // impact push (m/s per crest)
-    cb[19] = 0.0f;
+    cb[19] = (g_waterFieldOceanImpact && g_waterSprayReady) ? g_waterSpray : 0.0f;
     ctx->UpdateSubresource(g_waterFieldCb, 0, NULL, cb, 0, 0);
 
     ctx->CSGetShader(&oldCs, oldInst, &oldInstCount);
@@ -959,6 +973,13 @@ static void water_run_field(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, flo
         ctx->CSSetShaderResources(0, 1, &g_waterFieldSrv[prev]);
         ID3D11ShaderResourceView* fft = g_waterFftValid ? g_waterSrv[kWDisp] : NULL;
         ctx->CSSetShaderResources(1, 1, &fft);
+        if (g_waterFieldOceanImpact && g_waterSprayReady)
+        {
+            ID3D11UnorderedAccessView* su[2] = { g_waterSprayUav, g_waterSprayCountUav };
+            ctx->CSSetUnorderedAccessViews(5, 2, su, NULL);
+            ID3D11Buffer* sea = g_waterSeaCb;
+            ctx->CSSetConstantBuffers(5, 1, &sea);
+        }
         ctx->CSSetSamplers(0, 1, &g_waterWrapSmp);
         ctx->CSSetUnorderedAccessViews(0, 5, u, NULL);
         ctx->CSSetShader(g_waterCsField, NULL, 0);
@@ -967,6 +988,10 @@ static void water_run_field(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, flo
         ctx->Dispatch(1, 1, 1);
     }
     ctx->CSSetUnorderedAccessViews(0, 5, nullUav, NULL);
+    {
+        ID3D11UnorderedAccessView* nu[2] = { NULL, NULL };
+        ctx->CSSetUnorderedAccessViews(5, 2, nu, NULL);
+    }
     ctx->CSSetShaderResources(0, 1, &nullSrv);
     g_waterFieldPing = next;
 
@@ -1287,6 +1312,97 @@ static void water_issue_grid(ID3D11DeviceContext* ctx, void* fn, UINT a, UINT b,
 }
 
 // Our 3D wave surface, drawn once per frame in place of every Fox ocean tile.
+// Spray: move the particles (gravity, drag), then draw them after our ocean (main view), inside Fox's ocean
+// draw state (its PS cbuffers: sun, tonemap; fog t12, depth t13). Saves / restores what it changes.
+static void water_spray_simulate(ID3D11DeviceContext* ctx)
+{
+    if (!g_waterSprayReady || g_waterSpray <= 0.0f)
+    {
+        return;
+    }
+    ID3D11ComputeShader* oCs = NULL;
+    ID3D11Buffer* oCb[2] = { NULL, NULL };
+    ID3D11UnorderedAccessView* oUav = NULL;
+    ID3D11UnorderedAccessView* nullUav = NULL;
+    ctx->CSGetShader(&oCs, NULL, NULL);
+    ctx->CSGetConstantBuffers(13, 1, &oCb[0]);
+    ctx->CSGetConstantBuffers(5, 1, &oCb[1]);
+    ctx->CSGetUnorderedAccessViews(0, 1, &oUav);
+    ctx->CSSetShader(g_waterCsSpray, NULL, 0);
+    ctx->CSSetConstantBuffers(13, 1, &g_waterFieldCb);
+    ctx->CSSetConstantBuffers(5, 1, &g_waterSeaCb);
+    ctx->CSSetUnorderedAccessViews(0, 1, &g_waterSprayUav, NULL);
+    ctx->Dispatch(kWaterSprayN / 64, 1, 1);
+    ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
+    ctx->CSSetShader(oCs, NULL, 0);
+    ctx->CSSetConstantBuffers(13, 1, &oCb[0]);
+    ctx->CSSetConstantBuffers(5, 1, &oCb[1]);
+    ctx->CSSetUnorderedAccessViews(0, 1, &oUav, NULL);
+    gi_release((IUnknown**)&oCs);
+    gi_release((IUnknown**)&oCb[0]);
+    gi_release((IUnknown**)&oCb[1]);
+    gi_release((IUnknown**)&oUav);
+}
+
+static void water_spray_draw(ID3D11DeviceContext* ctx, DrawFn drawFn)
+{
+    if (!g_waterSprayReady || g_waterSpray <= 0.0f || drawFn == NULL)
+    {
+        return;
+    }
+    ID3D11VertexShader* oVs = NULL;
+    ID3D11PixelShader* oPs = NULL;
+    ID3D11InputLayout* oIl = NULL;
+    D3D11_PRIMITIVE_TOPOLOGY oTopo;
+    ID3D11ShaderResourceView* oSrv = NULL;
+    ID3D11Buffer* oCb12 = NULL;
+    ID3D11DepthStencilState* oDss = NULL;
+    UINT oRef = 0;
+    ID3D11BlendState* oBs = NULL;
+    float oBf[4];
+    UINT oMask = 0;
+    ID3D11RasterizerState* oRs = NULL;
+    ctx->VSGetShader(&oVs, NULL, NULL);
+    ctx->PSGetShader(&oPs, NULL, NULL);
+    ctx->IAGetInputLayout(&oIl);
+    ctx->IAGetPrimitiveTopology(&oTopo);
+    ctx->VSGetShaderResources(0, 1, &oSrv);
+    ctx->PSGetConstantBuffers(12, 1, &oCb12);
+    ctx->OMGetDepthStencilState(&oDss, &oRef);
+    ctx->OMGetBlendState(&oBs, oBf, &oMask);
+    ctx->RSGetState(&oRs);
+    float bf[4] = { 0, 0, 0, 0 };
+    ctx->VSSetShader(g_waterSprayVs, NULL, 0);
+    g_origPSSet(ctx, g_waterSprayPs, NULL, 0);
+    ctx->IASetInputLayout(NULL);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->VSSetShaderResources(0, 1, &g_waterSpraySrv);
+    ctx->PSSetConstantBuffers(12, 1, &g_waterCb);
+    ctx->OMSetDepthStencilState(g_waterSprayDss, oRef);
+    ctx->OMSetBlendState(g_waterSprayBs, bf, 0xffffffff);
+    ctx->RSSetState(g_waterRs);   // no culling
+    drawFn(ctx, kWaterSprayN * 6, 0);
+    ID3D11ShaderResourceView* nullSrv = NULL;
+    ctx->VSSetShaderResources(0, 1, &nullSrv);
+    ctx->VSSetShader(oVs, NULL, 0);
+    g_origPSSet(ctx, oPs, NULL, 0);
+    ctx->IASetInputLayout(oIl);
+    ctx->IASetPrimitiveTopology(oTopo);
+    ctx->VSSetShaderResources(0, 1, &oSrv);
+    ctx->PSSetConstantBuffers(12, 1, &oCb12);
+    ctx->OMSetDepthStencilState(oDss, oRef);
+    ctx->OMSetBlendState(oBs, oBf, oMask);
+    ctx->RSSetState(oRs);
+    gi_release((IUnknown**)&oVs);
+    gi_release((IUnknown**)&oPs);
+    gi_release((IUnknown**)&oIl);
+    gi_release((IUnknown**)&oSrv);
+    gi_release((IUnknown**)&oCb12);
+    gi_release((IUnknown**)&oDss);
+    gi_release((IUnknown**)&oBs);
+    gi_release((IUnknown**)&oRs);
+}
+
 static void water_draw_grid(ID3D11DeviceContext* ctx, int nearPs, DrawFn drawFn)
 {
     ID3D11VertexShader* oldVs = NULL;
@@ -1536,6 +1652,71 @@ static int water_river3d_prepare_locked(ID3D11Device* dev)
         if (g_waterCsRiverObs == NULL || g_waterCsRiverCells == NULL)
         {
             log_core("mgsvcs_core: water river obstacles failed (3D river without interaction)");
+        }
+        // spray particles (optional)
+        {
+            int sok = 1;
+            g_waterCsSpray = water_cs(dev, "water_spray_cs.hlsl", NULL);
+            g_inCreateMagenta = 1;
+            ID3DBlob* vb = water_compile("water_spray_vs.hlsl", "vs_5_0", NULL);
+            ID3DBlob* pb = water_compile("water_spray_ps.hlsl", "ps_5_0", NULL);
+            sok = g_waterCsSpray != NULL && vb != NULL && pb != NULL &&
+                SUCCEEDED(dev->CreateVertexShader(vb->GetBufferPointer(), vb->GetBufferSize(), NULL, &g_waterSprayVs)) &&
+                SUCCEEDED(dev->CreatePixelShader(pb->GetBufferPointer(), pb->GetBufferSize(), NULL, &g_waterSprayPs));
+            g_inCreateMagenta = 0;
+            if (vb != NULL) vb->Release();
+            if (pb != NULL) pb->Release();
+            if (sok)
+            {
+                D3D11_BUFFER_DESC bd = {};
+                bd.ByteWidth = kWaterSprayN * 32;
+                bd.Usage = D3D11_USAGE_DEFAULT;
+                bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+                bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+                bd.StructureByteStride = 32;
+                float* zero = (float*)calloc(kWaterSprayN * 8, sizeof(float));   // all dead
+                D3D11_SUBRESOURCE_DATA init = { zero, 0, 0 };
+                sok = zero != NULL && SUCCEEDED(dev->CreateBuffer(&bd, &init, &g_waterSprayBuf)) &&
+                    SUCCEEDED(dev->CreateUnorderedAccessView(g_waterSprayBuf, NULL, &g_waterSprayUav)) &&
+                    SUCCEEDED(dev->CreateShaderResourceView(g_waterSprayBuf, NULL, &g_waterSpraySrv));
+                free(zero);
+            }
+            if (sok)
+            {
+                D3D11_BUFFER_DESC bd = {};
+                bd.ByteWidth = 16;
+                bd.Usage = D3D11_USAGE_DEFAULT;
+                bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+                D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+                ud.Format = DXGI_FORMAT_R32_UINT;
+                ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+                ud.Buffer.NumElements = 4;
+                sok = SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_waterSprayCountBuf)) &&
+                    SUCCEEDED(dev->CreateUnorderedAccessView(g_waterSprayCountBuf, &ud, &g_waterSprayCountUav));
+            }
+            if (sok)
+            {
+                D3D11_DEPTH_STENCIL_DESC dd = {};
+                dd.DepthEnable = TRUE;
+                dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+                dd.DepthFunc = D3D11_COMPARISON_GREATER_EQUAL;   // Fox's reversed depth
+                dd.FrontFace.StencilFunc = dd.BackFace.StencilFunc = D3D11_COMPARISON_ALWAYS;
+                dd.FrontFace.StencilPassOp = dd.FrontFace.StencilFailOp = dd.FrontFace.StencilDepthFailOp = D3D11_STENCIL_OP_KEEP;
+                dd.BackFace = dd.FrontFace;
+                D3D11_BLEND_DESC bl = {};
+                bl.RenderTarget[0].BlendEnable = TRUE;
+                bl.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;               // premultiplied, as Fox's water
+                bl.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+                bl.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+                bl.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+                bl.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+                bl.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+                bl.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+                sok = SUCCEEDED(dev->CreateDepthStencilState(&dd, &g_waterSprayDss)) &&
+                    SUCCEEDED(dev->CreateBlendState(&bl, &g_waterSprayBs));
+            }
+            g_waterSprayReady = sok;
+            log_core(sok ? "mgsvcs_core: water spray particles ready" : "mgsvcs_core: water spray particles failed (off)");
         }
         // caustics: surface map (optional)
         g_waterCsSurf = water_cs(dev, "water_surface_cs.hlsl", NULL);
@@ -2241,6 +2422,7 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
                 water_run_field(ctx, vsScene, fdt);
                 g_waterFieldRiverMode = 0;
                 g_waterFieldOceanImpact = 0;
+                water_spray_simulate(ctx);
                 g_waterFieldDt = fdt;
                 g_waterLastField = now;
                 g_waterOceanObstacles = 1;
@@ -2335,6 +2517,7 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
             {
                 g_waterGridDrawnThisFrame = 1;
                 water_draw_grid(ctx, slot == 0, reinterpret_cast<DrawFn>(fn));
+                water_spray_draw(ctx, reinterpret_cast<DrawFn>(fn));
                 if (!g_waterLoggedGrid)
                 {
                     g_waterLoggedGrid = 1;
@@ -2404,6 +2587,7 @@ static void water_ini_line(const char* line, const char* val)
     else if (strstr(line, "waterline_weathering")) g_waterWeathering = water_clampf(val, 0.0f, 2.0f);
     else if (strstr(line, "hide_fox_splash")) g_waterHideFoxSplash = atoi(val) != 0;
     else if (strstr(line, "impact_foam")) g_waterImpactFoam = water_clampf(val, 0.0f, 3.0f);
+    else if (strstr(line, "spray")) g_waterSpray = water_clampf(val, 0.0f, 3.0f);
     else if (strstr(line, "ocean_type")) { g_waterOcean = atoi(val); if (g_waterOcean < kWaterOceanCount) water_apply_ocean_preset(g_waterOcean); }
     else if (strstr(line, "swell_height")) g_waterSwell = water_clampf(val, 0.0f, 5.0f);
     else if (strstr(line, "swell_period")) g_waterSwellPeriod = water_clampf(val, 5.0f, 20.0f);
