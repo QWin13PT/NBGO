@@ -122,6 +122,10 @@ static ID3D11Buffer* g_waterRiverDiagStaging = NULL;
 static volatile LONG g_waterRiverDiagPending = 0;
 static double g_waterRiverDiagT = -1.0;
 static ID3D11Texture2D* g_waterRiverFlowStaging = NULL;   // flow map copy for the coverage count
+static ID3D11Buffer* g_waterFlowDiagBuf = NULL;            // flow PS counters (u1), read back with the diag
+static ID3D11UnorderedAccessView* g_waterFlowDiagUav = NULL;
+static ID3D11Buffer* g_waterFlowDiagStaging = NULL;
+static LONG g_waterRiverFlowDraws5s = 0;
 static int g_waterRiverFlowDrawn = 0;                     // meshes drawn into the flow map (last build)
 static LONG g_waterRiver3dDraws[2] = { 0, 0 };   // surface, overlay (since last log)
 static double g_waterRiver3dLogT = -1.0;
@@ -1408,6 +1412,12 @@ static int water_river3d_prepare_locked(ID3D11Device* dev)
             fs.Usage = D3D11_USAGE_STAGING;
             fs.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
             dev->CreateTexture2D(&fs, NULL, &g_waterRiverFlowStaging);
+            dev->CreateBuffer(&bd, NULL, &g_waterFlowDiagBuf);
+            if (g_waterFlowDiagBuf != NULL)
+            {
+                dev->CreateUnorderedAccessView(g_waterFlowDiagBuf, &ud, &g_waterFlowDiagUav);
+            }
+            dev->CreateBuffer(&sd2, NULL, &g_waterFlowDiagStaging);
             if (FAILED(dev->CreateBuffer(&bd, NULL, &g_waterRiverDiagBuf)) ||
                 FAILED(dev->CreateUnorderedAccessView(g_waterRiverDiagBuf, &ud, &g_waterRiverDiagUav)) ||
                 FAILED(dev->CreateBuffer(&sd2, NULL, &g_waterRiverDiagStaging)))
@@ -1511,7 +1521,16 @@ static void water_river_draw_flow(ID3D11DeviceContext* ctx, UINT count, UINT sta
     ctx->PSSetConstantBuffers(12, 1, &g_waterCb);
     ctx->RSSetState(g_waterRiverFlowRs);
     ctx->RSSetViewports(1, &vp);
-    ctx->OMSetRenderTargets(1, &g_waterRiverFlowRtv, NULL);
+    if (g_waterFlowDiagUav != NULL)
+    {
+        UINT keep = (UINT)-1;
+        ctx->OMSetRenderTargetsAndUnorderedAccessViews(1, &g_waterRiverFlowRtv, NULL, 1, 1, &g_waterFlowDiagUav, &keep);
+    }
+    else
+    {
+        ctx->OMSetRenderTargets(1, &g_waterRiverFlowRtv, NULL);
+    }
+    InterlockedIncrement(&g_waterRiverFlowDraws5s);
     ctx->OMSetDepthStencilState(NULL, 0);   // defaults: no DSV bound; blend off, all channels written
     ctx->OMSetBlendState(NULL, bf, 0xffffffff);
     ctx->DrawIndexedInstanced(count, 4, start, base, 0);
@@ -1600,6 +1619,12 @@ static void water_river_obstacles(ID3D11DeviceContext* ctx, ID3D11Buffer* vsScen
         {
             ctx->CopyResource(g_waterRiverFlowStaging, g_waterRiverFlowTex);
         }
+        if (g_waterFlowDiagBuf != NULL && g_waterFlowDiagStaging != NULL)
+        {
+            ctx->CopyResource(g_waterFlowDiagStaging, g_waterFlowDiagBuf);
+            UINT zero4[4] = { 0, 0, 0, 0 };
+            ctx->ClearUnorderedAccessViewUint(g_waterFlowDiagUav, zero4);
+        }
         g_waterRiverDiagT = now;
         InterlockedExchange(&g_waterRiverDiagPending, 1);
     }
@@ -1657,7 +1682,8 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
             }
             dsrv->Release();
         }
-        mainPass = nvp > 0 && vp[0].Width >= 1280.0f && dd.Width == (UINT)vp[0].Width;
+        // 1080p in-game 2026-10-06: Fox drew every river at 960x540 (half resolution) -> no 1280 minimum
+        mainPass = nvp > 0 && vp[0].Width >= 320.0f && dd.Width == (UINT)vp[0].Width;
         if (mainPass)
         {
             InterlockedIncrement(&g_waterRiverDrawsMain);
@@ -2273,9 +2299,19 @@ static void water_river_diag_poll(ID3D11DeviceContext* ctx)
             }
         }
         ctx->Unmap(g_waterRiverFlowStaging, 0);
-        sprintf_s(line, sizeof(line), "mgsvcs_core: water river flow map: %d of 65536 texels hold river, surface %.1f..%.1f",
-            cover, hmin, hmax);
+        sprintf_s(line, sizeof(line), "mgsvcs_core: water river flow map: %d of 65536 texels hold river, surface %.1f..%.1f; "
+            "flow draws in last 5 s %ld", cover, hmin, hmax, g_waterRiverFlowDraws5s);
         log_core(line);
+        g_waterRiverFlowDraws5s = 0;
+        D3D11_MAPPED_SUBRESOURCE fm;
+        if (g_waterFlowDiagStaging != NULL && SUCCEEDED(ctx->Map(g_waterFlowDiagStaging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &fm)))
+        {
+            const UINT* q = (const UINT*)fm.pData;
+            sprintf_s(line, sizeof(line), "mgsvcs_core: water river flow PS (5 s): %u pixels, dropped %u outside window, %u steep, "
+                "%u no uv gradient; %u written", q[0], q[1], q[2], q[3], q[4]);
+            ctx->Unmap(g_waterFlowDiagStaging, 0);
+            log_core(line);
+        }
     }
     InterlockedExchange(&g_waterRiverDiagPending, 0);
 }
