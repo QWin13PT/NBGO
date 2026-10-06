@@ -32,7 +32,9 @@ float2 WindDir()
     float2 fox = g_foxMat[1].xy;
     if (g_post2.z > 0.5 && dot(fox, fox) > 0.01)
     {
-        return normalize(fox);
+        // Fox's vector is reversed relative to where its waves run (human 2026-10-06: ours ran opposite to
+        // Fox's sea with the vector as-is)
+        return -normalize(fox);
     }
     return g_wind.xy;
 }

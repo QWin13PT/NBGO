@@ -23,7 +23,17 @@ cbuffer cMgsvcsField : register(b13)
     float4 g_f1;   // x obstacle push, y foam from obstacles, z foam decay (s), w ripple slope scale
     float4 g_f2;   // x river mode (marks from water_river_obstacle_cs: byte 0 obstacle, bit 8 open water seen),
                    // y bow-wave strength (flow against obstacles), z rain (0..3, drops on the water), w frame index
+    float4 g_f3;   // ocean impacts: xyz FFT cascade tiles (m), w on (FFT bound at t1)
+    float4 g_f4;   // x wave height scale, y impact foam, z impact push
 };
+Texture2DArray<float4> g_fft : register(t1);   // our FFT displacement (ocean impacts)
+SamplerState g_fftWrap : register(s0);
+
+float OceanWaveHeight(float2 xz)
+{
+    return (g_fft.SampleLevel(g_fftWrap, float3(xz / g_f3.x, 0), 0).y + g_fft.SampleLevel(g_fftWrap, float3(xz / g_f3.y, 1), 0).y +
+            g_fft.SampleLevel(g_fftWrap, float3(xz / g_f3.z, 2), 0).y) * g_f4.x;
+}
 
 Texture2D<float4> g_prev : register(t0);
 RWTexture2D<float4> g_state : register(u0);   // x h, y h previous, z foam, w obstacle
@@ -184,6 +194,23 @@ void main(uint3 id : SV_DispatchThreadID)
             push -= 0.03 * (0.5 + ((hsh >> 16) & 0xffu) / 255.0);
         }
     }
+    // Ocean impacts (Mother Base legs): when a wave crest reaches an obstacle the water slams into it: white
+    // water at the leg, and a slap that sends ripples out from the open cells beside it. Synced with the waves
+    // because it reads the same FFT the surface is built from.
+    float impactFoam = 0.0;
+    if (riverMode && g_f3.w > 0.5 && !wrapped)
+    {
+        float2 cxz = (float2(WorldCell(t, cNow)) + 0.5) * g_f0.x;
+        float crest = OceanWaveHeight(cxz);
+        float wallHere = max(obs, 0.0);
+        float wallNear = max(max(Prev(t + int2(1, 0)).w, Prev(t - int2(1, 0)).w), max(Prev(t + int2(0, 1)).w, Prev(t - int2(0, 1)).w));
+        float rise = saturate(crest * 1.5);   // crest above mean level, ~0.7 m -> full
+        impactFoam = max(wallHere, wallNear * 0.8) * rise * g_f4.y * g_f0.w * 4.0;
+        if (wallHere <= 0.0 && wallNear > 0.0)
+        {
+            push += rise * g_f4.z * g_f0.w;
+        }
+    }
     float hn = (2.0 * h - hp + g_f0.y * lap) * g_f0.z + push;
     hn *= (1.0 - wall * 0.85);                           // obstacles are (soft) walls
     hn = clamp(hn, -0.6, 0.6);
@@ -192,7 +219,8 @@ void main(uint3 id : SV_DispatchThreadID)
     // Foam: made at obstacles (more where water is fast: rocks in a current), on steep ripples; carried
     // by the advection above, so it trails downstream of rocks and legs.
     float speed = length(vel);
-    float foam = s.z * decay + wall * g_f1.y * g_f0.w * (6.0 + speed * 6.0) + saturate(abs(hn) * 2.0 - 0.05) * g_f0.w * 3.0;
+    float foam = s.z * decay + wall * g_f1.y * g_f0.w * (6.0 + speed * 6.0) * (g_f3.w > 0.5 ? 0.0 : 1.0) +
+        saturate(abs(hn) * 2.0 - 0.05) * g_f0.w * 3.0 + impactFoam;
     foam = saturate(foam);
 
     g_state[id.xy] = float4(hn, h, foam, obsKeep);

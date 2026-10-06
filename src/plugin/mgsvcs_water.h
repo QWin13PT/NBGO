@@ -135,6 +135,9 @@ static int g_waterRiverInteract = 1;           // obstacles -> interaction field
 static float g_waterRiverInteractHeight = 1.0f;
 static int g_waterFieldRiverMode = 0;          // set while the 3D river runs the field
 static int g_waterRiverFieldRan = 0;
+static int g_waterOceanObstacles = 0;          // this frame's ocean field is fed by the obstacle pass
+static int g_waterFieldOceanImpact = 0;        // set while running the field for the ocean
+static float g_waterImpactFoam = 1.0f;         // waves slamming into the Mother Base legs
 static ID3D11ComputeShader* g_waterCsRiverObs = NULL;
 static ID3D11ComputeShader* g_waterCsRiverCells = NULL;
 static ID3D11SamplerState* g_waterRiverFieldSmp = NULL;
@@ -510,7 +513,7 @@ static int water_prepare_locked(ID3D11Device* dev)
         if (fok)
         {
             D3D11_BUFFER_DESC bd = {};
-            bd.ByteWidth = 3 * 16;
+            bd.ByteWidth = 5 * 16;
             bd.Usage = D3D11_USAGE_DEFAULT;
             bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
             fok = SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_waterFieldCb));
@@ -708,6 +711,7 @@ static void water_fill_params(float p[64], float time)
     p[45] = g_waterRiverWaveScale;
     p[48] = g_waterRiverInteractHeight;   // g_w12: interaction field -> 3D river surface
     p[49] = (float)(g_waterRiverInteract && g_waterInteract && g_waterFieldReady && g_waterRiverFieldRan);
+    p[51] = (float)g_waterOceanObstacles;
     p[52] = (float)g_waterSurfRan;             // g_w13: caustics in the combine (water_caustics.hlsli)
     p[53] = (float)g_waterSeaRecent;
     p[54] = g_waterCausticUnder;
@@ -888,10 +892,12 @@ static void water_run_field(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, flo
     UINT oldInstCount = 16;
     ID3D11Buffer* oldCb[2] = { NULL, NULL };   // b2, b13
     ID3D11ShaderResourceView* oldSrv = NULL;
+    ID3D11ShaderResourceView* oldSrv1 = NULL;
+    ID3D11SamplerState* oldSmp0 = NULL;
     ID3D11UnorderedAccessView* oldUav[5] = { NULL, NULL, NULL, NULL, NULL };
     ID3D11UnorderedAccessView* nullUav[5] = { NULL, NULL, NULL, NULL, NULL };
     ID3D11ShaderResourceView* nullSrv = NULL;
-    float cb[12];
+    float cb[20];
     int prev = g_waterFieldPing;
     int next = prev ^ 1;
     cb[0] = kWaterFieldSize / 256.0f;
@@ -906,12 +912,20 @@ static void water_run_field(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, flo
     cb[9] = 0.15f;          // bow wave: current piling up against rocks / legs
     cb[10] = g_waterWeather ? g_waterRainLevel * g_waterRainRipples : 0.0f;   // rain drops on the water
     cb[11] = g_waterFrameIndex;
+    cb[12] = 1000.0f; cb[13] = 37.0f; cb[14] = 5.5f;   // FFT cascades (water_run_fft)
+    cb[15] = (g_waterFieldOceanImpact && g_waterFftValid) ? 1.0f : 0.0f;
+    cb[16] = g_waterHeight;
+    cb[17] = g_waterImpactFoam;
+    cb[18] = 0.08f;   // impact push (m/s per crest)
+    cb[19] = 0.0f;
     ctx->UpdateSubresource(g_waterFieldCb, 0, NULL, cb, 0, 0);
 
     ctx->CSGetShader(&oldCs, oldInst, &oldInstCount);
     ctx->CSGetConstantBuffers(2, 1, &oldCb[0]);
     ctx->CSGetConstantBuffers(13, 1, &oldCb[1]);
     ctx->CSGetShaderResources(0, 1, &oldSrv);
+    ctx->CSGetShaderResources(1, 1, &oldSrv1);
+    ctx->CSGetSamplers(0, 1, &oldSmp0);
     ctx->CSGetUnorderedAccessViews(0, 5, oldUav);
 
     {
@@ -920,6 +934,9 @@ static void water_run_field(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, flo
         ctx->CSSetConstantBuffers(2, 1, &sceneCb);
         ctx->CSSetConstantBuffers(13, 1, &g_waterFieldCb);
         ctx->CSSetShaderResources(0, 1, &g_waterFieldSrv[prev]);
+        ID3D11ShaderResourceView* fft = g_waterFftValid ? g_waterSrv[kWDisp] : NULL;
+        ctx->CSSetShaderResources(1, 1, &fft);
+        ctx->CSSetSamplers(0, 1, &g_waterWrapSmp);
         ctx->CSSetUnorderedAccessViews(0, 5, u, NULL);
         ctx->CSSetShader(g_waterCsField, NULL, 0);
         ctx->Dispatch(256 / 8, 256 / 8, 1);
@@ -934,6 +951,10 @@ static void water_run_field(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, flo
     ctx->CSSetConstantBuffers(2, 1, &oldCb[0]);
     ctx->CSSetConstantBuffers(13, 1, &oldCb[1]);
     ctx->CSSetShaderResources(0, 1, &oldSrv);
+    ctx->CSSetShaderResources(1, 1, &oldSrv1);
+    ctx->CSSetSamplers(0, 1, &oldSmp0);
+    gi_release((IUnknown**)&oldSrv1);
+    gi_release((IUnknown**)&oldSmp0);
     ctx->CSSetUnorderedAccessViews(0, 5, oldUav, NULL);
     if (oldCs != NULL)
     {
@@ -1273,6 +1294,8 @@ static void water_draw_grid(ID3D11DeviceContext* ctx, int nearPs, DrawFn drawFn)
     ctx->IAGetPrimitiveTopology(&oldTopo);
     ctx->RSGetState(&oldRs);
     ctx->VSGetShaderResources(21, 1, &oldVsSrv);
+    ID3D11ShaderResourceView* oldVsField = NULL;
+    ctx->VSGetShaderResources(24, 1, &oldVsField);
     ctx->VSGetConstantBuffers(12, 1, &oldVsCb);
     if (bindShadow)
     {
@@ -1286,6 +1309,8 @@ static void water_draw_grid(ID3D11DeviceContext* ctx, int nearPs, DrawFn drawFn)
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ctx->RSSetState(g_waterRs);
     ctx->VSSetShaderResources(21, 1, &g_waterSrv[kWDisp]);
+    ID3D11ShaderResourceView* fieldSrv = (g_waterFieldReady && g_waterInteract) ? g_waterFieldSrv[2] : NULL;
+    ctx->VSSetShaderResources(24, 1, &fieldSrv);
     ctx->VSSetConstantBuffers(12, 1, &g_waterCb);
 
     water_draw_with_ps(ctx, ps, foxPs, water_issue_grid, reinterpret_cast<void*>(drawFn), 0, 0, 0);
@@ -1295,6 +1320,8 @@ static void water_draw_grid(ID3D11DeviceContext* ctx, int nearPs, DrawFn drawFn)
     ctx->IASetPrimitiveTopology(oldTopo);
     ctx->RSSetState(oldRs);
     ctx->VSSetShaderResources(21, 1, &oldVsSrv);
+    ctx->VSSetShaderResources(24, 1, &oldVsField);
+    gi_release((IUnknown**)&oldVsField);
     ctx->VSSetConstantBuffers(12, 1, &oldVsCb);
     if (bindShadow)
     {
@@ -1633,6 +1660,9 @@ static void water_river_obstacles(ID3D11DeviceContext* ctx, ID3D11Buffer* vsScen
     ID3D11ComputeShader* oCs = NULL;
     ID3D11Buffer* oCb[2] = { NULL, NULL };
     ID3D11ShaderResourceView* oSrv[2] = { NULL, NULL };
+    ID3D11ShaderResourceView* oSrv2 = NULL;
+    ID3D11Buffer* oCb5 = NULL;
+    ID3D11SamplerState* oSmp2 = NULL;
     ID3D11UnorderedAccessView* oUav[3] = { NULL, NULL, NULL };
     ID3D11ShaderResourceView* nullSrv[2] = { NULL, NULL };
     ID3D11UnorderedAccessView* nullUav[3] = { NULL, NULL, NULL };
@@ -1647,6 +1677,9 @@ static void water_river_obstacles(ID3D11DeviceContext* ctx, ID3D11Buffer* vsScen
     ctx->CSGetConstantBuffers(2, 1, &oCb[0]);
     ctx->CSGetConstantBuffers(12, 1, &oCb[1]);
     ctx->CSGetShaderResources(0, 2, oSrv);
+    ctx->CSGetShaderResources(2, 1, &oSrv2);
+    ctx->CSGetConstantBuffers(5, 1, &oCb5);
+    ctx->CSGetSamplers(2, 1, &oSmp2);
     ctx->CSGetUnorderedAccessViews(0, 3, oUav);
     {
         ID3D11ShaderResourceView* srv[2] = { g_waterRiverFlowSrv, depth };
@@ -1662,6 +1695,11 @@ static void water_river_obstacles(ID3D11DeviceContext* ctx, ID3D11Buffer* vsScen
         ctx->CSSetConstantBuffers(2, 1, &vsScene);
         ctx->CSSetConstantBuffers(12, 1, &g_waterCb);
         ctx->CSSetShaderResources(0, 2, srv);
+        ID3D11ShaderResourceView* fft = (g_waterFftValid && g_waterSeaRecent) ? g_waterSrv[kWDisp] : NULL;
+        ctx->CSSetShaderResources(2, 1, &fft);
+        ID3D11Buffer* sea = g_waterSeaRecent ? g_waterSeaCb : NULL;
+        ctx->CSSetConstantBuffers(5, 1, &sea);
+        ctx->CSSetSamplers(2, 1, &g_waterWrapSmp);
         ctx->CSSetUnorderedAccessViews(0, 3, uav, NULL);
         ctx->CSSetShader(g_waterCsRiverObs, NULL, 0);
         ctx->Dispatch((dd.Width / 2 + 7) / 8, (dd.Height / 2 + 7) / 8, 1);
@@ -1690,6 +1728,12 @@ static void water_river_obstacles(ID3D11DeviceContext* ctx, ID3D11Buffer* vsScen
     ctx->CSSetConstantBuffers(2, 1, &oCb[0]);
     ctx->CSSetConstantBuffers(12, 1, &oCb[1]);
     ctx->CSSetShaderResources(0, 2, oSrv);
+    ctx->CSSetShaderResources(2, 1, &oSrv2);
+    ctx->CSSetConstantBuffers(5, 1, &oCb5);
+    ctx->CSSetSamplers(2, 1, &oSmp2);
+    gi_release((IUnknown**)&oSrv2);
+    gi_release((IUnknown**)&oCb5);
+    gi_release((IUnknown**)&oSmp2);
     ctx->CSSetUnorderedAccessViews(0, 3, oUav, NULL);
     gi_release((IUnknown**)&oCs);
     for (int i = 0; i < 2; ++i)
@@ -2076,10 +2120,38 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
                 obj->Release();
             }
         }
-        if ((now - g_waterLastAny) > 0.004 && g_waterFieldReady && g_waterInteract)
+        if ((now - g_waterLastAny) > 0.004 && g_waterFieldReady && g_waterInteract && slot < 2 &&
+            g_waterCsRiverObs != NULL && water_river3d_prepare_locked(dev))
+        {
+            // Ocean (Mother Base): obstacles from depth against sea level + FFT waves (legs, hulls, Snake
+            // swimming), field in river mode with wave impacts at the legs (foam + slaps synced with the crests)
+            ID3D11Buffer* vsScene = NULL;
+            ID3D11ShaderResourceView* depth = NULL;
+            ctx->VSGetConstantBuffers(2, 1, &vsScene);
+            ctx->PSGetShaderResources(13, 1, &depth);
+            if (vsScene != NULL && depth != NULL)
+            {
+                float fdt = g_waterLastField < 0.0 ? 0.016f : (float)(now - g_waterLastField);
+                fdt = fdt < 0.0f ? 0.0f : (fdt > 0.05f ? 0.05f : fdt);
+                g_waterSeaRecent = g_waterSeaCopied;
+                water_river_obstacles(ctx, vsScene, depth);
+                g_waterFieldRiverMode = 1;
+                g_waterFieldOceanImpact = 1;
+                water_run_field(ctx, vsScene, fdt);
+                g_waterFieldRiverMode = 0;
+                g_waterFieldOceanImpact = 0;
+                g_waterFieldDt = fdt;
+                g_waterLastField = now;
+                g_waterOceanObstacles = 1;
+            }
+            gi_release((IUnknown**)&vsScene);
+            gi_release((IUnknown**)&depth);
+        }
+        else if ((now - g_waterLastAny) > 0.004 && g_waterFieldReady && g_waterInteract)
         {
             ID3D11Buffer* sceneCb = NULL;
             ctx->PSGetConstantBuffers(2, 1, &sceneCb);
+            g_waterOceanObstacles = 0;
             if (sceneCb != NULL)
             {
                 float fdt = g_waterLastField < 0.0 ? 0.016f : (float)(now - g_waterLastField);

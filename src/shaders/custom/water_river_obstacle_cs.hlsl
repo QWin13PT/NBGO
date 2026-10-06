@@ -22,6 +22,30 @@ RWTexture2D<uint> g_flowVel : register(u1);
 // diagnostics (plugin log every 5 s): [0] px with depth, [1] in window, [2] over river, [3] obstacle,
 // [4] open water, [5] flow map coverage at the eye, [8..10] eye from m_view, [11..13] m_eyepos
 RWBuffer<uint> g_diag : register(u2);
+// Ocean (no river under the point): surface = sea level + our FFT wave height there. b5 = copy of Fox's ocean
+// cVSObject (m_world row 1 w = sea level), t2 = FFT displacement (3 cascades), s2 = wrap sampler.
+cbuffer cSeaObject : register(b5)
+{
+    float4 g_seaObj[8];
+};
+Texture2DArray<float4> g_fftDisp : register(t2);
+SamplerState g_wrap : register(s2);
+
+float2 OceanSurfaceAt(float2 xz)
+{
+    if (g_w13.y < 0.5)
+    {
+        return 0.0;
+    }
+    float sea = g_w7.w != 0.0 ? g_w7.w : g_seaObj[5].w;
+    float h = 0.0;
+    if (g_w7.z > 0.5)
+    {
+        h = (g_fftDisp.SampleLevel(g_wrap, float3(xz / g_w4.x, 0), 0).y + g_fftDisp.SampleLevel(g_wrap, float3(xz / g_w4.y, 1), 0).y +
+             g_fftDisp.SampleLevel(g_wrap, float3(xz / g_w4.z, 2), 0).y) * g_w1.x;
+    }
+    return float2(sea + h, 1.0);
+}
 
 #define FIELD_N 256
 #define FIELD_CELL 0.25
@@ -75,7 +99,7 @@ void main(uint3 id : SV_DispatchThreadID)
         g_diag[13] = asuint(g_eyepos.z);
         g_diag[5] = uint(RiverSurfaceAt(e.xz).y > 0.5);
     }
-    if (px.x >= w || px.y >= h || g_w10.w < 0.5)
+    if (px.x >= w || px.y >= h || (g_w10.w < 0.5 && g_w13.y < 0.5))   // no river map and no sea
     {
         return;
     }
@@ -98,7 +122,11 @@ void main(uint3 id : SV_DispatchThreadID)
     float2 s = RiverSurfaceAt(p.xz);
     if (s.y < 0.5)
     {
-        return;   // no river here
+        s = OceanSurfaceAt(p.xz);
+    }
+    if (s.y < 0.5)
+    {
+        return;   // no water here
     }
     InterlockedAdd(g_diag[2], 1u);
     float dy = p.y - s.x;

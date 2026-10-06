@@ -110,68 +110,125 @@ float3 SceneLinear(float2 uv, float3 tmParam)
 }
 
 // Screen-space reflection against Fox's scene depth (t13, no water in it). Returns rgb + hit weight.
-float4 TraceSsr(float3 wp, float3 r, float viewZ, float jitter, float3 tmParam)
+// Screen-space reflection, marched in SCREEN space (one sample every ~1/40 of the ray's screen length, no
+// per-pixel jitter: the old 12 world-space steps with noise jitter gave speckle "dots" and missed thin
+// geometry), perspective-correct depth along the ray, 6-step binary refinement, thickness test, fade at the
+// screen edges / ray end. roughBlur (uv) softens the hit by the local wave roughness.
+float4 TraceSsr(float3 wp, float3 r, float viewZ, float roughBlur, float3 tmParam)
 {
-    const int kSteps = 12;
-    float maxDist = clamp(viewZ * 1.5, 30.0, 300.0);
-    float tPrev = 0.0;
-    float2 uvHit = 0.0;
+    const int kSteps = 40;
+    float maxDist = clamp(viewZ * 2.0, 40.0, 600.0);
+    float2 uv0, uv1;
+    float z0, z1;
+    if (!WProjectToUv(wp, uv0, z0))
+    {
+        return 0.0;
+    }
+    float3 pEnd = wp + r * maxDist;
+    if (!WProjectToUv(pEnd, uv1, z1))
+    {
+        // ray leaves through the near plane: shorten it to stay in front of the camera
+        maxDist *= 0.25;
+        pEnd = wp + r * maxDist;
+        if (!WProjectToUv(pEnd, uv1, z1))
+        {
+            return 0.0;
+        }
+    }
+    // clip the screen segment to the viewport so all steps are useful
+    float2 d = uv1 - uv0;
+    float tEdge = 1.0;
+    if (d.x > 1e-6) tEdge = min(tEdge, (1.0 - uv0.x) / d.x);
+    if (d.x < -1e-6) tEdge = min(tEdge, -uv0.x / d.x);
+    if (d.y > 1e-6) tEdge = min(tEdge, (1.0 - uv0.y) / d.y);
+    if (d.y < -1e-6) tEdge = min(tEdge, -uv0.y / d.y);
+    tEdge = saturate(tEdge);
+    float invZ0 = 1.0 / max(z0, 1e-3);
+    float invZ1 = 1.0 / max(z1, 1e-3);
+    float aPrev = 0.0;
     float hit = 0.0;
+    float2 uvHit = 0.0;
     [loop]
     for (int i = 1; i <= kSteps; ++i)
     {
-        float f = (float(i) - jitter) / float(kSteps);
-        float t = maxDist * f * f + 0.3;
-        float3 p = wp + r * t;
-        float2 uv;
-        float rz;
-        if (!WProjectToUv(p, uv, rz) || any(uv < 0.0) || any(uv > 1.0))
+        float a = tEdge * float(i) / float(kSteps);
+        float2 uv = uv0 + d * a;
+        float rz = 1.0 / lerp(invZ0, invZ1, a);   // perspective-correct view depth along the ray
+        float dep = g_foxDepth.SampleLevel(g_samplerPointClamp, uv, 0).x;
+        if (dep <= 0.0)
         {
-            break;
+            aPrev = a;
+            continue;   // sky (reflection of the sky is SkyRadiance)
         }
-        float d = g_foxDepth.SampleLevel(g_samplerPointClamp, uv, 0).x;
-        if (d <= 0.0)
+        float sz = WViewZFromDepth(dep);
+        float thick = max(1.0, rz * 0.05);
+        if (rz > sz + 0.03 && rz - sz < thick)
         {
-            tPrev = t;
-            continue;   // sky: keep marching (sky is handled by SkyRadiance)
-        }
-        float sz = WViewZFromDepth(d);
-        float thick = max(1.5, t * 0.08);
-        if (rz > sz + 0.05 && rz - sz < thick)
-        {
-            // binary refine between tPrev and t
-            float a = tPrev;
-            float b = t;
+            float lo = aPrev;
+            float hi = a;
             [unroll]
-            for (int j = 0; j < 4; ++j)
+            for (int j = 0; j < 6; ++j)
             {
-                float m = 0.5 * (a + b);
-                float2 uvm;
-                float rzm;
-                WProjectToUv(wp + r * m, uvm, rzm);
+                float m = 0.5 * (lo + hi);
+                float2 uvm = uv0 + d * m;
+                float rzm = 1.0 / lerp(invZ0, invZ1, m);
                 float szm = WViewZFromDepth(max(g_foxDepth.SampleLevel(g_samplerPointClamp, uvm, 0).x, 1e-6));
                 if (rzm > szm)
                 {
-                    b = m;
-                    uvHit = uvm;
+                    hi = m;
                 }
                 else
                 {
-                    a = m;
+                    lo = m;
                 }
             }
-            if (all(uvHit == 0.0))
-            {
-                uvHit = uv;
-            }
-            float2 e = saturate(min(uvHit, 1.0 - uvHit) * 12.0);
-            hit = e.x * e.y * saturate(1.0 - f * f);
+            uvHit = uv0 + d * hi;
+            float2 e = saturate(min(uvHit, 1.0 - uvHit) * 10.0);
+            hit = e.x * e.y * saturate((1.0 - hi / max(tEdge, 1e-3)) * 4.0 + 0.2);
             break;
         }
-        tPrev = t;
+        aPrev = a;
     }
-    float3 c = hit > 0.0 ? SceneLinear(uvHit, tmParam) : 0.0;
+    if (hit <= 0.0)
+    {
+        return 0.0;
+    }
+    float3 c = SceneLinear(uvHit, tmParam);
+    if (roughBlur > 0.0005)
+    {
+        c = (c * 2.0 + SceneLinear(uvHit + float2(roughBlur, 0.0), tmParam) + SceneLinear(uvHit - float2(roughBlur, 0.0), tmParam) +
+             SceneLinear(uvHit + float2(0.0, roughBlur), tmParam) + SceneLinear(uvHit - float2(0.0, roughBlur), tmParam)) / 6.0;
+    }
     return float4(c, hit);
+}
+
+// Sun glint: a tiny wave facet that mirrors the sun straight into the eye. Each 11 cm cell of sea holds a few
+// micro-facets whose normals scatter around the wave normal with the sub-pixel slope variance; a cell glints
+// when one of its facets lands within a few sun-disc radii of the mirror direction. Facets live ~0.12 s
+// (cross-faded). Returns the glint radiance factor (x sun colour by the caller).
+float SunGlint(float3 wpos, float3 N, float3 V, float3 L, float slopeVar, float time)
+{
+    float2 cell = floor(wpos.xz * 9.0);
+    float tt = time * 8.0;
+    float slot = floor(tt);
+    float fr = tt - slot;
+    float3 H = normalize(V + L);
+    float sigma = sqrt(max(slopeVar, 0.002)) * 0.6;
+    float g = 0.0;
+    [unroll]
+    for (int k = 0; k < 2; ++k)
+    {
+        float sl = slot + k;
+        float w = k == 0 ? 1.0 - fr : fr;
+        float2 jit = float2(WHash12(cell + sl * 0.37), WHash12(cell.yx + sl * 1.13)) * 2.0 - 1.0;
+        float3 n = normalize(N + float3(jit.x, 0.0, jit.y) * sigma * 2.5);
+        float c = dot(n, H);
+        // sun disc ~0.0047 rad, widened x4 (pixel footprint + eye): tight lobe on the mirror direction
+        float lobe = exp(-(1.0 - c) / 2.0e-5);
+        float present = step(0.55, WHash12(cell * 1.7 + sl));   // ~45 % of the cells hold a facet this slot
+        g += lobe * present * w;
+    }
+    return g;
 }
 
 // Sky seen in direction r. Fox draws its sky after the ocean (VERIFIED, water2_ocean_mb pre-ocean frame),
@@ -213,7 +270,19 @@ OceanOut OceanMain(OceanIn i)
     float dayNight = saturate((sunDirAtm.y - 0.04) * 14.0 + 1.0) + saturate(1.0 - (sunDirAtm.y + 0.24) * 14.0) * 0.5;
     dayNight *= dayNight;
 #if MGSVCS_OCEAN_SHADOW
-    float shadow = WFoxSunShadow(g_foxShadow, i.shadow.xyz, viewZ);
+    // Per-pixel at the displaced surface, 5 taps 15 cm apart (the per-vertex shadow position of the grid
+    // smeared and crawled with the waves). The surface is a mirror: this shadow gates the sun glint /
+    // highlight. The water BODY is shadowed softer (shadowBody, below): its light is scattered at depth.
+    float shadow = 0.0;
+    {
+        const float2 o[5] = { float2(0, 0), float2(0.15, 0), float2(-0.15, 0), float2(0, 0.15), float2(0, -0.15) };
+        [unroll]
+        for (int k = 0; k < 5; ++k)
+        {
+            shadow += WFoxSunShadow(g_foxShadow, WShadowPosOfWorld(wp + float3(o[k].x, 0.0, o[k].y)), viewZ);
+        }
+        shadow *= 0.2;
+    }
 #else
     float shadow = 1.0;
 #endif
@@ -303,7 +372,19 @@ OceanOut OceanMain(OceanIn i)
     {
         float Ls = saturate(L.y);
         float Fs = WFresnelSchlick(Ls, 0.02);
-        float3 Ed = sunColor * Ls * (1.0 - Fs) * shadow * dayNight + sunColor * 0.35 * float3(0.75, 0.9, 1.15) * dayNight;
+        float shadowBody = shadow;
+#if MGSVCS_OCEAN_SHADOW
+        {
+            // light scattered back up comes from 1-6 m down, where the shadow is blurred and displaced along
+            // the refracted sun ray
+            float3 Lr = -refract(-L, float3(0.0, 1.0, 0.0), 1.0 / 1.333);
+            float3 dn = -Lr / max(Lr.y, 0.2);
+            shadowBody = (WFoxSunShadow(g_foxShadow, WShadowPosOfWorld(wp + dn * 1.0), viewZ) +
+                          WFoxSunShadow(g_foxShadow, WShadowPosOfWorld(wp + dn * 3.0), viewZ) +
+                          WFoxSunShadow(g_foxShadow, WShadowPosOfWorld(wp + dn * 6.0), viewZ) + shadow) * 0.25;
+        }
+#endif
+        float3 Ed = sunColor * Ls * (1.0 - Fs) * shadowBody * dayNight + sunColor * 0.35 * float3(0.75, 0.9, 1.15) * dayNight;
         body = Ed * 0.33 * bbW / (aW + bbW) * g_w15.w;
     }
 
@@ -313,9 +394,10 @@ OceanOut OceanMain(OceanIn i)
     float ssrHit = 0.0;
     // SSR only where the reflection is strong enough to see (Fresnel): looking down at the sea the
     // water reflects ~2-4 % and the march would cost the most for nothing (preview: 12 of 20 ms).
-    if (s.copy && s.ssr > 0.5 && F > 0.05)
+    if (s.copy && s.ssr > 0.5)
     {
-        float4 ssr = TraceSsr(wp, R, viewZ, WIgn(pixel), tmParam);
+        // softened by the sub-pixel wave roughness, more with distance to what is reflected
+        float4 ssr = TraceSsr(wp, R, viewZ, saturate(sqrt(slopeVar) * 0.08), tmParam);
         refl = lerp(sky, ssr.rgb, ssr.a);
         ssrHit = ssr.a;
     }
@@ -375,15 +457,24 @@ OceanOut OceanMain(OceanIn i)
     float a2 = clamp(0.0035 + slopeVar, 0.0006, 0.6);
     float3 spec = WSunSpecular(N, V, L, a2, 0.02, sunColor) * s.specBoost;
     float glitterFade = saturate(1.0 - viewZ / 400.0);
-    if (s.glitter > 0.0)
+    float3 dWx = ddx(wp);   // screen derivatives outside the branch (undefined in divergent flow)
+    float3 dWy = ddy(wp);
+    if (s.glitter > 0.0 && glitterFade > 0.0)
     {
-        float2 cell = floor(wp.xz * 9.0);
-        float flick = floor(s.time * 6.0);
-        float2 jit = float2(WHash12(cell + flick * 0.37), WHash12(cell.yx + flick * 1.13)) * 2.0 - 1.0;
-        float3 Ng = normalize(N + float3(jit.x, 0.0, jit.y) * 0.12);
-        float3 g = WSunSpecular(Ng, V, L, 0.0008, 0.02, sunColor);
-        float mask = step(0.82, WHash12(cell * 1.7 + flick));
-        spec += g * mask * s.glitter * glitterFade * 0.6;
+        // sun glints (facets mirroring the sun) + the four-point star they make in an eye / camera
+        // (diffraction spikes): neighbours along the screen axes 2..24 px away that glint add a fading spike.
+        float Fg = WFresnelSchlick(saturate(dot(normalize(V + L), V)), 0.02);
+        float glint = SunGlint(wp, N, V, L, slopeVar, s.time);
+        float star = 0.0;
+        [unroll]
+        for (int k = 1; k <= 4; ++k)
+        {
+            float px = k * k * 1.5;                       // 1.5, 6, 13.5, 24 px
+            float fall = exp(-float(k) * 0.9);
+            star += (SunGlint(wp + dWx * px, N, V, L, slopeVar, s.time) + SunGlint(wp - dWx * px, N, V, L, slopeVar, s.time) +
+                     SunGlint(wp + dWy * px, N, V, L, slopeVar, s.time) + SunGlint(wp - dWy * px, N, V, L, slopeVar, s.time)) * fall;
+        }
+        spec += sunColor * Fg * (glint * 40.0 + star * 6.0) * s.glitter * glitterFade;
     }
     float aureole = pow(saturate(dot(R, L)), 6.0) * 0.06 * s.glitter;
     spec += sunColor * aureole * F;

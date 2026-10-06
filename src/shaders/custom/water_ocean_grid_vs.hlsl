@@ -55,6 +55,7 @@ cbuffer cMgsvcsWater : register(b12)
 };
 
 Texture2DArray g_fftDisp : register(t21);
+Texture2D g_field : register(t24);   // interaction field (water_field_cs): x height, toroidal world / 64 m
 SamplerState g_samplerLinearWrap : register(s10);
 
 struct VsOut
@@ -105,6 +106,12 @@ VsOut main(uint vid : SV_VertexID)
             disp += g_fftDisp.SampleLevel(g_samplerLinearWrap, float3(xz / tile, c), lod).xyz;
         }
         disp *= fade;
+    }
+    // wakes, slaps at the legs, ripples (interaction field, 64 m around the camera)
+    if (g_w0.x > 0.5 && g_w5.x > 0.5)
+    {
+        float valid = saturate((g_w5.w * 0.5 - 2.0 - max(abs(xz.x - g_eyepos.x), abs(xz.y - g_eyepos.z))) / 4.0);
+        disp.y += g_field.SampleLevel(g_samplerLinearWrap, xz / g_w5.w, 0).x * valid;
     }
     float3 wp = float3(xz.x + disp.x, seaLevel + disp.y, xz.y + disp.z);
 

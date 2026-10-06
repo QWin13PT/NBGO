@@ -299,7 +299,7 @@ RWTexture2D<uint> g_marks : register(u1);
 
 void WMarkContact(float3 wp, float behind)
 {
-    if (W_ONLINE && g_w5.x > 0.5 && behind >= 0.0 && behind < 0.35)
+    if (W_ONLINE && g_w5.x > 0.5 && g_w12.w < 0.5 && behind >= 0.0 && behind < 0.35)   // g_w12.w: obstacle pass feeds the field
     {
         float cell = g_w5.w / 256.0;
         int2 c = int2(floor(wp.xz / cell));
