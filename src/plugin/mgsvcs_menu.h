@@ -298,7 +298,12 @@ static void menu_save(void)
     ok &= ini_set_int("water", "follow_game_wind", g_waterFollowWind);
     ok &= ini_set_float("water", "fetch", g_waterFetch);
     ok &= ini_set_float("water", "spread", g_waterSpread);
-    ok &= ini_set_float("water", "swell", g_waterSwell);
+    ok &= ini_set_int("water", "ocean_type", g_waterOcean);
+    ok &= ini_set_float("water", "swell_height", g_waterSwell);
+    ok &= ini_set_float("water", "swell_period", g_waterSwellPeriod);
+    ok &= ini_set_float("water", "swell_dir", g_waterSwellDir);
+    ok &= ini_set_int("water", "body_physical", g_waterPhysBody);
+    ok &= ini_set_float("water", "body_brightness", g_waterBodyBright);
     ok &= ini_set_float("water", "fade_end", g_waterFadeEnd);
     ok &= ini_set_float("water", "detail", g_waterDetail);
     ok &= ini_set_float("water", "intensity", g_waterIntensity);
@@ -532,7 +537,9 @@ static void menu_draw_ui(void)
                 }
                 ImGui::SliderFloat("Fetch (km)##water", &g_waterFetch, 1.0f, 500.0f, "%.0f");
                 ImGui::SliderFloat("Directional spread##water", &g_waterSpread, 1.0f, 30.0f, "%.1f");
-                ImGui::SliderFloat("Swell (long waves from distant storms)##water", &g_waterSwell, 0.0f, 1.0f, "%.2f");
+                ImGui::SliderFloat("Swell height (m)##water", &g_waterSwell, 0.0f, 5.0f, "%.2f");
+                ImGui::SliderFloat("Swell period (s)##water", &g_waterSwellPeriod, 5.0f, 20.0f, "%.1f");
+                ImGui::SliderFloat("Swell direction (deg off wind)##water", &g_waterSwellDir, -180.0f, 180.0f, "%.0f");
                 ImGui::SliderFloat("Wave fade distance (m)##water", &g_waterFadeEnd, 50.0f, 3000.0f, "%.0f");
                 ImGui::SliderFloat("Fine ripples##water", &g_waterDetail, 0.0f, 2.0f, "%.2f");
                 menu_help("Wind, fetch (distance the wind blows over open water), spread and swell rebuild "
@@ -568,6 +575,30 @@ static void menu_draw_ui(void)
                 ImGui::SliderFloat("Foam lifetime (s)##water", &g_waterFoamDecay, 0.1f, 10.0f, "%.1f");
                 ImGui::SliderFloat("Shore / contact foam width (m)##water", &g_waterShore, 0.05f, 6.0f, "%.2f");
                 ImGui::TreePop();
+            }
+            {
+                const char* cur = g_waterOcean < kWaterOceanCount ? kWaterOceans[g_waterOcean].name : "Custom (sliders)";
+                if (ImGui::BeginCombo("Ocean##water", cur))
+                {
+                    for (int i = 0; i <= kWaterOceanCount; ++i)
+                    {
+                        const char* n = i < kWaterOceanCount ? kWaterOceans[i].name : "Custom (sliders)";
+                        if (ImGui::Selectable(n, g_waterOcean == i))
+                        {
+                            g_waterOcean = i;
+                            water_apply_ocean_preset(i);
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+                menu_help("Real typical conditions per ocean: wind, fetch and swell (wave size and rhythm) and the water "
+                    "type (Jerlov: how clear, how blue / green). Mother Base is off the Seychelles: Indian Ocean.");
+                bool pb = g_waterPhysBody != 0;
+                if (ImGui::Checkbox("Physical water colour (light absorbed / scattered)##water", &pb))
+                {
+                    g_waterPhysBody = pb ? 1 : 0;
+                }
+                ImGui::SliderFloat("Water body brightness##water", &g_waterBodyBright, 0.2f, 5.0f, "%.2f");
             }
             if (ImGui::TreeNodeEx("Weather##water", ImGuiTreeNodeFlags_DefaultOpen))
             {

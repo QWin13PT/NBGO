@@ -40,7 +40,54 @@ static float g_waterWindDir = 37.0f;   // degrees, used when g_waterFollowWind =
 static int g_waterFollowWind = 1;      // wind direction from Fox's ocean material (cVSMaterial[1].xy)
 static float g_waterFetch = 80.0f;     // km
 static float g_waterSpread = 6.0f;
-static float g_waterSwell = 0.3f;     // distant-storm swell: 0..1 -> 0..1.2 m significant height (11 s, 30 deg off the wind)
+static float g_waterSwell = 0.6f;      // distant-storm swell, significant height (m)
+static float g_waterSwellPeriod = 11.0f;   // s
+static float g_waterSwellDir = 40.0f;      // degrees off the wind
+// Ocean presets: real typical conditions + Jerlov water type (absorption a, scattering b at ~650 / 550 / 450 nm,
+// 1/m; Morel / Smith-Baker clear-water values plus particles, Jerlov 1976 classes). The colour of deep water
+// follows from bb / (a + bb), the clarity from a + b.
+struct WaterOceanPreset
+{
+    const char* name;
+    float wind, fetch, swellHs, swellT, swellDir, spread;
+    float a[3], b[3];
+};
+static const WaterOceanPreset kWaterOceans[] = {
+    // Mother Base sits off the Seychelles: SE trade winds, clear oligotrophic water (Jerlov IB)
+    { "Indian Ocean (Seychelles)", 5.5f, 400.0f, 0.6f, 11.0f, 40.0f, 6.0f, { 0.40f, 0.065f, 0.022f }, { 0.045f, 0.055f, 0.065f } },
+    { "Tropical Pacific", 7.0f, 800.0f, 1.2f, 13.0f, 25.0f, 6.0f, { 0.38f, 0.062f, 0.018f }, { 0.035f, 0.040f, 0.050f } },
+    { "North Atlantic", 10.0f, 600.0f, 2.0f, 12.0f, 20.0f, 5.0f, { 0.43f, 0.100f, 0.080f }, { 0.160f, 0.190f, 0.210f } },
+    { "Mediterranean", 5.0f, 150.0f, 0.3f, 7.0f, 10.0f, 7.0f, { 0.38f, 0.063f, 0.020f }, { 0.030f, 0.035f, 0.045f } },
+    { "Caribbean", 4.5f, 300.0f, 0.4f, 9.0f, 30.0f, 7.0f, { 0.38f, 0.062f, 0.018f }, { 0.050f, 0.060f, 0.070f } },
+    { "Southern Ocean", 12.0f, 1000.0f, 3.0f, 15.0f, 15.0f, 4.0f, { 0.42f, 0.085f, 0.060f }, { 0.120f, 0.140f, 0.160f } },
+    { "Coastal (murky)", 7.0f, 60.0f, 0.5f, 8.0f, 30.0f, 6.0f, { 0.48f, 0.170f, 0.320f }, { 0.550f, 0.600f, 0.650f } },
+};
+static const int kWaterOceanCount = (int)(sizeof(kWaterOceans) / sizeof(kWaterOceans[0]));
+static int g_waterOcean = 0;               // preset index; kWaterOceanCount = custom (sliders)
+static float g_waterAbsorb[3] = { 0.40f, 0.065f, 0.022f };
+static float g_waterScatter[3] = { 0.045f, 0.055f, 0.065f };
+static int g_waterPhysBody = 1;            // physical water colour (Jerlov) instead of Fox's palette
+static float g_waterBodyBright = 2.0f;     // compensates single-scattering + sky-irradiance approximations
+
+static void water_apply_ocean_preset(int i)
+{
+    if (i < 0 || i >= kWaterOceanCount)
+    {
+        return;
+    }
+    const WaterOceanPreset* o = &kWaterOceans[i];
+    g_waterWind = o->wind;
+    g_waterFetch = o->fetch;
+    g_waterSwell = o->swellHs;
+    g_waterSwellPeriod = o->swellT;
+    g_waterSwellDir = o->swellDir;
+    g_waterSpread = o->spread;
+    for (int c = 0; c < 3; ++c)
+    {
+        g_waterAbsorb[c] = o->a[c];
+        g_waterScatter[c] = o->b[c];
+    }
+}     // distant-storm swell: 0..1 -> 0..1.2 m significant height (11 s, 30 deg off the wind)
 static float g_waterFoamBias = 0.75f;  // Jacobian below this makes whitecaps
 static float g_waterFoamDecay = 2.5f;  // seconds
 static int g_waterRiver = 0;   // human 2026-10-05: our river shading is not better than Fox -> Fox by default (v2 augments Fox instead)
@@ -156,7 +203,7 @@ static ID3D11UnorderedAccessView* g_waterUav[9];
 enum { kWH0 = 0, kWA0, kWB0, kWA1, kWB1, kWDisp, kWSlope, kWFoam0, kWFoam1 };
 static int g_waterFoamPing = 0;
 static int g_waterH0Valid = 0;
-static float g_waterH0Key[6] = { 0, 0, 0, 0, 0, 0 };
+static float g_waterH0Key[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
 static int g_waterFftValid = 0;
 // interaction field (water_field_cs): state ping-pong, shading output, marks, centre
 static ID3D11ComputeShader* g_waterCsField = NULL;
@@ -393,7 +440,7 @@ static int water_prepare_locked(ID3D11Device* dev)
     if (ok)
     {
         D3D11_BUFFER_DESC bd = {};
-        bd.ByteWidth = 14 * 16;
+        bd.ByteWidth = 16 * 16;   // g_waterCb and g_waterFftCb: 64 floats (cb arrays below are 64)
         bd.Usage = D3D11_USAGE_DEFAULT;
         bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         ok = SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_waterCb)) && SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_waterFftCb));
@@ -611,9 +658,9 @@ static void water_on_create_ps(const void* bytecode, SIZE_T length, ID3D11PixelS
     }
 }
 
-static void water_fill_params(float p[56], float time)
+static void water_fill_params(float p[64], float time)
 {
-    memset(p, 0, 56 * sizeof(float));
+    memset(p, 0, 64 * sizeof(float));
     p[0] = 31.0f;
     p[1] = time;
     p[2] = (float)g_waterDebug;
@@ -665,6 +712,14 @@ static void water_fill_params(float p[56], float time)
     p[53] = (float)g_waterSeaRecent;
     p[54] = g_waterCausticUnder;
     p[55] = g_waterCausticReflect;
+    p[56] = g_waterAbsorb[0];                  // g_w14: absorption a (1/m, RGB), w = physical body colour on
+    p[57] = g_waterAbsorb[1];
+    p[58] = g_waterAbsorb[2];
+    p[59] = (float)g_waterPhysBody;
+    p[60] = g_waterScatter[0];                 // g_w15: scattering b (1/m, RGB), w = body brightness
+    p[61] = g_waterScatter[1];
+    p[62] = g_waterScatter[2];
+    p[63] = g_waterBodyBright;
     if (g_waterCausticLight && g_waterSurfRan)
     {
         p[21] = 0.0f;   // the in-water caustics of our ocean / river shaders would double them
@@ -710,8 +765,8 @@ static void water_run_fft(ID3D11DeviceContext* ctx, float time, float dt)
     ID3D11UnorderedAccessView* oldUav[3] = { NULL, NULL, NULL };
     ID3D11ShaderResourceView* nullSrv[3] = { NULL, NULL, NULL };
     ID3D11UnorderedAccessView* nullUav[3] = { NULL, NULL, NULL };
-    float cb[32];
-    float key[6];
+    float cb[64];   // whole g_waterFftCb (UpdateSubresource copies its full size)
+    float key[8];
     const float pi = 3.14159265f;
     float L0 = 1000.0f, L1 = 37.0f, L2 = 5.5f;   // cascade 0: 1 km (swell, fewer repeats), 3.9 m cells
     float dirRad = g_waterWindDir * pi / 180.0f;
@@ -727,6 +782,8 @@ static void water_run_fft(ID3D11DeviceContext* ctx, float time, float dt)
     cb[24] = 4.0f; cb[25] = g_waterFoam > 0.0f ? 1.0f : 0.0f;
     cb[26] = (float)g_waterFollowWind;
     cb[27] = g_waterWeather ? 0.3f : 0.0f;   // cloud cover -> wind (GPU, from Fox's ocean material)
+    cb[28] = g_waterSwellPeriod;
+    cb[29] = g_waterSwellDir;
     ctx->UpdateSubresource(g_waterFftCb, 0, NULL, cb, 0, 0);
 
     ctx->CSGetShader(&oldCs, oldInst, &oldInstCount);
@@ -740,6 +797,7 @@ static void water_run_fft(ID3D11DeviceContext* ctx, float time, float dt)
     ctx->CSSetShaderResources(0, 3, nullSrv);
 
     key[0] = g_waterWind; key[1] = g_waterWindDir; key[2] = g_waterFetch; key[3] = g_waterSpread; key[4] = g_waterSwell; key[5] = 1.0f;
+    key[6] = g_waterSwellPeriod; key[7] = g_waterSwellDir;
     // Following the game's wind: rebuild every frame (cheap, ~0.02 ms; the CPU cannot see the value).
     if (!g_waterH0Valid || g_waterFollowWind || memcmp(key, g_waterH0Key, sizeof(key)) != 0)
     {
@@ -1704,7 +1762,7 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
         if (mainPass && (now - g_waterLastRiverMain) > 0.004)
         {
             // new frame: flow map from last frame's river surfaces, then start a fresh list
-            float params[56];
+            float params[64];
             water_fill_params(params, (float)fmod(now, 256.0));
             ctx->UpdateSubresource(g_waterCb, 0, NULL, params, 0, 0);
             g_waterRiverFlowDrawn = 0;
@@ -1827,7 +1885,7 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
 // map around the camera (water_surface_cs) from last frame's river map / field / FFT and sea level. Returns 1
 // with the map and our constants to bind (t17, b11), 0 when there is no water near or caustics are off.
 static int water_caustics_prepare(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, ID3D11ShaderResourceView** surf,
-    ID3D11ShaderResourceView** fftSlope, ID3D11Buffer** waterCb)
+    ID3D11ShaderResourceView** fftSlope, ID3D11Buffer** waterCb, ID3D11Buffer** seaCb)
 {
     if (!g_waterEnable || g_waterLive == 0 || !g_waterCausticLight || g_waterFailed || sceneCb == NULL)
     {
@@ -1848,7 +1906,7 @@ static int water_caustics_prepare(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneC
         g_waterSeaRecent = g_waterSeaCopied && g_waterLastOcean >= 0.0 && (now - g_waterLastOcean) < 2.0;
         if (river || g_waterSeaRecent)
         {
-            float params[56];
+            float params[64];
             g_waterSurfRan = 1;
             water_fill_params(params, (float)fmod(now, 256.0));
             ctx->UpdateSubresource(g_waterCb, 0, NULL, params, 0, 0);
@@ -1898,6 +1956,7 @@ static int water_caustics_prepare(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneC
             *surf = g_waterSurfSrv;
             *fftSlope = (g_waterSeaRecent && g_waterFftValid) ? g_waterSrv[kWSlope] : NULL;
             *waterCb = g_waterCb;
+            *seaCb = g_waterSeaRecent ? g_waterSeaCb : NULL;
             ok = 1;
             if (!g_waterLoggedCaustics)
             {
@@ -1982,7 +2041,7 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
     {
         double now = water_now();
         int newFrame = (now - g_waterLastOcean) > 0.004;
-        float params[56];
+        float params[64];
         if (slot == 0)
         {
             water_remember_near_bindings(ctx);
@@ -2160,6 +2219,12 @@ static float water_clampf(const char* s, float lo, float hi)
 static void water_ini_line(const char* line, const char* val)
 {
     if (strstr(line, "river_3d")) g_waterRiver3d = atoi(val) != 0;
+    else if (strstr(line, "ocean_type")) { g_waterOcean = atoi(val); if (g_waterOcean < kWaterOceanCount) water_apply_ocean_preset(g_waterOcean); }
+    else if (strstr(line, "swell_height")) g_waterSwell = water_clampf(val, 0.0f, 5.0f);
+    else if (strstr(line, "swell_period")) g_waterSwellPeriod = water_clampf(val, 5.0f, 20.0f);
+    else if (strstr(line, "swell_dir")) g_waterSwellDir = water_clampf(val, -180.0f, 180.0f);
+    else if (strstr(line, "body_physical")) g_waterPhysBody = atoi(val) != 0;
+    else if (strstr(line, "body_brightness")) g_waterBodyBright = water_clampf(val, 0.2f, 5.0f);
     else if (strstr(line, "weather_waves")) g_waterWeather = atoi(val) != 0;
     else if (strstr(line, "rain_ripples")) g_waterRainRipples = water_clampf(val, 0.0f, 3.0f);
     else if (strstr(line, "caustics_light")) g_waterCausticLight = atoi(val) != 0;
@@ -2199,7 +2264,6 @@ static void water_ini_line(const char* line, const char* val)
     else if (strstr(line, "wind_dir")) g_waterWindDir = water_clampf(val, -360.0f, 360.0f);
     else if (strstr(line, "fetch")) g_waterFetch = water_clampf(val, 1.0f, 1000.0f);
     else if (strstr(line, "spread")) g_waterSpread = water_clampf(val, 1.0f, 30.0f);
-    else if (strstr(line, "swell")) g_waterSwell = water_clampf(val, 0.0f, 1.0f);
     else if (strstr(line, "river")) g_waterRiver = atoi(val) != 0;
     else if (strstr(line, "ripples")) g_waterRipple = water_clampf(val, 0.0f, 3.0f);
     else if (strstr(line, "interaction")) g_waterInteract = atoi(val) != 0;

@@ -288,6 +288,25 @@ OceanOut OceanMain(OceanIn i)
     float3 skyHorizon = float3(0.135, 0.22, 0.28) * exposureAdapt * sunFactor * 4.2;
     float3 body = ambient * 1.85;
 
+    // ---- physical water body (ocean preset, Jerlov water type): sunlight enters, is absorbed (red first,
+    // blue last) and partly scattered back up. Deep water leaves R = 0.33 bb / (a + bb) of the downwelling
+    // irradiance (Morel & Prieur 1977; bb = pure-water + 1.8 % of particle scattering). Downwelling = sun
+    // through the surface (Fresnel) + skylight (~35 % of the sun, bluer); x brightness (compensates the
+    // single-scattering / sky approximations). Gives the deep navy of clear tropical water, greens for
+    // particle-rich seas, and with depth below (refraction block) the turquoise of sunlit shallows.
+    bool physBody = W_ONLINE && g_w14.w > 0.5;
+    float3 aW = max(g_w14.xyz, 1e-4);
+    float3 bW = max(g_w15.xyz, 0.0);
+    float3 bbW = float3(0.0003, 0.0009, 0.0024) + 0.018 * bW;
+    float3 KdW = (aW + bbW) * 1.2;
+    if (physBody)
+    {
+        float Ls = saturate(L.y);
+        float Fs = WFresnelSchlick(Ls, 0.02);
+        float3 Ed = sunColor * Ls * (1.0 - Fs) * shadow * dayNight + sunColor * 0.35 * float3(0.75, 0.9, 1.15) * dayNight;
+        body = Ed * 0.33 * bbW / (aW + bbW) * g_w15.w;
+    }
+
     // ---- reflection: SSR, then sky
     float3 sky = SkyRadiance(R, skyZenith, skyHorizon);
     float3 refl = sky;
@@ -305,6 +324,13 @@ OceanOut OceanMain(OceanIn i)
     float thickness = max(sceneZ - viewZ, 0.0) * dist / max(viewZ, 1e-3);
     float3 sigma = (3.0 / s.clarity) * float3(1.6, 0.45, 0.28);
     float3 transmit = exp(-sigma * thickness);
+    if (physBody)
+    {
+        // what is under the surface: seen through the water (view path, beam attenuation with forward
+        // scattering kept) and lit by sunlight that crossed the same depth on the way down
+        float depthV = thickness * saturate(V.y + 0.15);
+        transmit = exp(-(aW + 0.3 * bW) * thickness - KdW * depthV);
+    }
     float3 under = body;
     if (s.copy && s.refraction > 0.0)
     {
@@ -335,7 +361,7 @@ OceanOut OceanMain(OceanIn i)
             float fadeDepth = saturate(thickness * 1.5) * exp(-thickness * 0.12);
             bg *= 1.0 + (caustic - 1.0) * s.caustics * fadeDepth * bedLit * saturate(L.y * 3.0) * dayNight;
         }
-        float3 inscatter = body * (1.0 + 0.35 * sunColor * shadow * saturate(L.y));
+        float3 inscatter = physBody ? body : body * (1.0 + 0.35 * sunColor * shadow * saturate(L.y));
         under = bg * transmit + inscatter * (1.0 - transmit);
     }
 
@@ -366,14 +392,20 @@ OceanOut OceanMain(OceanIn i)
     // ---- foam: whitecaps (FFT Jacobian), shore / contact foam (depth difference)
     float2 foamUv = i.uvz.xy + g_mat[0].xy * g_mat[1].z * 2.0;
     float3 foamTex = g_foxFoam2.Sample(g_samplerLinearWrap, foamUv).xyz;
-    float pattern = saturate(foamTex.y * 1.4 + foamTex.x * 0.4);
+    // two scales of Fox's foam texture (bubbles inside streaks), both riding with the water (rest coordinates)
+    float foamFine = g_foxFoam2.Sample(g_samplerLinearWrap, foamUv * 2.7 + 0.37).y;
+    float pattern = saturate(foamTex.y * 0.75 + foamFine * 0.45 + foamTex.x * 0.2);
     float shoreDepth = max(sceneZ - viewZ, 0.0);
     float shore = saturate(1.0 - shoreDepth / s.shoreWidth);
-    float shoreFoam = shore * saturate(pattern * 1.5 + shore * shore - 0.2);
-    // Whitecaps: coverage from the Jacobian history, broken into lacy patches by the foam texture and
-    // pushed onto the crests (height), instead of solid blobs.
+    // surf: shore foam pulses with the waves arriving (more as a crest reaches the shallows)
+    float surf = saturate(0.35 + height * 1.2);
+    float shoreFoam = shore * surf * saturate(pattern * 1.5 + shore * shore - 0.2);
+    // Whitecaps (Sea of Thieves / AC IV approach): foam is born where the FFT waves fold (Jacobian, at the
+    // crests), rides with the wave and decays (whitecap = persistent coverage, 1 = fresh). Ageing dissolves
+    // it against the foam pattern: fresh foam is a solid white sheet, old foam breaks into thin lace.
     float crestMask = saturate(height * 0.8 + 0.6);
-    float capFoam = saturate((whitecap * crestMask - (1.0 - pattern) * 0.55) * 2.2);
+    float fresh = saturate(whitecap * crestMask * 1.15);
+    float capFoam = smoothstep(1.0 - fresh, 1.0 - fresh + 0.22, pattern) * saturate(fresh * 4.0);
     float foamCov = saturate((capFoam + shoreFoam) * s.foam);
     // Fox's foam colour, times the middle of Fox's foam intensity range (1..11): foam is the brightest
     // thing on the sea (albedo ~0.8), not a grey patch.
@@ -381,6 +413,8 @@ OceanOut OceanMain(OceanIn i)
 
     // ---- compose (linear, exposure-adjusted like Fox)
     float3 col = lerp(under, refl, F) + sss;
+    // aerated water under and around fresh foam: bubbles scatter light back up (turquoise glow)
+    col += sunColor * (0.35 + 0.65 * shadow) * float3(0.03, 0.13, 0.12) * saturate(fresh * 1.5) * (1.0 - capFoam) * s.sss * dayNight;
     col = lerp(col, foamColor, foamCov);
     col += spec * (1.0 - foamCov);
     col *= s.intensity;

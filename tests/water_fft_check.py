@@ -44,7 +44,7 @@ def main() -> int:
     total = disp[0, :, :, 1] + disp[1, :, :, 1] + disp[2, :, :, 1]
     hs = 4.0 * total.std()
     print(f"significant wave height (4 sigma, cascade sum at aligned texels): {hs:.2f} m")
-    ok &= 0.2 < hs < 3.0
+    ok &= 0.2 < hs < 8.0   # presets go up to Southern Ocean seas
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1
 

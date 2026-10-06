@@ -31,6 +31,12 @@ Texture2D g_gbufNormal : register(t18);
 Texture2D g_foxShadowMap : register(t19);
 SamplerComparisonState g_shadowCmp : register(s12);
 
+// copy of Fox's ocean tile cVSObject (m_world row 1 w = sea level), bound when the sea was drawn recently
+cbuffer cSeaObject : register(b5)
+{
+    float4 g_seaObj[8];
+};
+
 cbuffer cSunLightCopy : register(b13)
 {
     float4 g_sunLight[9];
@@ -160,12 +166,18 @@ float3 CaFineHessian(float2 xz, float4 surf, float t, float footprint)
         for (int c = 1; c < 3; ++c)
         {
             float tile = c == 1 ? g_cw[4].y : g_cw[4].z;
+            // waves shorter than the blur (pixel footprint, or sun-disc blur of reflected light) average out
+            float wc = saturate(1.5 - footprint * 20.0 / tile);
+            if (wc <= 0.0)
+            {
+                continue;
+            }
             float e = tile / 256.0;
             float3 u0 = float3(xz / tile, c);
             float2 s0 = g_caFftSlope.SampleLevel(g_samplerLinear_Wrap, u0, 0).xy;
             float2 sx = g_caFftSlope.SampleLevel(g_samplerLinear_Wrap, u0 + float3(e / tile, 0, 0), 0).xy;
             float2 sz = g_caFftSlope.SampleLevel(g_samplerLinear_Wrap, u0 + float3(0, e / tile, 0), 0).xy;
-            hs += float3(sx.x - s0.x, sz.y - s0.y, sz.x - s0.x) / e;
+            hs += float3(sx.x - s0.x, sz.y - s0.y, sz.x - s0.x) / e * wc;
         }
         return hs * g_cw[1].x;
     }
@@ -256,6 +268,49 @@ float CaSunShadow(float3 wp, float viewRange)
     return saturate(fade * (1.0 - sh) + sh - g_sunLight[8].w);
 }
 
+// Ocean: sea level is a plane and the FFT waves exist everywhere, so no surface map / window is needed:
+// caustics on struts under the waterline and on platform undersides out to ~400 m.
+float3 CaOcean(float3 P, float3 eye, float3 L, float3 sunColor, float3 sunLight, int2 px, float footprint, float time)
+{
+    float sea = g_cw[7].w != 0.0 ? g_cw[7].w : g_seaObj[5].w;
+    float fadeD = saturate(1.0 - (length(P - eye) - 300.0) / 100.0);
+    if (fadeD <= 0.0)
+    {
+        return 0.0;
+    }
+    float4 oc = float4(0.0, sea, 1e6, 0.0);
+    if (P.y < sea - 0.05 && g_cw[13].z > 0.0)
+    {
+        float depth = sea - P.y;
+        float3 Lr = -refract(-L, float3(0.0, 1.0, 0.0), 1.0 / 1.333);
+        float2 Q = P.xz + Lr.xz / max(Lr.y, 0.2) * depth;
+        float focus = CaFocus(CaFineHessian(Q, oc, time, footprint), depth * (1.0 - 1.0 / 1.333));
+        float fade = saturate(depth * 4.0) * exp(-depth * 0.06);
+        return sunLight * (focus - 1.0) * fade * g_cw[13].z * fadeD;
+    }
+    if (P.y > sea + 0.05 && P.y - sea < 40.0 && g_cw[13].w > 0.0)
+    {
+        float3 N = CaWorldNormal(px);
+        float3 r = float3(-L.x, L.y, -L.z);
+        float facing = saturate(dot(N, -r));
+        if (facing <= 0.0)
+        {
+            return 0.0;
+        }
+        float tDrop = P.y - sea;
+        float2 W = P.xz + L.xz / L.y * tDrop;
+        float tRay = tDrop / L.y;
+        float F = 0.02 + 0.98 * pow(1.0 - L.y, 5.0);
+        float blur = max(footprint, tRay * 0.037);   // 0.53 deg sun disc x 4
+        float focus = CaFocus(CaFineHessian(W, oc, time, blur), -2.0 * tRay);
+        float3 Wp = float3(W.x, sea, W.y);
+        float vis = CaSunShadow(Wp, length(Wp - eye));
+        float fade = saturate(1.0 - tDrop / 40.0);
+        return sunColor * (F * focus * facing * vis * fade * g_cw[13].w * fadeD);
+    }
+    return 0.0;
+}
+
 // Light (HDR, before the albedo multiply is applied by the caller) that caustics add at this pixel.
 //   sunLight: Fox's sun-only diffuse light at the pixel (0 when unknown); returns extra diffuse light.
 float3 WaterCausticLight(float2 uv, int2 px, float viewZ, float3 sunLight)
@@ -266,24 +321,28 @@ float3 WaterCausticLight(float2 uv, int2 px, float viewZ, float3 sunLight)
     }
     float3 P = CaWorldPos(uv, viewZ);
     float3 eye = CaEye();
-    if (any(abs(P.xz - eye.xz) > CA_SURF_SIZE * 0.5 - 2.0))
-    {
-        return 0.0;   // outside the surface map
-    }
-    float edge = saturate((CA_SURF_SIZE * 0.5 - 2.0 - max(abs(P.x - eye.x), abs(P.z - eye.z))) / 6.0);
     float3 L = normalize(CaViewToWorldDir(g_sunLight[0].xyz));
     L = L.y < 0.0 ? -L : L;   // towards the sun
     if (L.y < 0.05)
     {
         return 0.0;
     }
-    float3 sunColor = g_sunLight[1].rgb * g_scene[23].x;
+    float3 sunColor = g_sunLight[1].rgb * g_scene[23].x;   // Fox light units x exposure = light-buffer units (sunlit ~1)
     float3 V = normalize(P - eye);
-    float footprint = viewZ * 2.0 / (abs(g_scene[5].y) * max(g_scene[22].y, 1.0)) / max(abs(V.y), 0.12);   // Fox light units x exposure = light-buffer units (sunlit ~1)
+    float footprint = viewZ * 2.0 / (abs(g_scene[5].y) * max(g_scene[22].y, 1.0)) / max(abs(V.y), 0.12);
     float time = g_cw[0].y;
     float3 extra = 0.0;
-
-    float4 here = CaSurf(P.xz);
+    bool inWindow = all(abs(P.xz - eye.xz) <= CA_SURF_SIZE * 0.5 - 2.0);
+    float4 here = inWindow ? CaSurf(P.xz) : float4(0.0, -1e9, 0.0, 0.0);
+    if (!(here.y > -1e8 && here.z < 1e5) && g_cw[13].y > 0.5)
+    {
+        return CaOcean(P, eye, L, sunColor, sunLight, px, footprint, time);   // no river water here: the sea
+    }
+    if (!inWindow)
+    {
+        return 0.0;   // rivers: outside the surface map
+    }
+    float edge = saturate((CA_SURF_SIZE * 0.5 - 2.0 - max(abs(P.x - eye.x), abs(P.z - eye.z))) / 6.0);
     if (abs(g_cw[10].x - 4.0) < 0.5)
     {
         // debug view 4: r = water above in the surface map, g = point under that water, b = sun-only light

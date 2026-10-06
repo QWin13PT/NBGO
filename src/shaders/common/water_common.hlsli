@@ -71,6 +71,12 @@ static const float4 g_w6 = float4(1.0, 1.0, 1.0, 1.0);
 static const float4 g_w7 = float4(5.0, 0.0, 0.0, 0.0);
 static const float4 g_w8 = float4(0.0, 128.0, 0.25, 0.35);
 static const float4 g_w9 = float4(0.6, 1.0, 0.0, 0.0);
+static const float4 g_w10 = float4(0.0, 0.0, 128.0, 0.0);
+static const float4 g_w11 = float4(1.0, 1.0, 0.0, 0.0);
+static const float4 g_w12 = float4(1.0, 0.0, 0.0, 0.0);
+static const float4 g_w13 = float4(0.0, 0.0, 1.0, 1.0);
+static const float4 g_w14 = float4(0.40, 0.065, 0.022, 1.0);   // Indian Ocean preset, physical colour on
+static const float4 g_w15 = float4(0.045, 0.055, 0.065, 2.0);
 #else
 cbuffer cMgsvcsWater : register(b12)
 {
@@ -83,7 +89,13 @@ cbuffer cMgsvcsWater : register(b12)
     float4 g_w6;   // river: x flow detail, y foam amount, z clarity scale, w ripple strength
     float4 g_w7;   // x frame index, y scene copy valid, z FFT valid, w water height (ocean)
     float4 g_w8;   // river simulation: x on, y window size (m), z cell (m), w flow-map strength
-    float4 g_w9;   // x standing-wave strength, y simulation foam
+    float4 g_w9;   // x standing-wave strength, y simulation foam, z river wave amplitude, w tessellation px
+    float4 g_w10;  // 3D river: x debug, z flow map size, w flow map valid
+    float4 g_w11;  // 3D river: x flow speed, y wave scale
+    float4 g_w12;  // x interaction height, y field valid
+    float4 g_w13;  // caustics: x surface map, y ocean present, z under, w reflected
+    float4 g_w14;  // ocean water type: absorption a (1/m, RGB at ~650/550/450 nm), w = physical body colour on
+    float4 g_w15;  // ocean water type: scattering b (1/m, RGB), w = body brightness
 };
 #endif
 #define W_VERSION        g_w0.x

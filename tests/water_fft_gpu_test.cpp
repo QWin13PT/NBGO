@@ -129,7 +129,11 @@ int main(int argc, char** argv)
         // plugin settings since 2026-10-06: 1 km cascade 0, band split at k 0.6, swell slider (0..1 -> 0..1.2 m)
         cb[0] = 1000.0f;
         cb[9] = 0.6f;
-        cb[13] = (float)atof(getenv("MGSVCS_FFT_PROD"));
+        cb[13] = (float)atof(getenv("MGSVCS_FFT_PROD"));   // swell significant height (m)
+        if (getenv("MGSVCS_FFT_WIND")) cb[6] = (float)atof(getenv("MGSVCS_FFT_WIND"));
+        if (getenv("MGSVCS_FFT_FETCH")) cb[7] = (float)atof(getenv("MGSVCS_FFT_FETCH"));
+        cb[28] = getenv("MGSVCS_FFT_SWELLT") ? (float)atof(getenv("MGSVCS_FFT_SWELLT")) : 11.0f;
+        cb[29] = 40.0f;
     }
     cb[16] = 12.34f; cb[17] = 256.0f; cb[18] = 0.016f;
     cb[20] = 1.0f; cb[21] = 1.1f; cb[22] = 0.55f; cb[23] = 2.5f; cb[24] = 4.0f; cb[25] = 1.0f;

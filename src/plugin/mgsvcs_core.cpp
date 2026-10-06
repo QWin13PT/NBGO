@@ -5642,7 +5642,7 @@ static ID3D11SamplerState* g_sunShadowSmp = NULL;
 static ID3D11Buffer* g_sunLightCopy = NULL;
 static int g_sunLightCopied = 0;
 static int water_caustics_prepare(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, ID3D11ShaderResourceView** surf,
-    ID3D11ShaderResourceView** fftSlope, ID3D11Buffer** waterCb);   // mgsvcs_water.h
+    ID3D11ShaderResourceView** fftSlope, ID3D11Buffer** waterCb, ID3D11Buffer** seaCb);   // mgsvcs_water.h
 static ID3D11Texture2D* g_giTex[2] = { NULL, NULL };     // 0 = raw, 1 = blurred (half res RGBA16F)
 static ID3D11UnorderedAccessView* g_giUav[2] = { NULL, NULL };
 static ID3D11ShaderResourceView* g_giSrv[2] = { NULL, NULL };
@@ -6125,21 +6125,24 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         ID3D11ShaderResourceView* surf = NULL;
         ID3D11ShaderResourceView* fftSlope = NULL;
         ID3D11Buffer* waterCb = NULL;
+        ID3D11Buffer* seaCb = NULL;
         ID3D11ShaderResourceView* oldCa[4] = { NULL, NULL, NULL, NULL };
         ID3D11SamplerState* oldCaSmp = NULL;
-        ID3D11Buffer* oldCaCb[3] = { NULL, NULL, NULL };   // b11, b12 (unused), b13
+        ID3D11Buffer* oldCaCb[3] = { NULL, NULL, NULL };   // b11, b5 (sea level), b13
         int caustics = g_sunLightCopied && g_sunShadowSrv != NULL && g_sunShadowSmp != NULL &&
-            water_caustics_prepare(ctx, sceneCb, &surf, &fftSlope, &waterCb);
+            water_caustics_prepare(ctx, sceneCb, &surf, &fftSlope, &waterCb, &seaCb);
         if (caustics)
         {
             ID3D11ShaderResourceView* ca[4] = { surf, g_giNormalSrv, g_sunShadowSrv, fftSlope };
             ctx->PSGetShaderResources(17, 4, oldCa);
             ctx->PSGetSamplers(12, 1, &oldCaSmp);
             ctx->PSGetConstantBuffers(11, 1, &oldCaCb[0]);
+            ctx->PSGetConstantBuffers(5, 1, &oldCaCb[1]);
             ctx->PSGetConstantBuffers(13, 1, &oldCaCb[2]);
             ctx->PSSetShaderResources(17, 4, ca);
             ctx->PSSetSamplers(12, 1, &g_sunShadowSmp);
             ctx->PSSetConstantBuffers(11, 1, &waterCb);
+            ctx->PSSetConstantBuffers(5, 1, &seaCb);
             ctx->PSSetConstantBuffers(13, 1, &g_sunLightCopy);
         }
         issue(ctx, fn, a, b, c);
@@ -6148,6 +6151,7 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
             ctx->PSSetShaderResources(17, 4, oldCa);
             ctx->PSSetSamplers(12, 1, &oldCaSmp);
             ctx->PSSetConstantBuffers(11, 1, &oldCaCb[0]);
+            ctx->PSSetConstantBuffers(5, 1, &oldCaCb[1]);
             ctx->PSSetConstantBuffers(13, 1, &oldCaCb[2]);
             for (int i = 0; i < 4; ++i)
             {
