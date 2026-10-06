@@ -41,6 +41,22 @@ def main() -> int:
         h = disp[c, :, :, 1]
         print(f"cascade {c}: height std {h.std():.3f} m, min Jacobian {disp[c,:,:,3].min():.2f}, "
               f"slope rms {np.sqrt((slope[c,:,:,2] + slope[c,:,:,3]).mean()):.3f}")
+    # foam (assemble CS, after Ocean-URP): the shader sums the Jacobian matrix over the cascades (aligned
+    # texels here, as for Hs) and compares J / its smallest eigenvalue with the threshold (summed y = 1 - t).
+    foam = load(d, "fft_foam.bin", 4)
+    deriv = load(d, "fft_deriv.bin", 4)
+    jxx = 1 + deriv[:, :, :, 2].sum(0)
+    jzz = 1 + deriv[:, :, :, 3].sum(0)
+    jxz = foam[:, :, :, 0].sum(0)
+    jdet = jxx * jzz - jxz * jxz
+    jmin = 0.5 * (jxx + jzz) - 0.5 * np.sqrt((jxx - jzz) ** 2 + 4 * jxz * jxz)
+    shift = foam[:, :, :, 1].sum(0)
+    cov_det = 100 * ((1 - jdet - shift) > 0).mean()
+    cov_min = 100 * ((1 - jmin - shift) > 0).mean()
+    print(f"whitecap coverage now (threshold {1 - shift.mean():.2f}): {cov_min:.2f} % (eigenvalue), {cov_det:.2f} % (J); "
+          f"mean J {jdet.mean():.3f}, mean Jmin {jmin.mean():.3f}")
+    ok &= bool(np.all(foam[:, :, :, 2:] >= -1.0001))
+    ok &= cov_det < 25.0
     total = disp[0, :, :, 1] + disp[1, :, :, 1] + disp[2, :, :, 1]
     hs = 4.0 * total.std()
     print(f"significant wave height (4 sigma, cascade sum at aligned texels): {hs:.2f} m")

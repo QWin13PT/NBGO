@@ -1,6 +1,9 @@
 @echo off
 REM Build and run the full ocean preview (ADR-0031): FFT + grid VS + ocean PS.
-REM Usage: tests\run_water_fft_test.bat   (from the repo root; needs MSVC + numpy)
+REM Usage: tests\run_water_preview.bat   (from the repo root; needs MSVC + numpy)
+REM NOTE: the FFT compute shaders compile from src\, but the grid VS and ocean PS compile from dist\mgsvcs_shaders
+REM (as in the game folder): run tools\build_plugin.bat first after editing water_ocean.hlsli, or the preview
+REM mixes a new FFT with an old ocean shader.
 setlocal
 set "ROOT=%~dp0.."
 set "OUT=%TEMP%\mgsvcs_water_preview"

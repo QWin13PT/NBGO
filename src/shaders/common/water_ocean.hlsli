@@ -28,8 +28,9 @@ Texture2D g_foxShadow : register(t14);
 Texture2D g_sceneCopy : register(t20);
 Texture2DArray g_fftDisp : register(t21);
 Texture2DArray g_fftSlope : register(t22);
-Texture2DArray<float> g_fftFoam : register(t23);
+Texture2DArray g_fftFoam : register(t23);    // x dDx/dz, y threshold term, zw remembered squeeze (assemble CS)
 Texture2D g_field : register(t24);
+Texture2DArray g_fftDeriv : register(t26);   // (dDy/dx, dDy/dz, dDx/dx, dDz/dz) per cascade
 
 struct OceanIn
 {
@@ -296,24 +297,42 @@ OceanOut OceanMain(OceanIn i)
     float slopeVar = 0.0;
     float height = 0.0;
     float jac = 1.0;
-    float whitecap = 0.0;
+    float4 turb = 0.0;   // foam: (sum dDx/dz, 1 - threshold, remembered squeeze - threshold), see the assemble CS
+    float4 dsum = 0.0;   // summed (dDy/dx, dDy/dz, dDx/dx, dDz/dz) over the cascades
+    float fieldFoam = 0.0;
     if (s.fft)
     {
+        // Cascades fade out with distance once their waves are too small to resolve (Ocean-URP's LOD weights:
+        // a cascade of tile L is gone by 2 x 8 L); what they would have added to the roughness is put back as
+        // slope variance from their coarsest mip (the whole tile's mean square slope), so distant water keeps
+        // the right glitter width without the sparkle of undersampled ripples.
+        float wsum = 0.0;
         [unroll]
         for (int c = 0; c < 3; ++c)
         {
             float3 uvc = float3(xz0 / s.tiles[c], c);
-            float4 sl = g_fftSlope.Sample(g_samplerAnisoWrap, uvc);
+            float lx = saturate((dist - s.tiles[c] * 8.0) / (s.tiles[c] * 8.0));
+            float w = c == 0 ? 1.0 : 1.0 - lx * lx * (3.0 - 2.0 * lx);
             float4 dp = g_fftDisp.SampleLevel(g_samplerLinearWrap, uvc, 0);
-            slope += sl.xy;
-            slopeVar += max(sl.z - sl.x * sl.x, 0.0) + max(sl.w - sl.y * sl.y, 0.0);
             height += dp.y;
-            jac = min(jac, dp.w);
-            if (c < 2)
+            jac = min(jac, lerp(1.0, dp.w, w));
+            if (w > 0.01)
             {
-                whitecap = max(whitecap, g_fftFoam.SampleLevel(g_samplerLinearWrap, uvc, 0));
+                float4 sl = g_fftSlope.Sample(g_samplerAnisoWrap, uvc);
+                dsum += g_fftDeriv.Sample(g_samplerAnisoWrap, uvc) * w;
+                slopeVar += (max(sl.z - sl.x * sl.x, 0.0) + max(sl.w - sl.y * sl.y, 0.0)) * w;
+                float4 t = g_fftFoam.Sample(g_samplerLinearWrap, uvc);   // trilinear: foam needs no anisotropy
+                turb += t * w;
+                wsum += w;
+            }
+            if (w < 0.99)
+            {
+                float4 top = g_fftSlope.SampleLevel(g_samplerLinearWrap, uvc, 8.0);
+                slopeVar += (top.z + top.w) * (1.0 - w);
             }
         }
+        // normal of the displaced surface from all cascades together (Ocean-URP NormalFromDerivatives)
+        slope = dsum.xy / max(1.0 + dsum.zw, 0.05);
     }
     else
     {
@@ -321,7 +340,8 @@ OceanOut OceanMain(OceanIn i)
         GerstnerSlope(xz0, s.time, gs, height);
         slope = gs;
         jac = 1.0 - saturate(length(gs) * 2.0 - 0.6);
-        whitecap = saturate((0.55 - jac) * 3.0);
+        turb = float4(0.0, 0.35, -1.0, -1.0);
+        dsum = float4(0.0, 0.0, jac - 1.0, 0.0);
     }
     // Fox's detail normal map adds the finest ripples (same uv and scroll as Fox).
     float2 detailUv = (g_mat[0].xy + i.uvz.xy) * 4.0;
@@ -336,7 +356,7 @@ OceanOut OceanMain(OceanIn i)
         {
             float4 f = g_field.SampleLevel(g_samplerLinearWrap, wp.xz / g_w5.w, 0) * valid;
             slope += f.yz;
-            whitecap = max(whitecap, f.w);
+            fieldFoam = f.w;
         }
     }
     // rest position of this bit of sea (undisplaced): stable anchor for the shadow lookups
@@ -367,7 +387,10 @@ OceanOut OceanMain(OceanIn i)
     R.y = max(R.y, 0.01);
     R = normalize(R);
     float nv = saturate(dot(N, V));
-    float F = WFresnelSchlick(nv, 0.02);
+    // Fresnel averaged over the slopes inside the pixel (Bruneton et al. 2010 "mean Fresnel", as in Ocean-URP):
+    // far away a pixel covers many tilted facets; per-pixel Schlick on one normal flickered between them.
+    float sigmaV = sqrt(max(slopeVar * 0.5, 0.0));
+    float F = 0.02 + 0.98 * pow(1.0 - nv, 5.0 * exp(-2.69 * sigmaV)) / (1.0 + 22.7 * pow(sigmaV, 1.5));
 
     // ---- Fox's hand-tuned colours (kept as the palette): water body / ambient / sky reflection
     float noise = g_foxFoamNoise.Sample(g_samplerAnisoWrap, i.uvz.xy * 0.2 + g_mat[0].xy).x;
@@ -534,12 +557,30 @@ OceanOut OceanMain(OceanIn i)
     // surf: shore foam pulses with the waves arriving (more as a crest reaches the shallows)
     float surf = saturate(0.35 + height * 1.2);
     float shoreFoam = shore * surf * saturate(pattern * 1.5 + shore * shore - 0.2);
-    // Whitecaps (Sea of Thieves / AC IV approach): foam is born where the FFT waves fold (Jacobian, at the
-    // crests), rides with the wave and decays (whitecap = persistent coverage, 1 = fresh). Ageing dissolves
-    // it against the foam pattern: fresh foam is a solid white sheet, old foam breaks into thin lace.
-    float crestMask = saturate(height * 0.8 + 0.6);
-    float fresh = saturate(whitecap * crestMask * 1.15);
-    float capFoam = smoothstep(1.0 - fresh, 1.0 - fresh + 0.22, pattern) * saturate(fresh * 4.0);
+    // Whitecaps after Ocean-URP (Ivan Pensionerov, MIT): foam where the waves are squeezed beyond the whitecap
+    // threshold NOW (sharpness: Jacobian's smallest eigenvalue = thin lines on the crests, vs determinant =
+    // area), plus the REMEMBERED squeeze, which decays after the crest has passed (foam lingers and trails behind
+    // it), broken into lace by a wind-stretched trail pattern as it fades. Foam just below the surface (bubbles
+    // pushed down by the breaking crest) shows through the water around it.
+    float sharp = W_ONLINE ? g_w10.y : 0.7;
+    // Jacobian of the SUMMED horizontal displacement (all cascades): determinant = area squeeze, smallest
+    // eigenvalue = squeeze along the wave (thin lines on the crests); foam where it drops below the threshold
+    float jxx = 1.0 + dsum.z;
+    float jzz = 1.0 + dsum.w;
+    float jDet = jxx * jzz - turb.x * turb.x;
+    float jMin = 0.5 * (jxx + jzz) - 0.5 * sqrt((jxx - jzz) * (jxx - jzz) + 4.0 * turb.x * turb.x);
+    float foamNow = 1.0 - lerp(jDet, jMin, sharp) - turb.y;
+    float foamKept = lerp(turb.w, turb.z, sharp);
+    // trail pattern: Fox's foam texture stretched 3:1 along the wind (the scroll direction of Fox's material)
+    float2 wdir = dot(g_mat[0].xy, g_mat[0].xy) > 1e-8 ? normalize(g_mat[0].xy) : float2(0.8, 0.6);
+    float2 tuv = float2(dot(xz0, wdir), dot(xz0, float2(-wdir.y, wdir.x))) / float2(24.0, 8.0);
+    float trail = g_foxFoam2.Sample(g_samplerLinearWrap, tuv).y;
+    // lace: only at the fading edge of a trail (open water stays clean)
+    foamKept += saturate((foamKept + 0.15) / 0.15) * (trail - 0.5) * 0.3;
+    float foamValue = max(foamKept, foamNow);
+    float capFoam = saturate(foamValue * 8.4);
+    float underFoam = saturate((foamValue + 0.05) * 8.4) * 20.0 / (20.0 + dist);
+    capFoam = max(capFoam, fieldFoam * saturate(pattern * 1.6));   // impacts at the legs (interaction field)
     float foamCov = saturate((capFoam + shoreFoam) * s.foam);
     // Fox's foam colour, times the middle of Fox's foam intensity range (1..11): foam is the brightest
     // thing on the sea (albedo ~0.8), not a grey patch.
@@ -547,16 +588,17 @@ OceanOut OceanMain(OceanIn i)
 
     // ---- compose (linear, exposure-adjusted like Fox)
     float3 col = lerp(under, refl, F) + sss;
-    // aerated water under and around fresh foam: bubbles scatter light back up (turquoise glow)
-    // only the freshest foam (the breaking crest itself), not the lingering foam history
-    col += sunColor * (0.35 + 0.65 * shadow) * float3(0.03, 0.13, 0.12) * saturate((fresh - 0.6) * 2.5) * squeeze * (1.0 - capFoam) * s.sss * dayNight;
-    col = lerp(col, foamColor, foamCov);
-    col += spec * (1.0 - foamCov);
+    // foam under the surface: seen through ~0.8 m of water (absorbed: turquoise-white), fading with distance
+    float3 foamTint = physBody ? exp(-(aW + 0.3 * bW) * 0.8) : float3(0.55, 0.85, 0.9);
+    col = lerp(col, foamColor * foamTint * foamTint * 0.8, saturate(underFoam - capFoam) * s.foam * (1.0 - F));
+    // surface foam: lace detail from Fox's texture as its albedo
+    col = lerp(col, foamColor * (0.7 + 0.3 * pattern), foamCov);
+    col += spec * (1.0 - foamCov) * pow(1.0 - saturate(underFoam), 5.0);
     col *= s.intensity;
 
     // ---- debug views
     if (s.debugView == 1) col = N * 0.5 + 0.5;
-    else if (s.debugView == 2) col = float3(foamCov, capFoam, shoreFoam);
+    else if (s.debugView == 2) col = float3(foamCov, saturate(underFoam), saturate(foamKept * 8.4));   // R surface, G under, B lingering
     else if (s.debugView == 3) col = float3(ssrHit, 0.0, 0.0) + refl * 0.5;
     else if (s.debugView == 4) col = transmit;
     else if (s.debugView == 5) col = float3(slopeVar * 20.0, jac < 0.5 ? 1.0 : 0.0, height * 0.5 + 0.5);

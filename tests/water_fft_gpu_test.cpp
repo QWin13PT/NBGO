@@ -114,7 +114,8 @@ int main(int argc, char** argv)
     Arr a0 = MakeArr(DXGI_FORMAT_R32G32B32A32_FLOAT), b0 = MakeArr(DXGI_FORMAT_R32G32B32A32_FLOAT);
     Arr a1 = MakeArr(DXGI_FORMAT_R32G32B32A32_FLOAT), b1 = MakeArr(DXGI_FORMAT_R32G32B32A32_FLOAT);
     Arr disp = MakeArr(DXGI_FORMAT_R32G32B32A32_FLOAT), slope = MakeArr(DXGI_FORMAT_R32G32B32A32_FLOAT);
-    Arr foam0 = MakeArr(DXGI_FORMAT_R32_FLOAT), foam1 = MakeArr(DXGI_FORMAT_R32_FLOAT);
+    Arr foam0 = MakeArr(DXGI_FORMAT_R32G32B32A32_FLOAT), foam1 = MakeArr(DXGI_FORMAT_R32G32B32A32_FLOAT);
+    Arr deriv = MakeArr(DXGI_FORMAT_R32G32B32A32_FLOAT);
 
     // Same constants as water_run_fft() in mgsvcs_water.h (defaults).
     float cb[32] = {};
@@ -136,7 +137,7 @@ int main(int argc, char** argv)
         cb[29] = 40.0f;
     }
     cb[16] = 12.34f; cb[17] = 256.0f; cb[18] = 0.016f;
-    cb[20] = 1.0f; cb[21] = 1.1f; cb[22] = 0.55f; cb[23] = 2.5f; cb[24] = 4.0f; cb[25] = 1.0f;
+    cb[20] = 1.0f; cb[21] = 1.1f; cb[22] = 0.55f; cb[23] = 2.5f; cb[24] = 0.5f; cb[25] = 1.0f;
     D3D11_BUFFER_DESC bd = {};
     bd.ByteWidth = sizeof(cb);
     bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
@@ -186,17 +187,19 @@ int main(int argc, char** argv)
     Dump(a0, 16, (std::string(outDir) + "\\fft_spatialA.bin").c_str());
     {
         ID3D11ShaderResourceView* s[3] = { a0.srv, b0.srv, foam0.srv };
-        ID3D11UnorderedAccessView* u[3] = { disp.uav, slope.uav, foam1.uav };
+        ID3D11UnorderedAccessView* u[4] = { disp.uav, slope.uav, foam1.uav, deriv.uav };
+        ID3D11UnorderedAccessView* nu4[4] = {};
         g_ctx->CSSetShader(csAsm, nullptr, 0);
         g_ctx->CSSetShaderResources(0, 3, s);
-        g_ctx->CSSetUnorderedAccessViews(0, 3, u, nullptr);
+        g_ctx->CSSetUnorderedAccessViews(0, 4, u, nullptr);
         g_ctx->Dispatch(N / 8, N / 8, 3);
-        g_ctx->CSSetUnorderedAccessViews(0, 3, nu, nullptr);
+        g_ctx->CSSetUnorderedAccessViews(0, 4, nu4, nullptr);
         g_ctx->CSSetShaderResources(0, 3, ns);
     }
     Dump(disp, 16, (std::string(outDir) + "\\fft_disp.bin").c_str());
     Dump(slope, 16, (std::string(outDir) + "\\fft_slope.bin").c_str());
-    Dump(foam1, 4, (std::string(outDir) + "\\fft_foam.bin").c_str());
+    Dump(foam1, 16, (std::string(outDir) + "\\fft_foam.bin").c_str());
+    Dump(deriv, 16, (std::string(outDir) + "\\fft_deriv.bin").c_str());
     printf("DONE_FFT_GPU_TEST\n");
     return 0;
 }

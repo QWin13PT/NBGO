@@ -122,7 +122,9 @@ int main(int argc, char** argv)
     Arr h0 = MakeArr(DXGI_FORMAT_R32G32B32A32_FLOAT, false), a0 = MakeArr(DXGI_FORMAT_R32G32B32A32_FLOAT, false),
         b0 = MakeArr(DXGI_FORMAT_R32G32B32A32_FLOAT, false), a1 = MakeArr(DXGI_FORMAT_R32G32B32A32_FLOAT, false),
         b1 = MakeArr(DXGI_FORMAT_R32G32B32A32_FLOAT, false), disp = MakeArr(DXGI_FORMAT_R16G16B16A16_FLOAT, true),
-        slope = MakeArr(DXGI_FORMAT_R16G16B16A16_FLOAT, true), foam[2] = { MakeArr(DXGI_FORMAT_R16_FLOAT, false), MakeArr(DXGI_FORMAT_R16_FLOAT, false) };
+        slope = MakeArr(DXGI_FORMAT_R16G16B16A16_FLOAT, true), foam[2] = { MakeArr(DXGI_FORMAT_R16G16B16A16_FLOAT, true), MakeArr(DXGI_FORMAT_R16G16B16A16_FLOAT, true) },
+        deriv = MakeArr(DXGI_FORMAT_R16G16B16A16_FLOAT, true);
+    { const FLOAT none[4] = { -1, -1, -1, -1 }; g_ctx->ClearUnorderedAccessViewFloat(foam[0].uav, none); g_ctx->ClearUnorderedAccessViewFloat(foam[1].uav, none); }
     const float pi = 3.14159265f;
     float wind = argc > 2 ? (float)atof(argv[2]) : 6.5f;
     float fcb[32] = {};
@@ -132,7 +134,7 @@ int main(int argc, char** argv)
     fcb[8] = 0; fcb[9] = 2 * pi / 37 * 6; fcb[10] = 2 * pi / 5.5f * 6; fcb[11] = 1e6f;
     fcb[12] = 6; fcb[13] = 0.2f; fcb[14] = 0.01f; fcb[15] = 1;
     fcb[17] = 256; fcb[18] = 1.0f / 30.0f;
-    fcb[20] = 1; fcb[21] = 1.1f; fcb[22] = 0.75f; fcb[23] = 2.5f; fcb[24] = 4; fcb[25] = 1;
+    fcb[20] = 1; fcb[21] = 1.1f; fcb[22] = 0.65f; fcb[23] = 2.5f; fcb[24] = 0.5f; fcb[25] = 1;   // foam persistence, foam on
     ID3D11Buffer* fftCb = Cb(fcb, sizeof(fcb));
     ID3D11UnorderedAccessView* nu[3] = {};
     ID3D11ShaderResourceView* ns[3] = {};
@@ -150,11 +152,15 @@ int main(int argc, char** argv)
         { ID3D11UnorderedAccessView* u[2] = { a0.uav, b0.uav }; g_ctx->CSSetShader(csSpec, nullptr, 0); g_ctx->CSSetShaderResources(0, 1, &h0.srv); g_ctx->CSSetUnorderedAccessViews(0, 2, u, nullptr); g_ctx->Dispatch(N / 8, N / 8, 3); g_ctx->CSSetUnorderedAccessViews(0, 3, nu, nullptr); g_ctx->CSSetShaderResources(0, 3, ns); }
         { ID3D11ShaderResourceView* s[2] = { a0.srv, b0.srv }; ID3D11UnorderedAccessView* u[2] = { a1.uav, b1.uav }; g_ctx->CSSetShader(csH, nullptr, 0); g_ctx->CSSetShaderResources(0, 2, s); g_ctx->CSSetUnorderedAccessViews(0, 2, u, nullptr); g_ctx->Dispatch(1, N, 3); g_ctx->CSSetUnorderedAccessViews(0, 3, nu, nullptr); g_ctx->CSSetShaderResources(0, 3, ns); }
         { ID3D11ShaderResourceView* s[2] = { a1.srv, b1.srv }; ID3D11UnorderedAccessView* u[2] = { a0.uav, b0.uav }; g_ctx->CSSetShader(csV, nullptr, 0); g_ctx->CSSetShaderResources(0, 2, s); g_ctx->CSSetUnorderedAccessViews(0, 2, u, nullptr); g_ctx->Dispatch(1, N, 3); g_ctx->CSSetUnorderedAccessViews(0, 3, nu, nullptr); g_ctx->CSSetShaderResources(0, 3, ns); }
-        { ID3D11ShaderResourceView* s[3] = { a0.srv, b0.srv, foam[ping].srv }; ID3D11UnorderedAccessView* u[3] = { disp.uav, slope.uav, foam[ping ^ 1].uav }; g_ctx->CSSetShader(csAsm, nullptr, 0); g_ctx->CSSetShaderResources(0, 3, s); g_ctx->CSSetUnorderedAccessViews(0, 3, u, nullptr); g_ctx->Dispatch(N / 8, N / 8, 3); g_ctx->CSSetUnorderedAccessViews(0, 3, nu, nullptr); g_ctx->CSSetShaderResources(0, 3, ns); ping ^= 1; }
+        { ID3D11ShaderResourceView* s[3] = { a0.srv, b0.srv, foam[ping].srv }; ID3D11UnorderedAccessView* u[4] = { disp.uav, slope.uav, foam[ping ^ 1].uav, deriv.uav }; ID3D11UnorderedAccessView* nu4[4] = {}; g_ctx->CSSetShader(csAsm, nullptr, 0); g_ctx->CSSetShaderResources(0, 3, s); g_ctx->CSSetUnorderedAccessViews(0, 4, u, nullptr); g_ctx->Dispatch(N / 8, N / 8, 3); g_ctx->CSSetUnorderedAccessViews(0, 4, nu4, nullptr); g_ctx->CSSetShaderResources(0, 3, ns); ping ^= 1; }
     }
     g_ctx->GenerateMips(disp.srv);
     g_ctx->GenerateMips(slope.srv);
-    // GPU timing: one more FFT frame (spectrum -> IFFT x2 -> assemble -> mips)
+    g_ctx->GenerateMips(deriv.srv);
+    g_ctx->GenerateMips(foam[ping].srv);
+    // GPU timing: one more FFT frame (spectrum -> IFFT x2 -> assemble -> mips). Wait for the GPU to finish the
+    // warm-up frames first, or the start timestamp lands before their queued work and the frame reads seconds.
+    { D3D11_QUERY_DESC ed = { D3D11_QUERY_EVENT, 0 }; ID3D11Query* ev; g_dev->CreateQuery(&ed, &ev); g_ctx->End(ev); BOOL done = FALSE; while (g_ctx->GetData(ev, &done, sizeof(done), 0) != S_OK || !done) {} ev->Release(); }
     D3D11_QUERY_DESC qd = { D3D11_QUERY_TIMESTAMP_DISJOINT, 0 };
     ID3D11Query* qDis; g_dev->CreateQuery(&qd, &qDis);
     qd.Query = D3D11_QUERY_TIMESTAMP;
@@ -164,9 +170,11 @@ int main(int argc, char** argv)
     { ID3D11UnorderedAccessView* u[2] = { a0.uav, b0.uav }; g_ctx->CSSetShader(csSpec, nullptr, 0); g_ctx->CSSetShaderResources(0, 1, &h0.srv); g_ctx->CSSetUnorderedAccessViews(0, 2, u, nullptr); g_ctx->Dispatch(N / 8, N / 8, 3); g_ctx->CSSetUnorderedAccessViews(0, 3, nu, nullptr); g_ctx->CSSetShaderResources(0, 3, ns); }
     { ID3D11ShaderResourceView* s[2] = { a0.srv, b0.srv }; ID3D11UnorderedAccessView* u[2] = { a1.uav, b1.uav }; g_ctx->CSSetShader(csH, nullptr, 0); g_ctx->CSSetShaderResources(0, 2, s); g_ctx->CSSetUnorderedAccessViews(0, 2, u, nullptr); g_ctx->Dispatch(1, N, 3); g_ctx->CSSetUnorderedAccessViews(0, 3, nu, nullptr); g_ctx->CSSetShaderResources(0, 3, ns); }
     { ID3D11ShaderResourceView* s[2] = { a1.srv, b1.srv }; ID3D11UnorderedAccessView* u[2] = { a0.uav, b0.uav }; g_ctx->CSSetShader(csV, nullptr, 0); g_ctx->CSSetShaderResources(0, 2, s); g_ctx->CSSetUnorderedAccessViews(0, 2, u, nullptr); g_ctx->Dispatch(1, N, 3); g_ctx->CSSetUnorderedAccessViews(0, 3, nu, nullptr); g_ctx->CSSetShaderResources(0, 3, ns); }
-    { ID3D11ShaderResourceView* s[3] = { a0.srv, b0.srv, foam[ping].srv }; ID3D11UnorderedAccessView* u[3] = { disp.uav, slope.uav, foam[ping ^ 1].uav }; g_ctx->CSSetShader(csAsm, nullptr, 0); g_ctx->CSSetShaderResources(0, 3, s); g_ctx->CSSetUnorderedAccessViews(0, 3, u, nullptr); g_ctx->Dispatch(N / 8, N / 8, 3); g_ctx->CSSetUnorderedAccessViews(0, 3, nu, nullptr); g_ctx->CSSetShaderResources(0, 3, ns); ping ^= 1; }
+    { ID3D11ShaderResourceView* s[3] = { a0.srv, b0.srv, foam[ping].srv }; ID3D11UnorderedAccessView* u[4] = { disp.uav, slope.uav, foam[ping ^ 1].uav, deriv.uav }; ID3D11UnorderedAccessView* nu4[4] = {}; g_ctx->CSSetShader(csAsm, nullptr, 0); g_ctx->CSSetShaderResources(0, 3, s); g_ctx->CSSetUnorderedAccessViews(0, 4, u, nullptr); g_ctx->Dispatch(N / 8, N / 8, 3); g_ctx->CSSetUnorderedAccessViews(0, 4, nu4, nullptr); g_ctx->CSSetShaderResources(0, 3, ns); ping ^= 1; }
     g_ctx->GenerateMips(disp.srv);
     g_ctx->GenerateMips(slope.srv);
+    g_ctx->GenerateMips(deriv.srv);
+    g_ctx->GenerateMips(foam[ping].srv);
     g_ctx->End(qT[1]);
 
     // ---------------- camera + synthetic scene (Fox inputs)
@@ -205,7 +213,9 @@ int main(int argc, char** argv)
     V3 sun = Norm(V3{ 0.25f, 0.30f, 0.92f });   // low sun ahead: glitter path toward the camera
     obj[9][0] = sun.x; obj[9][1] = sun.y; obj[9][2] = sun.z;
     ID3D11Buffer* objCb = Cb(obj, sizeof(obj));
-    float wp[32] = {};
+    float wp[64] = {};
+    wp[41] = 0.7f;   // foam sharpness (plugin default)
+    if (getenv("WP_FOAM_SHARP")) wp[41] = (float)atof(getenv("WP_FOAM_SHARP"));
     wp[0] = 31; wp[1] = 13.0f; wp[2] = argc > 3 ? (float)atof(argv[3]) : 0.0f; wp[3] = 1;
     wp[4] = 1; wp[5] = 1.1f; wp[6] = 0.35f; wp[7] = 1;
     wp[8] = 1; wp[9] = 1; wp[10] = 1; wp[11] = 1;
@@ -306,11 +316,11 @@ int main(int argc, char** argv)
     ID3D11SamplerState* smp[16] = {}; smp[9] = sPoint; smp[10] = sLinWrap; smp[11] = sLinClamp; smp[12] = sAniso; smp[15] = sCmp;
     g_ctx->VSSetSamplers(0, 16, smp);
     g_ctx->PSSetSamplers(0, 16, smp);
-    ID3D11ShaderResourceView* psSrv[25] = {};
+    ID3D11ShaderResourceView* psSrv[27] = {};
     psSrv[1] = flatSrv; psSrv[2] = noiseSrv; psSrv[3] = noiseSrv; psSrv[4] = flatSrv; psSrv[5] = noiseSrv;
     psSrv[12] = fogSrv; psSrv[13] = depthSrv; psSrv[14] = shadowSrv;
-    psSrv[20] = copySrv; psSrv[21] = disp.srv; psSrv[22] = slope.srv; psSrv[23] = foam[ping].srv; psSrv[24] = nullptr;
-    g_ctx->PSSetShaderResources(0, 25, psSrv);
+    psSrv[20] = copySrv; psSrv[21] = disp.srv; psSrv[22] = slope.srv; psSrv[23] = foam[ping].srv; psSrv[24] = nullptr; psSrv[26] = deriv.srv;
+    g_ctx->PSSetShaderResources(0, 27, psSrv);
     D3D11_VIEWPORT vp = { 0, 0, (float)W, (float)H, 0, 1 };
     g_ctx->RSSetViewports(1, &vp);
     g_ctx->RSSetState(rs);

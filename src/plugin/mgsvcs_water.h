@@ -88,8 +88,10 @@ static void water_apply_ocean_preset(int i)
         g_waterScatter[c] = o->b[c];
     }
 }     // distant-storm swell: 0..1 -> 0..1.2 m significant height (11 s, 30 deg off the wind)
-static float g_waterFoamBias = 0.75f;  // Jacobian below this makes whitecaps
+static float g_waterFoamBias = 0.65f;  // whitecap when the squeeze summed over cascades exceeds 1 - this
 static float g_waterFoamDecay = 2.5f;  // seconds
+static float g_waterFoamSharp = 0.7f;   // 0 = foam over the squeezed area (Jacobian), 1 = thin crest lines (eigenvalue)
+static float g_waterFoamPersist = 0.5f; // how much of the remembered foam shows in the live foam (0..1)
 static int g_waterRiver = 0;   // human 2026-10-05: our river shading is not better than Fox -> Fox by default (v2 augments Fox instead)
 static float g_waterRiverFlow = 1.0f;
 static float g_waterRiverFoam = 1.0f;
@@ -220,10 +222,10 @@ static ID3D11RasterizerState* g_waterRs = NULL;
 static ID3D11Buffer* g_waterCb = NULL;      // b12 (PS/VS)
 static ID3D11Buffer* g_waterFftCb = NULL;   // b13 (CS)
 // FFT textures (Texture2DArray, 3 cascades)
-static ID3D11Texture2D* g_waterTex[9];      // h0, A0, B0, A1, B1, disp, slope, foam0, foam1
-static ID3D11ShaderResourceView* g_waterSrv[9];
-static ID3D11UnorderedAccessView* g_waterUav[9];
-enum { kWH0 = 0, kWA0, kWB0, kWA1, kWB1, kWDisp, kWSlope, kWFoam0, kWFoam1 };
+static ID3D11Texture2D* g_waterTex[10];      // h0, A0, B0, A1, B1, disp, slope, foam0, foam1, deriv
+static ID3D11ShaderResourceView* g_waterSrv[10];
+static ID3D11UnorderedAccessView* g_waterUav[10];
+enum { kWH0 = 0, kWA0, kWB0, kWA1, kWB1, kWDisp, kWSlope, kWFoam0, kWFoam1, kWDeriv };
 static int g_waterFoamPing = 0;
 static int g_waterH0Valid = 0;
 static float g_waterH0Key[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
@@ -567,8 +569,9 @@ static int water_prepare_locked(ID3D11Device* dev)
             water_make_array(dev, kWB1, DXGI_FORMAT_R32G32B32A32_FLOAT, 0) &&
             water_make_array(dev, kWDisp, DXGI_FORMAT_R16G16B16A16_FLOAT, 1) &&
             water_make_array(dev, kWSlope, DXGI_FORMAT_R16G16B16A16_FLOAT, 1) &&
-            water_make_array(dev, kWFoam0, DXGI_FORMAT_R16_FLOAT, 0) &&
-            water_make_array(dev, kWFoam1, DXGI_FORMAT_R16_FLOAT, 0);
+            water_make_array(dev, kWFoam0, DXGI_FORMAT_R16G16B16A16_FLOAT, 1) &&
+            water_make_array(dev, kWFoam1, DXGI_FORMAT_R16G16B16A16_FLOAT, 1) &&
+            water_make_array(dev, kWDeriv, DXGI_FORMAT_R16G16B16A16_FLOAT, 1);
     }
     if (ok)
     {
@@ -857,6 +860,7 @@ static void water_fill_params(float p[64], float time)
     p[44] = g_waterRiverFlowSpeed;
     p[45] = g_waterRiverWaveScale;
     p[46] = (float)g_waterReflOcclusion;   // g_w11.z
+    p[41] = g_waterFoamSharp;              // g_w10.y
     p[48] = g_waterRiverInteractHeight;   // g_w12: interaction field -> 3D river surface
     p[49] = (float)(g_waterRiverInteract && g_waterInteract && g_waterFieldReady && g_waterRiverFieldRan);
     p[50] = g_waterWeathering;
@@ -932,7 +936,7 @@ static void water_run_fft(ID3D11DeviceContext* ctx, float time, float dt)
     cb[12] = g_waterSpread; cb[13] = g_waterSwell; cb[14] = 0.01f; cb[15] = 1.0f;
     cb[16] = time; cb[17] = 256.0f; cb[18] = dt;
     cb[20] = g_waterHeight; cb[21] = g_waterChop; cb[22] = g_waterFoamBias; cb[23] = g_waterFoamDecay;
-    cb[24] = 4.0f; cb[25] = g_waterFoam > 0.0f ? 1.0f : 0.0f;
+    cb[24] = g_waterFoamPersist; cb[25] = g_waterFoam > 0.0f ? 1.0f : 0.0f;
     cb[26] = (float)g_waterFollowWind;
     cb[27] = g_waterWeather ? 0.3f : 0.0f;   // cloud cover -> wind (GPU, from Fox's ocean material)
     cb[28] = g_waterSwellPeriod;
@@ -993,18 +997,30 @@ static void water_run_fft(ID3D11DeviceContext* ctx, float time, float dt)
     {
         int prev = g_waterFoamPing ? kWFoam1 : kWFoam0;
         int next = g_waterFoamPing ? kWFoam0 : kWFoam1;
+        static int foamCleared = 0;
+        if (!foamCleared)
+        {
+            // remembered foam starts at "none" (0 would sit right at the threshold: lace everywhere for seconds)
+            const FLOAT none[4] = { -1.0f, -1.0f, -1.0f, -1.0f };
+            ctx->ClearUnorderedAccessViewFloat(g_waterUav[kWFoam0], none);
+            ctx->ClearUnorderedAccessViewFloat(g_waterUav[kWFoam1], none);
+            foamCleared = 1;
+        }
         ID3D11ShaderResourceView* s[3] = { g_waterSrv[kWA0], g_waterSrv[kWB0], g_waterSrv[prev] };
-        ID3D11UnorderedAccessView* u[3] = { g_waterUav[kWDisp], g_waterUav[kWSlope], g_waterUav[next] };
+        ID3D11UnorderedAccessView* u[4] = { g_waterUav[kWDisp], g_waterUav[kWSlope], g_waterUav[next], g_waterUav[kWDeriv] };
+        ID3D11UnorderedAccessView* nullUav4[4] = { NULL, NULL, NULL, NULL };
         ctx->CSSetShader(g_waterCsAssemble, NULL, 0);
         ctx->CSSetShaderResources(0, 3, s);
-        ctx->CSSetUnorderedAccessViews(0, 3, u, NULL);
+        ctx->CSSetUnorderedAccessViews(0, 4, u, NULL);
         ctx->Dispatch(kWaterFftN / 8, kWaterFftN / 8, 3);
-        ctx->CSSetUnorderedAccessViews(0, 3, nullUav, NULL);
+        ctx->CSSetUnorderedAccessViews(0, 4, nullUav4, NULL);
         ctx->CSSetShaderResources(0, 3, nullSrv);
         g_waterFoamPing ^= 1;
+        ctx->GenerateMips(g_waterSrv[next]);
     }
     ctx->GenerateMips(g_waterSrv[kWDisp]);
     ctx->GenerateMips(g_waterSrv[kWSlope]);
+    ctx->GenerateMips(g_waterSrv[kWDeriv]);
 
     ctx->CSSetShader(oldCs, oldInst, oldInstCount);
     ctx->CSSetConstantBuffers(13, 1, &oldCb13);
@@ -1359,21 +1375,22 @@ static int water_copy_scene(ID3D11DeviceContext* ctx, ID3D11Device* dev)
 static void water_draw_with_ps(ID3D11DeviceContext* ctx, ID3D11PixelShader* ps, ID3D11PixelShader* foxPs,
     CsDrawFn issue, void* fn, UINT a, UINT b, INT c)
 {
-    ID3D11ShaderResourceView* oldSrv[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
+    ID3D11ShaderResourceView* oldSrv[7] = { NULL, NULL, NULL, NULL, NULL, NULL, NULL };
     ID3D11Buffer* oldCb = NULL;
-    ID3D11ShaderResourceView* srv[6];
+    ID3D11ShaderResourceView* srv[7];
     srv[0] = g_waterCopyThisFrame ? g_waterCopySrv : NULL;
     srv[1] = g_waterFftValid ? g_waterSrv[kWDisp] : NULL;
     srv[2] = g_waterFftValid ? g_waterSrv[kWSlope] : NULL;
     srv[3] = g_waterFftValid ? g_waterSrv[g_waterFoamPing ? kWFoam1 : kWFoam0] : NULL;
     srv[4] = (g_waterFieldReady && g_waterInteract) ? g_waterFieldSrv[2] : NULL;
     srv[5] = (g_waterSweReady && g_waterSwe) ? g_waterSweSrv[4] : NULL;
+    srv[6] = g_waterFftValid ? g_waterSrv[kWDeriv] : NULL;   // t26: FFT derivatives (ocean normals)
     ID3D11UnorderedAccessView* oldOmUav[5] = { NULL, NULL, NULL, NULL, NULL };
     ID3D11RenderTargetView* rtv2[2] = { NULL, NULL };
     int marks = 0;
-    ctx->PSGetShaderResources(kWaterSlot, 6, oldSrv);
+    ctx->PSGetShaderResources(kWaterSlot, 7, oldSrv);
     ctx->PSGetConstantBuffers(12, 1, &oldCb);
-    ctx->PSSetShaderResources(kWaterSlot, 6, srv);
+    ctx->PSSetShaderResources(kWaterSlot, 7, srv);
     ctx->PSSetConstantBuffers(12, 1, &g_waterCb);
     if (srv[4] != NULL || srv[5] != NULL)
     {
@@ -1405,9 +1422,9 @@ static void water_draw_with_ps(ID3D11DeviceContext* ctx, ID3D11PixelShader* ps, 
             gi_release((IUnknown**)&oldOmUav[i]);
         }
     }
-    ctx->PSSetShaderResources(kWaterSlot, 6, oldSrv);
+    ctx->PSSetShaderResources(kWaterSlot, 7, oldSrv);
     ctx->PSSetConstantBuffers(12, 1, &oldCb);
-    for (int i = 0; i < 6; ++i)
+    for (int i = 0; i < 7; ++i)
     {
         gi_release((IUnknown**)&oldSrv[i]);
     }
@@ -2756,8 +2773,10 @@ static void water_ini_line(const char* line, const char* val)
     else if (strstr(line, "detail")) g_waterDetail = water_clampf(val, 0.0f, 2.0f);
     else if (strstr(line, "ssr")) g_waterSsr = atoi(val) != 0;
     else if (strstr(line, "refraction")) g_waterRefraction = water_clampf(val, 0.0f, 3.0f);
-    else if (strstr(line, "foam_bias")) g_waterFoamBias = water_clampf(val, 0.0f, 1.2f);
+    else if (strstr(line, "whitecap_threshold")) g_waterFoamBias = water_clampf(val, 0.0f, 1.2f);
     else if (strstr(line, "foam_decay")) g_waterFoamDecay = water_clampf(val, 0.1f, 10.0f);
+    else if (strstr(line, "foam_sharpness")) g_waterFoamSharp = water_clampf(val, 0.0f, 1.0f);
+    else if (strstr(line, "foam_persistence")) g_waterFoamPersist = water_clampf(val, 0.0f, 1.0f);
     else if (strstr(line, "foam")) g_waterFoam = water_clampf(val, 0.0f, 3.0f);
     else if (strstr(line, "subsurface")) g_waterSss = water_clampf(val, 0.0f, 4.0f);
     else if (strstr(line, "glitter")) g_waterGlitter = water_clampf(val, 0.0f, 4.0f);

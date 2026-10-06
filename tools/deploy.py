@@ -289,7 +289,7 @@ MENU_SAVED_KEYS = {
     ("water", "specular"),
     ("water", "glitter"),
     ("water", "foam"),
-    ("water", "foam_bias"),
+    ("water", "whitecap_threshold"),   # was foam_bias (meaning changed 2026-10-06: not kept)
     ("water", "foam_decay"),
     ("water", "shore_width"),
     # ("water", "river") not kept: default changed to Fox (2026-10-05)

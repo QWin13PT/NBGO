@@ -91,8 +91,8 @@ cbuffer cMgsvcsWater : register(b12)
     float4 g_w7;   // x frame index, y scene copy valid, z FFT valid, w water height (ocean)
     float4 g_w8;   // river simulation: x on, y window size (m), z cell (m), w flow-map strength
     float4 g_w9;   // x standing-wave strength, y simulation foam, z river wave amplitude, w tessellation px
-    float4 g_w10;  // 3D river: x debug, z flow map size, w flow map valid
-    float4 g_w11;  // 3D river: x flow speed, y wave scale
+    float4 g_w10;  // 3D river: x debug, z flow map size, w flow map valid; y ocean foam sharpness
+    float4 g_w11;  // 3D river: x flow speed, y wave scale; ocean: z reflection occlusion
     float4 g_w12;  // x interaction height, y field valid
     float4 g_w13;  // caustics: x surface map, y ocean present, z under, w reflected
     float4 g_w14;  // ocean water type: absorption a (1/m, RGB at ~650/550/450 nm), w = physical body colour on

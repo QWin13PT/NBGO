@@ -319,8 +319,10 @@ static void menu_save(void)
     ok &= ini_set_float("water", "specular", g_waterSpec);
     ok &= ini_set_float("water", "glitter", g_waterGlitter);
     ok &= ini_set_float("water", "foam", g_waterFoam);
-    ok &= ini_set_float("water", "foam_bias", g_waterFoamBias);
+    ok &= ini_set_float("water", "whitecap_threshold", g_waterFoamBias);
     ok &= ini_set_float("water", "foam_decay", g_waterFoamDecay);
+    ok &= ini_set_float("water", "foam_sharpness", g_waterFoamSharp);
+    ok &= ini_set_float("water", "foam_persistence", g_waterFoamPersist);
     ok &= ini_set_float("water", "shore_width", g_waterShore);
     ok &= ini_set_int("water", "river", g_waterRiver);
     ok &= ini_set_float("water", "river_flow", g_waterRiverFlow);
@@ -578,6 +580,8 @@ static void menu_draw_ui(void)
                 ImGui::SliderFloat("Foam amount##water", &g_waterFoam, 0.0f, 3.0f, "%.2f");
                 ImGui::SliderFloat("Whitecap threshold##water", &g_waterFoamBias, 0.0f, 1.2f, "%.2f");
                 ImGui::SliderFloat("Foam lifetime (s)##water", &g_waterFoamDecay, 0.1f, 10.0f, "%.1f");
+                ImGui::SliderFloat("Foam sharpness (crest lines)##water", &g_waterFoamSharp, 0.0f, 1.0f, "%.2f");
+                ImGui::SliderFloat("Foam persistence (trails)##water", &g_waterFoamPersist, 0.0f, 1.0f, "%.2f");
                 ImGui::SliderFloat("Shore / contact foam width (m)##water", &g_waterShore, 0.05f, 6.0f, "%.2f");
                 ImGui::TreePop();
             }
