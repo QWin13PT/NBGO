@@ -77,6 +77,12 @@ static int g_waterRiver3dFailed = 0;
 static int g_waterRiverFlowValid = 0;
 static double g_waterLastRiver3d = -1.0;
 static int g_waterLoggedRiver3d = 0;
+// Fox may draw the river in more than one pass per frame (in-game 2026-10-06: the per-frame obstacle pass saw
+// a depth with ~13% valid pixels and a near-empty map). Per-frame work starts only at a MAIN-pass river draw
+// (viewport as wide as the depth texture, >= 1280 px); counters for the log.
+static double g_waterLastRiverMain = -1.0;
+static LONG g_waterRiverDrawsMain = 0, g_waterRiverDrawsOther = 0;
+static UINT g_waterRiverOtherW = 0, g_waterRiverOtherH = 0, g_waterRiverDepthW = 0, g_waterRiverDepthH = 0;
 static int g_waterRiver3dDebug = 0;
 static int g_waterRiverInteract = 1;           // obstacles -> interaction field -> 3D river surface
 static float g_waterRiverInteractHeight = 1.0f;
@@ -1626,11 +1632,50 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
     }
     int surface = t_lastVs == g_waterRiverVs[0];
     int handled = 0;
+    // main pass? viewport as wide as Fox's depth input (PS t13) and at least 1280 px
+    int mainPass = 0;
+    {
+        D3D11_VIEWPORT vp[1] = {};
+        UINT nvp = 1;
+        ctx->RSGetViewports(&nvp, vp);
+        ID3D11ShaderResourceView* dsrv = NULL;
+        ctx->PSGetShaderResources(13, 1, &dsrv);
+        D3D11_TEXTURE2D_DESC dd = {};
+        if (dsrv != NULL)
+        {
+            ID3D11Resource* r = NULL;
+            dsrv->GetResource(&r);
+            if (r != NULL)
+            {
+                ID3D11Texture2D* t2 = NULL;
+                if (SUCCEEDED(r->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t2)) && t2 != NULL)
+                {
+                    t2->GetDesc(&dd);
+                    t2->Release();
+                }
+                r->Release();
+            }
+            dsrv->Release();
+        }
+        mainPass = nvp > 0 && vp[0].Width >= 1280.0f && dd.Width == (UINT)vp[0].Width;
+        if (mainPass)
+        {
+            InterlockedIncrement(&g_waterRiverDrawsMain);
+            g_waterRiverDepthW = dd.Width;
+            g_waterRiverDepthH = dd.Height;
+        }
+        else
+        {
+            InterlockedIncrement(&g_waterRiverDrawsOther);
+            g_waterRiverOtherW = nvp > 0 ? (UINT)vp[0].Width : 0;
+            g_waterRiverOtherH = nvp > 0 ? (UINT)vp[0].Height : 0;
+        }
+    }
     AcquireSRWLockExclusive(&g_waterLock);
     if (water_prepare_locked(dev) && water_river3d_prepare_locked(dev))
     {
         double now = water_now();
-        if ((now - g_waterLastRiver3d) > 0.004)
+        if (mainPass && (now - g_waterLastRiverMain) > 0.004)
         {
             // new frame: flow map from last frame's river surfaces, then start a fresh list
             float params[56];
@@ -1668,7 +1713,11 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
             ctx->UpdateSubresource(g_waterCb, 0, NULL, params, 0, 0);
         }
         g_waterLastRiver3d = now;
-        if (surface)
+        if (mainPass)
+        {
+            g_waterLastRiverMain = now;
+        }
+        if (surface && mainPass)
         {
             water_river_draw_flow(ctx, a, b, c);   // this river piece into the map, while its buffers are valid
             g_waterRiverFlowValid = 1;
@@ -1721,9 +1770,11 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
             if (now - g_waterRiver3dLogT > 5.0)
             {
                 char line[200];
-                sprintf_s(line, sizeof(line), "mgsvcs_core: water 3D river last 5 s: %ld surface, %ld overlay draws; "
-                    "flow draws this frame %d valid %d; amp %.2f px %.0f debug %d", g_waterRiver3dDraws[0], g_waterRiver3dDraws[1],
-                    g_waterRiverFlowDrawn, g_waterRiverFlowValid, g_waterRiverWaveAmp, g_waterRiverTessPx, g_waterRiver3dDebug);
+                sprintf_s(line, sizeof(line), "mgsvcs_core: water 3D river last 5 s: %ld surface, %ld overlay draws; main pass %ld "
+                    "(depth %ux%u), other passes %ld (last %ux%u); amp %.2f debug %d", g_waterRiver3dDraws[0], g_waterRiver3dDraws[1],
+                    g_waterRiverDrawsMain, g_waterRiverDepthW, g_waterRiverDepthH, g_waterRiverDrawsOther, g_waterRiverOtherW,
+                    g_waterRiverOtherH, g_waterRiverWaveAmp, g_waterRiver3dDebug);
+                g_waterRiverDrawsMain = g_waterRiverDrawsOther = 0;
                 log_core(line);
                 g_waterRiver3dDraws[0] = g_waterRiver3dDraws[1] = 0;
                 g_waterRiver3dLogT = now;
