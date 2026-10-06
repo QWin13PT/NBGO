@@ -93,6 +93,7 @@ copy /Y "%ROOT%\src\shaders\custom\water_river_obstacle_cs.hlsl" "%ROOT%\dist\mg
 copy /Y "%ROOT%\src\shaders\custom\water_surface_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\water_spray.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\water_spray_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\water_spray_emit_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\water_spray_vs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\water_spray_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\water_caustics.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul

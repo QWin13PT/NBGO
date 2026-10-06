@@ -1,6 +1,6 @@
-// Spray particles, simulation (ADR-0031): ballistic droplets with air drag. A droplet of spray (~1-3 mm) has a
-// drag time constant of ~0.5-1 s; finer mist much less, so particles slow down as they rise and drift. They
-// die when their life ends or when they fall back below the sea surface.
+// Spray particles, simulation (ADR-0031): ballistic droplet clumps with air drag (a 1-3 mm droplet has a drag
+// time constant of ~0.5-1 s) and mist that the burst's air carries (strong drag, weak net fall). They die when
+// their life ends or when they fall back below the sea surface.
 // b13 = field constants (g_f0.w = dt), b5 = copy of Fox's ocean cVSObject (sea level), u0 = particles.
 #include "water_spray.hlsli"
 
@@ -34,8 +34,11 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     float dt = g_f0.w;
     float3 v = p.velMax.xyz;
-    v.y -= 9.81 * dt;
-    v *= exp(-dt / 0.7);                 // air drag
+    bool mist = p.info.x > 0.5;
+    // droplets (1-3 mm): ballistic with a drag time of ~0.7 s; mist (fine droplets, entrained air): strong drag,
+    // and the air the burst pushes up carries it (weaker net fall), so it hangs and drifts
+    v.y -= (mist ? 2.5 : 9.81) * dt;
+    v *= exp(-dt / (mist ? 0.35 : 0.7));
     float3 pos = p.posLife.xyz + v * dt;
     float life = p.posLife.w - dt;
     float sea = g_seaObj[5].w;

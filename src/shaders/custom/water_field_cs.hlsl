@@ -33,6 +33,7 @@ struct SprayParticle
 {
     float4 posLife;
     float4 velMax;
+    float4 info;
 };
 #define SPRAY_N 16384
 #endif
@@ -229,11 +230,11 @@ void main(uint3 id : SV_DispatchThreadID)
             hs *= 0x5bd1e995u;
             hs ^= hs >> 15;
             float rnd = (hs & 0xffffu) / 65535.0;
-            if (rnd < rise * g_f4.w * 0.5)
+            if (rnd < rise * g_f4.w * 0.25)
             {
                 uint idx;
-                InterlockedAdd(g_sprayCount[0], 1u, idx);
-                idx &= (SPRAY_N - 1u);
+                InterlockedAdd(g_sprayCount[0], 2u, idx);   // a droplet clump + a mist puff
+                idx &= (SPRAY_N - 2u);
                 float gx = max(Prev(t + int2(1, 0)).w, 0.0) - max(Prev(t - int2(1, 0)).w, 0.0);
                 float gz = max(Prev(t + int2(0, 1)).w, 0.0) - max(Prev(t - int2(0, 1)).w, 0.0);
                 float2 away = -float2(gx, gz);
@@ -242,11 +243,18 @@ void main(uint3 id : SV_DispatchThreadID)
                 float r2 = ((hs >> 24) & 0xffu) / 255.0;
                 float up = (1.5 + 4.0 * rise) * (0.6 + 0.8 * r1);
                 float3 vel = float3(away * (0.8 + 1.5 * r2) + (float2(r1, r2) - 0.5) * 0.8, up).xzy;
-                float life = 0.9 + 0.9 * r2;
+                float life = 0.7 + 0.7 * r2;
                 SprayParticle sp;
                 sp.posLife = float4(cxz.x, g_seaObj[5].w + crest + 0.1, cxz.y, life);
                 sp.velMax = float4(vel, life);
+                sp.info = float4(0.0, 1.0, r1, 0.0);
                 g_spray[idx] = sp;
+                // mist: slower, rises less, lingers and grows (the fine part of the burst)
+                float mlife = 1.6 + 1.4 * r1;
+                sp.posLife = float4(cxz.x, g_seaObj[5].w + crest + 0.3, cxz.y, mlife);
+                sp.velMax = float4(vel * float3(0.5, 0.55, 0.5), mlife);
+                sp.info = float4(1.0, 1.0, r2, 0.0);
+                g_spray[idx + 1u] = sp;
             }
         }
         if (wallHere <= 0.0 && wallNear > 0.0)

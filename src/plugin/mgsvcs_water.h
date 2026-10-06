@@ -153,6 +153,7 @@ static ID3D11ShaderResourceView* g_waterSpraySrv = NULL;
 static ID3D11Buffer* g_waterSprayCountBuf = NULL;
 static ID3D11UnorderedAccessView* g_waterSprayCountUav = NULL;
 static ID3D11ComputeShader* g_waterCsSpray = NULL;
+static ID3D11ComputeShader* g_waterCsSprayEmit = NULL;   // far emitter (screen space, beyond the field window)
 static ID3D11VertexShader* g_waterSprayVs = NULL;
 static ID3D11PixelShader* g_waterSprayPs = NULL;
 static ID3D11DepthStencilState* g_waterSprayDss = NULL;
@@ -1473,6 +1474,79 @@ static void water_spray_simulate(ID3D11DeviceContext* ctx)
     gi_release((IUnknown**)&oUav);
 }
 
+// Far emitter: waves hitting walls beyond the field window, found in the scene depth (water_spray_emit_cs).
+// Runs after the field (same field constants: dt, frame, FFT tiles, spray amount).
+static void water_spray_emit(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, ID3D11ShaderResourceView* depth)
+{
+    if (!g_waterSprayReady || g_waterSpray <= 0.0f || g_waterCsSprayEmit == NULL || !g_waterFftValid ||
+        sceneCb == NULL || depth == NULL)
+    {
+        return;
+    }
+    D3D11_TEXTURE2D_DESC dd = {};
+    ID3D11Resource* r = NULL;
+    depth->GetResource(&r);
+    if (r == NULL)
+    {
+        return;
+    }
+    ID3D11Texture2D* t2 = NULL;
+    if (SUCCEEDED(r->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t2)) && t2 != NULL)
+    {
+        t2->GetDesc(&dd);
+        t2->Release();
+    }
+    r->Release();
+    if (dd.Width == 0)
+    {
+        return;
+    }
+    ID3D11ComputeShader* oCs = NULL;
+    ID3D11Buffer* oCb[3] = { NULL, NULL, NULL };   // b2, b5, b13
+    ID3D11ShaderResourceView* oSrv[2] = { NULL, NULL };
+    ID3D11SamplerState* oSmp = NULL;
+    ID3D11UnorderedAccessView* oUav[2] = { NULL, NULL };
+    ctx->CSGetShader(&oCs, NULL, NULL);
+    ctx->CSGetConstantBuffers(2, 1, &oCb[0]);
+    ctx->CSGetConstantBuffers(5, 1, &oCb[1]);
+    ctx->CSGetConstantBuffers(13, 1, &oCb[2]);
+    ctx->CSGetShaderResources(0, 2, oSrv);
+    ctx->CSGetSamplers(0, 1, &oSmp);
+    ctx->CSGetUnorderedAccessViews(0, 2, oUav);
+    ID3D11ShaderResourceView* srv[2] = { depth, g_waterSrv[kWDisp] };
+    ID3D11UnorderedAccessView* uav[2] = { g_waterSprayUav, g_waterSprayCountUav };
+    ctx->CSSetShader(g_waterCsSprayEmit, NULL, 0);
+    ctx->CSSetConstantBuffers(2, 1, &sceneCb);
+    ctx->CSSetConstantBuffers(5, 1, &g_waterSeaCb);
+    ctx->CSSetConstantBuffers(13, 1, &g_waterFieldCb);
+    ctx->CSSetShaderResources(0, 2, srv);
+    ctx->CSSetSamplers(0, 1, &g_waterWrapSmp);
+    ctx->CSSetUnorderedAccessViews(0, 2, uav, NULL);
+    ctx->Dispatch((dd.Width / 6 + 7) / 8, (dd.Height / 6 + 7) / 8, 1);
+    ID3D11UnorderedAccessView* nu[2] = { NULL, NULL };
+    ID3D11ShaderResourceView* ns[2] = { NULL, NULL };
+    ctx->CSSetUnorderedAccessViews(0, 2, nu, NULL);
+    ctx->CSSetShaderResources(0, 2, ns);
+    ctx->CSSetShader(oCs, NULL, 0);
+    ctx->CSSetConstantBuffers(2, 1, &oCb[0]);
+    ctx->CSSetConstantBuffers(5, 1, &oCb[1]);
+    ctx->CSSetConstantBuffers(13, 1, &oCb[2]);
+    ctx->CSSetShaderResources(0, 2, oSrv);
+    ctx->CSSetSamplers(0, 1, &oSmp);
+    ctx->CSSetUnorderedAccessViews(0, 2, oUav, NULL);
+    gi_release((IUnknown**)&oCs);
+    for (int i = 0; i < 3; ++i)
+    {
+        gi_release((IUnknown**)&oCb[i]);
+    }
+    for (int i = 0; i < 2; ++i)
+    {
+        gi_release((IUnknown**)&oSrv[i]);
+        gi_release((IUnknown**)&oUav[i]);
+    }
+    gi_release((IUnknown**)&oSmp);
+}
+
 static void water_spray_draw(ID3D11DeviceContext* ctx, DrawFn drawFn)
 {
     if (!g_waterSprayReady || g_waterSpray <= 0.0f || drawFn == NULL)
@@ -1786,6 +1860,7 @@ static int water_river3d_prepare_locked(ID3D11Device* dev)
         {
             int sok = 1;
             g_waterCsSpray = water_cs(dev, "water_spray_cs.hlsl", NULL);
+            g_waterCsSprayEmit = water_cs(dev, "water_spray_emit_cs.hlsl", NULL);   // optional (far legs)
             g_inCreateMagenta = 1;
             ID3DBlob* vb = water_compile("water_spray_vs.hlsl", "vs_5_0", NULL);
             ID3DBlob* pb = water_compile("water_spray_ps.hlsl", "ps_5_0", NULL);
@@ -1798,12 +1873,12 @@ static int water_river3d_prepare_locked(ID3D11Device* dev)
             if (sok)
             {
                 D3D11_BUFFER_DESC bd = {};
-                bd.ByteWidth = kWaterSprayN * 32;
+                bd.ByteWidth = kWaterSprayN * 48;   // SprayParticle (water_spray.hlsli): 3 x float4
                 bd.Usage = D3D11_USAGE_DEFAULT;
                 bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
                 bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-                bd.StructureByteStride = 32;
-                float* zero = (float*)calloc(kWaterSprayN * 8, sizeof(float));   // all dead
+                bd.StructureByteStride = 48;
+                float* zero = (float*)calloc(kWaterSprayN * 12, sizeof(float));   // all dead
                 D3D11_SUBRESOURCE_DATA init = { zero, 0, 0 };
                 sok = zero != NULL && SUCCEEDED(dev->CreateBuffer(&bd, &init, &g_waterSprayBuf)) &&
                     SUCCEEDED(dev->CreateUnorderedAccessView(g_waterSprayBuf, NULL, &g_waterSprayUav)) &&
@@ -2561,6 +2636,7 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
                 water_run_field(ctx, vsScene, fdt);
                 g_waterFieldRiverMode = 0;
                 g_waterFieldOceanImpact = 0;
+                water_spray_emit(ctx, vsScene, depth);   // waves hitting walls beyond the field window
                 water_spray_simulate(ctx);
                 g_waterFieldDt = fdt;
                 g_waterLastField = sim;

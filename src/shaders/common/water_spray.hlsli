@@ -2,19 +2,25 @@
 #define MGSVCS_WATER_SPRAY_HLSLI
 
 // GAME_BUILD: 1.0.15.4
-// Spray particles (ADR-0031): droplets thrown up where waves slam into obstacles (Mother Base legs, hulls).
-// Emitted by the interaction field (water_field_cs, ocean impacts: crest at a leg), moved by water_spray_cs
-// (gravity + air drag, die when they fall back into the sea), drawn as soft billboards by water_spray_vs/ps
-// right after our ocean, with Fox's fog / tonemap / gamma and the sun.
+// Spray particles (ADR-0031): water thrown up where waves slam into obstacles (Mother Base legs, hulls).
+// Emitted in pairs per impact: a fast clump of droplets (kind 0, drawn stretched along its motion) and a slow
+// mist puff that grows and lingers (kind 1). Two emitters: the interaction field near the camera
+// (water_field_cs, crest at a leg in the 64 m window) and a screen-space one for everything farther away
+// (water_spray_emit_cs: where a crest meets a vertical surface in the depth buffer). Moved by water_spray_cs
+// (gravity + air drag, die when they fall back into the sea), drawn by water_spray_vs/ps right after our ocean,
+// lit by the sun through Fox's shadow map, with Fox's fog / tonemap / gamma.
 //   posLife.xyz world position, posLife.w remaining life (s, <= 0 = dead)
 //   velMax.xyz velocity (m/s), velMax.w total life (s)
+//   info.x kind (0 droplets, 1 mist), info.y size scale (far emitter: one particle stands for a cluster)
 
 struct SprayParticle
 {
     float4 posLife;
     float4 velMax;
+    float4 info;
 };
 
 #define SPRAY_N 16384
+#define SPRAY_STRIDE 48
 
 #endif
