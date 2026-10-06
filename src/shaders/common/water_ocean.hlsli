@@ -148,6 +148,8 @@ float4 TraceSsr(float3 wp, float3 r, float viewZ, float roughBlur, float3 tmPara
     float aPrev = 0.0;
     float hit = 0.0;
     float2 uvHit = 0.0;
+    float2 uvBehind = -1.0;   // first point where the ray passed behind the scene (no clean hit)
+    bool behindEnd = false;
     [loop]
     for (int i = 1; i <= kSteps; ++i)
     {
@@ -162,6 +164,11 @@ float4 TraceSsr(float3 wp, float3 r, float viewZ, float roughBlur, float3 tmPara
         }
         float sz = WViewZFromDepth(dep);
         float thick = max(1.0, rz * 0.05);
+        behindEnd = rz > sz + thick;
+        if (behindEnd && uvBehind.x < 0.0)
+        {
+            uvBehind = uv;
+        }
         if (rz > sz + 0.03 && rz - sz < thick)
         {
             float lo = aPrev;
@@ -188,6 +195,17 @@ float4 TraceSsr(float3 wp, float3 r, float viewZ, float roughBlur, float3 tmPara
             break;
         }
         aPrev = a;
+    }
+    if (hit <= 0.0 && behindEnd && uvBehind.x >= 0.0)
+    {
+        // still behind the scene at the end of the march: it hit something whose hidden side we cannot see
+        // (the legs and the platform are solid down to the water). Use what is in front, a bit dimmer
+        // (hidden sides face away from the light), instead of the sky.
+        float2 e = saturate(min(uvBehind, 1.0 - uvBehind) * 10.0);
+        hit = e.x * e.y * 0.8;
+        uvHit = uvBehind;
+        float3 cb = SceneLinear(uvHit, tmParam) * 0.6;
+        return float4(cb, hit);
     }
     if (hit <= 0.0)
     {
@@ -497,11 +515,13 @@ OceanOut OceanMain(OceanIn i)
             star += (SunGlint(wp + dWx * px, N, V, L, slopeVar, s.time) + SunGlint(wp - dWx * px, N, V, L, slopeVar, s.time) +
                      SunGlint(wp + dWy * px, N, V, L, slopeVar, s.time) + SunGlint(wp - dWy * px, N, V, L, slopeVar, s.time)) * fall;
         }
-        spec += sunColor * Fg * (glint * 40.0 + star * 6.0) * s.glitter * glitterFade;
+        // glints need the sun disc itself: none in the soft edge of a shadow (Fox's PCF blurs edges over
+        // metres far away, and a 40x-sun glint at 30 % shadow still flashed inside the shadow)
+        spec += sunColor * Fg * (glint * 40.0 + star * 6.0) * s.glitter * glitterFade * smoothstep(0.7, 1.0, shadow);
     }
     float aureole = pow(saturate(dot(R, L)), 6.0) * 0.06 * s.glitter;
     spec += sunColor * aureole * F;
-    spec *= shadow * dayNight;
+    spec *= shadow * shadow * dayNight;   // penumbra: the visible part of the sun disc, not the blurred rate
 
     // ---- foam: whitecaps (FFT Jacobian), shore / contact foam (depth difference)
     float2 foamUv = i.uvz.xy + g_mat[0].xy * g_mat[1].z * 2.0;

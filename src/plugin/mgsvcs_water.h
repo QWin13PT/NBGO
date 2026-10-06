@@ -314,6 +314,113 @@ static double water_now(void)
     return (double)(t.QuadPart - g_waterQpcStart.QuadPart) / (double)g_waterQpcFreq.QuadPart;
 }
 
+// ---- game pause: Fox scrolls its water materials (cPSMaterial row 0 xy: the ocean's scroll moves along the
+// wind with game time, VERIFIED 2026-10-06 on two MB captures) and stops when the game pauses. We copy those
+// 16 bytes from the water draw each frame into a ring of staging buffers and read them back 4 frames later
+// (never waiting on the GPU). A source counts only after it has been seen moving (a material whose row 0 is
+// not a scroll can never freeze us); 3 equal readings in a row = paused. While paused the simulation clock
+// stops and the per-frame simulations (FFT, field, spray, river SWE) keep their last state.
+#define WATER_PAUSE_RING 4
+static ID3D11Buffer* g_waterPauseStage[WATER_PAUSE_RING] = {};
+static int g_waterPauseSrc[WATER_PAUSE_RING] = {};       // 0 empty, 1 ocean, 2 river
+static int g_waterPauseHead = 0;
+static float g_waterPauseLast[2] = { 0.0f, 0.0f };
+static int g_waterPauseLastSrc = 0;
+static int g_waterPauseStill = 0;
+static int g_waterPauseMoved = 0;                         // the current source has been seen moving
+static int g_waterPaused = 0;
+static int g_waterPauseLogged = -1;
+static double g_waterSimTime = 0.0;
+static double g_waterSimWall = -1.0;
+
+// Simulation time (s): wall time that stops while the game is paused (and never jumps more than 0.25 s).
+static double water_sim_now(void)
+{
+    double w = water_now();
+    if (g_waterSimWall >= 0.0)
+    {
+        double dt = w - g_waterSimWall;
+        if (!g_waterPaused && dt > 0.0)
+        {
+            g_waterSimTime += dt < 0.25 ? dt : 0.25;
+        }
+    }
+    g_waterSimWall = w;
+    return g_waterSimTime;
+}
+
+static void water_pause_reading(int src, const float* v)
+{
+    if (src != g_waterPauseLastSrc)
+    {
+        g_waterPauseLastSrc = src;
+        g_waterPauseStill = 0;
+        g_waterPauseMoved = 0;
+    }
+    else if (v[0] == g_waterPauseLast[0] && v[1] == g_waterPauseLast[1])
+    {
+        g_waterPauseStill++;
+    }
+    else
+    {
+        g_waterPauseStill = 0;
+        g_waterPauseMoved = 1;
+    }
+    g_waterPauseLast[0] = v[0];
+    g_waterPauseLast[1] = v[1];
+    g_waterPaused = g_waterPauseMoved && g_waterPauseStill >= 3;
+    if (g_waterPaused != g_waterPauseLogged)
+    {
+        g_waterPauseLogged = g_waterPaused;
+        log_core(g_waterPaused ? "mgsvcs_core: water paused (Fox's water scroll stopped)" : "mgsvcs_core: water running");
+    }
+}
+
+// Once per frame from the main water draw (b4 bound = that draw's material).
+static void water_pause_probe(ID3D11DeviceContext* ctx, ID3D11Device* dev, int src)
+{
+    int i = g_waterPauseHead;
+    g_waterPauseHead = (g_waterPauseHead + 1) % WATER_PAUSE_RING;
+    if (g_waterPauseStage[i] == NULL)
+    {
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = 16;
+        bd.Usage = D3D11_USAGE_STAGING;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(dev->CreateBuffer(&bd, NULL, &g_waterPauseStage[i])))
+        {
+            return;
+        }
+    }
+    if (g_waterPauseSrc[i] != 0)
+    {
+        // written WATER_PAUSE_RING frames ago: done on the GPU unless it is far behind (then drop it)
+        D3D11_MAPPED_SUBRESOURCE m = {};
+        if (SUCCEEDED(ctx->Map(g_waterPauseStage[i], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)))
+        {
+            float v[2];
+            memcpy(v, m.pData, sizeof(v));
+            ctx->Unmap(g_waterPauseStage[i], 0);
+            water_pause_reading(g_waterPauseSrc[i], v);
+        }
+        g_waterPauseSrc[i] = 0;
+    }
+    ID3D11Buffer* mat = NULL;
+    ctx->PSGetConstantBuffers(4, 1, &mat);
+    if (mat != NULL)
+    {
+        D3D11_BUFFER_DESC md = {};
+        mat->GetDesc(&md);
+        if (md.ByteWidth >= 16)
+        {
+            D3D11_BOX box = { 0, 0, 0, 16, 1, 1 };
+            ctx->CopySubresourceRegion(g_waterPauseStage[i], 0, 0, 0, 0, mat, 0, &box);
+            g_waterPauseSrc[i] = src;
+        }
+        mat->Release();
+    }
+}
+
 static ID3DBlob* water_compile_entry(const char* file, const char* target, const D3D_SHADER_MACRO* macros, const char* entry)
 {
     char path[160];
@@ -2070,13 +2177,18 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
         {
             // new frame: flow map from last frame's river surfaces, then start a fresh list
             float params[64];
-            water_fill_params(params, (float)fmod(now, 256.0));
+            if (g_waterLastOcean < 0.0 || (now - g_waterLastOcean) > 1.0)
+            {
+                water_pause_probe(ctx, dev, 2);   // no sea in view: the river's material tells us about pause
+            }
+            double sim = water_sim_now();
+            water_fill_params(params, (float)fmod(sim, 256.0));
             ctx->UpdateSubresource(g_waterCb, 0, NULL, params, 0, 0);
             g_waterRiverFlowDrawn = 0;
             g_waterRiverFlowValid = g_waterRiverFlowCleared;   // the map persists; filled by earlier frames
             g_waterRiverFieldRan = 0;
             if (g_waterRiverInteract && g_waterInteract && g_waterFieldReady && g_waterRiverFlowValid &&
-                g_waterCsRiverObs != NULL && g_waterCsRiverCells != NULL)
+                g_waterCsRiverObs != NULL && g_waterCsRiverCells != NULL && !g_waterPaused)
             {
                 ID3D11Buffer* vsScene = NULL;
                 ID3D11Buffer* psScene = NULL;
@@ -2086,21 +2198,21 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
                 ctx->PSGetShaderResources(13, 1, &depth);
                 if (vsScene != NULL && psScene != NULL && depth != NULL)
                 {
-                    float fdt = g_waterLastField < 0.0 ? 0.016f : (float)(now - g_waterLastField);
+                    float fdt = g_waterLastField < 0.0 ? 0.016f : (float)(sim - g_waterLastField);
                     fdt = fdt < 0.0f ? 0.0f : (fdt > 0.05f ? 0.05f : fdt);
                     water_river_obstacles(ctx, vsScene, depth);
                     g_waterFieldRiverMode = 1;
                     water_run_field(ctx, vsScene, fdt);   // river mode: camera from Fox's VS view matrix
                     g_waterFieldRiverMode = 0;
                     g_waterFieldDt = fdt;
-                    g_waterLastField = now;
+                    g_waterLastField = sim;
                     g_waterRiverFieldRan = 1;
                 }
                 gi_release((IUnknown**)&vsScene);
                 gi_release((IUnknown**)&psScene);
                 gi_release((IUnknown**)&depth);
             }
-            water_fill_params(params, (float)fmod(now, 256.0));   // now with the flow map valid flag
+            water_fill_params(params, (float)fmod(sim, 256.0));   // now with the flow map valid flag
             ctx->UpdateSubresource(g_waterCb, 0, NULL, params, 0, 0);
         }
         g_waterLastRiver3d = now;
@@ -2219,7 +2331,7 @@ static int water_caustics_prepare(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneC
         {
             float params[64];
             g_waterSurfRan = 1;
-            water_fill_params(params, (float)fmod(now, 256.0));
+            water_fill_params(params, (float)fmod(water_sim_now(), 256.0));
             ctx->UpdateSubresource(g_waterCb, 0, NULL, params, 0, 0);
 
             ID3D11ComputeShader* oCs = NULL;
@@ -2368,6 +2480,7 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
     if (water_prepare_locked(dev) && (slot < 2 || g_waterOurPs[slot] != NULL))
     {
         double now = water_now();
+        double sim = water_sim_now();
         int newFrame = (now - g_waterLastOcean) > 0.004;
         float params[64];
         if (slot == 0)
@@ -2407,6 +2520,10 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
         int oceanObs = slot < 2 && g_waterFieldReady && g_waterInteract && g_waterCsRiverObs != NULL &&
             water_river3d_prepare_locked(dev);
         int oceanMain = slot < 2 ? water_is_main_pass(ctx, 0) : 0;
+        if (slot < 2 && oceanMain && (now - g_waterLastOceanMain) > 0.004)
+        {
+            water_pause_probe(ctx, dev, 1);   // once per main-view frame: Fox's ocean scroll (pause detection)
+        }
         if (oceanObs && oceanMain && (now - g_waterLastOceanMain) > 0.004)
         {
             g_waterLastOceanMain = now;
@@ -2416,9 +2533,9 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
             ID3D11ShaderResourceView* depth = NULL;
             ctx->VSGetConstantBuffers(2, 1, &vsScene);
             ctx->PSGetShaderResources(13, 1, &depth);
-            if (vsScene != NULL && depth != NULL)
+            if (vsScene != NULL && depth != NULL && !g_waterPaused)
             {
-                float fdt = g_waterLastField < 0.0 ? 0.016f : (float)(now - g_waterLastField);
+                float fdt = g_waterLastField < 0.0 ? 0.016f : (float)(sim - g_waterLastField);
                 fdt = fdt < 0.0f ? 0.0f : (fdt > 0.05f ? 0.05f : fdt);
                 g_waterSeaRecent = g_waterSeaCopied;
                 water_river_obstacles(ctx, vsScene, depth);
@@ -2429,24 +2546,24 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
                 g_waterFieldOceanImpact = 0;
                 water_spray_simulate(ctx);
                 g_waterFieldDt = fdt;
-                g_waterLastField = now;
+                g_waterLastField = sim;
                 g_waterOceanObstacles = 1;
             }
             gi_release((IUnknown**)&vsScene);
             gi_release((IUnknown**)&depth);
         }
-        else if (!oceanObs && (now - g_waterLastAny) > 0.004 && g_waterFieldReady && g_waterInteract)
+        else if (!oceanObs && (now - g_waterLastAny) > 0.004 && g_waterFieldReady && g_waterInteract && !g_waterPaused)
         {
             ID3D11Buffer* sceneCb = NULL;
             ctx->PSGetConstantBuffers(2, 1, &sceneCb);
             g_waterOceanObstacles = 0;
             if (sceneCb != NULL)
             {
-                float fdt = g_waterLastField < 0.0 ? 0.016f : (float)(now - g_waterLastField);
+                float fdt = g_waterLastField < 0.0 ? 0.016f : (float)(sim - g_waterLastField);
                 fdt = fdt < 0.0f ? 0.0f : (fdt > 0.1f ? 0.1f : fdt);
                 water_run_field(ctx, sceneCb, fdt);
                 g_waterFieldDt = fdt;
-                g_waterLastField = now;
+                g_waterLastField = sim;
                 sceneCb->Release();
             }
         }
@@ -2455,12 +2572,12 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
             g_waterFrameIndex += 1.0f;   // one per water frame (ocean or river): river flow stamps
         }
         g_waterLastAny = now;
-        if (slot < 2 && newFrame)
+        if (slot < 2 && newFrame && (!g_waterPaused || g_waterLastFft < 0.0))
         {
-            float dt = g_waterLastFft < 0.0 ? 0.016f : (float)(now - g_waterLastFft);
+            float dt = g_waterLastFft < 0.0 ? 0.016f : (float)(sim - g_waterLastFft);
             dt = dt < 0.0f ? 0.0f : (dt > 0.1f ? 0.1f : dt);
-            g_waterLastFft = now;
-            water_run_fft(ctx, (float)fmod(now, 256.0), dt);   // camera-independent: any pass may run it
+            g_waterLastFft = sim;
+            water_run_fft(ctx, (float)fmod(sim, 256.0), dt);   // camera-independent: any pass may run it
         }
         if (slot < 2 && oceanMain && (now - g_waterLastCopyMain) > 0.004)
         {
@@ -2473,9 +2590,9 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
         {
             g_waterLastOcean = now;
         }
-        water_fill_params(params, (float)fmod(now, 256.0));
+        water_fill_params(params, (float)fmod(sim, 256.0));
         ctx->UpdateSubresource(g_waterCb, 0, NULL, params, 0, 0);
-        if (slot >= 2 && (now - g_waterLastRiver) > 0.004 && g_waterSwe && g_waterSweReady)
+        if (slot >= 2 && (now - g_waterLastRiver) > 0.004 && g_waterSwe && g_waterSweReady && !g_waterPaused)
         {
             ID3D11Buffer* sceneCb = NULL;
             ID3D11ShaderResourceView* depth = NULL;
@@ -2483,11 +2600,11 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
             ctx->PSGetShaderResources(13, 1, &depth);
             if (sceneCb != NULL && depth != NULL)
             {
-                float sdt = g_waterLastSwe < 0.0 ? 0.016f : (float)(now - g_waterLastSwe);
+                float sdt = g_waterLastSwe < 0.0 ? 0.016f : (float)(sim - g_waterLastSwe);
                 sdt = sdt < 0.0f ? 0.0f : (sdt > 0.05f ? 0.05f : sdt);
                 water_run_swe(ctx, sceneCb, depth, sdt);
-                g_waterLastSwe = now;
-                water_fill_params(params, (float)fmod(now, 256.0));
+                g_waterLastSwe = sim;
+                water_fill_params(params, (float)fmod(sim, 256.0));
                 ctx->UpdateSubresource(g_waterCb, 0, NULL, params, 0, 0);
                 if (!g_waterLoggedSwe)
                 {
