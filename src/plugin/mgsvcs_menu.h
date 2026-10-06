@@ -302,6 +302,7 @@ static void menu_save(void)
     ok &= ini_set_float("water", "impact_foam", g_waterImpactFoam);
     ok &= ini_set_float("water", "spray", g_waterSpray);
     ok &= ini_set_int("water", "hide_fox_splash", g_waterHideFoxSplash);
+    ok &= ini_set_int("water", "reflection_occlusion", g_waterReflOcclusion);
     ok &= ini_set_float("water", "waterline_weathering", g_waterWeathering);
     ok &= ini_set_float("water", "swell_height", g_waterSwell);
     ok &= ini_set_float("water", "swell_period", g_waterSwellPeriod);
@@ -519,7 +520,7 @@ static void menu_draw_ui(void)
             {
                 ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "Water setup failed - see mgsvcs_core.log");
             }
-            ImGui::Combo("View##water", &g_waterDebug, "Final Normals Foam Reflection (red = SSR hit) Water transmittance Slope variance (ocean) River simulation (R foam, G speed, B active) Ripple field foam (river) ");
+            ImGui::Combo("View##water", &g_waterDebug, "Final Normals Foam Reflection (red = SSR hit) Water transmittance Slope variance (ocean) River simulation (R foam, G speed, B active) Ripple field foam (river) Sun shadow (ocean) Reflection: R sky visible, G SSR hit (ocean) ");
             if (ImGui::TreeNodeEx("Waves##water", ImGuiTreeNodeFlags_DefaultOpen))
             {
                 bool w3 = g_waterWaves3d != 0;
@@ -611,6 +612,11 @@ static void menu_draw_ui(void)
                     g_waterHideFoxSplash = hs ? 1 : 0;
                 }
                 ImGui::SliderFloat("Rust / sea growth on the legs##water", &g_waterWeathering, 0.0f, 2.0f, "%.2f");
+                bool ro = g_waterReflOcclusion != 0;
+                if (ImGui::Checkbox("Reflections blocked by the platform (shadow map)##water", &ro))
+                {
+                    g_waterReflOcclusion = ro ? 1 : 0;
+                }
             }
             if (ImGui::TreeNodeEx("Weather##water", ImGuiTreeNodeFlags_DefaultOpen))
             {

@@ -269,26 +269,6 @@ OceanOut OceanMain(OceanIn i)
     float3 sunDirAtm = g_mat[3].xyz;
     float dayNight = saturate((sunDirAtm.y - 0.04) * 14.0 + 1.0) + saturate(1.0 - (sunDirAtm.y + 0.24) * 14.0) * 0.5;
     dayNight *= dayNight;
-#if MGSVCS_OCEAN_SHADOW
-    // Per-pixel, at the wave's REST position (undisplaced xz): the choppy displacement moves the surface point
-    // sideways by up to ~0.5 m every frame, which made the lookup jump across shadow edges (flicker); the
-    // shadow seen on water lives in the water body anyway. 9 taps in a fixed rotated pattern, 0.3 m radius
-    // (stable in the world, no screen noise). The water body uses a softer shadow below (shadowBody).
-    float shadow = 0.0;
-    {
-        float2 xzRest = i.uvz.xy * max(g_mat[1].w, 1.0);
-        const float2 o[9] = { float2(0, 0), float2(0.30, 0.08), float2(-0.08, 0.30), float2(-0.30, -0.08), float2(0.08, -0.30),
-                              float2(0.15, 0.15), float2(-0.15, 0.15), float2(-0.15, -0.15), float2(0.15, -0.15) };
-        [unroll]
-        for (int k = 0; k < 9; ++k)
-        {
-            shadow += WFoxSunShadow(g_foxShadow, WShadowPosOfWorld(float3(xzRest.x + o[k].x, wp.y, xzRest.y + o[k].y)), viewZ);
-        }
-        shadow *= 1.0 / 9.0;
-    }
-#else
-    float shadow = 1.0;
-#endif
 
     // ---- surface normal and slope variance
     // FFT textures are indexed by the UNdisplaced position (our grid VS passes it in uvz.xy; on Fox's
@@ -341,6 +321,29 @@ OceanOut OceanMain(OceanIn i)
             whitecap = max(whitecap, f.w);
         }
     }
+    // rest position of this bit of sea (undisplaced): stable anchor for the shadow lookups
+    float2 xzRest = xz0;
+    float yRest = wp.y - height;
+#if MGSVCS_OCEAN_SHADOW
+    // Per-pixel, at the wave's REST position (undisplaced xz AND height): the waves move the surface point
+    // sideways by up to ~0.5 m and up / down by up to ~1 m every frame; along a slanted sun ray either one
+    // slides the lookup across shadow edges (flicker). The shadow seen on water lives in the water body
+    // anyway. 9 taps in a fixed rotated pattern, 0.3 m radius (stable in the world, no screen noise). The
+    // water body uses a softer shadow below (shadowBody).
+    float shadow = 0.0;
+    {
+        const float2 o[9] = { float2(0, 0), float2(0.30, 0.08), float2(-0.08, 0.30), float2(-0.30, -0.08), float2(0.08, -0.30),
+                              float2(0.15, 0.15), float2(-0.15, 0.15), float2(-0.15, -0.15), float2(0.15, -0.15) };
+        [unroll]
+        for (int k = 0; k < 9; ++k)
+        {
+            shadow += WFoxSunShadow(g_foxShadow, WShadowPosOfWorld(float3(xzRest.x + o[k].x, yRest, xzRest.y + o[k].y)), viewZ);
+        }
+        shadow *= 1.0 / 9.0;
+    }
+#else
+    float shadow = 1.0;
+#endif
     float3 N = normalize(float3(-slope.x, 1.0, -slope.y));
     float3 R = reflect(-V, N);
     R.y = max(R.y, 0.01);
@@ -367,6 +370,7 @@ OceanOut OceanMain(OceanIn i)
     // single-scattering / sky approximations). Gives the deep navy of clear tropical water, greens for
     // particle-rich seas, and with depth below (refraction block) the turquoise of sunlit shallows.
     bool physBody = W_ONLINE && g_w14.w > 0.5;
+    float shadowBody = shadow;
     float3 aW = max(g_w14.xyz, 1e-4);
     float3 bW = max(g_w15.xyz, 0.0);
     float3 bbW = float3(0.0003, 0.0009, 0.0024) + 0.018 * bW;
@@ -375,16 +379,16 @@ OceanOut OceanMain(OceanIn i)
     {
         float Ls = saturate(L.y);
         float Fs = WFresnelSchlick(Ls, 0.02);
-        float shadowBody = shadow;
 #if MGSVCS_OCEAN_SHADOW
         {
             // light scattered back up comes from 1-6 m down, where the shadow is blurred and displaced along
             // the refracted sun ray
             float3 Lr = -refract(-L, float3(0.0, 1.0, 0.0), 1.0 / 1.333);
             float3 dn = -Lr / max(Lr.y, 0.2);
-            shadowBody = (WFoxSunShadow(g_foxShadow, WShadowPosOfWorld(wp + dn * 1.0), viewZ) +
-                          WFoxSunShadow(g_foxShadow, WShadowPosOfWorld(wp + dn * 3.0), viewZ) +
-                          WFoxSunShadow(g_foxShadow, WShadowPosOfWorld(wp + dn * 6.0), viewZ) + shadow) * 0.25;
+            float3 pr = float3(xzRest.x, yRest, xzRest.y);   // from the rest position, as the surface shadow
+            shadowBody = (WFoxSunShadow(g_foxShadow, WShadowPosOfWorld(pr + dn * 1.0), viewZ) +
+                          WFoxSunShadow(g_foxShadow, WShadowPosOfWorld(pr + dn * 3.0), viewZ) +
+                          WFoxSunShadow(g_foxShadow, WShadowPosOfWorld(pr + dn * 6.0), viewZ) + shadow) * 0.25;
         }
 #endif
         float3 Ed = sunColor * Ls * (1.0 - Fs) * shadowBody * dayNight + sunColor * 0.35 * float3(0.75, 0.9, 1.15) * dayNight;
@@ -393,6 +397,18 @@ OceanOut OceanMain(OceanIn i)
 
     // ---- reflection: SSR, then sky
     float3 sky = SkyRadiance(R, skyZenith, skyHorizon);
+    float skyVis = 1.0;
+#if MGSVCS_OCEAN_SHADOW
+    if (W_ONLINE && g_w11.z > 0.5)
+    {
+        // Reflection occlusion: where the reflected ray runs into something the sun's shadow map knows (the
+        // platform above, a leg), the water mirrors that thing's shaded underside, not the bright sky. Screen-
+        // space reflection cannot see the underside of the platform from above, so before, those rays fell
+        // back to the sky: bright patches inside the platform's shadow, flipping with every wave.
+        skyVis = WReflectionSkyVisibility(g_foxShadow, wp, R, L);
+        sky = lerp(skyHorizon * 0.15, sky, skyVis);
+    }
+#endif
     float3 refl = sky;
     float ssrHit = 0.0;
     // SSR only where the reflection is strong enough to see (Fresnel): looking down at the sea the
@@ -524,6 +540,8 @@ OceanOut OceanMain(OceanIn i)
     else if (s.debugView == 3) col = float3(ssrHit, 0.0, 0.0) + refl * 0.5;
     else if (s.debugView == 4) col = transmit;
     else if (s.debugView == 5) col = float3(slopeVar * 20.0, jac < 0.5 ? 1.0 : 0.0, height * 0.5 + 0.5);
+    else if (s.debugView == 8) col = float3(shadow, shadowBody, shadow);   // sun shadow (grey: surface, green: water body)
+    else if (s.debugView == 9) col = float3(skyVis, ssrHit, 0.0);          // reflection: R = sky visible, G = SSR hit
 
     // ---- Fox fog, tonemap, gamma, soft edge
     float4 fog = WFoxFog(g_foxFog, pixel, viewZ);

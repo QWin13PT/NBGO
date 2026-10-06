@@ -165,8 +165,9 @@ float4 WFoxFog(Texture2D fogTex, float2 pixel, float viewZ)
 }
 
 // ---------------------------------------------------------------- Fox cascaded sun shadow (t14)
-// Returns Fox's "shadow rate" (1 = lit) for an interpolated cascade-0 shadow position.
-float WFoxSunShadow(Texture2D shadowTex, float3 shadowPos, float viewRange)
+// Fox's cascade pick for a cascade-0 shadow position: atlas uv (4 cascades in 2x2), compare depth, and
+// d(depth) / d(cascade-0 z) of the chosen cascade. False when outside all four cascades.
+bool WFoxShadowAtlas(float3 shadowPos, out float2 uv, out float z, out float zScale)
 {
     float res = max(g_shadowMapRes.x, 1.0);
     float2 halfPix = 0.5 / res;
@@ -187,18 +188,36 @@ float WFoxSunShadow(Texture2D shadowTex, float3 shadowPos, float viewRange)
     float in0 = (all(c0.xy * c0.xy <= area) && c0.z >= 0.0) ? 1.0 : 0.0;
     float in1 = (all(c1.xy * c1.xy <= area) && c1.z >= 0.0) ? 1.0 : 0.0;
     float in2 = (all(c2.xy * c2.xy <= area) && c2.z >= 0.0) ? 1.0 : 0.0;
+    float in3 = (all(c3.xy * c3.xy <= area) && c3.z >= 0.0) ? 1.0 : 0.0;
     float4 r = c3;
+    float w = cz.w;
     r = in2 > 0.5 ? c2 : r;
+    w = in2 > 0.5 ? cy.w : w;
     r = in1 > 0.5 ? c1 : r;
+    w = in1 > 0.5 ? cx.w : w;
     r = in0 > 0.5 ? c0 : r;
+    w = in0 > 0.5 ? 1.0 : w;
     float level = r.w;
-    float2 uv = r.xy * 0.5 + 0.5;
+    uv = r.xy * 0.5 + 0.5;
     uv.y = 1.0 - uv.y;
     uv *= 0.5;
     uv = min(uv, 1.0 - halfPix * 2.0);
     float oy = saturate(level - 1.0);
     float2 offs = float2(level * 0.5 - oy, oy * 0.5);
     uv += offs + halfPix;
+    z = r.z;
+    zScale = scale * w;
+    return in0 + in1 + in2 + in3 > 0.5;
+}
+
+// Returns Fox's "shadow rate" (1 = lit) for an interpolated cascade-0 shadow position.
+float WFoxSunShadow(Texture2D shadowTex, float3 shadowPos, float viewRange)
+{
+    float2 uv;
+    float z;
+    float zScale;
+    WFoxShadowAtlas(shadowPos, uv, z, zScale);
+    float4 r = float4(0.0, 0.0, z, 0.0);
     float cmp = shadowTex.SampleCmpLevelZero(g_samplerShadowCmp, uv, max(r.z, 1e-6));
     float sh = (1.0 - cmp);
     sh *= sh;
@@ -241,6 +260,73 @@ float3 WShadowPosOfWorld(float3 p)
     float4 v = float4(WWorldToView(p), 1.0);
     float4 sp = float4(dot(g_shadowProj[0], v), dot(g_shadowProj[1], v), dot(g_shadowProj[2], v), dot(g_shadowProj[3], v));
     return sp.xyz / sp.w;
+}
+
+// Distance from world point q towards the sun to the first surface Fox's shadow map holds on that sun ray
+// (> 0: q lies behind it, i.e. in its shadow or inside it; <= 0: q is in front of it). False outside the
+// cascades. Metres come from projecting q and q + L (orthographic sun: linear in depth).
+bool WShadowSurfaceToSun(Texture2D shadowTex, float3 q, float3 L, out float m)
+{
+    m = 0.0;
+    float2 uv;
+    float z;
+    float zScale;
+    float3 sp = WShadowPosOfWorld(q);
+    if (!WFoxShadowAtlas(sp, uv, z, zScale))
+    {
+        return false;
+    }
+    float zToward = (WShadowPosOfWorld(q + L).z - sp.z) * zScale;   // atlas depth per metre towards the sun
+    if (abs(zToward) < 1e-9)
+    {
+        return false;
+    }
+    float mapZ = shadowTex.SampleLevel(g_samplerPointClamp, uv, 0).r;
+    // cleared texels (nothing drawn there): no surface on this sun ray
+    m = (mapZ <= 0.0 || mapZ >= 1.0) ? -1e4 : (mapZ - z) / zToward;
+    return true;
+}
+
+// Reflection occlusion from the sun's shadow map (works for things that are not on screen, e.g. the underside
+// of the Mother Base platform seen from above). Walks the reflected ray: when consecutive steps lie on either
+// side of the SAME surface (the surface's position along the sun direction stays put), the ray went through
+// it: occluded. A jump of that surface means the ray only crossed a shadow boundary in open air (e.g. leaving
+// the space under a platform sideways), which is not an occlusion. Returns sky visibility 0..1.
+float WReflectionSkyVisibility(Texture2D shadowTex, float3 p, float3 r, float3 L)
+{
+    // steps by height gained (a shallow ray must travel far to reach a platform 20+ m up)
+    const float h[12] = { 0.5, 1.5, 3.0, 5.0, 8.0, 12.0, 17.0, 23.0, 30.0, 40.0, 52.0, 66.0 };
+    float invUp = 1.0 / max(r.y, 0.05);
+    float prevM = 0.0;
+    float prevD = 0.0;
+    float3 prevQ = p;
+    bool havePrev = false;
+    [unroll]
+    for (int k = 0; k < 12; ++k)
+    {
+        float3 q = p + r * min(h[k] * invUp, 400.0);
+        float m;
+        if (!WShadowSurfaceToSun(shadowTex, q, L, m))
+        {
+            havePrev = false;
+            continue;
+        }
+        float d = dot(q, L) + m;   // where that surface is along the sun direction
+        if (havePrev && (prevM > 0.0) != (m > 0.0))
+        {
+            float3 dq = q - prevQ;
+            float lateral = length(dq - L * dot(dq, L));
+            if (abs(d - prevD) < lateral * 1.5 + 1.5)
+            {
+                return 0.0;
+            }
+        }
+        prevM = m;
+        prevD = d;
+        prevQ = q;
+        havePrev = true;
+    }
+    return 1.0;
 }
 
 // Caustic focusing from the convergence of refracted sun rays (Jacobian of the ray map):

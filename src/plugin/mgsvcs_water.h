@@ -20,7 +20,7 @@ static const UINT kWaterSlot = 20;   // t20.. our SRVs in the water pixel shader
 static int g_waterEnable = 1;
 static volatile int g_waterLive = 1;   // 0 Fox, 1 ours
 static int g_waterHotkey = VK_F2;
-static int g_waterDebug = 0;           // 0 off, 1 normals, 2 foam, 3 reflection, 4 transmittance, 5 slope variance
+static int g_waterDebug = 0;           // 0 off, 1 normals, 2 foam, 3 reflection, 4 transmittance, 5 slope variance, 8 sun shadow, 9 reflection occlusion
 static float g_waterIntensity = 1.0f;
 static float g_waterHeight = 1.0f;     // wave height scale
 static float g_waterChop = 1.1f;       // horizontal (choppy) displacement
@@ -142,6 +142,7 @@ static int g_waterFieldOceanImpact = 0;        // set while running the field fo
 static float g_waterImpactFoam = 1.0f;         // waves slamming into the Mother Base legs
 static float g_waterWeathering = 1.0f;         // rust / growth / wet splash zone at the sea line (combine)
 static int g_waterHideFoxSplash = 1;           // hide Fox's liquid splash particles while at sea (ours replace them)
+static int g_waterReflOcclusion = 1;           // ocean: reflected rays blocked by what the sun shadow map holds (platform underside)
 // Spray particles (water_spray_*): thrown up by wave impacts, simulated and drawn after our ocean
 static float g_waterSpray = 1.0f;
 static ID3D11Buffer* g_waterSprayBuf = NULL;
@@ -286,6 +287,9 @@ static LARGE_INTEGER g_waterQpcStart = { 0 };
 static double g_waterLastOcean = -1.0;
 static double g_waterLastFft = -1.0;
 static int g_waterGridDrawnThisFrame = 0;
+static long g_waterOceanGridFrames = 0;      // diagnostics (5 s): frames our grid drew the sea
+static long g_waterOceanFoxDraws = 0;        // Fox ocean tiles left to Fox (not the main view)
+static double g_waterOceanLogT = 0.0;
 static int g_waterCopyThisFrame = 0;
 static float g_waterFrameIndex = 0.0f;
 static int g_waterLoggedRun = 0;
@@ -745,6 +749,7 @@ static void water_fill_params(float p[64], float time)
     p[43] = (float)g_waterRiverFlowValid;
     p[44] = g_waterRiverFlowSpeed;
     p[45] = g_waterRiverWaveScale;
+    p[46] = (float)g_waterReflOcclusion;   // g_w11.z
     p[48] = g_waterRiverInteractHeight;   // g_w12: interaction field -> 3D river surface
     p[49] = (float)(g_waterRiverInteract && g_waterInteract && g_waterFieldReady && g_waterRiverFieldRan);
     p[50] = g_waterWeathering;
@@ -2510,6 +2515,7 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
         else if (!oceanMain)
         {
             handled = 0;   // side pass (map / reflection camera): Fox draws its own sea there
+            g_waterOceanFoxDraws++;
         }
         else if (g_waterWaves3d && g_waterGridVs != NULL && !indexed)
         {
@@ -2517,6 +2523,7 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
             {
                 g_waterGridDrawnThisFrame = 1;
                 water_draw_grid(ctx, slot == 0, reinterpret_cast<DrawFn>(fn));
+                g_waterOceanGridFrames++;
                 water_spray_draw(ctx, reinterpret_cast<DrawFn>(fn));
                 if (!g_waterLoggedGrid)
                 {
@@ -2530,6 +2537,18 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
         {
             water_draw_with_ps(ctx, g_waterOurPs[slot], ps, issue, fn, a, b, c);
             handled = 1;
+        }
+        if (slot < 2 && now - g_waterOceanLogT > 5.0)
+        {
+            // a frame where the sea falls back to Fox's tiles in the main view would show as a one-frame
+            // change of look (flicker): main-view frames should match the frame rate, Fox tiles only side passes
+            char line[200];
+            sprintf_s(line, sizeof(line), "mgsvcs_core: water ocean last 5 s: our grid %ld frames, Fox tiles %ld draws (last other pass: "
+                "viewport %u, depth %u; main depth %u)", g_waterOceanGridFrames, g_waterOceanFoxDraws, g_waterPassOtherVpW,
+                g_waterPassOtherDepthW, g_waterMainDepthW);
+            log_core(line);
+            g_waterOceanGridFrames = g_waterOceanFoxDraws = 0;
+            g_waterOceanLogT = now;
         }
         if (!g_waterLoggedRun && slot < 2)
         {
@@ -2586,6 +2605,7 @@ static void water_ini_line(const char* line, const char* val)
     if (strstr(line, "river_3d")) g_waterRiver3d = atoi(val) != 0;
     else if (strstr(line, "waterline_weathering")) g_waterWeathering = water_clampf(val, 0.0f, 2.0f);
     else if (strstr(line, "hide_fox_splash")) g_waterHideFoxSplash = atoi(val) != 0;
+    else if (strstr(line, "reflection_occlusion")) g_waterReflOcclusion = atoi(val) != 0;
     else if (strstr(line, "impact_foam")) g_waterImpactFoam = water_clampf(val, 0.0f, 3.0f);
     else if (strstr(line, "spray")) g_waterSpray = water_clampf(val, 0.0f, 3.0f);
     else if (strstr(line, "ocean_type")) { g_waterOcean = atoi(val); if (g_waterOcean < kWaterOceanCount) water_apply_ocean_preset(g_waterOcean); }
