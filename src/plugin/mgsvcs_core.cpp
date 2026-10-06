@@ -7047,6 +7047,14 @@ static void read_ini(void)
     g_dlaaDebugLive = 0;
     g_dlaaHotkey = VK_F7;
     g_tintAlpha = 0.28f;
+    {
+        static int captured = 0;
+        if (!captured)
+        {
+            menu_capture_builtins();   // built-in setting values, the fallback of the menu's reset
+            captured = 1;
+        }
+    }
     if (fopen_s(&f, "mgsvcs.ini", "r") != 0 || f == NULL)
     {
         return;

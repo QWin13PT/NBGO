@@ -25,7 +25,26 @@ cbuffer cMgsvcsField : register(b13)
                    // y bow-wave strength (flow against obstacles), z rain (0..3, drops on the water), w frame index
     float4 g_f3;   // ocean impacts: xyz FFT cascade tiles (m), w on (FFT bound at t1)
     float4 g_f4;   // x wave height scale, y impact foam, z impact push, w spray amount
+    float4 g_f5;   // xy wave direction (settings), z follow Fox's wind (then from b4)
 };
+
+// Fox's ocean material (cVSMaterial of the ocean draw, bound by the plugin): [1].xy = wind in world xz
+cbuffer cVSMaterial : register(b4)
+{
+    float4 g_foxMat[8];
+};
+
+// Direction the waves run (as water_fft_init_cs builds the spectrum): Fox's wind reversed when following the
+// game, else the settings' direction.
+float2 WaveDir()
+{
+    float2 fox = g_foxMat[1].xy;
+    if (g_f5.z > 0.5 && dot(fox, fox) > 0.01)
+    {
+        return -normalize(fox);
+    }
+    return g_f5.xy;
+}
 Texture2DArray<float4> g_fft : register(t1);   // our FFT displacement (ocean impacts)
 #ifndef MGSVCS_WATER_SPRAY_HLSLI   // same as water_spray.hlsli (inline: the GPU test compiles this file alone)
 #define MGSVCS_WATER_SPRAY_HLSLI
@@ -221,16 +240,24 @@ void main(uint3 id : SV_DispatchThreadID)
         float wallHere = max(obs, 0.0);
         float wallNear = max(max(Prev(t + int2(1, 0)).w, Prev(t - int2(1, 0)).w), max(Prev(t + int2(0, 1)).w, Prev(t - int2(0, 1)).w));
         float rise = saturate(crest * 1.5);   // crest above mean level, ~0.7 m -> full
-        impactFoam = max(wallHere, wallNear * 0.8) * rise * g_f4.y * g_f0.w * 4.0;
+        // the side of the wall facing the oncoming waves takes the hit (outward normal against the wave
+        // direction); waves wrapping round a leg still foam a little on the other sides
+        float gxw = max(Prev(t + int2(1, 0)).w, 0.0) - max(Prev(t - int2(1, 0)).w, 0.0);
+        float gzw = max(Prev(t + int2(0, 1)).w, 0.0) - max(Prev(t - int2(0, 1)).w, 0.0);
+        float2 outward = -float2(gxw, gzw);
+        outward = dot(outward, outward) > 1e-4 ? normalize(outward) : float2(0.0, 0.0);
+        float facing = saturate(dot(outward, -WaveDir()));
+        impactFoam = max(wallHere, wallNear * 0.8) * rise * g_f4.y * g_f0.w * 4.0 * (0.3 + 0.7 * facing);
         // spray: the crest hitting the leg throws droplets up and away from it (open cells beside the leg)
-        if (g_f4.w > 0.0 && wallHere <= 0.0 && wallNear > 0.0 && rise > 0.15)
+        if (g_f4.w > 0.0 && wallHere <= 0.0 && wallNear > 0.0 && rise > 0.15 && facing > 0.05)
         {
             uint hs = (uint(t.x) * 73856093u) ^ (uint(t.y) * 19349663u) ^ (uint(g_f2.w) * 83492791u);
             hs ^= hs >> 13;
             hs *= 0x5bd1e995u;
             hs ^= hs >> 15;
             float rnd = (hs & 0xffffu) / 65535.0;
-            if (rnd < rise * g_f4.w * 0.25)
+            // ~4 pairs per second per metre of wall at a full crest, square on (cells are g_f0.x wide)
+            if (rnd < rise * facing * g_f4.w * 4.0 * g_f0.x * g_f0.w)
             {
                 uint idx;
                 InterlockedAdd(g_sprayCount[0], 2u, idx);   // a droplet clump + a mist puff
@@ -259,7 +286,7 @@ void main(uint3 id : SV_DispatchThreadID)
         }
         if (wallHere <= 0.0 && wallNear > 0.0)
         {
-            push += rise * g_f4.z * g_f0.w;
+            push += rise * g_f4.z * g_f0.w * (0.3 + 0.7 * facing);
         }
     }
     float hn = (2.0 * h - hp + g_f0.y * lap) * g_f0.z + push;

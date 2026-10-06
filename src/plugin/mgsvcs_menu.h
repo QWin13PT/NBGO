@@ -260,97 +260,279 @@ static int ini_set_int(const char* section, const char* key, int v)
     return ini_set_value(section, key, buf);
 }
 
+// Every setting the menu saves: one table for Save, Reset to defaults and the per-section resets.
+struct MenuFloatSetting
+{
+    const char* section;
+    const char* key;
+    float* value;
+    float builtIn;   // value at start-up before mgsvcs.ini (fallback when mgsvcs_defaults.ini is missing)
+};
+
+struct MenuIntSetting
+{
+    const char* section;
+    const char* key;
+    int* value;
+    int builtIn;
+};
+
+static MenuFloatSetting g_menuFloats[] = {
+    { "ao", "intensity", &g_aoIntensity, 0.0f },
+    { "ao", "radius", &g_aoRadius, 0.0f },
+    { "contact_shadows", "strength", &g_csStrength, 0.0f },
+    { "gi", "intensity", &g_giIntensity, 0.0f },
+    { "gi", "radius", &g_giRadius, 0.0f },
+    { "gi", "thickness", &g_giThickness, 0.0f },
+    { "gi", "falloff", &g_giExp, 0.0f },
+    { "gi", "backface", &g_giBackface, 0.0f },
+    { "gi", "saturation", &g_giSaturation, 0.0f },
+    { "gi", "ao_strength", &g_giAoStrength, 0.0f },
+    { "gi", "multibounce", &g_giMultiBounce, 0.0f },
+    { "gi", "ambient_level", &g_giAmbient, 0.0f },
+    { "tonemap", "hue", &g_toneHue, 0.0f },
+    { "tonemap", "gt_max", &g_gtMax, 0.0f },
+    { "tonemap", "gt_contrast", &g_gtContrast, 0.0f },
+    { "tonemap", "gt_linear_start", &g_gtLinStart, 0.0f },
+    { "tonemap", "gt_linear_length", &g_gtLinLength, 0.0f },
+    { "tonemap", "gt_black", &g_gtBlack, 0.0f },
+    { "tonemap", "gt_pedestal", &g_gtPedestal, 0.0f },
+    { "grade", "contrast", &g_gradeContrast, 0.0f },
+    { "grade", "saturation", &g_gradeSaturation, 0.0f },
+    { "water", "wave_height", &g_waterHeight, 0.0f },
+    { "water", "choppiness", &g_waterChop, 0.0f },
+    { "water", "wind_speed", &g_waterWind, 0.0f },
+    { "water", "wind_dir", &g_waterWindDir, 0.0f },
+    { "water", "fetch", &g_waterFetch, 0.0f },
+    { "water", "spread", &g_waterSpread, 0.0f },
+    { "water", "impact_foam", &g_waterImpactFoam, 0.0f },
+    { "water", "spray", &g_waterSpray, 0.0f },
+    { "water", "waterline_weathering", &g_waterWeathering, 0.0f },
+    { "water", "swell_height", &g_waterSwell, 0.0f },
+    { "water", "swell_period", &g_waterSwellPeriod, 0.0f },
+    { "water", "swell_dir", &g_waterSwellDir, 0.0f },
+    { "water", "body_brightness", &g_waterBodyBright, 0.0f },
+    { "water", "fade_end", &g_waterFadeEnd, 0.0f },
+    { "water", "detail", &g_waterDetail, 0.0f },
+    { "water", "intensity", &g_waterIntensity, 0.0f },
+    { "water", "refraction", &g_waterRefraction, 0.0f },
+    { "water", "clarity", &g_waterClarity, 0.0f },
+    { "water", "subsurface", &g_waterSss, 0.0f },
+    { "water", "specular", &g_waterSpec, 0.0f },
+    { "water", "glitter", &g_waterGlitter, 0.0f },
+    { "water", "foam", &g_waterFoam, 0.0f },
+    { "water", "whitecap_threshold", &g_waterFoamBias, 0.0f },
+    { "water", "foam_decay", &g_waterFoamDecay, 0.0f },
+    { "water", "foam_sharpness", &g_waterFoamSharp, 0.0f },
+    { "water", "foam_persistence", &g_waterFoamPersist, 0.0f },
+    { "water", "shore_width", &g_waterShore, 0.0f },
+    { "water", "river_flow", &g_waterRiverFlow, 0.0f },
+    { "water", "river_foam", &g_waterRiverFoam, 0.0f },
+    { "water", "river_clarity", &g_waterRiverClarity, 0.0f },
+    { "water", "ripples", &g_waterRipple, 0.0f },
+    { "water", "river_wave_height", &g_waterRiverWaveAmp, 0.0f },
+    { "water", "river_wave_scale", &g_waterRiverWaveScale, 0.0f },
+    { "water", "river_flow_speed", &g_waterRiverFlowSpeed, 0.0f },
+    { "water", "river_tess_px", &g_waterRiverTessPx, 0.0f },
+    { "water", "rain_ripples", &g_waterRainRipples, 0.0f },
+    { "water", "caustics_under", &g_waterCausticUnder, 0.0f },
+    { "water", "caustics_reflect", &g_waterCausticReflect, 0.0f },
+    { "water", "river_interact_height", &g_waterRiverInteractHeight, 0.0f },
+    { "water", "caustics", &g_waterCaustics, 0.0f },
+    { "water", "sim_flowmap", &g_waterSweFlowMap, 0.0f },
+    { "water", "sim_waves", &g_waterSweWaves, 0.0f },
+    { "water", "sim_foam", &g_waterSweFoam, 0.0f },
+};
+
+static MenuIntSetting g_menuInts[] = {
+    { "contact_shadows", "samples", &g_csSamples, 0 },
+    { "gi", "steps", &g_giSteps, 0 },
+    { "gi", "rotations", &g_giRotations, 0 },
+    { "gi", "ao_indirect_only", &g_giAoIndirect, 0 },
+    { "gi", "ao_source", &g_giAoSource, 0 },
+    { "tonemap", "curve", &g_toneCurve, 0 },
+    { "water", "waves_3d", &g_waterWaves3d, 0 },
+    { "water", "follow_game_wind", &g_waterFollowWind, 0 },
+    { "water", "ocean_type", &g_waterOcean, 0 },
+    { "water", "hide_fox_splash", &g_waterHideFoxSplash, 0 },
+    { "water", "reflection_occlusion", &g_waterReflOcclusion, 0 },
+    { "water", "body_physical", &g_waterPhysBody, 0 },
+    { "water", "ssr", &g_waterSsr, 0 },
+    { "water", "river", &g_waterRiver, 0 },
+    { "water", "river_3d", &g_waterRiver3d, 0 },
+    { "water", "river_interact", &g_waterRiverInteract, 0 },
+    { "water", "caustics_light", &g_waterCausticLight, 0 },
+    { "water", "weather_waves", &g_waterWeather, 0 },
+    { "water", "interaction", &g_waterInteract, 0 },
+    { "water", "simulation", &g_waterSwe, 0 },
+    { "core", "status_hud", &g_statusHud, 0 },
+};
+
+static const int kMenuFloatCount = (int)(sizeof(g_menuFloats) / sizeof(g_menuFloats[0]));
+static const int kMenuIntCount = (int)(sizeof(g_menuInts) / sizeof(g_menuInts[0]));
+
+// Built-in values, captured once before mgsvcs.ini is read (menu_capture_builtins from load_config).
+static void menu_capture_builtins(void)
+{
+    for (int i = 0; i < kMenuFloatCount; ++i)
+    {
+        g_menuFloats[i].builtIn = *g_menuFloats[i].value;
+    }
+    for (int i = 0; i < kMenuIntCount; ++i)
+    {
+        g_menuInts[i].builtIn = *g_menuInts[i].value;
+    }
+}
+
 static void menu_save(void)
 {
     int ok = 1;
-    ok &= ini_set_float("ao", "intensity", g_aoIntensity);
-    ok &= ini_set_float("ao", "radius", g_aoRadius);
-    ok &= ini_set_int("contact_shadows", "samples", g_csSamples);
-    ok &= ini_set_float("contact_shadows", "strength", g_csStrength);
-    ok &= ini_set_float("gi", "intensity", g_giIntensity);
-    ok &= ini_set_float("gi", "radius", g_giRadius);
-    ok &= ini_set_float("gi", "thickness", g_giThickness);
-    ok &= ini_set_float("gi", "falloff", g_giExp);
-    ok &= ini_set_float("gi", "backface", g_giBackface);
-    ok &= ini_set_int("gi", "steps", g_giSteps);
-    ok &= ini_set_int("gi", "rotations", g_giRotations);
-    ok &= ini_set_int("gi", "ao_indirect_only", g_giAoIndirect);
-    ok &= ini_set_float("gi", "saturation", g_giSaturation);
-    ok &= ini_set_int("gi", "ao_source", g_giAoSource);
-    ok &= ini_set_float("gi", "ao_strength", g_giAoStrength);
-    ok &= ini_set_float("gi", "multibounce", g_giMultiBounce);
-    ok &= ini_set_float("gi", "ambient_level", g_giAmbient);
-    ok &= ini_set_float("tonemap", "hue", g_toneHue);
-    ok &= ini_set_int("tonemap", "curve", g_toneCurve);
-    ok &= ini_set_float("tonemap", "gt_max", g_gtMax);
-    ok &= ini_set_float("tonemap", "gt_contrast", g_gtContrast);
-    ok &= ini_set_float("tonemap", "gt_linear_start", g_gtLinStart);
-    ok &= ini_set_float("tonemap", "gt_linear_length", g_gtLinLength);
-    ok &= ini_set_float("tonemap", "gt_black", g_gtBlack);
-    ok &= ini_set_float("tonemap", "gt_pedestal", g_gtPedestal);
-    ok &= ini_set_float("grade", "contrast", g_gradeContrast);
-    ok &= ini_set_float("grade", "saturation", g_gradeSaturation);
-    ok &= ini_set_int("water", "waves_3d", g_waterWaves3d);
-    ok &= ini_set_float("water", "wave_height", g_waterHeight);
-    ok &= ini_set_float("water", "choppiness", g_waterChop);
-    ok &= ini_set_float("water", "wind_speed", g_waterWind);
-    ok &= ini_set_float("water", "wind_dir", g_waterWindDir);
-    ok &= ini_set_int("water", "follow_game_wind", g_waterFollowWind);
-    ok &= ini_set_float("water", "fetch", g_waterFetch);
-    ok &= ini_set_float("water", "spread", g_waterSpread);
-    ok &= ini_set_int("water", "ocean_type", g_waterOcean);
-    ok &= ini_set_float("water", "impact_foam", g_waterImpactFoam);
-    ok &= ini_set_float("water", "spray", g_waterSpray);
-    ok &= ini_set_int("water", "hide_fox_splash", g_waterHideFoxSplash);
-    ok &= ini_set_int("water", "reflection_occlusion", g_waterReflOcclusion);
-    ok &= ini_set_float("water", "waterline_weathering", g_waterWeathering);
-    ok &= ini_set_float("water", "swell_height", g_waterSwell);
-    ok &= ini_set_float("water", "swell_period", g_waterSwellPeriod);
-    ok &= ini_set_float("water", "swell_dir", g_waterSwellDir);
-    ok &= ini_set_int("water", "body_physical", g_waterPhysBody);
-    ok &= ini_set_float("water", "body_brightness", g_waterBodyBright);
-    ok &= ini_set_float("water", "fade_end", g_waterFadeEnd);
-    ok &= ini_set_float("water", "detail", g_waterDetail);
-    ok &= ini_set_float("water", "intensity", g_waterIntensity);
-    ok &= ini_set_int("water", "ssr", g_waterSsr);
-    ok &= ini_set_float("water", "refraction", g_waterRefraction);
-    ok &= ini_set_float("water", "clarity", g_waterClarity);
-    ok &= ini_set_float("water", "subsurface", g_waterSss);
-    ok &= ini_set_float("water", "specular", g_waterSpec);
-    ok &= ini_set_float("water", "glitter", g_waterGlitter);
-    ok &= ini_set_float("water", "foam", g_waterFoam);
-    ok &= ini_set_float("water", "whitecap_threshold", g_waterFoamBias);
-    ok &= ini_set_float("water", "foam_decay", g_waterFoamDecay);
-    ok &= ini_set_float("water", "foam_sharpness", g_waterFoamSharp);
-    ok &= ini_set_float("water", "foam_persistence", g_waterFoamPersist);
-    ok &= ini_set_float("water", "shore_width", g_waterShore);
-    ok &= ini_set_int("water", "river", g_waterRiver);
-    ok &= ini_set_float("water", "river_flow", g_waterRiverFlow);
-    ok &= ini_set_float("water", "river_foam", g_waterRiverFoam);
-    ok &= ini_set_float("water", "river_clarity", g_waterRiverClarity);
-    ok &= ini_set_float("water", "ripples", g_waterRipple);
-    ok &= ini_set_int("water", "river_3d", g_waterRiver3d);
-    ok &= ini_set_float("water", "river_wave_height", g_waterRiverWaveAmp);
-    ok &= ini_set_float("water", "river_wave_scale", g_waterRiverWaveScale);
-    ok &= ini_set_float("water", "river_flow_speed", g_waterRiverFlowSpeed);
-    ok &= ini_set_float("water", "river_tess_px", g_waterRiverTessPx);
-    ok &= ini_set_int("water", "river_interact", g_waterRiverInteract);
-    ok &= ini_set_int("water", "caustics_light", g_waterCausticLight);
-    ok &= ini_set_int("water", "weather_waves", g_waterWeather);
-    ok &= ini_set_float("water", "rain_ripples", g_waterRainRipples);
-    ok &= ini_set_float("water", "caustics_under", g_waterCausticUnder);
-    ok &= ini_set_float("water", "caustics_reflect", g_waterCausticReflect);
-    ok &= ini_set_float("water", "river_interact_height", g_waterRiverInteractHeight);
-    ok &= ini_set_float("water", "caustics", g_waterCaustics);
-    ok &= ini_set_int("water", "interaction", g_waterInteract);
-    ok &= ini_set_int("water", "simulation", g_waterSwe);
-    ok &= ini_set_float("water", "sim_flowmap", g_waterSweFlowMap);
-    ok &= ini_set_float("water", "sim_waves", g_waterSweWaves);
-    ok &= ini_set_float("water", "sim_foam", g_waterSweFoam);
-    ok &= ini_set_int("core", "status_hud", g_statusHud);
+    for (int i = 0; i < kMenuFloatCount; ++i)
+    {
+        ok &= ini_set_float(g_menuFloats[i].section, g_menuFloats[i].key, *g_menuFloats[i].value);
+    }
+    for (int i = 0; i < kMenuIntCount; ++i)
+    {
+        ok &= ini_set_int(g_menuInts[i].section, g_menuInts[i].key, *g_menuInts[i].value);
+    }
     sprintf_s(g_menuStatus, sizeof(g_menuStatus), ok ? "Saved to mgsvcs.ini" : "Save failed (mgsvcs.ini missing a section?)");
     g_menuStatusTick = GetTickCount();
     log_core(ok ? "mgsvcs_core: menu saved mgsvcs.ini" : "mgsvcs_core: menu save failed");
+}
+
+
+// Reset settings to the shipped defaults (mgsvcs_defaults.ini, the repo INI deployed next to mgsvcs.ini;
+// built-in values for keys it lacks). section = NULL: all. Live on/off switches are left alone. Not saved
+// until Save.
+static void menu_reset(const char* only)
+{
+    for (int i = 0; i < kMenuFloatCount; ++i)
+    {
+        if (only == NULL || _stricmp(only, g_menuFloats[i].section) == 0)
+        {
+            *g_menuFloats[i].value = g_menuFloats[i].builtIn;
+        }
+    }
+    for (int i = 0; i < kMenuIntCount; ++i)
+    {
+        if (only == NULL || _stricmp(only, g_menuInts[i].section) == 0)
+        {
+            *g_menuInts[i].value = g_menuInts[i].builtIn;
+        }
+    }
+    FILE* f = NULL;
+    int fromFile = 0;
+    if (fopen_s(&f, "mgsvcs_defaults.ini", "r") == 0 && f != NULL)
+    {
+        char line[512];
+        char section[64] = "";
+        fromFile = 1;
+        while (fgets(line, sizeof(line), f))
+        {
+            if (line[0] == ';' || line[0] == '#')
+            {
+                continue;
+            }
+            if (line[0] == '[')
+            {
+                size_t n = 0;
+                while (line[1 + n] != 0 && line[1 + n] != ']' && n < sizeof(section) - 1)
+                {
+                    section[n] = line[1 + n];
+                    n++;
+                }
+                section[n] = 0;
+                continue;
+            }
+            char* eq = strchr(line, '=');
+            if (eq == NULL || (only != NULL && _stricmp(only, section) != 0))
+            {
+                continue;
+            }
+            char key[96];
+            size_t k = 0;
+            for (const char* c = line; c < eq && k < sizeof(key) - 1; ++c)
+            {
+                if (*c != ' ' && *c != '\t')
+                {
+                    key[k++] = *c;
+                }
+            }
+            key[k] = 0;
+            for (int i = 0; i < kMenuFloatCount; ++i)
+            {
+                if (_stricmp(section, g_menuFloats[i].section) == 0 && _stricmp(key, g_menuFloats[i].key) == 0)
+                {
+                    *g_menuFloats[i].value = (float)atof(eq + 1);
+                }
+            }
+            for (int i = 0; i < kMenuIntCount; ++i)
+            {
+                if (_stricmp(section, g_menuInts[i].section) == 0 && _stricmp(key, g_menuInts[i].key) == 0)
+                {
+                    *g_menuInts[i].value = atoi(eq + 1);
+                }
+            }
+        }
+        fclose(f);
+    }
+    sprintf_s(g_menuStatus, sizeof(g_menuStatus), "%s reset to %s (Save to keep)", only != NULL ? only : "All settings",
+        fromFile ? "the shipped defaults" : "built-in values (mgsvcs_defaults.ini missing)");
+    g_menuStatusTick = GetTickCount();
+}
+
+// Small "Reset" button for one section (two clicks: the first arms it for 3 s).
+static void menu_reset_button(const char* section)
+{
+    static char armed[64] = "";
+    static DWORD armedTick = 0;
+    char label[96];
+    int isArmed = _stricmp(armed, section) == 0 && GetTickCount() - armedTick < 3000;
+    sprintf_s(label, sizeof(label), "%s##reset_%s", isArmed ? "Click again to reset this section" : "Reset section to defaults", section);
+    if (ImGui::SmallButton(label))
+    {
+        if (isArmed)
+        {
+            menu_reset(section);
+            armed[0] = 0;
+            if (_stricmp(section, "water") == 0 && g_waterOcean < kWaterOceanCount)
+            {
+                water_apply_ocean_preset(g_waterOcean);
+            }
+        }
+        else
+        {
+            strcpy_s(armed, sizeof(armed), section);
+            armedTick = GetTickCount();
+        }
+    }
+}
+
+// Master switch: every effect off (the game as Fox renders it) and back to how it was.
+static volatile int* const g_menuLiveSwitches[] = { &g_aoLive, &g_csLive, &g_giLive, &g_waterLive, &g_toneLive,
+    &g_gradeLive, &g_smaaLive, &g_dlaaLive, &g_bloomLive };
+static int g_menuAllOff = 0;
+static int g_menuSavedLive[sizeof(g_menuLiveSwitches) / sizeof(g_menuLiveSwitches[0])];
+
+static void menu_set_all_off(int off)
+{
+    const int n = (int)(sizeof(g_menuLiveSwitches) / sizeof(g_menuLiveSwitches[0]));
+    if (off && !g_menuAllOff)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            g_menuSavedLive[i] = *g_menuLiveSwitches[i];
+            *g_menuLiveSwitches[i] = 0;
+        }
+    }
+    else if (!off && g_menuAllOff)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            *g_menuLiveSwitches[i] = g_menuSavedLive[i];
+        }
+    }
+    g_menuAllOff = off;
 }
 
 // ---- UI ----
@@ -397,10 +579,37 @@ static void menu_draw_ui(void)
     }
     menu_help("Changes to on/off apply instantly. Sliders marked (restart) are saved with Save and "
         "used next launch. Insert closes this menu.");
+    {
+        bool allOff = g_menuAllOff != 0;
+        if (ImGui::Checkbox("All effects off (the game as Fox renders it)##all", &allOff))
+        {
+            menu_set_all_off(allOff ? 1 : 0);
+        }
+        ImGui::SameLine();
+        static DWORD resetArmed = 0;
+        int armedAll = resetArmed != 0 && GetTickCount() - resetArmed < 3000;
+        if (ImGui::Button(armedAll ? "Click again to reset ALL##resetall" : "Reset all to defaults##resetall"))
+        {
+            if (armedAll)
+            {
+                menu_reset(NULL);
+                if (g_waterOcean < kWaterOceanCount)
+                {
+                    water_apply_ocean_preset(g_waterOcean);
+                }
+                resetArmed = 0;
+            }
+            else
+            {
+                resetArmed = GetTickCount();
+            }
+        }
+    }
     ImGui::Separator();
 
     if (ImGui::CollapsingHeader("Ambient occlusion (GTAO)", ImGuiTreeNodeFlags_DefaultOpen))
     {
+        menu_reset_button("ao");
         menu_help("Darkens creases, corners and the ground under objects, where light from the sky "
             "is blocked. Replaces Fox's SSAO with a horizon-based method (GTAO). F8 = same toggle.");
         if (g_aoEnable && !g_aoProbe && g_aoProbePs != NULL)
@@ -427,6 +636,7 @@ static void menu_draw_ui(void)
 
     if (ImGui::CollapsingHeader("Contact shadows", ImGuiTreeNodeFlags_DefaultOpen))
     {
+        menu_reset_button("contact_shadows");
         menu_help("Small sharp sun shadows under grass, rocks, feet and gear that the shadow map is "
             "too coarse to catch (Bend Studio screen-space shadows). F4 = same switch.");
         if (g_csEnable)
@@ -451,6 +661,7 @@ static void menu_draw_ui(void)
 
     if (ImGui::CollapsingHeader("Indirect light (GI)", ImGuiTreeNodeFlags_DefaultOpen))
     {
+        menu_reset_button("gi");
         menu_help("One bounce of sunlight and lamp light from nearby on-screen surfaces onto shaded "
             "ones (visibility-bitmask screen-space GI, from SSRT3). Strongest in shade next to sunlit "
             "ground or walls. Needs Tonemap on Ours. All sliders apply live. F3 = same switch.");
@@ -507,6 +718,7 @@ static void menu_draw_ui(void)
 
     if (ImGui::CollapsingHeader("Water", ImGuiTreeNodeFlags_DefaultOpen))
     {
+        menu_reset_button("water");
         menu_help("FFT ocean (3 wave sizes), real 3D waves, reflections of nearby objects, see-through "
             "shallow water, foam, glitter and the halo around the sun's reflection; rivers get the same "
             "lighting plus flowing foam around rocks and Snake. F2 = ours / Fox. All sliders apply live "
@@ -710,6 +922,7 @@ static void menu_draw_ui(void)
 
     if (ImGui::CollapsingHeader("Tonemap"))
     {
+        menu_reset_button("tonemap");
         menu_help("Turns the HDR lighting into screen colours. Ours is an exact copy of Fox's curve "
             "plus an optional hue fix for bright saturated colours. F11 = same switch.");
         if (g_toneProbe)
@@ -754,6 +967,7 @@ static void menu_draw_ui(void)
 
     if (ImGui::CollapsingHeader("Colour grade"))
     {
+        menu_reset_button("grade");
         menu_help("Fox's colour-grading LUT plus a little extra contrast and saturation. "
             "1.0 / 1.0 = vanilla. F10 = same toggle.");
         if (grade_armed())

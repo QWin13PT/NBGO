@@ -33,7 +33,27 @@ cbuffer cMgsvcsField : register(b13)
     float4 g_f2;   // w frame index
     float4 g_f3;   // xyz FFT tiles (m)
     float4 g_f4;   // x wave height scale, w spray amount
+    float4 g_f5;   // xy wave direction (settings), z follow Fox's wind (then from b4)
 };
+
+// Fox's ocean material (cVSMaterial of the ocean draw, bound by the plugin): [1].xy = wind in world xz
+cbuffer cVSMaterial : register(b4)
+{
+    float4 g_foxMat[8];
+};
+
+// Direction the waves run (as water_fft_init_cs builds the spectrum): Fox's wind reversed when following the
+// game, else the settings' direction.
+float2 WaveDir()
+{
+    float2 fox = g_foxMat[1].xy;
+    if (g_f5.z > 0.5 && dot(fox, fox) > 0.01)
+    {
+        return -normalize(fox);
+    }
+    return g_f5.xy;
+}
+
 
 Texture2D<float> g_depth : register(t0);
 Texture2DArray<float4> g_fft : register(t1);
@@ -132,11 +152,24 @@ void main(uint3 id : SV_DispatchThreadID)
     {
         return;
     }
+    // wall normal from its neighbours left / right (horizontal), turned to face us (that face is visible);
+    // the side facing the oncoming waves takes the hit
+    float vzl, vzr;
+    float3 Pl = WorldAt(px - int2(BLOCK, 0), size, vzl);
+    float3 Pr = WorldAt(px + int2(BLOCK, 0), size, vzr);
+    float2 along = Pr.xz - Pl.xz;
+    float2 nrm = dot(along, along) > 1e-6 ? normalize(float2(-along.y, along.x)) : normalize(g_eyepos.xz - P.xz + 1e-4);
+    nrm = dot(nrm, g_eyepos.xz - P.xz) < 0.0 ? -nrm : nrm;
+    float facing = saturate(dot(nrm, -WaveDir()));
+    if (facing < 0.05)
+    {
+        return;
+    }
     float footprint = viewZ * 2.0 / (abs(g_proj[0].x) * size.x) * BLOCK;   // metres of wall across the block
     float scale = clamp(viewZ / 40.0, 1.0, 8.0);
-    float rate = 2.5;                                                        // pairs per second per metre at full crest
+    float rate = 4.0;                                                        // pairs per second per metre, square on, full crest
     float rnd = (h >> 16) / 65535.0;
-    if (rnd > rise * g_f4.w * rate * footprint * g_f0.w / scale)
+    if (rnd > rise * facing * g_f4.w * rate * footprint * g_f0.w / scale)
     {
         return;
     }
@@ -146,8 +179,7 @@ void main(uint3 id : SV_DispatchThreadID)
     uint h2 = Hash(uint3(px, uint(g_f2.w) + 17u));
     float r1 = (h2 & 0xffu) / 255.0;
     float r2 = ((h2 >> 8) & 0xffu) / 255.0;
-    float2 away = g_eyepos.xz - P.xz;   // the open water is on our side of the wall we can see
-    away = dot(away, away) > 1e-4 ? normalize(away) : float2(0.0, 0.0);
+    float2 away = nrm;   // thrown off the wall into the open water
     float up = (1.5 + 4.0 * rise) * (0.6 + 0.8 * r1);
     float3 vel = float3(away * (0.8 + 1.5 * r2) + (float2(r1, r2) - 0.5) * 0.8, up).xzy;
     float3 at = float3(P.x + away.x * 0.3 * scale, sea + wave + 0.1, P.z + away.y * 0.3 * scale);

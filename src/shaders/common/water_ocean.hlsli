@@ -446,7 +446,11 @@ OceanOut OceanMain(OceanIn i)
         // platform above, a leg), the water mirrors that thing's shaded underside, not the bright sky. Screen-
         // space reflection cannot see the underside of the platform from above, so before, those rays fell
         // back to the sky: bright patches inside the platform's shadow, flipping with every wave.
-        skyVis = WReflectionSkyVisibility(g_foxShadow, wp, R, L);
+        // from a mostly flat reflection: occlusion is a large-scale property, and the per-wave ray made
+        // neighbouring pixels flip between "platform" and "sky" every frame (flicker inside the shadow)
+        float3 Rflat = normalize(float3(-V.x, abs(V.y), -V.z));
+        float3 Ro = normalize(lerp(Rflat, R, 0.25));
+        skyVis = WReflectionSkyVisibility(g_foxShadow, float3(xzRest.x, yRest, xzRest.y), Ro, L);
         sky = lerp(skyHorizon * 0.15, sky, skyVis);
     }
 #endif
@@ -579,6 +583,18 @@ OceanOut OceanMain(OceanIn i)
     foamKept += saturate((foamKept + 0.15) / 0.15) * (trail - 0.5) * 0.3;
     float foamValue = max(foamKept, foamNow);
     float capFoam = saturate(foamValue * 8.4);
+    // Far away the small waves that make whitecaps are inside the pixel (faded cascades, filtered mips) and the
+    // averaged squeeze never crosses the threshold: foam vanished with distance. Keep the whitecap COVERAGE
+    // instead: the squeeze lost to filtering has a spread of ~0.75 x choppiness x sqrt(unresolved slope variance)
+    // (for a wave a cos kx, dDx/dx and the slope both have amplitude a k; 0.75 fitted on the FFT test spectrum,
+    // coverage within 15 % of the real one at thresholds 0.6..0.7), so the share of the pixel in foam is
+    // Phi(mean / spread). Near the camera nothing is unresolved and this fades out.
+    {
+        float sigmaS = 0.75 * s.chop * sqrt(max(slopeVar, 0.0));
+        float z = foamNow / max(sigmaS, 1e-3);
+        float cover = 0.5 * (1.0 + tanh(0.7978846 * (z + 0.044715 * z * z * z)));   // normal CDF
+        capFoam = max(capFoam, cover * saturate((sigmaS - 0.04) / 0.08) * (0.6 + 0.8 * pattern));
+    }
     float underFoam = saturate((foamValue + 0.05) * 8.4) * 20.0 / (20.0 + dist);
     capFoam = max(capFoam, fieldFoam * saturate(pattern * 1.6));   // impacts at the legs (interaction field)
     float foamCov = saturate((capFoam + shoreFoam) * s.foam);

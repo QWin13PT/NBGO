@@ -53,7 +53,7 @@ float4 main(SprayVsOut i) : SV_Target
         // puff broken into wisps (per-particle offset so no two look alike)
         float2 nuv = i.uv * 2.2 + i.seed.x * 37.0;
         float n = SprayNoise(nuv) * 0.6 + SprayNoise(nuv * 2.7 + 5.0) * 0.4;
-        density = saturate((1.0 - r * r) * 1.3) * saturate(n * 1.6 - 0.3) * 0.5;
+        density = saturate((1.0 - r * r) * 1.3) * saturate(n * 1.6 - 0.3) * 0.32;
     }
     else
     {
@@ -66,7 +66,7 @@ float4 main(SprayVsOut i) : SV_Target
         float2 off = (float2(SprayHash(cell + 7.1), SprayHash(cell + 3.7)) - 0.5) * 0.5;
         float drop = saturate(1.0 - length((f - off) * float2(1.0, i.seed.w)) / (0.18 + 0.15 * h));
         drop *= step(0.35, h);
-        density = saturate(drop * 1.6) * saturate((1.0 - r) * 2.5) * 0.9 + saturate(1.0 - r) * 0.08;
+        density = saturate(drop * 1.6) * saturate((1.0 - r) * 2.5) * 0.6 + saturate(1.0 - r) * 0.05;
     }
     // soft particle: fade where the spray meets geometry or the water
     float2 pixel = i.pos.xy - 0.5;
@@ -79,22 +79,33 @@ float4 main(SprayVsOut i) : SV_Target
     {
         discard;
     }
-    // light: sun (through Fox's shadow map) + sky
+    // light. Sun: through Fox's shadow map, and Fox's day / night factor (as our ocean). Sky: the same sky
+    // estimate as our ocean (Fox's water palette, darker at night through the exposure adaptation) - not a
+    // fraction of the sun, which kept spray in shadow and at night nearly as bright as in sunlight.
+    // Scattering: 4 pi x Henyey-Greenstein (1 = isotropic): drop clumps scatter many times (g 0.3, fairly
+    // even: white-grey from any side), fine mist mostly forward (g 0.7: glows when backlit, faint otherwise).
     float3 L = normalize(g_objLocal[0].xyz);
     float3 V = normalize(g_eyepos.xyz - i.world.xyz);
     float3 sunColor = g_exposure.z * g_mat[7].xyz;
-    float sunVis = WFoxSunShadow(g_sprayShadow, WShadowPosOfWorld(i.world.xyz), i.seed.y);
+    float3 sunDirAtm = g_mat[3].xyz;
+    float dayNight = saturate((sunDirAtm.y - 0.04) * 14.0 + 1.0) + saturate(1.0 - (sunDirAtm.y + 0.24) * 14.0) * 0.5;
+    dayNight *= dayNight;
+    float exposureAdapt = max(saturate(0.0001 / max(g_exposure.z, 1e-8)), 0.35);
+    float3 sunNorm = normalize(max(sunColor, 1e-6));
+    float3 skyLight = (float3(0.06, 0.105, 0.195) * 3.5 + float3(0.135, 0.22, 0.28) * 4.2) * 0.5 * exposureAdapt *
+        lerp(0.35, sunNorm, 0.5) * dayNight;
+    float sunVis = WFoxSunShadow(g_sprayShadow, WShadowPosOfWorld(i.world.xyz), i.seed.y) * dayNight;
     float cosT = dot(-V, L);
-    float3 sky = sunColor * 0.35 * float3(0.75, 0.9, 1.15);
     float3 col;
     if (mist)
     {
-        col = sunColor * sunVis * (0.25 + SprayPhase(cosT, 0.8) * 2.5) + sky;
+        float f = min(4.0 * 3.14159265 * SprayPhase(cosT, 0.7), 5.0);
+        col = 0.85 * (sunColor * sunVis * 0.5 * (0.3 + 0.7 * f) + skyLight * 0.8);
     }
     else
     {
-        // drops: refraction sends most light forward, reflection some everywhere; brighter than mist
-        col = sunColor * sunVis * (0.45 + SprayPhase(cosT, 0.6) * 2.0) + sky * 1.2;
+        float f = 4.0 * 3.14159265 * SprayPhase(cosT, 0.3);
+        col = 0.85 * (sunColor * sunVis * 0.7 * (0.4 + 0.6 * f) + skyLight);
     }
     // Fox's fog + tonemap + gamma, premultiplied
     float4 fog = WFoxFog(g_sprayFog, pixel, i.seed.y);

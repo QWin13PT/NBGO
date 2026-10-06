@@ -647,7 +647,7 @@ static int water_prepare_locked(ID3D11Device* dev)
         if (fok)
         {
             D3D11_BUFFER_DESC bd = {};
-            bd.ByteWidth = 5 * 16;
+            bd.ByteWidth = 6 * 16;
             bd.Usage = D3D11_USAGE_DEFAULT;
             bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
             fok = SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_waterFieldCb));
@@ -866,7 +866,7 @@ static void water_fill_params(float p[64], float time)
     p[49] = (float)(g_waterRiverInteract && g_waterInteract && g_waterFieldReady && g_waterRiverFieldRan);
     p[50] = g_waterWeathering;
     p[51] = (float)g_waterOceanObstacles;
-    p[52] = (float)g_waterSurfRan;             // g_w13: caustics in the combine (water_caustics.hlsli)
+    p[52] = (float)(g_waterSurfRan && g_waterCausticLight);   // g_w13: caustics in the combine (water_caustics.hlsli)
     p[53] = (float)g_waterSeaRecent;
     p[54] = g_waterCausticUnder;
     p[55] = g_waterCausticReflect;
@@ -1063,7 +1063,7 @@ static void water_run_field(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, flo
     ID3D11UnorderedAccessView* oldUav[5] = { NULL, NULL, NULL, NULL, NULL };
     ID3D11UnorderedAccessView* nullUav[5] = { NULL, NULL, NULL, NULL, NULL };
     ID3D11ShaderResourceView* nullSrv = NULL;
-    float cb[20];
+    float cb[24];
     int prev = g_waterFieldPing;
     int next = prev ^ 1;
     cb[0] = kWaterFieldSize / 256.0f;
@@ -1084,7 +1084,16 @@ static void water_run_field(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, flo
     cb[17] = g_waterImpactFoam;
     cb[18] = 0.08f;   // impact push (m/s per crest)
     cb[19] = (g_waterFieldOceanImpact && g_waterSprayReady) ? g_waterSpray : 0.0f;
+    cb[20] = cosf(g_waterWindDir * 3.14159265f / 180.0f);   // wave direction (as water_run_fft), for impacts
+    cb[21] = sinf(g_waterWindDir * 3.14159265f / 180.0f);
+    cb[22] = (float)g_waterFollowWind;   // then Fox's wind from its ocean material (b4)
+    cb[23] = 0.0f;
     ctx->UpdateSubresource(g_waterFieldCb, 0, NULL, cb, 0, 0);
+    ID3D11Buffer* oldCb4 = NULL;
+    ID3D11Buffer* foxMat = NULL;
+    ctx->CSGetConstantBuffers(4, 1, &oldCb4);
+    ctx->VSGetConstantBuffers(4, 1, &foxMat);   // at the ocean draw: Fox's ocean material (wind)
+    ctx->CSSetConstantBuffers(4, 1, &foxMat);
 
     ctx->CSGetShader(&oldCs, oldInst, &oldInstCount);
     ctx->CSGetConstantBuffers(2, 1, &oldCb[0]);
@@ -1122,6 +1131,9 @@ static void water_run_field(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, flo
         ctx->CSSetUnorderedAccessViews(5, 2, nu, NULL);
     }
     ctx->CSSetShaderResources(0, 1, &nullSrv);
+    ctx->CSSetConstantBuffers(4, 1, &oldCb4);
+    gi_release((IUnknown**)&oldCb4);
+    gi_release((IUnknown**)&foxMat);
     g_waterFieldPing = next;
 
     ctx->CSSetShader(oldCs, oldInst, oldInstCount);
@@ -1515,6 +1527,11 @@ static void water_spray_emit(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, ID
     ctx->CSGetUnorderedAccessViews(0, 2, oUav);
     ID3D11ShaderResourceView* srv[2] = { depth, g_waterSrv[kWDisp] };
     ID3D11UnorderedAccessView* uav[2] = { g_waterSprayUav, g_waterSprayCountUav };
+    ID3D11Buffer* oCb4 = NULL;
+    ID3D11Buffer* foxMat = NULL;
+    ctx->CSGetConstantBuffers(4, 1, &oCb4);
+    ctx->VSGetConstantBuffers(4, 1, &foxMat);   // Fox's ocean material (wind -> wave direction)
+    ctx->CSSetConstantBuffers(4, 1, &foxMat);
     ctx->CSSetShader(g_waterCsSprayEmit, NULL, 0);
     ctx->CSSetConstantBuffers(2, 1, &sceneCb);
     ctx->CSSetConstantBuffers(5, 1, &g_waterSeaCb);
@@ -1534,6 +1551,9 @@ static void water_spray_emit(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, ID
     ctx->CSSetShaderResources(0, 2, oSrv);
     ctx->CSSetSamplers(0, 1, &oSmp);
     ctx->CSSetUnorderedAccessViews(0, 2, oUav, NULL);
+    ctx->CSSetConstantBuffers(4, 1, &oCb4);
+    gi_release((IUnknown**)&oCb4);
+    gi_release((IUnknown**)&foxMat);
     gi_release((IUnknown**)&oCs);
     for (int i = 0; i < 3; ++i)
     {
@@ -2402,7 +2422,9 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
 static int water_caustics_prepare(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, ID3D11ShaderResourceView** surf,
     ID3D11ShaderResourceView** fftSlope, ID3D11Buffer** waterCb, ID3D11Buffer** seaCb)
 {
-    if (!g_waterEnable || g_waterLive == 0 || !g_waterCausticLight || g_waterFailed || sceneCb == NULL)
+    // also feeds the waterline weathering (sea level, wave height at the legs): runs for either
+    if (!g_waterEnable || g_waterLive == 0 || !(g_waterCausticLight || g_waterWeathering > 0.0f) || g_waterFailed ||
+        sceneCb == NULL)
     {
         return 0;
     }

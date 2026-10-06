@@ -53,6 +53,7 @@ del /q mgsvcs_core.obj mgsvcs_core.lib mgsvcs_core.exp imgui*.obj mgsvcs_imgui_d
 popd
 if not "%ERR%"=="0" exit /b %ERR%
 copy /Y "%ROOT%\src\ini\mgsvcs.ini" "%ROOT%\dist\mgsvcs.ini" >nul
+copy /Y "%ROOT%\src\ini\mgsvcs.ini" "%ROOT%\dist\mgsvcs_defaults.ini" >nul
 if not exist "%ROOT%\dist\mgsvcs_shaders" mkdir "%ROOT%\dist\mgsvcs_shaders"
 copy /Y "%ROOT%\src\shaders\replacements\5d24a5d512d7ed88-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\replacements\4ec0a8a72d2b4f2c-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
