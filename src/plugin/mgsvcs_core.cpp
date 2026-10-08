@@ -205,6 +205,7 @@ static int g_statusHud = 0;
 static int g_menuEnable = 1;  // ADR-0028 in-game ImGui menu
 static int g_menuHotkey = VK_INSERT;
 static int g_disableInRenderdoc = 1;     // [core] disable_in_renderdoc: no hooks while RenderDoc is injected (captures show Fox's frame)
+static int g_llLog = 0;                  // [local_lights] log_budget (ADR-0035 B1)
 static int g_allOffHotkey = VK_END;      // [core] all_effects_hotkey: every effect off / back on (0 = none)
 static int g_blitCapturedLogged = 0;
 static int g_blitPsBindLogged = 0;
@@ -8257,6 +8258,10 @@ static void read_ini(void)
                 g_csFoliage = (float)atof(eq + 1);
                 g_csFoliage = g_csFoliage < 0.0f ? 0.0f : (g_csFoliage > 1.0f ? 1.0f : g_csFoliage);
             }
+            else if (_stricmp(section, "local_lights") == 0 && strstr(line, "log_budget"))
+            {
+                g_llLog = atoi(eq + 1) != 0;
+            }
             else if (_stricmp(section, "core") == 0 && strstr(line, "disable_in_renderdoc"))
             {
                 g_disableInRenderdoc = atoi(eq + 1) != 0;
@@ -8413,6 +8418,129 @@ static HWND create_dummy_window(HINSTANCE inst)
         0, 0, 8, 8, NULL, NULL, inst, NULL);
 }
 
+// ---------------------------------------------------------------------------
+// Local-light shadow budget (ADR-0035 B1, route 1). The game reads its GrPluginLocalLight presets (max shadow-casting
+// static / dynamic local lights, draw count, LOD) from a Lua array of tables in one function (exe 1.0.15.4, RVA
+// 0x20bc00, FINDINGS "Where the local-shadow budget lives"). Step 1 (this build): a detour on that function that
+// only LOGS the object it filled, so the shipped numbers and their address can be read. Offline, in memory only; the
+// bytes are checked first and nothing is patched on a mismatch.
+static const unsigned kLlRva = 0x20bc00;
+static const unsigned char kLlPrologue[14] = { 0x48, 0x8b, 0xc4, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57 };
+typedef unsigned long long (*LlFn)(void* self, void* lua, void* a, void* b);
+static LlFn g_llOrig = NULL;
+static int g_llCalls = 0;
+
+static int ll_readable(const void* p, size_t n)
+{
+    MEMORY_BASIC_INFORMATION mbi;
+    if (p == NULL || VirtualQuery(p, &mbi, sizeof(mbi)) == 0)
+    {
+        return 0;
+    }
+    if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0)
+    {
+        return 0;
+    }
+    return (const char*)p + n <= (const char*)mbi.BaseAddress + mbi.RegionSize;
+}
+
+static void ll_dump_floats(const char* tag, const void* p, int count)
+{
+    char line[1024];
+    int n = 0;
+    n += sprintf_s(line + n, sizeof(line) - n, "mgsvcs_core: local lights %s %p:", tag, p);
+    for (int i = 0; i < count && n < (int)sizeof(line) - 40; ++i)
+    {
+        float f = ((const float*)p)[i];
+        unsigned u = ((const unsigned*)p)[i];
+        if (u == 0)
+        {
+            n += sprintf_s(line + n, sizeof(line) - n, " 0");
+        }
+        else if (f > 1e-6f && f < 1e7f)
+        {
+            n += sprintf_s(line + n, sizeof(line) - n, " %.4g", (double)f);
+        }
+        else
+        {
+            n += sprintf_s(line + n, sizeof(line) - n, " #%x", u);
+        }
+    }
+    log_core(line);
+}
+
+static unsigned long long ll_detour(void* self, void* lua, void* a, void* b)
+{
+    unsigned long long r = g_llOrig(self, lua, a, b);
+    if (g_llCalls < 6)
+    {
+        char line[200];
+        ++g_llCalls;
+        sprintf_s(line, sizeof(line), "mgsvcs_core: local lights parser call %d: this=%p result=%llx", g_llCalls, self, r);
+        log_core(line);
+        if (ll_readable(self, 0x200))
+        {
+            ll_dump_floats("this+0", self, 64);
+            // every pointer member that leads to readable memory: its first 24 floats (the preset entries)
+            for (int i = 0; i < 64; ++i)
+            {
+                unsigned long long q = ((const unsigned long long*)self)[i];
+                if (q > 0x10000ull && q < 0x7fffffffffffull && (q & 3) == 0 && ll_readable((const void*)q, 0x60))
+                {
+                    char tag[48];
+                    sprintf_s(tag, sizeof(tag), "this[%d]->", i);
+                    ll_dump_floats(tag, (const void*)q, 24);
+                }
+            }
+        }
+    }
+    return r;
+}
+
+static DWORD WINAPI ll_install_thread(LPVOID param)
+{
+    unsigned char* base = (unsigned char*)GetModuleHandleW(NULL);
+    unsigned char* target = base + kLlRva;
+    (void)param;
+    // the code section may still be unpacked later: wait up to a minute for the expected bytes
+    for (int tries = 0; tries < 120; ++tries)
+    {
+        if (ll_readable(target, 14) && memcmp(target, kLlPrologue, 14) == 0)
+        {
+            unsigned char* tramp = (unsigned char*)VirtualAlloc(NULL, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+            DWORD old = 0;
+            unsigned char jmp[14] = { 0xff, 0x25, 0, 0, 0, 0 };
+            unsigned long long dst = (unsigned long long)(void*)&ll_detour;
+            unsigned long long back = (unsigned long long)(target + 14);
+            if (tramp == NULL)
+            {
+                log_core("mgsvcs_core: local lights hook: no memory for the trampoline");
+                return 0;
+            }
+            memcpy(tramp, kLlPrologue, 14);
+            tramp[14] = 0xff;
+            tramp[15] = 0x25;
+            memset(tramp + 16, 0, 4);
+            memcpy(tramp + 20, &back, 8);
+            g_llOrig = (LlFn)(void*)tramp;
+            memcpy(jmp + 6, &dst, 8);
+            if (!VirtualProtect(target, 14, PAGE_EXECUTE_READWRITE, &old))
+            {
+                log_core("mgsvcs_core: local lights hook: VirtualProtect failed, not patched");
+                return 0;
+            }
+            memcpy(target, jmp, 14);
+            VirtualProtect(target, 14, old, &old);
+            FlushInstructionCache(GetCurrentProcess(), target, 14);
+            log_core("mgsvcs_core: local lights hook installed on the GrPluginLocalLight parser (log only)");
+            return 0;
+        }
+        Sleep(500);
+    }
+    log_core("mgsvcs_core: local lights hook: expected bytes not found (other game version?), not patched");
+    return 0;
+}
+
 static DWORD WINAPI init_hooks_thread(LPVOID param)
 {
     ID3D11Device* device = NULL;
@@ -8430,6 +8558,10 @@ static DWORD WINAPI init_hooks_thread(LPVOID param)
         // or different from Fox's frame; analysis needs the vanilla frame.
         log_core("mgsvcs_core: RenderDoc detected: plugin idle (set [core] disable_in_renderdoc = 0 to hook anyway)");
         return 0;
+    }
+    if (g_llLog)
+    {
+        CreateThread(NULL, 0, ll_install_thread, NULL, 0, NULL);
     }
     if (g_tintEnabled && !kTintOverlayAllowed)
     {
