@@ -285,8 +285,10 @@ static MenuFloatSetting g_menuFloats[] = {
     { "sun_shadow", "max_penumbra", &g_sunMaxPen, 0.5f },
     { "sun_shadow", "edge_contrast", &g_sunContrast, 2.0f },
     { "sun_shadow", "bias", &g_sunBias, 0.01f },
-    { "shafts", "intensity", &g_shaftIntensity, 1.0f },
-    { "shafts", "density", &g_shaftDensity, 0.0025f },
+    { "shafts", "intensity", &g_shaftIntensity, 2.0f },
+    { "shafts", "density", &g_shaftDensity, 0.0008f },
+    { "shafts", "fog_scale", &g_shaftFogScale, 1.5f },
+    { "shafts", "night_boost", &g_shaftNight, 0.7f },
     { "shafts", "anisotropy", &g_shaftAniso, 0.55f },
     { "shafts", "max_distance", &g_shaftDist, 80.0f },
     { "shafts", "extinction", &g_shaftExtinction, 0.5f },
@@ -736,12 +738,14 @@ static void menu_draw_ui(void)
         {
             menu_live_toggle("On##shafts", &g_shaftLive);
             ImGui::SliderFloat("Strength##shafts", &g_shaftIntensity, 0.0f, 4.0f, "%.2f");
-            ImGui::SliderFloat("Haze density (1/m)##shafts", &g_shaftDensity, 0.0003f, 0.01f, "%.4f");
+            ImGui::SliderFloat("Follow Fox fog##shafts", &g_shaftFogScale, 0.0f, 4.0f, "%.2f");
+            ImGui::SliderFloat("Clear-air haze (1/m)##shafts", &g_shaftDensity, 0.0f, 0.01f, "%.4f");
+            ImGui::SliderFloat("Moonlight boost##shafts", &g_shaftNight, 0.0f, 1.0f, "%.2f");
             ImGui::SliderFloat("Forward scattering##shafts", &g_shaftAniso, 0.0f, 0.9f, "%.2f");
             ImGui::SliderFloat("Reach (m)##shafts", &g_shaftDist, 20.0f, 200.0f, "%.0f");
             ImGui::SliderFloat("Scene dimming##shafts", &g_shaftExtinction, 0.0f, 1.0f, "%.2f");
             ImGui::SliderInt("Steps##shafts", &g_shaftSteps, 4, 48);
-            menu_help("Density: 0.0025 = clear day, 0.006+ = dusty. Forward scattering: higher = beams only toward the sun. Scene dimming: how much of the haze's own extinction also darkens distant objects. Independent of GI; needs [tonemap] probe = 1 (it is drawn inside our lighting-combine copy).");
+            menu_help("Follow Fox fog: the haze is as thick as Fox's own fog of the place, time and weather (1 = Fox, 2 = twice as thick); clear-air haze adds a little everywhere. Forward scattering: higher = beams only toward the sun. Scene dimming: how much of the haze's own extinction also darkens distant objects. Independent of GI; needs [tonemap] probe = 1 (it is drawn inside our lighting-combine copy).");
         }
         else
         {

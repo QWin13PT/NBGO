@@ -18,7 +18,8 @@ cbuffer cPSScene : register(b2)
 };
 cbuffer cMgsvcsParams : register(b12)
 {
-    float4 g_p[8];        // [6]: x intensity, y sigma (1/m), z anisotropy g, w max distance (m); [7]: x steps
+    float4 g_p[8];        // [6]: x intensity, y clear-air sigma (1/m), z anisotropy g, w max distance (m);
+                          // [7]: x steps, y how strongly Fox's fog density counts (exponent on its transmittance), z night boost
 };
 cbuffer cMgsvcsSize : register(b13)
 {
@@ -31,7 +32,9 @@ cbuffer cSunLight : register(b11)
 
 Texture2D<float> g_depth : register(t0);
 Texture2D g_shadow : register(t1);
+Texture2D g_fog : register(t2);          // Fox volumetric fog (the combine's t12): .a = transmittance from the camera
 SamplerComparisonState g_cmp : register(s0);
+SamplerState g_lin : register(s1);   // linear clamp
 RWTexture2D<float4> g_out : register(u0);
 
 static const float kPi = 3.14159265;
@@ -79,6 +82,25 @@ float2 CascadeAtlasUv(float level, float2 clipXY, float halfPix)
     uv = min(uv, 1.0 - halfPix * 2.0);
     float oy = saturate(level - 1.0);
     return uv + float2(level * 0.5 - oy, oy * 0.5) + halfPix;
+}
+
+// Fox's fog transmittance from the camera to view depth viewZ at screen position clip (x right, y up), the same lookup
+// as the combine (128 log-depth slices packed 32 x 4).
+float FoxFogT(float2 clip, float viewZ)
+{
+    float z = saturate(log2(max(viewZ, 1e-4)) * g_scene[25].x) * 127.0;
+    float2 uvBase = clip * float2(0.014648, 0.123047) + float2(0.015625, 0.125);
+    float z0 = floor(z);
+    float z1 = floor(min(z + 1.0, 127.0));
+    float2 off0 = float2(frac(z0 / 32.0) * 32.0, floor(z0 / 32.0)) * float2(0.03125, 0.25);
+    float2 off1 = float2(frac(z1 / 32.0) * 32.0, floor(z1 / 32.0)) * float2(0.03125, 0.25);
+    return lerp(g_fog.SampleLevel(g_lin, uvBase + off0, 0).a, g_fog.SampleLevel(g_lin, uvBase + off1, 0).a, frac(z));
+}
+
+// pi x Henyey-Greenstein phase
+float PhasePi(float g, float c)
+{
+    return (1.0 - g * g) / (4.0 * pow(max(1.0 + g * g - 2.0 * g * c, 1e-4), 1.5));
 }
 
 // Sunlit fraction of the air at a view-space point (1 = lit). Beyond Fox's shadow range the sun is unshadowed
@@ -136,21 +158,29 @@ void main(uint3 id : SV_DispatchThreadID)
     float res = g_scene[29].x;
     float jitter = IgnNoise(float2(id.xy));
     float dt = dist / steps;
+    float fogPow = max(g_p[7].y, 0.0);
     float sumVis = 0.0;
     float sumW = 0.0;
+    // Scattering per step = the transmittance lost in that step: T_k - T_k+1, with T = Fox's fog (authored per region,
+    // time of day and weather) raised to fogPow, times the clear-air haze. Normalised, so the total is 1 - T(dist).
+    float tPrev = 1.0;
     [loop]
     for (int i = 0; i < steps; ++i)
     {
-        float t = (i + jitter) * dt;
-        float3 p = E * t;
-        float w = exp(-sigma * t) * dt;
-        sumVis += SunVisibility(p, res) * w;
+        float t1 = (i + 1 + jitter) * dt;
+        float tm = (i + 0.5 + jitter) * dt;
+        float tNext = pow(max(FoxFogT(ndc, E.z * t1), 1e-4), fogPow) * exp(-sigma * t1);
+        float w = max(tPrev - tNext, 0.0);
+        tPrev = tNext;
+        sumVis += SunVisibility(E * tm, res) * w;
         sumW += w;
     }
     float cosT = dot(E, g_light[0].xyz);      // view ray vs direction to the sun: forward scattering looking toward it
-    float g2 = g * g;
-    float phasePi = (1.0 - g2) / (4.0 * pow(max(1.0 + g2 - 2.0 * g * cosT, 1e-4), 1.5));   // pi x HG phase
+    float phasePi = lerp(PhasePi(-0.2, cosT), PhasePi(g, cosT), 0.75);   // forward lobe + a wide one: beams show off-axis too
     float3 sunColour = g_scene[23].z * g_light[1].xyz;
-    float3 L = sunColour * phasePi * sigma * sumVis * intensity;
+    // moonlight is far dimmer than sunlight: lift it toward a daylight level (night boost 0..1)
+    float lum = dot(sunColour, float3(0.2125, 0.7154, 0.0721));
+    sunColour *= lerp(1.0, clamp(0.3 / max(lum, 1e-4), 1.0, 6.0), saturate(g_p[7].z));
+    float3 L = sunColour * phasePi * sumVis * intensity;
     g_out[id.xy] = float4(L, sumW > 0.0 ? sumVis / sumW : 1.0);
 }

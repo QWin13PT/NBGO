@@ -254,7 +254,9 @@ MENU_SAVED_KEYS = {
     ("sun_shadow", "filter_taps"),
     ("sun_shadow", "bias"),
     ("shafts", "intensity"),
-    ("shafts", "density"),
+    # ("shafts", "density") not kept: meaning changed 2026-10-08 (now clear-air haze on top of Fox's fog)
+    ("shafts", "fog_scale"),
+    ("shafts", "night_boost"),
     ("shafts", "anisotropy"),
     ("shafts", "max_distance"),
     ("shafts", "steps"),

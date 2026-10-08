@@ -268,8 +268,10 @@ static float g_sunBias = 0.01f;        // receiver bias (m)
 static int g_shaftEnable = 0;
 static volatile int g_shaftLive = 0;
 static volatile int g_shaftFailed = 0;
-static float g_shaftIntensity = 1.0f;  // scale on the scattered sunlight
-static float g_shaftDensity = 0.0025f; // haze extinction (1/m)
+static float g_shaftIntensity = 2.0f;  // scale on the scattered sunlight
+static float g_shaftDensity = 0.0008f; // clear-air haze extinction (1/m), added to Fox's own fog
+static float g_shaftFogScale = 1.5f;   // exponent on Fox's fog transmittance (1 = Fox's density, higher = denser)
+static float g_shaftNight = 0.7f;      // 0..1 lift of moonlight toward a daylight level
 static float g_shaftAniso = 0.55f;     // Henyey-Greenstein g (forward scattering)
 static float g_shaftDist = 80.0f;      // march length limit (m)
 static int g_shaftSteps = 16;
@@ -6540,7 +6542,8 @@ static void gi_run_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* const 
 
 // Light shafts: one half-res compute pass (sun_shafts_cs.hlsl) on this context. Saves/restores what it touches.
 // Needs this frame's sun shadow atlas and cPSLight copy (captured at the sun draw). Returns 1 when it ran.
-static int shafts_run_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth, ID3D11Buffer* sceneCb)
+static int shafts_run_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth, ID3D11Buffer* sceneCb,
+    ID3D11ShaderResourceView* fog, ID3D11SamplerState* linSmp)
 {
     ID3D11ComputeShader* oldCs = NULL;
     ID3D11ClassInstance* oldInst[16];
@@ -6549,17 +6552,18 @@ static int shafts_run_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* dep
     ID3D11Buffer* oldCb11 = NULL;
     ID3D11Buffer* oldCb12 = NULL;
     ID3D11Buffer* oldCb13 = NULL;
-    ID3D11ShaderResourceView* oldSrv[2] = { NULL, NULL };
-    ID3D11SamplerState* oldSmp = NULL;
+    ID3D11ShaderResourceView* oldSrv[3] = { NULL, NULL, NULL };
+    ID3D11SamplerState* oldSmp[2] = { NULL, NULL };
     ID3D11UnorderedAccessView* oldUav = NULL;
-    ID3D11ShaderResourceView* in2[2];
-    ID3D11ShaderResourceView* nullSrv[2] = { NULL, NULL };
+    ID3D11ShaderResourceView* in2[3];
+    ID3D11SamplerState* smp2[2];
+    ID3D11ShaderResourceView* nullSrv[3] = { NULL, NULL, NULL };
     ID3D11UnorderedAccessView* nullUav = NULL;
     UINT gx = (g_giW + 7) / 8;
     UINT gy = (g_giH + 7) / 8;
 
     if (g_shaftCs == NULL || g_shaftUav == NULL || !g_sunLightCopied || g_sunShadowSrv == NULL || g_sunShadowSmp == NULL ||
-        g_sunLightCopy == NULL || depth == NULL || sceneCb == NULL || g_giCb == NULL)
+        g_sunLightCopy == NULL || depth == NULL || sceneCb == NULL || g_giCb == NULL || fog == NULL || linSmp == NULL)
     {
         return 0;
     }
@@ -6568,8 +6572,8 @@ static int shafts_run_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* dep
     ctx->CSGetConstantBuffers(11, 1, &oldCb11);
     ctx->CSGetConstantBuffers(12, 1, &oldCb12);
     ctx->CSGetConstantBuffers(13, 1, &oldCb13);
-    ctx->CSGetShaderResources(0, 2, oldSrv);
-    ctx->CSGetSamplers(0, 1, &oldSmp);
+    ctx->CSGetShaderResources(0, 3, oldSrv);
+    ctx->CSGetSamplers(0, 2, oldSmp);
     ctx->CSGetUnorderedAccessViews(0, 1, &oldUav);
 
     ctx->CSSetShader(g_shaftCs, NULL, 0);
@@ -6579,20 +6583,23 @@ static int shafts_run_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* dep
     ctx->CSSetConstantBuffers(13, 1, &g_giCb);
     in2[0] = depth;
     in2[1] = g_sunShadowSrv;
-    ctx->CSSetShaderResources(0, 2, in2);
-    ctx->CSSetSamplers(0, 1, &g_sunShadowSmp);
+    in2[2] = fog;
+    ctx->CSSetShaderResources(0, 3, in2);
+    smp2[0] = g_sunShadowSmp;
+    smp2[1] = linSmp;
+    ctx->CSSetSamplers(0, 2, smp2);
     ctx->CSSetUnorderedAccessViews(0, 1, &g_shaftUav, NULL);
     ctx->Dispatch(gx, gy, 1);
 
     ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
-    ctx->CSSetShaderResources(0, 2, nullSrv);
+    ctx->CSSetShaderResources(0, 3, nullSrv);
     ctx->CSSetShader(oldCs, oldInst, oldInstCount);
     ctx->CSSetConstantBuffers(2, 1, &oldCb2);
     ctx->CSSetConstantBuffers(11, 1, &oldCb11);
     ctx->CSSetConstantBuffers(12, 1, &oldCb12);
     ctx->CSSetConstantBuffers(13, 1, &oldCb13);
-    ctx->CSSetShaderResources(0, 2, oldSrv);
-    ctx->CSSetSamplers(0, 1, &oldSmp);
+    ctx->CSSetShaderResources(0, 3, oldSrv);
+    ctx->CSSetSamplers(0, 2, oldSmp);
     ctx->CSSetUnorderedAccessViews(0, 1, &oldUav, NULL);
 
     if (oldCs != NULL)
@@ -6612,7 +6619,9 @@ static int shafts_run_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* dep
     gi_release((IUnknown**)&oldCb13);
     gi_release((IUnknown**)&oldSrv[0]);
     gi_release((IUnknown**)&oldSrv[1]);
-    gi_release((IUnknown**)&oldSmp);
+    gi_release((IUnknown**)&oldSrv[2]);
+    gi_release((IUnknown**)&oldSmp[0]);
+    gi_release((IUnknown**)&oldSmp[1]);
     gi_release((IUnknown**)&oldUav);
     return 1;
 }
@@ -6626,8 +6635,8 @@ static void combine_shaft_params(float* params, int run)
     params[27] = g_shaftDist;
     params[28] = (float)g_shaftSteps;
     params[29] = g_shaftExtinction;
-    params[30] = 0.0f;
-    params[31] = 0.0f;
+    params[30] = g_shaftFogScale;
+    params[31] = g_shaftNight;
 }
 
 // Tonemap settings (shared b12 buffer, floats 16..23).
@@ -6704,7 +6713,8 @@ static int tone_params_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, 
 // At the combine draw: compute GI and bind it at t14 for our combine copy. Returns 1 when it drew.
 static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c)
 {
-    ID3D11ShaderResourceView* combine[4] = { NULL, NULL, NULL, NULL };   // t8 albedo, t9 diffuse, t10 spec, t11 depth
+    ID3D11ShaderResourceView* combine[5] = { NULL, NULL, NULL, NULL, NULL };   // t8 albedo, t9 diffuse, t10 spec, t11 depth, t12 fog
+    ID3D11SamplerState* linClamp = NULL;                                       // s11
     ID3D11ShaderResourceView* in4[4];
     ID3D11ShaderResourceView* oldPs[3] = { NULL, NULL, NULL };   // t14..t16
     ID3D11ShaderResourceView* psIn[3];
@@ -6722,7 +6732,8 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
     {
         return 0;
     }
-    ctx->PSGetShaderResources(8, 4, combine);
+    ctx->PSGetShaderResources(8, 5, combine);
+    ctx->PSGetSamplers(11, 1, &linClamp);
     ctx->PSGetConstantBuffers(2, 1, &sceneCb);
     if (combine[1] != NULL)
     {
@@ -6802,7 +6813,7 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         {
             ProfQuery pq;
             int pr = prof_begin(ctx, PROF_SHAFTS, &pq);
-            shaftRun = shafts_run_cs(ctx, combine[3], sceneCb);
+            shaftRun = shafts_run_cs(ctx, combine[3], sceneCb, combine[4], linClamp);
             if (pr)
             {
                 prof_end(ctx, &pq);
@@ -6897,10 +6908,11 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
     {
         dev->Release();
     }
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 5; ++i)
     {
         gi_release((IUnknown**)&combine[i]);
     }
+    gi_release((IUnknown**)&linClamp);
     gi_release((IUnknown**)&sceneCb);
     for (int i = 0; i < 3; ++i)
     {
@@ -8295,6 +8307,16 @@ static void read_ini(void)
             {
                 g_shaftDensity = (float)atof(eq + 1);
                 g_shaftDensity = g_shaftDensity < 0.0001f ? 0.0001f : (g_shaftDensity > 0.03f ? 0.03f : g_shaftDensity);
+            }
+            else if (_stricmp(section, "shafts") == 0 && strstr(line, "fog_scale"))
+            {
+                g_shaftFogScale = (float)atof(eq + 1);
+                g_shaftFogScale = g_shaftFogScale < 0.0f ? 0.0f : (g_shaftFogScale > 4.0f ? 4.0f : g_shaftFogScale);
+            }
+            else if (_stricmp(section, "shafts") == 0 && strstr(line, "night_boost"))
+            {
+                g_shaftNight = (float)atof(eq + 1);
+                g_shaftNight = g_shaftNight < 0.0f ? 0.0f : (g_shaftNight > 1.0f ? 1.0f : g_shaftNight);
             }
             else if (_stricmp(section, "shafts") == 0 && strstr(line, "anisotropy"))
             {

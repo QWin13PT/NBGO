@@ -31,6 +31,27 @@ float SunPlaneDepth(float2 duv, float3 n, float shadowDepth)
     return clamp(dz, -4.0, 4.0) * shadowDepth;
 }
 
+// Fraction of the sun still visible through blockers whose distance above the receiver lies in [dLo, dHi) metres:
+// a disc of point reads (rotated per pixel). Used per blocker layer so a near caster (Snake, 1 m) and a far one
+// (a building, 20 m) each get their own penumbra where their shadows overlap.
+float LayerLit(float2 atlasUv, float zRef, float biasDepth, float3 nS, float shadowDepth, float depthPerMetre, float2 radUv,
+    float dLo, float dHi, int n, float rot, float2 lo, float2 hi, float planeSign)
+{
+    float blocked = 0.0;
+    [loop]
+    for (int j = 0; j < n; ++j)
+    {
+        float r = sqrt((j + 0.5) / n);
+        float a = j * kGoldenAngle + rot;
+        float2 uvT = clamp(atlasUv + float2(cos(a), sin(a)) * r * radUv, lo, hi);
+        float stored = g_ShadowTexture.SampleLevel(g_samplerPoint_Clamp, uvT, 0).x;
+        float d = stored - (zRef + biasDepth + planeSign * SunPlaneDepth(uvT - atlasUv, nS, shadowDepth));
+        float dm = d / depthPerMetre;
+        blocked += (d > 0.0 && dm >= dLo && dm < dHi) ? 1.0 : 0.0;
+    }
+    return 1.0 - blocked / n;
+}
+
 float SoftSunShadow(float2 atlasUv, float4 cas, float3 N, float3 L, float discRadius, float2 pxy, float res, out float4 dbg)
 {
     dbg = float4(0, 0, 0, 0);
@@ -77,6 +98,9 @@ float SoftSunShadow(float2 atlasUv, float4 cas, float3 N, float3 L, float discRa
     float blockSum = 0.0;
     float blockWeight = 0.0;
     float blockCount = 0.0;
+    float dmv[32];
+    float dmMin = 1e9;
+    float dmMax = 0.0;
     [loop]
     for (int i = 0; i < nb; ++i)
     {
@@ -87,11 +111,15 @@ float SoftSunShadow(float2 atlasUv, float4 cas, float3 N, float3 L, float discRa
         float stored = g_ShadowTexture.SampleLevel(g_samplerPoint_Clamp, uvT, 0).x;
         float refT = zRef + biasDepth + planeSign * SunPlaneDepth(uvT - atlasUv, nS, shadowDepth);
         float d = stored - refT;
+        dmv[i] = -1.0;
         if (d > 0.0)
         {
             // weight 1 / d^2 (d in metres): the nearest caster sets the blur, so a thin leaf 3 m up keeps its
             // own small penumbra even when canopy 25 m up also reaches into the same search disk
             float dm = d / depthPerMetre;
+            dmv[i] = dm;
+            dmMin = min(dmMin, dm);
+            dmMax = max(dmMax, dm);
             float wgt = 1.0 / (dm * dm + 0.01);
             blockSum += dm * wgt;
             blockWeight += wgt;
@@ -103,6 +131,45 @@ float SoftSunShadow(float2 atlasUv, float4 cas, float3 N, float3 L, float discRa
         return foxLit;
     }
     dbg.x = blockCount;
+
+    // ---- 1b. two blocker layers (a far caster much higher than the nearest one): each its own penumbra, the
+    // visibilities multiply (independent occluders)
+    float split = dmMin * 2.0 + 1.0;
+    if (dmMax > split)
+    {
+        float nearSum = 0.0;
+        float nearN = 0.0;
+        float farSum = 0.0;
+        float farN = 0.0;
+        for (int k = 0; k < nb; ++k)
+        {
+            if (dmv[k] >= 0.0)
+            {
+                if (dmv[k] < split)
+                {
+                    nearSum += dmv[k];
+                    nearN += 1.0;
+                }
+                else
+                {
+                    farSum += dmv[k];
+                    farN += 1.0;
+                }
+            }
+        }
+        float penN = clamp((nearSum / max(nearN, 1.0)) * 2.0 * tanA, 0.0, maxPen);
+        float penF = clamp((farSum / max(farN, 1.0)) * 2.0 * tanA, 0.0, maxPen);
+        float2 radN = max(float2(0.5 * penN * uvPerMetreX, 0.5 * penN * uvPerMetreY), float2(texel, texel));
+        float2 radF = max(float2(0.5 * penF * uvPerMetreX, 0.5 * penF * uvPerMetreY), float2(texel, texel));
+        int nfl = clamp((int)g_sunP1.y, 4, 48);
+        float litN = LayerLit(atlasUv, zRef, biasDepth, nS, shadowDepth, depthPerMetre, radN, 0.0, split, max(nfl >> 1, 4), rot,
+            lo, hi, planeSign);
+        float litF = LayerLit(atlasUv, zRef, biasDepth, nS, shadowDepth, depthPerMetre, radF, split, 1e9, nfl, rot * 1.7, lo,
+            hi, planeSign);
+        dbg.yzw = float3(nearSum / max(nearN, 1.0), penF, max(radF.x, radF.y) * res);
+        float mixW = saturate((max(radF.x, radF.y) * res - 1.5) / 3.0);
+        return lerp(foxLit, pow(max(litN * litF, 0.0), g_sunP0.w), mixW);
+    }
 
     // ---- 2. penumbra (diameter, metres) and its width in texels
     float blockM = blockSum / blockWeight;
