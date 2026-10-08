@@ -120,6 +120,8 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 
 ## HUMAN ACTION REQUIRED
 
+**Load problems (2026-10-08, log read):** no crash and no error in 6 sessions, but the combine rate fell from 300 draws / 5 s (60 FPS) in the first session to 150-165 (about 31 FPS, vsync halving) in the later ones, same build. Fixed a NaN risk (combine drawn with no GI texture bound -> black). To isolate: (1) End key = all effects off: does loading/black go away? (2) set `[dlaa] enable = 0` and retry (DLAA jitter + float velocity hung level loads before); (3) Menu > Performance > Measure and send the list. Tell me which screen it was (title, loading, in-game) when it went black.
+
 **Also in the 2026-10-08 build:** new menu layout; Water > Weather has 'Follow the game's weather' + a Test weather dropdown (Clear / Overcast / Rain / Storm, greyed while following); Water > 'Depth exaggeration' (2.0 default): look at Mother Base's legs from the side and from above, try 1 / 2 / 4.
 
 **Test of the A5/A7-A9 build:** light shafts now follow Fox's fog: compare Afghanistan, Africa and Mother Base, a clear and a foggy/rainy moment, and night with the moon (your saved Strength 1.0 was kept; the new default is 2.0, try it). Menu > Light shafts: 'Follow Fox fog', 'Moonlight boost'. Shadows: look at where Snake's shadow meets a building/tree shadow (should now be blurred there). Send screenshots plus the Performance list.

@@ -66,6 +66,10 @@ float4 gi_upsample(float2 uv, float viewZ)
     uint w;
     uint h;
     g_gi.GetDimensions(w, h);
+    if (w == 0 || h == 0)
+    {
+        return 0;   // t14 not bound (combine drawn without GI data): no bounce, never NaN
+    }
     float2 pos = uv * float2(w, h) - 0.5;
     int2 base = int2(floor(pos));
     float2 f = pos - base;
@@ -99,6 +103,10 @@ float4 shaft_upsample(float2 uv, float viewZ)
     uint w;
     uint h;
     g_shafts.GetDimensions(w, h);
+    if (w == 0 || h == 0)
+    {
+        return 0;
+    }
     float2 pos = uv * float2(w, h) - 0.5;
     int2 base = int2(floor(pos));
     float2 f = pos - base;
