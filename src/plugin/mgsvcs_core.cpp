@@ -204,6 +204,7 @@ static int g_tintSimplePs = 0;
 static int g_statusHud = 0;
 static int g_menuEnable = 1;  // ADR-0028 in-game ImGui menu
 static int g_menuHotkey = VK_INSERT;
+static int g_disableInRenderdoc = 1;     // [core] disable_in_renderdoc: no hooks while RenderDoc is injected (captures show Fox's frame)
 static int g_allOffHotkey = VK_END;      // [core] all_effects_hotkey: every effect off / back on (0 = none)
 static int g_blitCapturedLogged = 0;
 static int g_blitPsBindLogged = 0;
@@ -8256,6 +8257,10 @@ static void read_ini(void)
                 g_csFoliage = (float)atof(eq + 1);
                 g_csFoliage = g_csFoliage < 0.0f ? 0.0f : (g_csFoliage > 1.0f ? 1.0f : g_csFoliage);
             }
+            else if (_stricmp(section, "core") == 0 && strstr(line, "disable_in_renderdoc"))
+            {
+                g_disableInRenderdoc = atoi(eq + 1) != 0;
+            }
             else if (_stricmp(section, "core") == 0 && strstr(line, "all_effects_hotkey"))
             {
                 g_allOffHotkey = parse_hotkey(eq + 1);
@@ -8419,6 +8424,13 @@ static DWORD WINAPI init_hooks_thread(LPVOID param)
     (void)param;
 
     read_ini();
+    if (g_disableInRenderdoc && GetModuleHandleW(L"renderdoc.dll") != NULL)
+    {
+        // Hooks on RenderDoc's wrapped device, runtime shader compiles and our extra passes make captures slow, black
+        // or different from Fox's frame; analysis needs the vanilla frame.
+        log_core("mgsvcs_core: RenderDoc detected: plugin idle (set [core] disable_in_renderdoc = 0 to hook anyway)");
+        return 0;
+    }
     if (g_tintEnabled && !kTintOverlayAllowed)
     {
         g_tintEnabled = 0;
