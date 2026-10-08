@@ -281,6 +281,15 @@ static MenuFloatSetting g_menuFloats[] = {
     { "ao", "intensity", &g_aoIntensity, 0.0f },
     { "ao", "radius", &g_aoRadius, 0.0f },
     { "contact_shadows", "strength", &g_csStrength, 0.0f },
+    { "sun_shadow", "softness", &g_sunSoftness, 0.12f },
+    { "sun_shadow", "max_penumbra", &g_sunMaxPen, 0.5f },
+    { "sun_shadow", "edge_contrast", &g_sunContrast, 2.0f },
+    { "sun_shadow", "bias", &g_sunBias, 0.01f },
+    { "shafts", "intensity", &g_shaftIntensity, 1.0f },
+    { "shafts", "density", &g_shaftDensity, 0.0025f },
+    { "shafts", "anisotropy", &g_shaftAniso, 0.55f },
+    { "shafts", "max_distance", &g_shaftDist, 80.0f },
+    { "shafts", "extinction", &g_shaftExtinction, 0.5f },
     { "gi", "intensity", &g_giIntensity, 0.0f },
     { "gi", "radius", &g_giRadius, 0.0f },
     { "gi", "thickness", &g_giThickness, 0.0f },
@@ -347,6 +356,9 @@ static MenuFloatSetting g_menuFloats[] = {
 
 static MenuIntSetting g_menuInts[] = {
     { "contact_shadows", "samples", &g_csSamples, 0 },
+    { "sun_shadow", "blocker_taps", &g_sunBlockerTaps, 12 },
+    { "sun_shadow", "filter_taps", &g_sunFilterTaps, 16 },
+    { "shafts", "steps", &g_shaftSteps, 16 },
     { "gi", "steps", &g_giSteps, 0 },
     { "gi", "rotations", &g_giRotations, 0 },
     { "gi", "ao_indirect_only", &g_giAoIndirect, 0 },
@@ -511,7 +523,7 @@ static void menu_reset_button(const char* section)
 
 // Master switch: every effect off (the game as Fox renders it) and back to how it was.
 static volatile int* const g_menuLiveSwitches[] = { &g_aoLive, &g_csLive, &g_giLive, &g_waterLive, &g_toneLive,
-    &g_gradeLive, &g_smaaLive, &g_dlaaLive, &g_bloomLive };
+    &g_gradeLive, &g_smaaLive, &g_dlaaLive, &g_bloomLive, &g_sunLive, &g_shaftLive };
 static int g_menuAllOff = 0;
 static int g_menuSavedLive[sizeof(g_menuLiveSwitches) / sizeof(g_menuLiveSwitches[0])];
 
@@ -657,6 +669,58 @@ static void menu_draw_ui(void)
         else
         {
             menu_off_note("[contact_shadows] enable = 1");
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Sun shadows (soft)", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        menu_reset_button("sun_shadow");
+        menu_help("Fox's sun shadows have the same razor edge everywhere. Soft = contact hardening: the shadow "
+            "is sharp where an object touches the ground and softens with the distance between the object and "
+            "the surface it shades (trunk base sharp, canopy edge soft), like a real sun.");
+        if (g_sunEnable && !g_sunFailed && g_sunOurPs[0] != NULL)
+        {
+            int mode = g_sunLive;
+            ImGui::RadioButton("Soft##sun", &mode, 1);
+            ImGui::SameLine();
+            ImGui::RadioButton("Fox##sun", &mode, 0);
+            ImGui::SameLine();
+            ImGui::RadioButton("Copy of Fox (A/B)##sun", &mode, 2);
+            g_sunLive = mode;
+            ImGui::SliderFloat("Softness##sun", &g_sunSoftness, 0.0f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Widest penumbra (m)##sun", &g_sunMaxPen, 0.1f, 3.0f, "%.2f");
+            ImGui::SliderFloat("Edge contrast##sun", &g_sunContrast, 1.0f, 3.0f, "%.2f");
+            ImGui::SliderInt("Blocker taps##sun", &g_sunBlockerTaps, 4, 32);
+            ImGui::SliderInt("Filter taps##sun", &g_sunFilterTaps, 8, 48);
+            ImGui::SliderFloat("Bias (m)##sun", &g_sunBias, 0.0f, 0.1f, "%.3f");
+            menu_help("Softness 0.1 = a real sun (penumbra = 1 cm per metre between object and surface); 1 = Fox's own "
+                "sun disc (about 10x real, very soft, loses fine leaf shadows). Edge contrast 2 = Fox's darker edges, 1 = linear. Raise the taps if the soft edge "
+                "looks grainy; lower them for speed. Bias: raise if flat ground shows stripes.");
+        }
+        else
+        {
+            menu_off_note("[sun_shadow] enable = 1");
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Light shafts", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        menu_reset_button("shafts");
+        menu_help("Sunlight scattered by a thin haze: bright beams where the sun reaches the air, dark where trees, rocks or buildings shadow it (Fox's own shadow maps are marched along every pixel's view ray). Strongest when you look toward the sun; faint when you look away, as in real air.");
+        if (g_shaftEnable && !g_shaftFailed && g_shaftCs != NULL)
+        {
+            menu_live_toggle("On##shafts", &g_shaftLive);
+            ImGui::SliderFloat("Strength##shafts", &g_shaftIntensity, 0.0f, 4.0f, "%.2f");
+            ImGui::SliderFloat("Haze density (1/m)##shafts", &g_shaftDensity, 0.0003f, 0.01f, "%.4f");
+            ImGui::SliderFloat("Forward scattering##shafts", &g_shaftAniso, 0.0f, 0.9f, "%.2f");
+            ImGui::SliderFloat("Reach (m)##shafts", &g_shaftDist, 20.0f, 200.0f, "%.0f");
+            ImGui::SliderFloat("Scene dimming##shafts", &g_shaftExtinction, 0.0f, 1.0f, "%.2f");
+            ImGui::SliderInt("Steps##shafts", &g_shaftSteps, 4, 48);
+            menu_help("Density: 0.0025 = clear day, 0.006+ = dusty. Forward scattering: higher = beams only toward the sun. Scene dimming: how much of the haze's own extinction also darkens distant objects. Needs Indirect light (GI) and the tonemap copy on (it lives in the lighting combine).");
+        }
+        else
+        {
+            menu_off_note("[shafts] enable = 1 (and [gi] on)");
         }
     }
 

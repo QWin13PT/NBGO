@@ -70,3 +70,6 @@ third_party/
 # SMAA upstream AreaTex.h is 1.17 MB (over the 1 MB hook limit); the compact copy
 # src/plugin/smaa_areatex.h is committed instead (same bytes).
 reference/smaa/AreaTex.h
+
+# Frame-emulator exports: game textures, shaders and buffers (never commit)
+captures/emu/

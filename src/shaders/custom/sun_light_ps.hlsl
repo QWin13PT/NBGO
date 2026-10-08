@@ -1,0 +1,278 @@
+// ORIGINAL_HASH: 94ebfbaef8847e35 (MGSVCS_SUN_ES 1, SunLight_DL_CS_ES_ps) / 88bb7688e2536007 (MGSVCS_SUN_ES 0, SunLight_DL_CS_ps)
+// GAME_BUILD: 1.0.15.4
+// Our copy of Fox's sun light pass (ADR-0032), written from the annotated disassembly
+// (analysis/raw/mgsvcs_asm_94ebfbaef8847e35.txt, 539 instructions). Same bindings, same outputs:
+//   o0 = sun diffuse (shadow * N.L * colour), o1 = sun specular (+ sky reflection when ES).
+// With MGSVCS_SHADOW_MODE 0 (g_sunP0.x = 0) the maths is Fox's, line by line, so the emulator
+// (tests/emu/sun_emu.cpp) can compare it with Fox's own DXBC pixel for pixel. Mode 1 swaps only the
+// shadow factor for a contact-hardening (PCSS) filter on the same cascaded shadow atlas.
+//
+// Bindings (VERIFIED, FINDINGS Lighting): t0 view normal, t1 specular/material, t2 depth, t3 shadow atlas
+// (8192^2, 4 cascades in a 2x2 layout), t4 cloud shadow, t8 specular-power 3D LUT, t9 fresnel LUT,
+// t10 material table, t12 random, t15 sky reflection; s8..s11 samplers, s15 comparison; cb2 cPSScene,
+// cb3 cPSLight, cb5 cPSObject. Ours: b12 = settings.
+
+#ifndef MGSVCS_SUN_ES
+#define MGSVCS_SUN_ES 1
+#endif
+
+cbuffer cPSScene : register(b2)
+{
+    float4 g_scene[30];   // [12..14] m_shadowProjection, [16..19] cascade params, [21] projection param,
+                          // [23].z exposure, [28].xy centre offset, [29].x shadow atlas resolution
+};
+cbuffer cPSLight : register(b3)
+{
+    float4 g_light[9];    // [0] dir, [1] colour (w = disc radius), [2] env spec, [3] sky tint, [6] shadow fade,
+                          // [7].x spec shadow floor, [8] shadow range
+};
+cbuffer cPSObject : register(b5)
+{
+    float4 g_obj[13];     // [9],[10] cloud shadow projection, [11] fade, [12] cloud params
+};
+cbuffer cMgsvcsSun : register(b12)
+{
+    float4 g_sunP0;       // x shadow mode (0 Fox, 1 soft), y softness (x the sun disc radius), z max penumbra (m),
+                          // w edge contrast (Fox squares: 2)
+    float4 g_sunP1;       // x blocker taps, y filter taps, z bias (m), w debug view (0 off, 1 penumbra, 2 blocker distance)
+};
+
+SamplerState g_samplerPoint_Wrap : register(s8);
+SamplerState g_samplerPoint_Clamp : register(s9);
+SamplerState g_samplerLinear_Wrap : register(s10);
+SamplerState g_samplerLinear_Clamp : register(s11);
+SamplerComparisonState g_samplerShadowCmp : register(s15);
+
+Texture2D g_NormalTexture : register(t0);
+Texture2D g_SpecularTexture : register(t1);
+Texture2D g_DepthTexture : register(t2);
+Texture2D g_ShadowTexture : register(t3);
+Texture2D g_CloudTexture : register(t4);
+Texture3D g_lut2 : register(t8);
+Texture2D g_lut1 : register(t9);
+Texture2D g_MaterialTexture : register(t10);
+Texture2D g_RandomTexture : register(t12);
+Texture2D g_SkyReflectTexture : register(t15);
+
+// Fox's cascade pick for a view-space position (shadow_pos = cascade 0 clip position). Returns the cascade
+// level (0..3) in .x, the cascade-local clip xy in .yz and the comparison depth in .w. Instruction for
+// instruction from the disassembly (CalcCascadeShadowUVWithCascadeBlend).
+float4 PickCascade(float3 shadowPos, float2 pxy, float res)
+{
+    float uvArea = 1.0 - 8.0 / res;
+    float areaLv0 = uvArea * uvArea;
+    float rv = 0.0;
+    float areaOth = areaLv0;
+    if (g_scene[19].w != 0.0)
+    {
+        float2 n = g_RandomTexture.SampleLevel(g_samplerLinear_Wrap, pxy * 0.03125, 0).xy;
+        float m = max(n.y, n.x);
+        rv = m * 0.0025;
+        float t = (1.0 / res) * (m * res / 4.0);
+        float a = uvArea - t;
+        areaOth = a * a;
+    }
+    float shadowDepth = g_scene[16].w;
+    float4 lv1 = float4(g_scene[16].x, g_scene[17].x, g_scene[18].x, g_scene[19].x);
+    float4 lv2 = float4(g_scene[16].y, g_scene[17].y, g_scene[18].y, g_scene[19].y);
+    float4 lv3 = float4(g_scene[16].z, g_scene[17].z, g_scene[18].z, g_scene[19].z);
+    float4 p0 = float4(shadowPos, 0.0);
+    float4 p1 = float4(lv1.xyz + shadowPos * lv1.w, 1.0);
+    float4 p2 = float4(lv2.xyz + shadowPos * lv2.w, 2.0);
+    float4 p3 = float4(lv3.xyz + shadowPos * lv3.w, 3.0);
+    p0.z = shadowDepth * (p0.z + 1.0);
+    p1.z = shadowDepth * (p1.z + 1.0);
+    p2.z = shadowDepth * (p2.z + 1.0);
+    p3.z = shadowDepth * (p3.z + 1.0);
+
+    float4 j1 = float4(areaLv0 >= p0.x * p0.x ? 1.0 : 0.0, areaLv0 >= p0.y * p0.y ? 1.0 : 0.0, p0.z >= rv ? 1.0 : 0.0, 0.0);
+    float4 j2 = float4(areaOth >= p1.x * p1.x ? 1.0 : 0.0, areaOth >= p1.y * p1.y ? 1.0 : 0.0, p1.z >= rv ? 1.0 : 0.0, 0.0);
+    float4 j3 = float4(areaOth >= p2.x * p2.x ? 1.0 : 0.0, areaOth >= p2.y * p2.y ? 1.0 : 0.0, p2.z >= rv ? 1.0 : 0.0, 0.0);
+
+    float mask0 = j1.x * j1.y * j1.z;
+    float hit0 = 1.0 - mask0;
+    float mask1 = j2.x * j2.y * j2.z * hit0;
+    float hit1 = (1.0 - mask1) * hit0;
+    float mask2 = hit1 * (j3.x * j3.y * j3.z);
+    float hit2 = hit1 * (1.0 - mask2);
+    float mask3 = hit2;
+    float4 r = p0 * mask0 + p1 * mask1 + p2 * mask2 + p3 * mask3;   // (x, y, z, level)
+    return float4(r.w, r.x, r.y, max(r.z, 0.000001));
+}
+
+// Cascade-local clip xy -> atlas uv (4 cascades in a 2x2 layout, y flipped), as in the disassembly.
+float2 CascadeAtlasUv(float level, float2 clipXY, float halfPix)
+{
+    float2 uv = clipXY * 0.5 + 0.5;
+    uv.y = 1.0 - uv.y;
+    uv *= 0.5;
+    uv = min(uv, 1.0 - halfPix * 2.0);
+    float oy = saturate(level - 1.0);
+    float2 offs = float2(level * 0.5 - oy, oy * 0.5);
+    return uv + offs + halfPix;
+}
+
+// Fox's filtered shadow: four comparison taps (each a hardware 2x2 PCF) at +-0.375..0.625 px, the offsets
+// alternating per pixel (2x2 dither), then (1 - mean)^2. Returns 1 = lit.
+float FoxShadow(float2 uv, float z, float2 pxy, float res)
+{
+    float4 d = step(0.3, frac(pxy.xyxy * 0.5)) * 2.0 - 1.0;
+    float4 off = (d * 0.125 + float4(0.5, 0.5, -0.5, -0.5)) * (1.0 / res);
+    float s = g_ShadowTexture.SampleCmpLevelZero(g_samplerShadowCmp, uv + off.xy, z);
+    s += g_ShadowTexture.SampleCmpLevelZero(g_samplerShadowCmp, uv + off.zy, z);
+    s += g_ShadowTexture.SampleCmpLevelZero(g_samplerShadowCmp, uv + off.xw, z);
+    s += g_ShadowTexture.SampleCmpLevelZero(g_samplerShadowCmp, uv + off.zw, z);
+    s = 1.0 - s * 0.25;
+    return s * s;
+}
+
+#include "sun_shadow_soft.hlsli"
+
+struct Output
+{
+    float4 diffuse : SV_Target0;
+    float4 specular : SV_Target1;
+};
+
+Output main(float4 position : SV_Position, float4 clipPos : TEXCOORD0, float4 samplePos : TEXCOORD1)
+{
+    Output o;
+    float2 pxy = position.xy - 0.5;
+    float2 uv = samplePos.xy / samplePos.w;
+    float3 encN = g_NormalTexture.Sample(g_samplerPoint_Wrap, uv).xyz;
+    float4 specTex = g_SpecularTexture.Sample(g_samplerPoint_Wrap, uv);
+    float depth = g_DepthTexture.Sample(g_samplerPoint_Wrap, uv).x;
+    float roughness = specTex.x;
+    float specularMap = specTex.y;
+    float materialIndex = specTex.z;
+    float translucent = specTex.w;
+
+    // Fox's view-space normal decode: xy = rg * 2 - 1, z = 2 b^2 - 1, xy rescaled to sqrt(1 - z^2).
+    float2 nxy = encN.xy * 2.0 - 1.0;
+    float nz = 2.0 * encN.z * encN.z - 1.0;
+    float oneMinusZz = 1.0 - nz * nz;
+    float2 N2 = (oneMinusZz * nxy) * rsqrt(dot(nxy, nxy) * oneMinusZz + 0.0);
+    float3 N = float3(N2, nz);
+
+    // View position (NGetViewPos): screen = clip.xy / clip.w - centre offset, z = param.z / (depth - param.w).
+    float2 screen = clipPos.xy / clipPos.w - g_scene[28].xy;
+    float4 proj = g_scene[21];
+    float2 vxy = screen * proj.xy;
+    float vz = proj.z / (depth - proj.w);
+    float3 viewPos = float3(vxy * vz, vz);
+    float4 vp4 = float4(viewPos, 1.0);
+    float3 E = viewPos * rsqrt(dot(viewPos, viewPos));
+
+    float3 L = g_light[0].xyz;
+    float3 lightColor = g_scene[23].z * g_light[1].xyz;
+    float discRadius = g_light[1].w;
+
+    // ---- shadow ----
+    // Distance fade first (it only needs the view position): where it reaches 1 the shadow term drops out of
+    // outShadow = shadow + (1 - shadow) * range, so the shadow lookups can be skipped there (exact, also in mode 0).
+    float3 baseV = viewPos - float3(0.0, 0.0, g_light[8].x);
+    float lenStart = max(length(baseV) - g_light[8].y, 0.0);
+    float range = saturate(lenStart * g_light[6].x) * (baseV.z >= 0.0 ? 1.0 : 0.0);
+    range *= range;
+    float LN0 = dot(L, N);
+    float shadow = 1.0;
+    [branch]
+    if (range < 0.999)
+    {
+        float res = g_scene[29].x;
+        float3 shadowPos = float3(dot(vp4, g_scene[12]), dot(vp4, g_scene[13]), dot(vp4, g_scene[14]));
+        float4 cas = PickCascade(shadowPos, pxy, res);
+        float2 atlasUv = CascadeAtlasUv(cas.x, cas.yz, 0.5 / res);
+        // soft shadows only where the shadow can show: facing the sun, or translucent (leaves)
+        if (g_sunP0.x > 0.5 && (LN0 > 0.0 || translucent > 0.05))
+        {
+            float4 dbg;
+            shadow = SoftSunShadow(atlasUv, cas, N, L, discRadius, pxy, res, dbg);
+            if (g_sunP1.w > 0.5 && g_sunP1.w < 4.5)
+            {
+                // debug (emulator): 1 = blocker count / taps, 2 = mean blocker distance (m, /20), 3 = penumbra / max, 4 = radius in texels / 16
+                float v = g_sunP1.w < 1.5 ? dbg.x / max(g_sunP1.x, 1.0) : (g_sunP1.w < 2.5 ? dbg.y / 20.0 : (g_sunP1.w < 3.5 ? dbg.z / max(g_sunP0.z, 0.001) : dbg.w / 16.0));
+                Output od;
+                od.diffuse = float4(v, v, v, 1.0);
+                od.specular = float4(0, 0, 0, 1);
+                return od;
+            }
+        }
+        else
+        {
+            shadow = FoxShadow(atlasUv, cas.w, pxy, res);
+        }
+    }
+
+    float outShadow = shadow + (1.0 - shadow) * range;
+    outShadow = saturate(outShadow - g_light[6].w);
+
+    float2 cloudPos = float2(dot(g_obj[9], vp4), dot(g_obj[10], vp4));
+    float cloudTex = g_CloudTexture.Sample(g_samplerLinear_Wrap, cloudPos).x;
+    float cs = saturate((1.0 / g_obj[12].z) * cloudTex);
+    cs = cs * cs * (3.0 - 2.0 * cs);
+    float cloudMask = saturate(g_obj[12].w * cs);
+    outShadow *= cloudMask;
+    float fadePower = 1.0 - saturate((viewPos.z - g_obj[11].x) * g_obj[11].y);
+    outShadow *= fadePower * fadePower;
+
+    float shadowRateSpec = max(outShadow, g_light[7].x);
+
+    // ---- light ----
+    float LN = dot(L, N);
+    float3 refl = E + 2.0 * dot(-E, N) * N;     // reflect(E, N)
+    float len = length(refl - L);
+    float rate = saturate(discRadius / len);
+    float3 Ln2 = normalize(L + (refl - L) * rate);
+    float3 H = normalize(-E + Ln2);
+    float HN = saturate(dot(H, N));
+    float LH = dot(H, L);
+
+    float4 material1 = g_MaterialTexture.Sample(g_samplerPoint_Clamp, float2(materialIndex, 0.25));
+    float4 material0 = g_MaterialTexture.Sample(g_samplerPoint_Clamp, float2(materialIndex, 0.75));
+    float3 specColor = material1.xyz;
+    float F0 = material0.x;
+    float anisoRoughness = material0.w;
+    float Fs = g_lut1.Sample(g_samplerLinear_Clamp, float2(LH, F0)).x;
+
+    float LNtrans = saturate(max(translucent * material1.w, LN + translucent * (1.0 - LN * LN)));
+    float3 Ks = specularMap * specColor;
+
+    float3 pv = float3(HN, roughness, anisoRoughness);
+    pv = pv * pv;
+    pv = pv * float3(0.984375, 0.9375, 0.9375) + float3(0.0078125, 0.03125, 0.03125);
+    float2 lut = g_lut2.Sample(g_samplerLinear_Clamp, pv).xy;
+    lut = lut * lut;
+    float specPower = (lut.x / lut.y) * Fs;
+    float specErrorMask = saturate(LN * 4.0);
+    float3 specular = lightColor * Ks * (specErrorMask * specPower);
+    float3 diffuse = lightColor * LNtrans;
+
+    float3 outDiffuse = outShadow * diffuse;
+    float3 outSpecular = shadowRateSpec * specular;
+
+#if MGSVCS_SUN_ES
+    // sky reflection (dual-paraboloid sky map in the top-left of t15), scaled by the sun shadow
+    float3 R = E - 2.0 * dot(E, N) * N;
+    float EH = saturate(dot(-E, N));
+    float fres = g_lut1.Sample(g_samplerLinear_Clamp, float2(EH, max(F0, g_light[2].z))).x;
+    float2 cc = -R.xy;
+    cc = cc * 0.96875 * 0.5 + 0.5;
+    float2 skyUv = cc * float2(0.25, 0.125);
+    if (R.z > 0.0)
+    {
+        skyUv.x += 0.25;
+    }
+    float2 skyRate = g_SkyReflectTexture.Sample(g_samplerLinear_Clamp, skyUv).xy * 4.0;
+    float roughSky = saturate(roughness * 1.428 - 0.3);
+    float3 skyRefColor = (skyRate.x + roughSky * (skyRate.y - skyRate.x)) * g_light[3].xyz;
+    float spcRate = specularMap * (fres * ((1.0 - roughness) * 0.5));
+    float3 envSpecular = specColor * (spcRate * skyRefColor);
+    float envRate = max(outShadow, g_light[2].x) * g_light[2].y;
+    outSpecular += envRate * envSpecular;
+#endif
+
+    o.diffuse = float4(outDiffuse, 1.0);
+    o.specular = float4(outSpecular, 1.0);
+    return o;
+}

@@ -1,0 +1,788 @@
+rdc_find_ambient capture=C:\Users\Miguel\Desktop\MGSV Modding\captures\inbox\phase2a_field_exhigh.rdc
+MGSVCS_RES override: following res 2215 instead of the sun's render target 0
+sun draws: EID 13203 94ebfbaef8847e35
+diffuse light buffer = res 2215 960x540x1 a1 m1 R16G16B16A16_TYPELESS
+specular light buffer = res None 
+
+=== ALL EVENTS TOUCHING THE DIFFUSE LIGHT BUFFER (25) ===
+EID   8886 Clear              ID3D11DeviceContext::ClearRenderTargetView()
+EID   8888 Clear              ID3D11DeviceContext::ClearRenderTargetView()
+EID   8889 Clear              ID3D11DeviceContext::ClearRenderTargetView()
+EID   8890 ColorTarget        ID3D11DeviceContext::FinishCommandlist()
+EID   8941 ColorTarget        ID3D11DeviceContext::DrawIndexed()
+EID   8948 ColorTarget        ID3D11DeviceContext::DrawIndexed()
+EID   8966 ColorTarget        ID3D11DeviceContext::DrawIndexed()
+EID   8973 ColorTarget        ID3D11DeviceContext::DrawIndexed()
+EID   8991 ColorTarget        ID3D11DeviceContext::DrawIndexed()
+EID   8998 ColorTarget        ID3D11DeviceContext::DrawIndexed()
+EID   9016 ColorTarget        ID3D11DeviceContext::DrawIndexed()
+EID   9023 ColorTarget        ID3D11DeviceContext::DrawIndexed()
+EID   9041 ColorTarget        ID3D11DeviceContext::DrawIndexed()
+EID   9048 ColorTarget        ID3D11DeviceContext::DrawIndexed()
+EID   9066 ColorTarget        ID3D11DeviceContext::DrawIndexed()
+EID   9073 ColorTarget        ID3D11DeviceContext::DrawIndexed()
+EID   9091 ColorTarget        ID3D11DeviceContext::DrawIndexed()
+EID   9098 ColorTarget        ID3D11DeviceContext::DrawIndexed()
+EID   9116 ColorTarget        ID3D11DeviceContext::DrawIndexed()
+EID   9123 ColorTarget        ID3D11DeviceContext::DrawIndexed()
+EID   9124 ColorTarget        ID3D11DeviceContext::FinishCommandlist()
+EID   9184 PS_Resource        ID3D11DeviceContext::Draw()
+EID   9201 ColorTarget        ID3D11DeviceContext::Draw()
+EID   9221 PS_Resource        ID3D11DeviceContext::Draw()
+EID   9222 PS_Resource        ID3D11DeviceContext::FinishCommandlist()
+
+=== WRITERS IN ORDER, WITH WHAT THEY READ ===
+
+--- EID 8886 Clear: ID3D11DeviceContext::ClearRenderTargetView()
+
+--- EID 8888 Clear: ID3D11DeviceContext::ClearRenderTargetView()
+
+--- EID 8889 Clear: ID3D11DeviceContext::ClearRenderTargetView()
+
+--- EID 8890 ColorTarget: ID3D11DeviceContext::FinishCommandlist()
+
+--- EID 8941 ColorTarget: ID3D11DeviceContext::DrawIndexed()
+  VS=bc6e225d879747d7 PS=27d495d68ff52a38 numIndices=36 numInstances=0
+  outs=2215 960x540x1 a1 m1 R16G16B16A16_TYPELESS
+  blend0 en=False src=One dst=Zero op=Add | depth en=True wr=False fn=GreaterEqual stencil=True
+  PS t0 res=2180 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t1 res=2183 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t2 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t3 res=1624 128x512x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t4 res=1686 4x4x1 a1 m1 R16G16_FLOAT
+  PS t8 res=139 64x16x16 a1 m1 B8G8R8A8_UNORM
+  PS t9 res=137 64x64x1 a1 m1 B8G8R8A8_UNORM
+  PS t10 res=5088 256x2x1 a1 m1 B8G8R8A8_UNORM
+  PS t11 res=54908 64x64x1 a6 m5 BC1_SRGB cube
+  PS t12 res=103 1x1x1 a1 m1 B8G8R8A8_UNORM
+  PS t13 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t14 res=2186 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t15 res=119 8x8x1 a1 m1 B8G8R8A8_UNORM
+  PS b0 (first 4 rows):
+    [ 0]  0  0  0  0
+    [ 1]  960  540  0  0
+    [ 2]  960  540  0.0010417  0.0018519
+    [ 3]  0.17905 -0.44635  0.87676  1
+  PS b1 (first 1 rows):
+    [ 0]  0  0  0  0
+  PS b2 (first 30 rows):
+    [ 0] -0.8639  2.5297e-05 -1.5219  3185.5
+    [ 1] -0.00051007  3.1111  0.00034125 -1058.4
+    [ 2]  1.5002e-05  3.3936e-09 -8.5157e-06  0.071308
+    [ 3] -0.86966 -0.00019673  0.49366 -133.7
+    [ 4] -1.75  0  0  0
+    [ 5]  0  3.1111  0  0
+    [ 6]  0  0 -1.725e-05  0.069001
+    [ 7]  0  0  1  0
+    [ 8]  0.49366 -0.00016395 -0.86966  782.26
+    [ 9] -1.4455e-05  1 -0.00019673  340.15
+    [10]  0.86966  0.00010969  0.49366  1649.1
+    [11] -0  0 -0  1
+    [12]  0.14895 -7.3833e-06 -0.030417  0.1227
+    [13] -0.013583 -0.13603 -0.066482  0.26823
+    [14] -0.027215  0.067856 -0.13328  0.53774
+    [15]  0  0  0  1
+    [16]  0.49366 -0.00016395 -0.86966  782.26
+    [17] -1.4455e-05  1 -0.00019673  340.15
+    [18]  0.86966  0.00010969  0.49366  1649.1
+    [19]  0  0  0  1
+    [20]  782.26  340.15  1649.1  1
+    [21] -0.57143  0.32143  0.069001 -1.725e-05
+    [22]  1920  1080  0.069  4000
+    [23]  0.0041395  1.8  0.007451  0
+    [24]  0.00625 -0  0  0
+    [25]  0.073844  0.042786  0  0
+    [26]  0  0  0  0
+    [27]  0  0  0  1
+    [28]  0  0  0  0
+    [29]  8192  4096  8192  4096
+  PS b3 (first 11 rows):
+    [ 0]  0  0  0  0
+    [ 1]  0.25  0.25  0.25  0.25
+    [ 2]  0  0  0  0
+    [ 3] -28.142  2.8859  209.5  1
+    [ 4]  7.0178e-38  0  1.9058e-42  1.0762e-42
+    [ 5] -0.003819 -7.1345e-07  38.473 -0.01111
+    [ 6]  1.1857e-07  0.0046152 -0.59202 -1.3037e-05
+    [ 7] -0.0067278  4.7732e-07 -15.489  0.0064161
+    [ 8]  0.066667 -88.206  1.2737  0
+    [ 9]  1.9142e-42  1.0762e-42  0  0
+    [10]  0  0  0  0
+  PS b4 (first 8 rows):
+    [ 0]  0.0016821  0.3  0  0.13526
+    [ 1]  0.005494  0.0074687  0.011368  0.9
+    [ 2]  3.6249  4.754  3.6249  1
+    [ 3]  3.6249  4.754  3.6249  0
+    [ 4]  782.26 -1649.1  0.045311  375.15
+    [ 5]  0  0  0  0
+    [ 6]  0  0  0  0
+    [ 7]  0.0034605  0.0069211  0.011535  0
+  PS b5 (first 13 rows):
+    [ 0]  0.49366 -1.4455e-05  0.86966 -1820.3
+    [ 1] -0.00016395  1  0.00010969 -340.2
+    [ 2] -0.86966 -0.00019673  0.49366 -133.7
+    [ 3]  0  0  0  1
+    [ 4]  0.49366 -1.4455e-05  0.86966 -1820.3
+    [ 5] -0.00016395  1  0.00010969 -340.2
+    [ 6] -0.86966 -0.00019673  0.49366 -133.7
+    [ 7]  0  0  0  1
+    [ 8]  0  0  2.0186e-39  0
+    [ 9]  0.125  0  0.125  0.03125
+    [10] -0.00013021 -0.00023148  0  0
+    [11]  3.75  2.1094  50  500
+    [12]  0  0  1  1
+  PS b6 (first 32 rows):
+    [ 0]  0  0  0  0
+    [ 1]  0  0  0  0
+    [ 2]  9.8091e-45  0  18951  5.0786e-41
+    [ 3]  0  0  0  0
+    [ 4]  1.4349e-42  8.0715e-43  0  0
+    [ 5]  0  0  0  0
+    [ 6]  0  0  9.8091e-45  0
+    [ 7]  18951  5.0786e-41  0  0
+    [ 8]  0  0  1.4938e-42  8.4078e-43
+    [ 9]  0  0  0  0
+    [10]  0  0  0  0
+    [11]  9.8091e-45  0  18951  5.0786e-41
+    [12]  0  0  0  0
+    [13]  1.6143e-42  9.0804e-43  0  0
+    [14]  0  0  0  0
+    [15]  0  0  9.8091e-45  0
+    [16]  18951  5.0786e-41  0  0
+    [17]  0  0  1.7937e-42  1.0089e-42
+    [18]  0  0  0  0
+    [19]  0  0  0  0
+    [20]  9.8091e-45  0  18951  5.0786e-41
+    [21]  0  0  0  0
+    [22]  1.9058e-42  1.0762e-42  0  0
+    [23]  0  0  0  0
+    [24]  0  0  9.8091e-45  0
+    [25]  18951  5.0786e-41  0  0
+    [26]  0  0  1.9142e-42  1.0762e-42
+    [27]  0  0  0  0
+    [28]  0  0  0  0
+    [29]  9.8091e-45  0  18951  5.0786e-41
+    [30]  0  0  0  0
+    [31]  2.6905e-42  1.5134e-42  0  0
+  PS b7 (first 32 rows):
+    [ 0] -0.003819 -7.1345e-07  38.473 -0.01111
+    [ 1]  1.1857e-07  0.0046152 -0.59202 -1.3037e-05
+    [ 2] -0.0067278  4.7732e-07 -15.489  0.0064161
+    [ 3] -0.69998 -0.045114 -0.0019966  1
+    [ 4]  0.068963 -0.15983 -0.85478  1
+    [ 5]  0.056099  0.006955 -0.18434  1
+    [ 6] -0.014654  0.14028  0.076204  1
+    [ 7]  0.01002 -0.19242 -0.034443  1
+    [ 8] -0.35776 -0.5302 -0.43581  1
+    [ 9] -0.31692  0.10636  0.015861  1
+    [10]  0.01035 -0.58698  0.0046294  1
+    [11] -0.089729 -0.49408  0.32879  1
+    [12]  0.712 -0.015469 -0.091837  1
+    [13] -0.053382  0.059676 -0.54119  1
+    [14]  0.035268 -0.063189  0.54603  1
+    [15] -0.47761  0.28479 -0.027172  1
+    [16]  0.012809 -0.13767 -0.087391 -0.095888
+    [17] -0.13767 -0.012809  0.077596  0.085081
+    [18] -0.087391  0.077596 -0.054512  0.57748
+    [19] -0.095888  0.085081  0.57748  3.3884
+    [20]  0.01461 -0.15438 -0.088315 -0.09041
+    [21] -0.15438 -0.01461  0.077545  0.079353
+    [22] -0.088315  0.077545 -0.038594  0.9506
+    [23] -0.09041  0.079353  0.9506  4.2397
+    [24]  0.015881 -0.15099 -0.079686 -0.075492
+    [25] -0.15099 -0.015881  0.068793  0.06423
+    [26] -0.079686  0.068793  0.096832  1.7176
+    [27] -0.075492  0.06423  1.7176  5.7561
+    [28]  0  0  0  0
+    [29]  0  0  0  0
+    [30]  0  0  0  0
+    [31]  0  0  0  0
+
+--- EID 8948 ColorTarget: ID3D11DeviceContext::DrawIndexed()
+  VS=a2265ac45ec29f74 PS=fae7df54884b6754 numIndices=36 numInstances=0
+  outs=2215 960x540x1 a1 m1 R16G16B16A16_TYPELESS
+  blend0 en=True src=DstAlpha dst=One op=Add | depth en=False wr=True fn=Less stencil=True
+  PS t0 res=2180 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t1 res=2183 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t2 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t3 res=1624 128x512x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t4 res=1686 4x4x1 a1 m1 R16G16_FLOAT
+  PS t8 res=139 64x16x16 a1 m1 B8G8R8A8_UNORM
+  PS t9 res=137 64x64x1 a1 m1 B8G8R8A8_UNORM
+  PS t10 res=5088 256x2x1 a1 m1 B8G8R8A8_UNORM
+  PS t11 res=54908 64x64x1 a6 m5 BC1_SRGB cube
+  PS t12 res=103 1x1x1 a1 m1 B8G8R8A8_UNORM
+  PS t13 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t14 res=2186 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t15 res=119 8x8x1 a1 m1 B8G8R8A8_UNORM
+  PS b0 (first 4 rows):
+    [ 0]  0  0  0  0
+    [ 1]  960  540  0  0
+    [ 2]  960  540  0.0010417  0.0018519
+    [ 3]  0.17905 -0.44635  0.87676  1
+  PS b1 (first 1 rows):
+    [ 0]  0  0  0  0
+  PS b2 (first 30 rows):
+    [ 0] -0.8639  2.5297e-05 -1.5219  3185.5
+    [ 1] -0.00051007  3.1111  0.00034125 -1058.4
+    [ 2]  1.5002e-05  3.3936e-09 -8.5157e-06  0.071308
+    [ 3] -0.86966 -0.00019673  0.49366 -133.7
+    [ 4] -1.75  0  0  0
+    [ 5]  0  3.1111  0  0
+    [ 6]  0  0 -1.725e-05  0.069001
+    [ 7]  0  0  1  0
+    [ 8]  0.49366 -0.00016395 -0.86966  782.26
+    [ 9] -1.4455e-05  1 -0.00019673  340.15
+    [10]  0.86966  0.00010969  0.49366  1649.1
+    [11] -0  0 -0  1
+    [12]  0.14895 -7.3833e-06 -0.030417  0.1227
+    [13] -0.013583 -0.13603 -0.066482  0.26823
+    [14] -0.027215  0.067856 -0.13328  0.53774
+    [15]  0  0  0  1
+    [16]  0.49366 -0.00016395 -0.86966  782.26
+    [17] -1.4455e-05  1 -0.00019673  340.15
+    [18]  0.86966  0.00010969  0.49366  1649.1
+    [19]  0  0  0  1
+    [20]  782.26  340.15  1649.1  1
+    [21] -0.57143  0.32143  0.069001 -1.725e-05
+    [22]  1920  1080  0.069  4000
+    [23]  0.0041395  1.8  0.007451  0
+    [24]  0.00625 -0  0  0
+    [25]  0.073844  0.042786  0  0
+    [26]  0  0  0  0
+    [27]  0  0  0  1
+    [28]  0  0  0  0
+    [29]  8192  4096  8192  4096
+  PS b3 (first 11 rows):
+    [ 0]  0  0  0  0
+    [ 1]  0.25  0.25  0.25  0.25
+    [ 2]  0  0  0  0
+    [ 3] -28.142  2.8859  209.5  1
+    [ 4]  7.0178e-38  0  1.9058e-42  1.0762e-42
+    [ 5] -0.003819 -7.1345e-07  38.473 -0.01111
+    [ 6]  1.1857e-07  0.0046152 -0.59202 -1.3037e-05
+    [ 7] -0.0067278  4.7732e-07 -15.489  0.0064161
+    [ 8]  0.066667 -88.206  1.2737  0
+    [ 9]  1.9142e-42  1.0762e-42  0  0
+    [10]  0  0  0  0
+  PS b4 (first 8 rows):
+    [ 0]  0.0016821  0.3  0  0.13526
+    [ 1]  0.005494  0.0074687  0.011368  0.9
+    [ 2]  3.6249  4.754  3.6249  1
+    [ 3]  3.6249  4.754  3.6249  0
+    [ 4]  782.26 -1649.1  0.045311  375.15
+    [ 5]  0  0  0  0
+    [ 6]  0  0  0  0
+    [ 7]  0.0034605  0.0069211  0.011535  0
+  PS b5 (first 13 rows):
+    [ 0]  0.49366 -1.4455e-05  0.86966 -1820.3
+    [ 1] -0.00016395  1  0.00010969 -340.2
+    [ 2] -0.86966 -0.00019673  0.49366 -133.7
+    [ 3]  0  0  0  1
+    [ 4]  0.49366 -1.4455e-05  0.86966 -1820.3
+    [ 5] -0.00016395  1  0.00010969 -340.2
+    [ 6] -0.86966 -0.00019673  0.49366 -133.7
+    [ 7]  0  0  0  1
+    [ 8]  0  0  2.0186e-39  0
+    [ 9]  0.125  0  0.125  0.03125
+    [10] -0.00013021 -0.00023148  0  0
+    [11]  3.75  2.1094  50  500
+    [12]  0  0  1  1
+  PS b6 (first 32 rows):
+    [ 0]  0  0  0  0
+    [ 1]  0  0  0  0
+    [ 2]  9.8091e-45  0  18951  5.0786e-41
+    [ 3]  0  0  0  0
+    [ 4]  1.4349e-42  8.0715e-43  0  0
+    [ 5]  0  0  0  0
+    [ 6]  0  0  9.8091e-45  0
+    [ 7]  18951  5.0786e-41  0  0
+    [ 8]  0  0  1.4938e-42  8.4078e-43
+    [ 9]  0  0  0  0
+    [10]  0  0  0  0
+    [11]  9.8091e-45  0  18951  5.0786e-41
+    [12]  0  0  0  0
+    [13]  1.6143e-42  9.0804e-43  0  0
+    [14]  0  0  0  0
+    [15]  0  0  9.8091e-45  0
+    [16]  18951  5.0786e-41  0  0
+    [17]  0  0  1.7937e-42  1.0089e-42
+    [18]  0  0  0  0
+    [19]  0  0  0  0
+    [20]  9.8091e-45  0  18951  5.0786e-41
+    [21]  0  0  0  0
+    [22]  1.9058e-42  1.0762e-42  0  0
+    [23]  0  0  0  0
+    [24]  0  0  9.8091e-45  0
+    [25]  18951  5.0786e-41  0  0
+    [26]  0  0  1.9142e-42  1.0762e-42
+    [27]  0  0  0  0
+    [28]  0  0  0  0
+    [29]  9.8091e-45  0  18951  5.0786e-41
+    [30]  0  0  0  0
+    [31]  2.6905e-42  1.5134e-42  0  0
+  PS b7 (first 32 rows):
+    [ 0] -0.003819 -7.1345e-07  38.473 -0.01111
+    [ 1]  1.1857e-07  0.0046152 -0.59202 -1.3037e-05
+    [ 2] -0.0067278  4.7732e-07 -15.489  0.0064161
+    [ 3] -0.69998 -0.045114 -0.0019966  1
+    [ 4]  0.068963 -0.15983 -0.85478  1
+    [ 5]  0.056099  0.006955 -0.18434  1
+    [ 6] -0.014654  0.14028  0.076204  1
+    [ 7]  0.01002 -0.19242 -0.034443  1
+    [ 8] -0.35776 -0.5302 -0.43581  1
+    [ 9] -0.31692  0.10636  0.015861  1
+    [10]  0.01035 -0.58698  0.0046294  1
+    [11] -0.089729 -0.49408  0.32879  1
+    [12]  0.712 -0.015469 -0.091837  1
+    [13] -0.053382  0.059676 -0.54119  1
+    [14]  0.035268 -0.063189  0.54603  1
+    [15] -0.47761  0.28479 -0.027172  1
+    [16]  0.012809 -0.13767 -0.087391 -0.095888
+    [17] -0.13767 -0.012809  0.077596  0.085081
+    [18] -0.087391  0.077596 -0.054512  0.57748
+    [19] -0.095888  0.085081  0.57748  3.3884
+    [20]  0.01461 -0.15438 -0.088315 -0.09041
+    [21] -0.15438 -0.01461  0.077545  0.079353
+    [22] -0.088315  0.077545 -0.038594  0.9506
+    [23] -0.09041  0.079353  0.9506  4.2397
+    [24]  0.015881 -0.15099 -0.079686 -0.075492
+    [25] -0.15099 -0.015881  0.068793  0.06423
+    [26] -0.079686  0.068793  0.096832  1.7176
+    [27] -0.075492  0.06423  1.7176  5.7561
+    [28]  0  0  0  0
+    [29]  0  0  0  0
+    [30]  0  0  0  0
+    [31]  0  0  0  0
+
+--- EID 8966 ColorTarget: ID3D11DeviceContext::DrawIndexed()
+  VS=bc6e225d879747d7 PS=27d495d68ff52a38 numIndices=36 numInstances=0
+  outs=2215 960x540x1 a1 m1 R16G16B16A16_TYPELESS
+  blend0 en=False src=One dst=Zero op=Add | depth en=True wr=False fn=GreaterEqual stencil=True
+  PS t0 res=2180 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t1 res=2183 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t2 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t3 res=1624 128x512x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t4 res=1686 4x4x1 a1 m1 R16G16_FLOAT
+  PS t8 res=139 64x16x16 a1 m1 B8G8R8A8_UNORM
+  PS t9 res=137 64x64x1 a1 m1 B8G8R8A8_UNORM
+  PS t10 res=5088 256x2x1 a1 m1 B8G8R8A8_UNORM
+  PS t11 res=54908 64x64x1 a6 m5 BC1_SRGB cube
+  PS t12 res=103 1x1x1 a1 m1 B8G8R8A8_UNORM
+  PS t13 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t14 res=2186 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t15 res=119 8x8x1 a1 m1 B8G8R8A8_UNORM
+  (same PS as EID 8941; cbuffers not repeated)
+
+--- EID 8973 ColorTarget: ID3D11DeviceContext::DrawIndexed()
+  VS=a2265ac45ec29f74 PS=fae7df54884b6754 numIndices=36 numInstances=0
+  outs=2215 960x540x1 a1 m1 R16G16B16A16_TYPELESS
+  blend0 en=True src=DstAlpha dst=One op=Add | depth en=False wr=True fn=Less stencil=True
+  PS t0 res=2180 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t1 res=2183 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t2 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t3 res=1624 128x512x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t4 res=1686 4x4x1 a1 m1 R16G16_FLOAT
+  PS t8 res=139 64x16x16 a1 m1 B8G8R8A8_UNORM
+  PS t9 res=137 64x64x1 a1 m1 B8G8R8A8_UNORM
+  PS t10 res=5088 256x2x1 a1 m1 B8G8R8A8_UNORM
+  PS t11 res=54908 64x64x1 a6 m5 BC1_SRGB cube
+  PS t12 res=103 1x1x1 a1 m1 B8G8R8A8_UNORM
+  PS t13 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t14 res=2186 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t15 res=119 8x8x1 a1 m1 B8G8R8A8_UNORM
+  (same PS as EID 8948; cbuffers not repeated)
+
+--- EID 8991 ColorTarget: ID3D11DeviceContext::DrawIndexed()
+  VS=bc6e225d879747d7 PS=27d495d68ff52a38 numIndices=36 numInstances=0
+  outs=2215 960x540x1 a1 m1 R16G16B16A16_TYPELESS
+  blend0 en=False src=One dst=Zero op=Add | depth en=True wr=False fn=GreaterEqual stencil=True
+  PS t0 res=2180 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t1 res=2183 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t2 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t3 res=1624 128x512x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t4 res=1686 4x4x1 a1 m1 R16G16_FLOAT
+  PS t8 res=139 64x16x16 a1 m1 B8G8R8A8_UNORM
+  PS t9 res=137 64x64x1 a1 m1 B8G8R8A8_UNORM
+  PS t10 res=5088 256x2x1 a1 m1 B8G8R8A8_UNORM
+  PS t11 res=54908 64x64x1 a6 m5 BC1_SRGB cube
+  PS t12 res=103 1x1x1 a1 m1 B8G8R8A8_UNORM
+  PS t13 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t14 res=2186 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t15 res=119 8x8x1 a1 m1 B8G8R8A8_UNORM
+  (same PS as EID 8941; cbuffers not repeated)
+
+--- EID 8998 ColorTarget: ID3D11DeviceContext::DrawIndexed()
+  VS=a2265ac45ec29f74 PS=fae7df54884b6754 numIndices=36 numInstances=0
+  outs=2215 960x540x1 a1 m1 R16G16B16A16_TYPELESS
+  blend0 en=True src=DstAlpha dst=One op=Add | depth en=False wr=True fn=Less stencil=True
+  PS t0 res=2180 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t1 res=2183 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t2 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t3 res=1624 128x512x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t4 res=1686 4x4x1 a1 m1 R16G16_FLOAT
+  PS t8 res=139 64x16x16 a1 m1 B8G8R8A8_UNORM
+  PS t9 res=137 64x64x1 a1 m1 B8G8R8A8_UNORM
+  PS t10 res=5088 256x2x1 a1 m1 B8G8R8A8_UNORM
+  PS t11 res=54908 64x64x1 a6 m5 BC1_SRGB cube
+  PS t12 res=103 1x1x1 a1 m1 B8G8R8A8_UNORM
+  PS t13 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t14 res=2186 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t15 res=119 8x8x1 a1 m1 B8G8R8A8_UNORM
+  (same PS as EID 8948; cbuffers not repeated)
+
+--- EID 9016 ColorTarget: ID3D11DeviceContext::DrawIndexed()
+  VS=bc6e225d879747d7 PS=27d495d68ff52a38 numIndices=36 numInstances=0
+  outs=2215 960x540x1 a1 m1 R16G16B16A16_TYPELESS
+  blend0 en=False src=One dst=Zero op=Add | depth en=True wr=False fn=GreaterEqual stencil=True
+  PS t0 res=2180 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t1 res=2183 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t2 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t3 res=1624 128x512x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t4 res=1686 4x4x1 a1 m1 R16G16_FLOAT
+  PS t8 res=139 64x16x16 a1 m1 B8G8R8A8_UNORM
+  PS t9 res=137 64x64x1 a1 m1 B8G8R8A8_UNORM
+  PS t10 res=5088 256x2x1 a1 m1 B8G8R8A8_UNORM
+  PS t11 res=54908 64x64x1 a6 m5 BC1_SRGB cube
+  PS t12 res=103 1x1x1 a1 m1 B8G8R8A8_UNORM
+  PS t13 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t14 res=2186 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t15 res=119 8x8x1 a1 m1 B8G8R8A8_UNORM
+  (same PS as EID 8941; cbuffers not repeated)
+
+--- EID 9023 ColorTarget: ID3D11DeviceContext::DrawIndexed()
+  VS=a2265ac45ec29f74 PS=fae7df54884b6754 numIndices=36 numInstances=0
+  outs=2215 960x540x1 a1 m1 R16G16B16A16_TYPELESS
+  blend0 en=True src=DstAlpha dst=One op=Add | depth en=False wr=True fn=Less stencil=True
+  PS t0 res=2180 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t1 res=2183 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t2 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t3 res=1624 128x512x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t4 res=1686 4x4x1 a1 m1 R16G16_FLOAT
+  PS t8 res=139 64x16x16 a1 m1 B8G8R8A8_UNORM
+  PS t9 res=137 64x64x1 a1 m1 B8G8R8A8_UNORM
+  PS t10 res=5088 256x2x1 a1 m1 B8G8R8A8_UNORM
+  PS t11 res=54908 64x64x1 a6 m5 BC1_SRGB cube
+  PS t12 res=103 1x1x1 a1 m1 B8G8R8A8_UNORM
+  PS t13 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t14 res=2186 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t15 res=119 8x8x1 a1 m1 B8G8R8A8_UNORM
+  (same PS as EID 8948; cbuffers not repeated)
+
+--- EID 9041 ColorTarget: ID3D11DeviceContext::DrawIndexed()
+  VS=bc6e225d879747d7 PS=27d495d68ff52a38 numIndices=36 numInstances=0
+  outs=2215 960x540x1 a1 m1 R16G16B16A16_TYPELESS
+  blend0 en=False src=One dst=Zero op=Add | depth en=True wr=False fn=GreaterEqual stencil=True
+  PS t0 res=2180 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t1 res=2183 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t2 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t3 res=1624 128x512x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t4 res=1686 4x4x1 a1 m1 R16G16_FLOAT
+  PS t8 res=139 64x16x16 a1 m1 B8G8R8A8_UNORM
+  PS t9 res=137 64x64x1 a1 m1 B8G8R8A8_UNORM
+  PS t10 res=5088 256x2x1 a1 m1 B8G8R8A8_UNORM
+  PS t11 res=54908 64x64x1 a6 m5 BC1_SRGB cube
+  PS t12 res=103 1x1x1 a1 m1 B8G8R8A8_UNORM
+  PS t13 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t14 res=2186 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t15 res=119 8x8x1 a1 m1 B8G8R8A8_UNORM
+  (same PS as EID 8941; cbuffers not repeated)
+
+--- EID 9048 ColorTarget: ID3D11DeviceContext::DrawIndexed()
+  VS=a2265ac45ec29f74 PS=fae7df54884b6754 numIndices=36 numInstances=0
+  outs=2215 960x540x1 a1 m1 R16G16B16A16_TYPELESS
+  blend0 en=True src=DstAlpha dst=One op=Add | depth en=False wr=True fn=Less stencil=True
+  PS t0 res=2180 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t1 res=2183 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t2 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t3 res=1624 128x512x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t4 res=1686 4x4x1 a1 m1 R16G16_FLOAT
+  PS t8 res=139 64x16x16 a1 m1 B8G8R8A8_UNORM
+  PS t9 res=137 64x64x1 a1 m1 B8G8R8A8_UNORM
+  PS t10 res=5088 256x2x1 a1 m1 B8G8R8A8_UNORM
+  PS t11 res=54908 64x64x1 a6 m5 BC1_SRGB cube
+  PS t12 res=103 1x1x1 a1 m1 B8G8R8A8_UNORM
+  PS t13 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t14 res=2186 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t15 res=119 8x8x1 a1 m1 B8G8R8A8_UNORM
+  (same PS as EID 8948; cbuffers not repeated)
+
+--- EID 9066 ColorTarget: ID3D11DeviceContext::DrawIndexed()
+  VS=bc6e225d879747d7 PS=27d495d68ff52a38 numIndices=36 numInstances=0
+  outs=2215 960x540x1 a1 m1 R16G16B16A16_TYPELESS
+  blend0 en=False src=One dst=Zero op=Add | depth en=True wr=False fn=GreaterEqual stencil=True
+  PS t0 res=2180 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t1 res=2183 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t2 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t3 res=1624 128x512x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t4 res=1686 4x4x1 a1 m1 R16G16_FLOAT
+  PS t8 res=139 64x16x16 a1 m1 B8G8R8A8_UNORM
+  PS t9 res=137 64x64x1 a1 m1 B8G8R8A8_UNORM
+  PS t10 res=5088 256x2x1 a1 m1 B8G8R8A8_UNORM
+  PS t11 res=54908 64x64x1 a6 m5 BC1_SRGB cube
+  PS t12 res=103 1x1x1 a1 m1 B8G8R8A8_UNORM
+  PS t13 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t14 res=2186 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t15 res=119 8x8x1 a1 m1 B8G8R8A8_UNORM
+  (same PS as EID 8941; cbuffers not repeated)
+
+--- EID 9073 ColorTarget: ID3D11DeviceContext::DrawIndexed()
+  VS=a2265ac45ec29f74 PS=fae7df54884b6754 numIndices=36 numInstances=0
+  outs=2215 960x540x1 a1 m1 R16G16B16A16_TYPELESS
+  blend0 en=True src=DstAlpha dst=One op=Add | depth en=False wr=True fn=Less stencil=True
+  PS t0 res=2180 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t1 res=2183 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t2 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t3 res=1624 128x512x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t4 res=1686 4x4x1 a1 m1 R16G16_FLOAT
+  PS t8 res=139 64x16x16 a1 m1 B8G8R8A8_UNORM
+  PS t9 res=137 64x64x1 a1 m1 B8G8R8A8_UNORM
+  PS t10 res=5088 256x2x1 a1 m1 B8G8R8A8_UNORM
+  PS t11 res=54908 64x64x1 a6 m5 BC1_SRGB cube
+  PS t12 res=103 1x1x1 a1 m1 B8G8R8A8_UNORM
+  PS t13 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t14 res=2186 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t15 res=119 8x8x1 a1 m1 B8G8R8A8_UNORM
+  (same PS as EID 8948; cbuffers not repeated)
+
+--- EID 9091 ColorTarget: ID3D11DeviceContext::DrawIndexed()
+  VS=bc6e225d879747d7 PS=27d495d68ff52a38 numIndices=36 numInstances=0
+  outs=2215 960x540x1 a1 m1 R16G16B16A16_TYPELESS
+  blend0 en=False src=One dst=Zero op=Add | depth en=True wr=False fn=GreaterEqual stencil=True
+  PS t0 res=2180 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t1 res=2183 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t2 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t3 res=1624 128x512x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t4 res=1686 4x4x1 a1 m1 R16G16_FLOAT
+  PS t8 res=139 64x16x16 a1 m1 B8G8R8A8_UNORM
+  PS t9 res=137 64x64x1 a1 m1 B8G8R8A8_UNORM
+  PS t10 res=5088 256x2x1 a1 m1 B8G8R8A8_UNORM
+  PS t11 res=54908 64x64x1 a6 m5 BC1_SRGB cube
+  PS t12 res=103 1x1x1 a1 m1 B8G8R8A8_UNORM
+  PS t13 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t14 res=2186 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t15 res=119 8x8x1 a1 m1 B8G8R8A8_UNORM
+  (same PS as EID 8941; cbuffers not repeated)
+
+--- EID 9098 ColorTarget: ID3D11DeviceContext::DrawIndexed()
+  VS=a2265ac45ec29f74 PS=fae7df54884b6754 numIndices=36 numInstances=0
+  outs=2215 960x540x1 a1 m1 R16G16B16A16_TYPELESS
+  blend0 en=True src=DstAlpha dst=One op=Add | depth en=False wr=True fn=Less stencil=True
+  PS t0 res=2180 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t1 res=2183 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t2 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t3 res=1624 128x512x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t4 res=1686 4x4x1 a1 m1 R16G16_FLOAT
+  PS t8 res=139 64x16x16 a1 m1 B8G8R8A8_UNORM
+  PS t9 res=137 64x64x1 a1 m1 B8G8R8A8_UNORM
+  PS t10 res=5088 256x2x1 a1 m1 B8G8R8A8_UNORM
+  PS t11 res=54908 64x64x1 a6 m5 BC1_SRGB cube
+  PS t12 res=103 1x1x1 a1 m1 B8G8R8A8_UNORM
+  PS t13 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t14 res=2186 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t15 res=119 8x8x1 a1 m1 B8G8R8A8_UNORM
+  (same PS as EID 8948; cbuffers not repeated)
+
+--- EID 9116 ColorTarget: ID3D11DeviceContext::DrawIndexed()
+  VS=bc6e225d879747d7 PS=27d495d68ff52a38 numIndices=36 numInstances=0
+  outs=2215 960x540x1 a1 m1 R16G16B16A16_TYPELESS
+  blend0 en=False src=One dst=Zero op=Add | depth en=True wr=False fn=GreaterEqual stencil=True
+  PS t0 res=2180 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t1 res=2183 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t2 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t3 res=1624 128x512x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t4 res=1686 4x4x1 a1 m1 R16G16_FLOAT
+  PS t8 res=139 64x16x16 a1 m1 B8G8R8A8_UNORM
+  PS t9 res=137 64x64x1 a1 m1 B8G8R8A8_UNORM
+  PS t10 res=5088 256x2x1 a1 m1 B8G8R8A8_UNORM
+  PS t11 res=54908 64x64x1 a6 m5 BC1_SRGB cube
+  PS t12 res=103 1x1x1 a1 m1 B8G8R8A8_UNORM
+  PS t13 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t14 res=2186 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t15 res=119 8x8x1 a1 m1 B8G8R8A8_UNORM
+  (same PS as EID 8941; cbuffers not repeated)
+
+--- EID 9123 ColorTarget: ID3D11DeviceContext::DrawIndexed()
+  VS=a2265ac45ec29f74 PS=fae7df54884b6754 numIndices=36 numInstances=0
+  outs=2215 960x540x1 a1 m1 R16G16B16A16_TYPELESS
+  blend0 en=True src=DstAlpha dst=One op=Add | depth en=False wr=True fn=Less stencil=True
+  PS t0 res=2180 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t1 res=2183 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t2 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t3 res=1624 128x512x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t4 res=1686 4x4x1 a1 m1 R16G16_FLOAT
+  PS t8 res=139 64x16x16 a1 m1 B8G8R8A8_UNORM
+  PS t9 res=137 64x64x1 a1 m1 B8G8R8A8_UNORM
+  PS t10 res=5088 256x2x1 a1 m1 B8G8R8A8_UNORM
+  PS t11 res=54908 64x64x1 a6 m5 BC1_SRGB cube
+  PS t12 res=103 1x1x1 a1 m1 B8G8R8A8_UNORM
+  PS t13 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t14 res=2186 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t15 res=119 8x8x1 a1 m1 B8G8R8A8_UNORM
+  (same PS as EID 8948; cbuffers not repeated)
+
+--- EID 9124 ColorTarget: ID3D11DeviceContext::FinishCommandlist()
+
+--- EID 9201 ColorTarget: ID3D11DeviceContext::Draw()
+  VS=f101eff1f089555c PS=0e9ee951836c5a19 numIndices=3 numInstances=0
+  outs=2215 960x540x1 a1 m1 R16G16B16A16_TYPELESS
+  blend0 en=False src=One dst=Zero op=Add | depth en=False wr=True fn=Less stencil=False
+  PS t0 res=2180 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t1 res=2210 960x540x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t2 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t3 res=1624 128x512x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t4 res=2477 960x540x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t5 res=2201 1920x1080x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t8 res=139 64x16x16 a1 m1 B8G8R8A8_UNORM
+  PS t9 res=137 64x64x1 a1 m1 B8G8R8A8_UNORM
+  PS t10 res=5088 256x2x1 a1 m1 B8G8R8A8_UNORM
+  PS t11 res=54908 64x64x1 a6 m5 BC1_SRGB cube
+  PS t12 res=103 1x1x1 a1 m1 B8G8R8A8_UNORM
+  PS t13 res=2162 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t14 res=2186 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t15 res=119 8x8x1 a1 m1 B8G8R8A8_UNORM
+  PS b0 (first 4 rows):
+    [ 0]  0  0  0  0
+    [ 1]  960  540  0  0
+    [ 2]  960  540  0.0010417  0.0018519
+    [ 3]  0.17905 -0.44635  0.87676  1
+  PS b1 (first 1 rows):
+    [ 0]  0  0  0  0
+  PS b2 (first 30 rows):
+    [ 0] -0.8639  2.5297e-05 -1.5219  3185.5
+    [ 1] -0.00051007  3.1111  0.00034125 -1058.4
+    [ 2]  1.5002e-05  3.3936e-09 -8.5157e-06  0.071308
+    [ 3] -0.86966 -0.00019673  0.49366 -133.7
+    [ 4] -1.75  0  0  0
+    [ 5]  0  3.1111  0  0
+    [ 6]  0  0 -1.725e-05  0.069001
+    [ 7]  0  0  1  0
+    [ 8]  0.49366 -0.00016395 -0.86966  782.26
+    [ 9] -1.4455e-05  1 -0.00019673  340.15
+    [10]  0.86966  0.00010969  0.49366  1649.1
+    [11] -0  0 -0  1
+    [12]  0.14895 -7.3833e-06 -0.030417  0.1227
+    [13] -0.013583 -0.13603 -0.066482  0.26823
+    [14] -0.027215  0.067856 -0.13328  0.53774
+    [15]  0  0  0  1
+    [16]  0.49366 -0.00016395 -0.86966  782.26
+    [17] -1.4455e-05  1 -0.00019673  340.15
+    [18]  0.86966  0.00010969  0.49366  1649.1
+    [19]  0  0  0  1
+    [20]  782.26  340.15  1649.1  1
+    [21] -0.57143  0.32143  0.069001 -1.725e-05
+    [22]  1920  1080  0.069  4000
+    [23]  0.0041395  1.8  0.007451  0
+    [24]  0.00625 -0  0  0
+    [25]  0.073844  0.042786  0  0
+    [26]  0  0  0  0
+    [27]  0  0  0  1
+    [28]  0  0  0  0
+    [29]  8192  4096  8192  4096
+  PS b3 (first 11 rows):
+    [ 0]  0  0  0  0
+    [ 1]  0.25  0.25  0.25  0.25
+    [ 2]  0  0  0  0
+    [ 3]  0.6  0.75  1  0
+    [ 4]  7.0178e-38  0  1.9058e-42  1.0762e-42
+    [ 5]  0  0  0  0
+    [ 6]  0.066667 -20  1.2737  0
+    [ 7]  0  0.1  0.00025  4000
+    [ 8]  0.066667 -88.206  1.2737  0
+    [ 9]  1.9142e-42  1.0762e-42  0  0
+    [10]  0  0  0  0
+  PS b4 (first 8 rows):
+    [ 0]  0.0016821  0.3  0  0.13526
+    [ 1]  0.005494  0.0074687  0.011368  0.9
+    [ 2]  0.00035541  0.00071082  0.00088853  0.9584
+    [ 3]  0.00020644  0.00032231  0.00043817  0.00035541
+    [ 4]  782.26 -1649.1  0.045311  375.15
+    [ 5]  0  0  0  0
+    [ 6]  0  0  0  0
+    [ 7]  0.0034605  0.0069211  0.011535  0
+  PS b5 (first 13 rows):
+    [ 0]  0.49366 -1.4455e-05  0.86966 -1820.3
+    [ 1] -0.00016395  1  0.00010969 -340.2
+    [ 2] -0.86966 -0.00019673  0.49366 -133.7
+    [ 3]  0  0  0  1
+    [ 4]  0.49366 -1.4455e-05  0.86966 -1820.3
+    [ 5] -0.00016395  1  0.00010969 -340.2
+    [ 6] -0.86966 -0.00019673  0.49366 -133.7
+    [ 7]  0  0  0  1
+    [ 8]  0  0  2.0186e-39  0
+    [ 9]  0  0  0.125  0.03125
+    [10] -0.00013021 -0.00023148  0  0
+    [11]  3.75  2.1094  50  500
+    [12]  0.00026042  0.00046296  1  1
+  PS b6 (first 32 rows):
+    [ 0]  0  0  0  0
+    [ 1]  0  0  0  0
+    [ 2]  9.8091e-45  0  18951  5.0786e-41
+    [ 3]  0  0  0  0
+    [ 4]  1.4349e-42  8.0715e-43  0  0
+    [ 5]  0  0  0  0
+    [ 6]  0  0  9.8091e-45  0
+    [ 7]  18951  5.0786e-41  0  0
+    [ 8]  0  0  1.4938e-42  8.4078e-43
+    [ 9]  0  0  0  0
+    [10]  0  0  0  0
+    [11]  9.8091e-45  0  18951  5.0786e-41
+    [12]  0  0  0  0
+    [13]  1.6143e-42  9.0804e-43  0  0
+    [14]  0  0  0  0
+    [15]  0  0  9.8091e-45  0
+    [16]  18951  5.0786e-41  0  0
+    [17]  0  0  1.7937e-42  1.0089e-42
+    [18]  0  0  0  0
+    [19]  0  0  0  0
+    [20]  9.8091e-45  0  18951  5.0786e-41
+    [21]  0  0  0  0
+    [22]  1.9058e-42  1.0762e-42  0  0
+    [23]  0  0  0  0
+    [24]  0  0  9.8091e-45  0
+    [25]  18951  5.0786e-41  0  0
+    [26]  0  0  1.9142e-42  1.0762e-42
+    [27]  0  0  0  0
+    [28]  0  0  0  0
+    [29]  9.8091e-45  0  18951  5.0786e-41
+    [30]  0  0  0  0
+    [31]  2.6905e-42  1.5134e-42  0  0
+  PS b7 (first 32 rows):
+    [ 0]  0.53813  0.18566 -0.43192  1
+    [ 1]  0.13791  0.24864  0.44302  1
+    [ 2]  0.33715  0.56794 -0.0057895  1
+    [ 3] -0.69998 -0.045114 -0.0019966  1
+    [ 4]  0.068963 -0.15983 -0.85478  1
+    [ 5]  0.056099  0.006955 -0.18434  1
+    [ 6] -0.014654  0.14028  0.076204  1
+    [ 7]  0.01002 -0.19242 -0.034443  1
+    [ 8] -0.35776 -0.5302 -0.43581  1
+    [ 9] -0.31692  0.10636  0.015861  1
+    [10]  0.01035 -0.58698  0.0046294  1
+    [11] -0.089729 -0.49408  0.32879  1
+    [12]  0.712 -0.015469 -0.091837  1
+    [13] -0.053382  0.059676 -0.54119  1
+    [14]  0.035268 -0.063189  0.54603  1
+    [15] -0.47761  0.28479 -0.027172  1
+    [16]  0.012809 -0.13767 -0.087391 -0.095888
+    [17] -0.13767 -0.012809  0.077596  0.085081
+    [18] -0.087391  0.077596 -0.054512  0.57748
+    [19] -0.095888  0.085081  0.57748  3.3884
+    [20]  0.01461 -0.15438 -0.088315 -0.09041
+    [21] -0.15438 -0.01461  0.077545  0.079353
+    [22] -0.088315  0.077545 -0.038594  0.9506
+    [23] -0.09041  0.079353  0.9506  4.2397
+    [24]  0.015881 -0.15099 -0.079686 -0.075492
+    [25] -0.15099 -0.015881  0.068793  0.06423
+    [26] -0.079686  0.068793  0.096832  1.7176
+    [27] -0.075492  0.06423  1.7176  5.7561
+    [28]  0  0  0  0
+    [29]  0  0  0  0
+    [30]  0  0  0  0
+    [31]  0  0  0  0
+
+=== DISTINCT PIXEL SHADERS THAT WRITE THE DIFFUSE LIGHT BUFFER ===
+PS 27d495d68ff52a38 first EID 8941
+PS fae7df54884b6754 first EID 8948
+PS 0e9ee951836c5a19 first EID 9201
+DONE_AMBIENT

@@ -252,6 +252,27 @@ static float g_csStrength = 0.45f;
 static float g_csFadeStart = 30.0f;
 static float g_csFadeRange = 20.0f;
 static float g_csFoliage = 0.35f;
+// Sun pass copy with soft shadows (ADR-0032): [sun_shadow]. g_sunLive: 0 = Fox's pass, 1 = ours (soft shadows),
+// 2 = ours with Fox's shadow filter (the exact copy, for A/B).
+static int g_sunEnable = 0;
+static volatile int g_sunLive = 0;
+static volatile int g_sunFailed = 0;
+static float g_sunSoftness = 0.12f;     // penumbra = blocker distance x 2 x (sun disc radius x softness)
+static float g_sunMaxPen = 0.5f;       // widest penumbra (m)
+static float g_sunContrast = 2.0f;     // edge contrast: lit = (1 - blocked)^contrast (Fox squares)
+static int g_sunBlockerTaps = 12;
+static int g_sunFilterTaps = 16;
+static float g_sunBias = 0.01f;        // receiver bias (m)
+// Light shafts (ADR-0034): [shafts]. Runs next to GI at the lighting combine (needs [gi] and [tonemap] on).
+static int g_shaftEnable = 0;
+static volatile int g_shaftLive = 0;
+static volatile int g_shaftFailed = 0;
+static float g_shaftIntensity = 1.0f;  // scale on the scattered sunlight
+static float g_shaftDensity = 0.0025f; // haze extinction (1/m)
+static float g_shaftAniso = 0.55f;     // Henyey-Greenstein g (forward scattering)
+static float g_shaftDist = 80.0f;      // march length limit (m)
+static int g_shaftSteps = 16;
+static float g_shaftExtinction = 0.5f; // fraction of the haze's own extinction applied to the scene
 static int g_giEnable = 0;
 static volatile int g_giLive = 0;
 static int g_giHotkey = VK_F3;
@@ -433,6 +454,11 @@ static int smaa_armed(void)
     return g_smaaEnable;
 }
 
+static int sun_armed(void)
+{
+    return g_sunEnable;
+}
+
 static int tone_armed(void)
 {
     return g_toneProbe;
@@ -460,7 +486,7 @@ static void water_on_create_vs(const void* bytecode, SIZE_T length, ID3D11Vertex
 static int replacements_armed(void)
 {
     return ao_armed() || bloom_armed() || grade_armed() || tone_armed() || smaa_armed() || cs_armed() || gi_armed() || hud_armed() ||
-        dlaa_armed() || water_armed() || g_menuEnable;
+        dlaa_armed() || water_armed() || g_menuEnable || sun_armed();
 }
 
 static void log_core(const char* line);
@@ -2098,6 +2124,7 @@ static void smaa_on_fxaa_created(ID3D11Device* device, ID3D11PixelShader* fxaa);
 static ID3D11ShaderResourceView* cs_mask_view_srv(void);
 static ID3D11ShaderResourceView* gi_view_srv(void);
 static void cs_on_sun_created(ID3D11Device* device, ID3D11PixelShader* ps, uint64_t hash);
+static void sun_on_created(ID3D11Device* device, ID3D11PixelShader* ps, uint64_t hash);
 
 static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
     ID3D11Device* self,
@@ -2157,6 +2184,15 @@ static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
             if (sun_hash == 0x94ebfbaef8847e35ull || sun_hash == 0x88bb7688e2536007ull)
             {
                 cs_on_sun_created(self, *out_shader, sun_hash);
+            }
+        }
+        if (!g_inCreateMagenta && sun_armed() && bytecode != NULL && length != 0 && out_shader != NULL &&
+            *out_shader != NULL)
+        {
+            uint64_t sun_hash = fnv1a64(bytecode, (size_t)length);
+            if (sun_hash == 0x94ebfbaef8847e35ull || sun_hash == 0x88bb7688e2536007ull)
+            {
+                sun_on_created(self, *out_shader, sun_hash);
             }
         }
         if (!g_inCreateMagenta && gi_armed() && bytecode != NULL && length != 0 && out_shader != NULL &&
@@ -5577,6 +5613,139 @@ static ID3D11BlendState* cs_blend_locked(ID3D11Device* dev, ID3D11BlendState* fo
     return g_csBlendOurs;
 }
 
+// ---------------------------------------------------------------------------
+// Sun pass copy with soft shadows (ADR-0032). sun_light_ps.hlsl is Fox's SunLight_DL_CS[_ES]_ps rewritten from its
+// disassembly (same bindings and outputs; with mode 0 it reproduces Fox's pixels, tests/emu/sun_emu.cpp) whose
+// shadow factor can be a contact-hardening (PCSS) filter on Fox's own cascaded shadow atlas. At the sun draw we bind
+// our PS instead of Fox's (settings in b12), either inside the contact-shadow redirect (its temporaries then hold
+// our light) or on its own when contact shadows are off.
+static ID3D11PixelShader* g_sunFoxPs[2] = { NULL, NULL };   // 0 = ES (94ebfb..), 1 = no env specular (88bb76..)
+static ID3D11PixelShader* g_sunOurPs[2] = { NULL, NULL };
+static ID3D11Buffer* g_sunCb = NULL;
+static float g_sunCbVals[8] = { -1.0f, 0, 0, 0, 0, 0, 0, 0 };
+static SRWLOCK g_sunLock = SRWLOCK_INIT;
+
+static void sun_on_created(ID3D11Device* device, ID3D11PixelShader* ps, uint64_t hash)
+{
+    int slot = hash == kSunEsPsHash ? 0 : 1;
+    ID3DBlob* blob = NULL;
+    D3D_SHADER_MACRO macros[2];
+    char def[8];
+
+    if (!sun_armed() || device == NULL || ps == NULL || g_sunFoxPs[slot] != NULL)
+    {
+        return;
+    }
+    g_sunFoxPs[slot] = ps;
+    g_sunFoxPs[slot]->AddRef();
+    log_core(slot == 0 ? "mgsvcs_core: sun soft shadows captured sun ES 94ebfbaef8847e35"
+                       : "mgsvcs_core: sun soft shadows captured sun 88bb7688e2536007");
+    g_inCreateMagenta = 1;
+    sprintf_s(def, sizeof(def), "%d", slot == 0 ? 1 : 0);
+    macros[0].Name = "MGSVCS_SUN_ES";
+    macros[0].Definition = def;
+    macros[1].Name = NULL;
+    macros[1].Definition = NULL;
+    if (!cs_compile(device, "sun_light_ps.hlsl", "ps_5_0", macros, &blob) ||
+        FAILED(g_origCreatePs(device, blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &g_sunOurPs[slot])))
+    {
+        g_sunOurPs[slot] = NULL;
+        g_sunFailed = 1;
+        log_core("mgsvcs_core: sun soft shadows disabled (shader build failed, sun stays vanilla)");
+    }
+    else
+    {
+        log_core(slot == 0 ? "mgsvcs_core: sun soft shadows compiled (ES variant)"
+                           : "mgsvcs_core: sun soft shadows compiled (no env specular variant)");
+    }
+    if (blob != NULL)
+    {
+        blob->Release();
+    }
+    g_inCreateMagenta = 0;
+}
+
+// Our PS for the sun PS Fox just bound, or NULL while Fox's own stays (off, failed, not captured).
+static ID3D11PixelShader* sun_our_ps(ID3D11PixelShader* fox)
+{
+    if (!g_sunEnable || g_sunLive <= 0 || g_sunFailed || fox == NULL)
+    {
+        return NULL;
+    }
+    if (fox == g_sunFoxPs[0])
+    {
+        return g_sunOurPs[0];
+    }
+    if (fox == g_sunFoxPs[1])
+    {
+        return g_sunOurPs[1];
+    }
+    return NULL;
+}
+
+// Settings buffer for b12 (immutable, rebuilt when a value changes; the command lists Fox records keep the old one).
+static ID3D11Buffer* sun_settings_cb(ID3D11Device* dev)
+{
+    float v[8];
+    ID3D11Buffer* out;
+    v[0] = g_sunLive == 1 ? 1.0f : 0.0f;
+    v[1] = g_sunSoftness;
+    v[2] = g_sunMaxPen;
+    v[3] = g_sunContrast;
+    v[4] = (float)g_sunBlockerTaps;
+    v[5] = (float)g_sunFilterTaps;
+    v[6] = g_sunBias;
+    v[7] = 0.0f;
+    AcquireSRWLockExclusive(&g_sunLock);
+    if (g_sunCb == NULL || memcmp(v, g_sunCbVals, sizeof(v)) != 0)
+    {
+        D3D11_BUFFER_DESC bd = {};
+        D3D11_SUBRESOURCE_DATA init = {};
+        ID3D11Buffer* nb = NULL;
+        bd.ByteWidth = sizeof(v);
+        bd.Usage = D3D11_USAGE_IMMUTABLE;
+        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        init.pSysMem = v;
+        if (SUCCEEDED(dev->CreateBuffer(&bd, &init, &nb)))
+        {
+            if (g_sunCb != NULL)
+            {
+                g_sunCb->Release();
+            }
+            g_sunCb = nb;
+            memcpy(g_sunCbVals, v, sizeof(v));
+        }
+    }
+    out = g_sunCb;
+    if (out != NULL)
+    {
+        out->AddRef();
+    }
+    ReleaseSRWLockExclusive(&g_sunLock);
+    return out;
+}
+
+// Binds our sun PS and its settings for the draw that follows. Returns 0 (nothing bound) if no buffer exists.
+static int sun_bind(ID3D11DeviceContext* ctx, ID3D11PixelShader* ours)
+{
+    ID3D11Device* dev = NULL;
+    ID3D11Buffer* cb = NULL;
+    ctx->GetDevice(&dev);
+    if (dev != NULL)
+    {
+        cb = sun_settings_cb(dev);
+        dev->Release();
+    }
+    if (cb == NULL)
+    {
+        return 0;
+    }
+    ctx->PSSetConstantBuffers(12, 1, &cb);
+    cb->Release();
+    g_origPSSet(ctx, ours, NULL, 0);
+    return 1;
+}
+
 // Returns 1 when the sun draw was redirected through contact shadows.
 static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c, int indexed)
 {
@@ -5604,6 +5773,26 @@ static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         g_origPSSet == NULL || t_lastPsCtx != ctx || t_lastPs == NULL ||
         (t_lastPs != g_csSunPs[0] && t_lastPs != g_csSunPs[1]))
     {
+        // No contact-shadow redirect: our sun pass alone (soft shadows), or Fox's untouched.
+        if (fn != NULL && g_origPSSet != NULL && t_lastPsCtx == ctx && t_lastPs != NULL)
+        {
+            ID3D11PixelShader* ours = sun_our_ps(t_lastPs);
+            if (ours != NULL)
+            {
+                ID3D11Buffer* old12 = NULL;
+                ID3D11PixelShader* fox = t_lastPs;
+                ctx->PSGetConstantBuffers(12, 1, &old12);
+                if (sun_bind(ctx, ours))
+                {
+                    issue(ctx, fn, a, b, c);
+                    g_origPSSet(ctx, fox, NULL, 0);
+                    ctx->PSSetConstantBuffers(12, 1, &old12);
+                    cs_release((IUnknown**)&old12);
+                    return 1;
+                }
+                cs_release((IUnknown**)&old12);
+            }
+        }
         return 0;
     }
     composite = g_csPsMode[0];   // mask view (live 2) is drawn by SMAA's last pass instead
@@ -5681,7 +5870,23 @@ static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         ctx->ClearRenderTargetView(g_csRtv[1], zero);
         ctx->OMSetRenderTargets(2, g_csRtv, NULL);
         ctx->OMSetBlendState(NULL, zero, 0xffffffff);
-        issue(ctx, fn, a, b, c);
+        {
+            // Our copy of the sun pass (soft shadows) instead of Fox's, when it is on.
+            ID3D11PixelShader* ours = sun_our_ps(sun);
+            ID3D11Buffer* old12 = NULL;
+            int swapped = 0;
+            if (ours != NULL)
+            {
+                ctx->PSGetConstantBuffers(12, 1, &old12);
+                swapped = sun_bind(ctx, ours);
+            }
+            issue(ctx, fn, a, b, c);
+            if (swapped)
+            {
+                ctx->PSSetConstantBuffers(12, 1, &old12);
+            }
+            cs_release((IUnknown**)&old12);
+        }
 
         // 4) Ours into Fox's buffers with Fox's blend state: temporaries x mask; target 2 = darkness.
         ctx->ClearRenderTargetView(g_csDarkRtv, zero);
@@ -5759,6 +5964,12 @@ static ID3D11UnorderedAccessView* g_giUav[2] = { NULL, NULL };
 static ID3D11ShaderResourceView* g_giSrv[2] = { NULL, NULL };
 static ID3D11Buffer* g_giCb = NULL;
 static ID3D11Buffer* g_giParamsCb = NULL;   // b12: live settings (CS + combine PS)
+static ID3D11ComputeShader* g_shaftCs = NULL;                // sun_shafts_cs.hlsl (ADR-0034)
+static ID3D11Texture2D* g_shaftTex = NULL;                   // half res RGBA16F: scattered sunlight, a = mean visibility
+static ID3D11UnorderedAccessView* g_shaftUav = NULL;
+static ID3D11ShaderResourceView* g_shaftSrv = NULL;
+static int g_shaftRanLogged = 0;
+static const UINT kShaftPsSlot = 22;                         // unused by Fox's combine and by our caustics (t17..t21)
 static UINT g_giW = 0;
 static UINT g_giH = 0;
 static int g_giRanLogged = 0;
@@ -5853,6 +6064,19 @@ static void gi_prepare(ID3D11Device* device)
     macros[0].Name = NULL;
     macros[0].Definition = NULL;
     g_giBlurCs = gi_compile_cs(device, "ssilvb_blur_cs.hlsl", macros);
+    if (g_shaftEnable)
+    {
+        g_shaftCs = gi_compile_cs(device, "sun_shafts_cs.hlsl", macros);
+        if (g_shaftCs == NULL)
+        {
+            g_shaftFailed = 1;
+            log_core("mgsvcs_core: light shafts disabled (shader build failed)");
+        }
+        else
+        {
+            log_core("mgsvcs_core: light shafts compiled");
+        }
+    }
     if (g_giCs == NULL || g_giBlurCs == NULL)
     {
         g_giFailed = 1;
@@ -5928,6 +6152,9 @@ static void gi_release_targets(void)
         gi_release((IUnknown**)&g_giTex[i]);
     }
     gi_release((IUnknown**)&g_giCb);
+    gi_release((IUnknown**)&g_shaftSrv);
+    gi_release((IUnknown**)&g_shaftUav);
+    gi_release((IUnknown**)&g_shaftTex);
     g_giW = 0;
     g_giH = 0;
 }
@@ -5941,7 +6168,7 @@ static int gi_ensure_locked(ID3D11Device* dev, UINT fullW, UINT fullH)
     if (g_giParamsCb == NULL)
     {
         D3D11_BUFFER_DESC pb = {};
-        pb.ByteWidth = 96;
+        pb.ByteWidth = 128;
         pb.Usage = D3D11_USAGE_DEFAULT;
         pb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (FAILED(dev->CreateBuffer(&pb, NULL, &g_giParamsCb)))
@@ -5971,6 +6198,28 @@ static int gi_ensure_locked(ID3D11Device* dev, UINT fullW, UINT fullH)
         ok = SUCCEEDED(dev->CreateTexture2D(&td, NULL, &g_giTex[i])) &&
             SUCCEEDED(dev->CreateUnorderedAccessView(g_giTex[i], NULL, &g_giUav[i])) &&
             SUCCEEDED(dev->CreateShaderResourceView(g_giTex[i], NULL, &g_giSrv[i]));
+    }
+    if (ok && g_shaftCs != NULL)
+    {
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = w;
+        td.Height = h;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+        if (!(SUCCEEDED(dev->CreateTexture2D(&td, NULL, &g_shaftTex)) &&
+                SUCCEEDED(dev->CreateUnorderedAccessView(g_shaftTex, NULL, &g_shaftUav)) &&
+                SUCCEEDED(dev->CreateShaderResourceView(g_shaftTex, NULL, &g_shaftSrv))))
+        {
+            gi_release((IUnknown**)&g_shaftSrv);
+            gi_release((IUnknown**)&g_shaftUav);
+            gi_release((IUnknown**)&g_shaftTex);
+            g_shaftFailed = 1;
+            log_core("mgsvcs_core: light shafts target creation failed");
+        }
     }
     if (ok)
     {
@@ -6082,6 +6331,98 @@ static void gi_run_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* const 
     gi_release((IUnknown**)&oldUav);
 }
 
+// Light shafts: one half-res compute pass (sun_shafts_cs.hlsl) on this context. Saves/restores what it touches.
+// Needs this frame's sun shadow atlas and cPSLight copy (captured at the sun draw). Returns 1 when it ran.
+static int shafts_run_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth, ID3D11Buffer* sceneCb)
+{
+    ID3D11ComputeShader* oldCs = NULL;
+    ID3D11ClassInstance* oldInst[16];
+    UINT oldInstCount = 16;
+    ID3D11Buffer* oldCb2 = NULL;
+    ID3D11Buffer* oldCb11 = NULL;
+    ID3D11Buffer* oldCb12 = NULL;
+    ID3D11Buffer* oldCb13 = NULL;
+    ID3D11ShaderResourceView* oldSrv[2] = { NULL, NULL };
+    ID3D11SamplerState* oldSmp = NULL;
+    ID3D11UnorderedAccessView* oldUav = NULL;
+    ID3D11ShaderResourceView* in2[2];
+    ID3D11ShaderResourceView* nullSrv[2] = { NULL, NULL };
+    ID3D11UnorderedAccessView* nullUav = NULL;
+    UINT gx = (g_giW + 7) / 8;
+    UINT gy = (g_giH + 7) / 8;
+
+    if (g_shaftCs == NULL || g_shaftUav == NULL || !g_sunLightCopied || g_sunShadowSrv == NULL || g_sunShadowSmp == NULL ||
+        g_sunLightCopy == NULL || depth == NULL || sceneCb == NULL || g_giCb == NULL)
+    {
+        return 0;
+    }
+    ctx->CSGetShader(&oldCs, oldInst, &oldInstCount);
+    ctx->CSGetConstantBuffers(2, 1, &oldCb2);
+    ctx->CSGetConstantBuffers(11, 1, &oldCb11);
+    ctx->CSGetConstantBuffers(12, 1, &oldCb12);
+    ctx->CSGetConstantBuffers(13, 1, &oldCb13);
+    ctx->CSGetShaderResources(0, 2, oldSrv);
+    ctx->CSGetSamplers(0, 1, &oldSmp);
+    ctx->CSGetUnorderedAccessViews(0, 1, &oldUav);
+
+    ctx->CSSetShader(g_shaftCs, NULL, 0);
+    ctx->CSSetConstantBuffers(2, 1, &sceneCb);
+    ctx->CSSetConstantBuffers(11, 1, &g_sunLightCopy);
+    ctx->CSSetConstantBuffers(12, 1, &g_giParamsCb);
+    ctx->CSSetConstantBuffers(13, 1, &g_giCb);
+    in2[0] = depth;
+    in2[1] = g_sunShadowSrv;
+    ctx->CSSetShaderResources(0, 2, in2);
+    ctx->CSSetSamplers(0, 1, &g_sunShadowSmp);
+    ctx->CSSetUnorderedAccessViews(0, 1, &g_shaftUav, NULL);
+    ctx->Dispatch(gx, gy, 1);
+
+    ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
+    ctx->CSSetShaderResources(0, 2, nullSrv);
+    ctx->CSSetShader(oldCs, oldInst, oldInstCount);
+    ctx->CSSetConstantBuffers(2, 1, &oldCb2);
+    ctx->CSSetConstantBuffers(11, 1, &oldCb11);
+    ctx->CSSetConstantBuffers(12, 1, &oldCb12);
+    ctx->CSSetConstantBuffers(13, 1, &oldCb13);
+    ctx->CSSetShaderResources(0, 2, oldSrv);
+    ctx->CSSetSamplers(0, 1, &oldSmp);
+    ctx->CSSetUnorderedAccessViews(0, 1, &oldUav, NULL);
+
+    if (oldCs != NULL)
+    {
+        oldCs->Release();
+    }
+    for (UINT i = 0; i < oldInstCount && i < 16; ++i)
+    {
+        if (oldInst[i] != NULL)
+        {
+            oldInst[i]->Release();
+        }
+    }
+    gi_release((IUnknown**)&oldCb2);
+    gi_release((IUnknown**)&oldCb11);
+    gi_release((IUnknown**)&oldCb12);
+    gi_release((IUnknown**)&oldCb13);
+    gi_release((IUnknown**)&oldSrv[0]);
+    gi_release((IUnknown**)&oldSrv[1]);
+    gi_release((IUnknown**)&oldSmp);
+    gi_release((IUnknown**)&oldUav);
+    return 1;
+}
+
+// Light-shaft settings (shared b12 buffer, floats 24..31): intensity 0 = off for both the CS and the combine.
+static void combine_shaft_params(float* params, int run)
+{
+    params[24] = run ? g_shaftIntensity : 0.0f;
+    params[25] = g_shaftDensity;
+    params[26] = g_shaftAniso;
+    params[27] = g_shaftDist;
+    params[28] = (float)g_shaftSteps;
+    params[29] = g_shaftExtinction;
+    params[30] = 0.0f;
+    params[31] = 0.0f;
+}
+
 // Tonemap settings (shared b12 buffer, floats 16..23).
 static void combine_tone_params(float* params)
 {
@@ -6101,7 +6442,7 @@ static int tone_params_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, 
 {
     ID3D11Buffer* oldCb = NULL;
     ID3D11Device* dev = NULL;
-    float params[24] = {};
+    float params[32] = {};
     int ok = 0;
     if (g_toneLive == 0 || fn == NULL || t_lastPsCtx != ctx || t_lastPs == NULL || t_lastPs != g_toneOrigPs)
     {
@@ -6112,7 +6453,7 @@ static int tone_params_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, 
     if (g_giParamsCb == NULL && dev != NULL)
     {
         D3D11_BUFFER_DESC pb = {};
-        pb.ByteWidth = 96;
+        pb.ByteWidth = 128;
         pb.Usage = D3D11_USAGE_DEFAULT;
         pb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (FAILED(dev->CreateBuffer(&pb, NULL, &g_giParamsCb)))
@@ -6152,7 +6493,7 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
     ID3D11ShaderResourceView* oldPs[3] = { NULL, NULL, NULL };   // t14..t16
     ID3D11ShaderResourceView* psIn[3];
     ID3D11Buffer* oldPsCb12 = NULL;
-    float params[24];
+    float params[32] = {};
     ID3D11Buffer* sceneCb = NULL;
     ID3D11Resource* res = NULL;
     ID3D11Texture2D* tex = NULL;
@@ -6203,6 +6544,9 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         params[14] = 0.0f;
         params[15] = 0.0f;
         combine_tone_params(params);
+        int shaftRun = g_shaftLive && !g_shaftFailed && g_shaftCs != NULL && g_shaftSrv != NULL && g_sunLightCopied &&
+            g_sunShadowSrv != NULL && g_sunShadowSmp != NULL && g_sunLightCopy != NULL;
+        combine_shaft_params(params, shaftRun);
         if (g_giNeedClear)
         {
             const FLOAT zero4[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
@@ -6216,6 +6560,20 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         in4[2] = combine[1];       // diffuse light
         in4[3] = combine[0];       // albedo
         gi_run_cs(ctx, in4, sceneCb);
+        if (shaftRun)
+        {
+            shaftRun = shafts_run_cs(ctx, combine[3], sceneCb);
+            if (!shaftRun)
+            {
+                params[24] = 0.0f;   // the combine must not read an unwritten term
+                ctx->UpdateSubresource(g_giParamsCb, 0, NULL, params, 0, 0);
+            }
+            else if (!g_shaftRanLogged)
+            {
+                g_shaftRanLogged = 1;
+                log_core("mgsvcs_core: light shafts ran at the lighting combine (first frame)");
+            }
+        }
         if (!g_giRanLogged)
         {
             g_giRanLogged = 1;
@@ -6231,6 +6589,9 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         ctx->PSGetShaderResources(kGiPsSlot, 3, oldPs);
         ctx->PSGetConstantBuffers(12, 1, &oldPsCb12);
         ctx->PSSetShaderResources(kGiPsSlot, 3, psIn);
+        ID3D11ShaderResourceView* oldShaft = NULL;
+        ctx->PSGetShaderResources(kShaftPsSlot, 1, &oldShaft);
+        ctx->PSSetShaderResources(kShaftPsSlot, 1, &g_shaftSrv);
         ctx->PSSetConstantBuffers(12, 1, &g_giParamsCb);
         // Caustics near water (water_caustics.hlsli): t17 surface map, t18 normal, t19 shadow map, s12, b11, b13.
         ID3D11ShaderResourceView* surf = NULL;
@@ -6275,6 +6636,8 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
             gi_release((IUnknown**)&oldCaSmp);
         }
         ctx->PSSetShaderResources(kGiPsSlot, 3, oldPs);
+        ctx->PSSetShaderResources(kShaftPsSlot, 1, &oldShaft);
+        gi_release((IUnknown**)&oldShaft);
         ctx->PSSetConstantBuffers(12, 1, &oldPsCb12);
     }
     ReleaseSRWLockExclusive(&g_giLock);
@@ -6394,7 +6757,8 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
 
 static void patch_context_draws(void* ctx)
 {
-    if (!dlaa_armed() && !smaa_armed() && !cs_armed() && !gi_armed() && !tone_armed() && !water_armed() && !g_menuEnable)
+    if (!dlaa_armed() && !smaa_armed() && !cs_armed() && !gi_armed() && !tone_armed() && !water_armed() &&
+        !g_menuEnable && !sun_armed())
     {
         return;
     }
@@ -7616,6 +7980,74 @@ static void read_ini(void)
                 g_csFoliage = (float)atof(eq + 1);
                 g_csFoliage = g_csFoliage < 0.0f ? 0.0f : (g_csFoliage > 1.0f ? 1.0f : g_csFoliage);
             }
+            else if (_stricmp(section, "sun_shadow") == 0 && strstr(line, "enable"))
+            {
+                g_sunEnable = atoi(eq + 1) != 0;
+            }
+            else if (_stricmp(section, "sun_shadow") == 0 && strstr(line, "softness"))
+            {
+                g_sunSoftness = (float)atof(eq + 1);
+                g_sunSoftness = g_sunSoftness < 0.0f ? 0.0f : (g_sunSoftness > 3.0f ? 3.0f : g_sunSoftness);
+            }
+            else if (_stricmp(section, "sun_shadow") == 0 && strstr(line, "max_penumbra"))
+            {
+                g_sunMaxPen = (float)atof(eq + 1);
+                g_sunMaxPen = g_sunMaxPen < 0.05f ? 0.05f : (g_sunMaxPen > 4.0f ? 4.0f : g_sunMaxPen);
+            }
+            else if (_stricmp(section, "sun_shadow") == 0 && strstr(line, "edge_contrast"))
+            {
+                g_sunContrast = (float)atof(eq + 1);
+                g_sunContrast = g_sunContrast < 0.5f ? 0.5f : (g_sunContrast > 4.0f ? 4.0f : g_sunContrast);
+            }
+            else if (_stricmp(section, "sun_shadow") == 0 && strstr(line, "blocker_taps"))
+            {
+                g_sunBlockerTaps = atoi(eq + 1);
+                g_sunBlockerTaps = g_sunBlockerTaps < 4 ? 4 : (g_sunBlockerTaps > 32 ? 32 : g_sunBlockerTaps);
+            }
+            else if (_stricmp(section, "sun_shadow") == 0 && strstr(line, "filter_taps"))
+            {
+                g_sunFilterTaps = atoi(eq + 1);
+                g_sunFilterTaps = g_sunFilterTaps < 4 ? 4 : (g_sunFilterTaps > 48 ? 48 : g_sunFilterTaps);
+            }
+            else if (_stricmp(section, "sun_shadow") == 0 && strstr(line, "bias"))
+            {
+                g_sunBias = (float)atof(eq + 1);
+                g_sunBias = g_sunBias < 0.0f ? 0.0f : (g_sunBias > 0.2f ? 0.2f : g_sunBias);
+            }
+            else if (_stricmp(section, "shafts") == 0 && strstr(line, "enable"))
+            {
+                g_shaftEnable = atoi(eq + 1) != 0;
+            }
+            else if (_stricmp(section, "shafts") == 0 && strstr(line, "intensity"))
+            {
+                g_shaftIntensity = (float)atof(eq + 1);
+                g_shaftIntensity = g_shaftIntensity < 0.0f ? 0.0f : (g_shaftIntensity > 8.0f ? 8.0f : g_shaftIntensity);
+            }
+            else if (_stricmp(section, "shafts") == 0 && strstr(line, "density"))
+            {
+                g_shaftDensity = (float)atof(eq + 1);
+                g_shaftDensity = g_shaftDensity < 0.0001f ? 0.0001f : (g_shaftDensity > 0.03f ? 0.03f : g_shaftDensity);
+            }
+            else if (_stricmp(section, "shafts") == 0 && strstr(line, "anisotropy"))
+            {
+                g_shaftAniso = (float)atof(eq + 1);
+                g_shaftAniso = g_shaftAniso < 0.0f ? 0.0f : (g_shaftAniso > 0.95f ? 0.95f : g_shaftAniso);
+            }
+            else if (_stricmp(section, "shafts") == 0 && strstr(line, "max_distance"))
+            {
+                g_shaftDist = (float)atof(eq + 1);
+                g_shaftDist = g_shaftDist < 10.0f ? 10.0f : (g_shaftDist > 300.0f ? 300.0f : g_shaftDist);
+            }
+            else if (_stricmp(section, "shafts") == 0 && strstr(line, "steps"))
+            {
+                g_shaftSteps = atoi(eq + 1);
+                g_shaftSteps = g_shaftSteps < 4 ? 4 : (g_shaftSteps > 64 ? 64 : g_shaftSteps);
+            }
+            else if (_stricmp(section, "shafts") == 0 && strstr(line, "extinction"))
+            {
+                g_shaftExtinction = (float)atof(eq + 1);
+                g_shaftExtinction = g_shaftExtinction < 0.0f ? 0.0f : (g_shaftExtinction > 1.0f ? 1.0f : g_shaftExtinction);
+            }
             else if (_stricmp(section, "smaa") == 0 && strstr(line, "hotkey"))
             {
                 g_smaaHotkey = parse_hotkey(eq + 1);
@@ -7668,6 +8100,8 @@ static void read_ini(void)
     g_smaaLive = smaa_armed();
     g_csLive = cs_armed();
     g_giLive = gi_armed();
+    g_sunLive = sun_armed() ? 1 : 0;
+    g_shaftLive = (g_shaftEnable && gi_armed()) ? 1 : 0;
 }
 
 static HWND create_dummy_window(HINSTANCE inst)

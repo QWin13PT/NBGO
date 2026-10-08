@@ -51,6 +51,7 @@ Texture2D g_tex_fog : register(t12);
 Texture2D inOcclusion : register(t13);
 #if MGSVCS_TONE_GI
 Texture2D g_gi : register(t14);        // half res: rgb = indirect diffuse light, a = occluded fraction
+Texture2D g_shafts : register(t22);    // half res: rgb = sunlight scattered by haze (sun_shafts_cs.hlsl), a = mean sun visibility
 Texture2D g_sunDiffuse : register(t15); // contact-shadow redirect: this frame's sun-only diffuse
 Texture2D g_csDarkness : register(t16); // r = darkness applied to that sun, g = 1 where the sun pass drew
 #include "water_caustics.hlsli"             // caustics near water: t17..t19, s12, b11, b13 (unbound -> off)
@@ -88,6 +89,39 @@ float4 gi_upsample(float2 uv, float viewZ)
     }
     return sum / wsum;
 }
+
+// The same edge-aware upsample for the light-shaft term (t22).
+float4 shaft_upsample(float2 uv, float viewZ)
+{
+    uint dw;
+    uint dh;
+    inDepth.GetDimensions(dw, dh);
+    uint w;
+    uint h;
+    g_shafts.GetDimensions(w, h);
+    float2 pos = uv * float2(w, h) - 0.5;
+    int2 base = int2(floor(pos));
+    float2 f = pos - base;
+    float4 sum = 0;
+    float wsum = 0;
+    [unroll]
+    for (int i = 0; i < 4; ++i)
+    {
+        int2 o = int2(i & 1, i >> 1);
+        int2 p = clamp(base + o, int2(0, 0), int2(w, h) - 1);
+        float4 s = g_shafts.Load(int3(p, 0));
+        float2 suv = (float2(p) + 0.5) / float2(w, h);
+        int2 dp = clamp(int2(suv * float2(dw, dh)), int2(0, 0), int2(dw, dh) - 1);
+        float sd = inDepth.Load(int3(dp, 0)).x;
+        float sz = sd > 0.0 ? g_scene[21].z / (sd - g_scene[21].w) : 1e6;
+        float bw = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y);
+        float dz = abs(sz - viewZ) / max(viewZ, 1e-3);
+        float wgt = bw * exp2(-dz / 0.03) + 1e-5;
+        sum += s * wgt;
+        wsum += wgt;
+    }
+    return sum / wsum;
+}
 #endif
 
 static const float3 kLuma709 = float3(0.2125, 0.7154, 0.0721);
@@ -101,6 +135,8 @@ cbuffer cMgsvcsParams : register(b12)
     float4 g_giP3;   // x multi-bounce (used by ssilvb_cs), y ambient level (non-sun diffuse scale)
     float4 g_toneP0; // GT curve: x max brightness P, y contrast a, z linear start m, w linear length l
     float4 g_toneP1; // GT curve: x black tightness c, y pedestal b; w curve (0 = Fox TppTonemap, 1 = GT)
+    float4 g_shaftP0; // light shafts: x intensity (0 = off / pass did not run), y haze extinction sigma (1/m)
+    float4 g_shaftP1; // light shafts: x steps (CS), y fraction of the haze's own extinction applied to the scene
 };
 
 // Gran Turismo tone curve, H. Uchimura (Polyphony Digital), "HDR Theory and Practice", CEDEC 2017.
@@ -209,6 +245,13 @@ float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Targ
         float2 cdark = g_csDarkness.Load(int3(cpx, 0)).rg;
         float3 csun = cdark.g > 0.5 ? min(g_sunDiffuse.Load(int3(cpx, 0)).rgb * (1.0 - cdark.r), diff) : 0.0;
         hdr += WaterCausticLight(uv, cpx, viewZ, csun) * albedo;
+    }
+    if (g_shaftP0.x > 0.0 && g_giP2.x < 0.5 && depth > 0.0)
+    {
+        // Light shafts (sun_shafts_cs.hlsl): sunlight scattered toward the camera by thin haze, added before
+        // Fox's fog; the haze also dims what is behind it by a fraction of its own extinction.
+        float4 shaft = shaft_upsample(uv, viewZ);
+        hdr = hdr * lerp(1.0, exp(-g_shaftP0.y * viewZ), g_shaftP1.y) + shaft.rgb;
     }
     if (g_giP2.x > 2.5)
     {

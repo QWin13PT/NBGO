@@ -4,6 +4,89 @@ Architecture Decision Records. Newest first.
 
 ---
 
+## ADR-0034 — Light shafts: half-res march through Fox's sun shadow atlas, added in our combine copy
+
+**Status:** built, offline-checked (pass alone), in-game test pending
+**Date:** 2026-10-07
+**Phase:** 5b
+
+### Context
+
+Fox's fog is a 512×256 volume (128 slices, about 16×64 texels per slice, `g_tex_fog`): far too coarse for beams, and its in-scatter has no per-pixel sun shadowing we can see (**HYPOTHESIS**: not verified, so we do not modulate it). We hold the sun's shadow atlas and its cascade maths (ADR-0032), the depth buffer and the lighting combine copy (ADR-0025/0029).
+
+### Decision
+
+`src/shaders/custom/sun_shafts_cs.hlsl`, half resolution, dispatched next to SSILVB at the combine draw: for each half-res texel, march the view ray (Fox's view space, `NGetViewPos` maths) from the camera to the surface or `max_distance`, 16 jittered steps; at every step `SunVisibility` = Fox's cascade pick + one comparison tap + Fox's range fade; accumulate `sunColour × π·HG(cos) × σ × Σ exp(−σt)·vis·dt` (sunColour = exposure × `cPSLight[1]`, the product the sun PS uses, so it is in Fox's diffuse-light units). Result t22 (RGBA16F, a = extinction-weighted mean visibility). Our combine copy upsamples it with the same depth-aware 4-tap kernel as GI and adds it to `hdr` before Fox's fog; the haze also dims the scene by `exp(−σ·viewZ)^extinction`. Settings in b12 floats 24..31 (buffer 96 → 128 bytes), INI `[shafts]`, menu "Light shafts". Needs `[gi]` and `[tonemap] probe` (it lives in `gi_draw`).
+
+### Why it behaves as it does
+
+Henyey–Greenstein g = 0.55: looking at the sun the phase is ~2 (π·HG), looking away ~0.05, so beams show toward the sun and stay faint elsewhere, as in real air. The default σ = 0.0025 /m (clear day) gives about 0.35× a lit wall's brightness at the sun direction over 80 m; dusty = 0.006+.
+
+### Offline numbers (RTX 4060, Africa forest frame, sun behind the camera = worst phase)
+
+Pass alone 1.19 ms at 24 steps (≈0.8 ms at 16), mean visibility map shows the right structure (bridge shadow, rock fans, Snake's shadow). Brightness there is ≈ 0.5 % of the lit light (sun behind), i.e. invisible: verifying the beams needs a frame facing the sun (human). Cost is above the 0.7 ms target; levers: quarter-res + temporal (needs reprojection), fewer steps with a blue-noise pattern, early exit for rays fully inside shadow.
+
+### Consequences
+
+Interiors and night: the moon colour is small so shafts are faint by construction; indoor haze dims slightly (extinction fraction). Water caustics, GI and contact shadows are unaffected (separate terms).
+
+---
+
+## ADR-0033 — Phase 5b/6 plan "light and air": soft sun shadows, shafts, ambient takeover, then the sky
+
+**Status:** accepted (human 2026-10-06: "do 1, 3 and 6 first, with the ambient-source recon at the same time"; water and DLAA stay on hold)
+**Date:** 2026-10-06
+**Phase:** 5b (shadows/volumetrics) + 6 (sky)
+
+### Context
+
+Human asked for a more dramatic lighting change ("ray traced" shadows/GI). A true DXR path is not available (D3D11 title; no scene geometry for a BVH; characters skinned in the VS; ADR-0032 context). Software tracing against data we already hold is: depth, the G-buffer, Fox's own 8192² cascaded sun shadow atlas, and (new) the knowledge of where Fox's ambient comes from.
+
+### Steps
+
+| # | Work | Gate |
+|---|---|---|
+| 1 | **Sun shadows** (ADR-0032): our copy of the sun pass with contact-hardening shadows on Fox's cascades | Copy identical to Fox (emulator, done); in-game A/B; ≤ 1.5 ms |
+| 2 | **Ambient recon** (done, FINDINGS "Ambient source"): Fox ambient = SH probe volumes + sky SH, half-res, upsampled at EID 9221 | Hashes + order recorded |
+| 3 | **Light shafts / volumetric sun** (ADR-0034): half-res march of the camera ray through Fox's shadow atlas, in-scatter added before Fox's fog; Fox's coarse fog volume is modulated by the same visibility | Shafts only where geometry shadows the air; ≤ 0.7 ms; no streaks at night |
+| 4 | **Sky** (Phase 6, ADR-0030): scan of the sky draws after the combine, highlight fix, Hillaire sky/aerial perspective, clouds | per ADR-0030 gates |
+| 5 | **Ambient takeover** (later): scale or replace the 9221 ambient (probe SH) with sky-driven + occlusion-aware ambient once the sky model exists | A/B vs Fox |
+| 6 | Far-field sun shadows (screen-space march beyond Fox's ~100 m cascade range) | no popping at the cascade fade |
+
+### Consequences
+
+Each step keeps Fox's pass as the A/B reference (menu radio). Steps 1 and 3 reuse one shadow-atlas library (`PickCascade`, `CascadeAtlasUv`). DLAA/velocity is **not** needed for these (no stochastic temporal accumulation), only for any later world-space GI.
+
+---
+
+## ADR-0032 — Sun pass copy with contact-hardening (PCSS) shadows
+
+**Status:** built and offline-verified 2026-10-06; in-game test pending (HUMAN ACTION in STATE)
+**Date:** 2026-10-06
+**Phase:** 5b
+
+### Context
+
+Fox filters its cascaded sun shadow with four dithered 2×2 comparison taps (FINDINGS "Ambient source + sun shadow system"): every shadow edge has the same razor width, however far the caster is. The plugin already redirects the sun draw for Bend contact shadows (ADR-0027); a rewrite of the 539-instruction sun PS lets us change the shadow term and, later, specular.
+
+### Decision
+
+1. `src/shaders/custom/sun_light_ps.hlsl` is Fox's `SunLight_DL_CS[_ES]_ps` rewritten from the annotated disassembly (macro `MGSVCS_SUN_ES`); with `g_sunP0.x = 0` it is Fox's maths. Gate **passed**: `tests/emu/sun_emu.cpp` replays the exported draw with Fox's DXBC and ours on the GPU: Africa forest 2560×1440, 83 of 11.06 M geometry channels differ by more than 1 % (cascade-blend noise), mean error 1e-7; Mother Base: 12 of 2.7 M. Our copy is also cheaper than Fox's (0.22 vs 0.33 ms) because it skips the shadow lookups beyond the fade range.
+2. Mode 1 (`sun_shadow_soft.hlsli`): blocker search (Vogel disk, centre tap, receiver-plane depth from the G-buffer normal), penumbra = nearest-weighted blocker distance × 2 × (Fox's sun disc radius × softness), then a Vogel-disk comparison filter of that radius. **Fox's own 4-tap filter stays the result wherever the computed penumbra is under ~1.5 texels** (thin leaves, fences keep Fox's detail), blending to the soft filter over the next 3 texels.
+3. Plugin: at the sun draw our PS is bound instead of Fox's, inside the contact-shadow redirect (its temporaries then hold our light) or alone when contact shadows are off. Settings in b12 (immutable buffer rebuilt on change). Menu section "Sun shadows (soft)": Soft / Fox / Copy of Fox, softness, widest penumbra, edge contrast, taps, bias. INI `[sun_shadow]`.
+
+### What the offline frames showed (honest)
+
+- A *real* sun disc (softness 0.1) blurs the leaf shadows of tall casters: a palm 25 m up has a 22 cm penumbra, so its fronds (8 cm stripes) become soft blobs. Fox's crisp frond shadows are not physical. Where Fox's look is wanted, softness 0 gives it back. Defaults are near-real (0.12), the human decides.
+- First attempts used the mean blocker distance (tall canopy in the same search disk blurred thin low casters) and a "no blocker found → lit" early-out that deleted sparse thin shadows; both fixed (nearest-weighted distance, Fox filter as baseline).
+- Cost at 2560×1440 in the emulator (all pixels, worst case): 1.6 ms (12/16 taps) in a forest frame, 1.4 ms at Mother Base; in-game the sky is not shaded. Above the 1.5 ms target in dense scenes; next lever is a half-resolution shadow term with a depth/normal-aware upsample.
+
+### Consequences
+
+The sun pass is now ours: GGX / specular occlusion / sky-visibility can be added in the same shader. A bad compile leaves Fox's pass (`g_sunFailed`).
+
+---
+
 ## ADR-0031 — Phase 7 plan: modern water system (FFT ocean, physically based shading, foam, caustics, interaction)
 
 **Status:** proposed (human approval pending)  

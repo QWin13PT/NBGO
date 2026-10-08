@@ -1,8 +1,12 @@
 # STATE
 
-Last updated: 2026-10-06
+Last updated: 2026-10-07
 
 ## Current phase
+
+**Phase 5b/6 "light and air" (ADR-0033, human 2026-10-06: do soft sun shadows, light shafts and the sky first, ambient-source recon alongside; water and DLAA stay on hold).** Done and deployed 2026-10-07, awaiting the in-game test below: (1) soft sun shadows = our copy of Fox's sun pass (ADR-0032, fidelity gate passed offline), (2) light shafts (ADR-0034, half-res march through Fox's shadow atlas), (3) ambient source found (FINDINGS "Ambient source + sun shadow system"): Fox ambient = SH probe volumes + sky SH, half res, upsampled at EID 9221. Sky (Phase 6): scan ran on the night field capture, shader sources of the far-plane draws being identified (`tools/rdc_find_sky.py`).
+
+**DLAA resumed (human 2026-10-06, water on hold).** Velocity pass decoded from a capture (FINDINGS "DLAA resume 2026-10-06"); decode and jitter sign are right, all geometry VS are jittered. Suspect = jitter index race between object-velocity draws and DLAA. Probe build deployed 2026-10-06 (`[dlaa] enable/jitter/float_velocity/probe = 1`), awaiting the human run below.
 
 **Phase 7 water: river v2 + unified plan (plan approved 2026-10-05, `~/.claude/plans/structured-orbiting-garden.md`)** — ADR-0031 + amendments, checklist below. 2026-10-06 overnight: flow-map root cause fixed (own input layout), caustics on everything near water, ocean weather/swell, rain rings; all awaiting in-game test.
 
@@ -98,8 +102,23 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [ ] Not built: underwater camera, night/NVG check, cutscene check, water detail pass (impact-only foam), wetness, RainFilter combine support
 - [x] In-game menu (ADR-0028) steps 1–3: **VERIFIED** human 2026-10-04 ("works great"; log: menu visible, 6 live AO recompiles, Save). Corner HUD now off by default. deploy.py keeps menu-saved INI values. Next: step 4 (live sliders for the rest) / 5 (presets)
 
+- [x] Phase 5b ambient-source recon (2026-10-06): `tools/rdc_find_ambient.py`; Fox ambient = `SSLighting2_SH_MultiBlend` volumes + `SSLighting2_SH_SkyLight_Encode` + `BilateralUpscale2x2` (FINDINGS)
+- [x] Sun pass copy `sun_light_ps.hlsl` = Fox pixel for pixel (emulator `tests/emu/run_sun_emu.bat`: forest 83 of 11 M channels > 1 %, Mother Base 12 of 2.7 M)
+- [x] Soft sun shadows built (PCSS on Fox's cascades, Fox filter kept for thin casters), menu + `[sun_shadow]`; offline cost 1.4-1.6 ms worst case
+- [ ] Soft sun shadows: in-game A/B (human), cost, grain, decide defaults (softness 0.12 = real sun; Fox's own crisp leaf shadows are not physical)
+- [x] Light shafts built (`sun_shafts_cs.hlsl`, 1.2 ms at 24 steps half res offline, default 16 steps), menu + `[shafts]`
+- [ ] Light shafts: in-game look + cost (human); fog-volume modulation idea parked (Fox's fog.rgb content unverified)
+- [x] Phase 6.0 sky draws identified (night field capture): `Sky_Draw_TppBaked_ps` `050f9005…` (baked in-scatter texture lookup + moon), stars `e1fc2619…`, `constant_sky` clouds `7e8e97ce…`, `generativeClouds` `2d68d478…` (FINDINGS Sky)
+- [ ] Phase 6.0b: read `Sky_Draw_TppBaked` asm (sun disc / why it clips white), check a day capture (Africa / Mother Base), find what writes the baked `inInscattering` texture; then 6.1 copy + 6.2 highlight fix
+- [ ] Next after the test: half-res soft shadow term (cost), far-field shadows, ambient takeover (ADR-0033 steps 5-6)
+
 ## HUMAN ACTION REQUIRED
 
+**Test of 2026-10-07 build (soft sun shadows + light shafts), deployed.** Free roam, day, somewhere with trees or rocks and the sun in front of you; open the menu (Sun shadows / Light shafts sections): (1) Sun shadows: flip Soft / Fox / Copy of Fox, screenshot each from the same spot (Copy of Fox must look identical to Fox; Soft should soften shadow edges of tall things, keep contact edges sharp); try Softness 0 and 0.5. (2) Light shafts: face the sun with trees/rocks between you and it; On vs off, then Haze density 0.006. (3) Tell me the frame cost (F-key HUD or the menu) with both on vs both off. I read `mgsvcs_core.log` myself (expect lines `sun soft shadows compiled`, `light shafts compiled`, `light shafts ran`).
+
+DLAA probe run (deployed 2026-10-06): start the game, go to free roam with Snake visible, stand still with the camera still for ~30 s (then walk a bit, then stand still again). Tell me how Snake/trees look (vibrating? smearing?), and whether F6 on/off differs. I read `mgsvcs_core.log` myself.
+
+(older, water) 
 Test (already deployed 2026-10-06): (1) river: Water > Rivers > 3D river debug "Flow map" should be green; Off, walk through water past rocks -> wakes / ripples; (2) caustics on riverbed + bridge/rock faces near water (Water > Caustics sliders); (3) rain: rings on water, Weather "Rain now" climbs; (4) Mother Base ocean: swell + gusts, F2 A/B. Screenshots; log is read directly.
 
 ## Next

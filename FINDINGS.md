@@ -271,6 +271,27 @@ Change: intensity applied inside `ssilvb_cs` (indirect view = light actually add
 
 **VERIFIED (human 2026-10-03, after noise-rotate deploy):** second session `ao gtao generate compiled` (log ~249). Pair 10:44:06 vs 10:44:16, same pose: GTAO darkens cliff strata and bush volume vs flatter vanilla; sun shadow and sky unchanged. Human: “I think GTAO is working.” Not claimed better than Extra High SSAO — only that the pass is live and A/B-able.
 
+### Ambient source + sun shadow system (Phase 5b recon, 2026-10-06, `tools/rdc_find_ambient.py`, captures `phase2a_field_exhigh` night + `water_River_africa` day)
+
+**VERIFIED (`analysis/frames/rdc_ambient_*.txt`, asm dumps `analysis/raw/asm_phase2a_field_exhigh_<eid>.txt`):** everything the combine reads as `inLightDiffuse` / `inLightSpecular` (res 2192 / 2195, RGBA16F) is written in this order each frame:
+
+| Step | EID (night field) | Shader (Fox source name) | What it does |
+|---|---|---|---|
+| clear | 8693, 8696 | – | both light buffers cleared |
+| ambient probes | 8941…9123 (8 pairs) | `Stencil_Dummy_ps` `27d495d68ff52a38` + **`SSLighting2_SH_MultiBlend_ps` `fae7df54884b6754`** | one box volume per pair (36 indices, VS `SSLighting2_SH_MultiBlend_vs`), additive (SrcAlpha = DstAlpha), into the **half-res** buffer 2215 (960×540 RGBA16F). Reads normal, depth, `g_sphericalMaps` (res 1624, 128×512 RGBA16F = spherical-harmonic probe atlas), 4×4 RG16F table, cPSScene/cPSObject/cPSMaterial/PsWork. The Africa day capture has one pair only |
+| sky ambient | 9201 | **`SSLighting2_SH_SkyLight_Encode_ps` `0e9ee951836c5a19`** (fullscreen) | reads normal, `g_shMaskTex` (2210, 960×540), `g_sphericalMaps`, `inDiffuseAccBuf` (2477 = copy of the probe sum made at 9184) → 2215 |
+| upsample | 9221 | **`BilateralUpscale2x2_ps` `21753ba508632260`** (fullscreen, blend off) | 2215 (+ full-res depth, weight table) → **both** full-res light buffers (overwrites the clear) |
+| local light stencil | 13194, 13211 | `SSLighting2_Stencil_ps` `23acf2fe6df577f3` | writes 0 (stencil marking only) |
+| **sun** | 13203 | `SunLight_DL_CS_ES_ps` `94ebfbaef8847e35` | additive into both buffers |
+| distant sun | 13219 | `SunLight_DL_ES_ps` `ed19abbea3709f3e` (VS `SunLight_DL_ES_vs`) | additive, same buffers; beyond the cascade range (**LIKELY**) |
+| combine | 13288 | `DR_VolFog_TppTonemap_ps` | reads the two buffers |
+
+So Fox's "GI" is **baked spherical-harmonic light probes** (authored volumes blended at half resolution) plus a sky SH term, upsampled bilaterally. It has no dynamic occlusion and no bounce from what is on screen, which is why our screen-space GI adds something. Interception points for a replacement: the 9221 upsample draw (writes the whole ambient into the light buffers before the sun) or post-processing 2215. **HYPOTHESIS:** the SkyLight_Encode term can be re-driven from our own sky model (Phase 6). Not yet read in full: the SH evaluation in `fae7df…` / `0e9ee9…` (asm dumped).
+
+**VERIFIED (cPSScene bound at the sun draw, both captures; `water_ocean_mb_combine` exported draw):** the sun PS shadow code decoded line by line from the 539-instruction disassembly. cPSScene rows 12..14 = `m_shadowProjection` (view-space position → cascade-0 clip xyz; the three rows are an orthogonal basis scaled by one factor, |row| = 0.152 in the night capture, i.e. cascade 0 spans 13.2 m); rows 16..19: cascade k (1..3) = cascade 0 × scale `w_k` + offset, offset/scale in columns x/y/z of rows 16..18 / row 19 (night: w = 0.446 / 0.237 / 0.136, i.e. 29.5 / 55.6 / 96.7 m across), `[16].w` = shadow depth scale, `[19].w` = cascade-blend flag (1: the cascade-edge test is randomised with the 32×32 noise `t12`), `[29].x` = atlas resolution 8192 (`[29].y` 4096 per cascade). Stored depth = `shadowDepth × (z + 1)`; **larger stored depth = nearer the sun** (a texel blocks when stored > receiver). Atlas: 2×2 quadrants, level 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right; uv = (0.5 + 0.5·clip.x, 1 − (0.5 + 0.5·clip.y)) × 0.5 + quadrant. Filter: four comparison taps (each a hardware 2×2 PCF) at ±0.375..0.625 texel, the sign pattern alternating per pixel (2×2 dither), lit = (1 − mean)². Range fade: sphere centred 54.9 m ahead (`cb3[8].x`), radius 33.3 m (`[8].y`), fading out over 15 m (`cb3[6].x`); then `× cloudMask` (cloud texture `cb5[9..10]` projection, `[12].zw` threshold / density) and `× fadePower²` (`cb5[11]`). Sun disc radius `cb3[1].w = 0.0436` (Fox's art value, about 9× a real sun) is what Fox uses for specular.
+
+**VERIFIED (tests/emu/sun_emu.cpp, `water_ocean_mb_combine`, 2560×1440, RTX 4060):** `src/shaders/custom/sun_light_ps.hlsl` (our copy of the ES variant, mode 0) vs Fox's own DXBC on the same exported draw: on the 2.70 M geometry channels the mean absolute difference is 1.4e-6, 12 channels differ by more than 1 % (the cascade-blend noise), 0 non-finite. Sky pixels differ only because the replay has no depth test (never drawn in-game). Cost on the same frame: Fox 0.33 ms, ours in soft mode 1.4 ms for all 3.7 M pixels (in-game the sky is culled).
+
 ## Depth
 
 **VERIFIED (2026-10-02 Extra High):** DSVs:
@@ -314,7 +335,17 @@ Standing still: rows 0–3 differ only by ~0.3 (idle camera sway). Turning: rows
 
 ## Sky / atmosphere
 
-*Empty — Phase 2 / 6.*
+**VERIFIED (Phase 6.0 recon 2026-10-07: `tools/rdc_find_sky.py` + `rdc_dump_shader_asm.py` on `phase2a_field_exhigh.rdc` = Angola night, 1920×1080; shader source names from the debug info, dumps `analysis/raw/asm_phase2a_field_exhigh_<eid>.txt`):** after the lighting combine (EID 13288) and SSR (13719) Fox draws the sky layer into the LDR buffer 2146 in this order, all with depth test GreaterEqual / no write (they only land on far-plane pixels, reversed-Z sky = 0):
+
+| EID | PS (hash) | Fox source | Role and inputs |
+|---|---|---|---|
+| 13302 | `0ed0c26e2772f89f` | `CopyDepthBuffer_ps` | fullscreen copy of the depth buffer before the sky |
+| 13329 | `050f90052bbd59ea` (VS `9ad3706965b0a01f`) | **`Sky_Draw_TppBaked_ps`** | sky dome + moon: `inMoonTexture` t0, **`inInscattering` t3 (a pre-baked 512×288 BGRA8 texture, res 54984)**, `inMesh` t8, `g_tex_fog` t12; cb cPSScene/cPSObject/cPSMaterial/cPSSystem. The sky colour is a texture lookup into baked in-scatter, **not** a per-pixel atmosphere integral |
+| 13384 | `e1fc2619bbe0f39b` (VS `4b4b5bf623442d0f`) | `tpp3dfw_star_ps` | stars: 14973 indices, `inDiffuseTexture` t0, fog t12 |
+| 13404 | `7e8e97ceb177a44a` (VS `74534ceb6bebf428`) | `tpp3dfw_constant_sky` | cloud layer: `inCloudTexture` t0, `inCylCloudTexture` t1 (cylindrical), `inMesh` t15, fog; 1632 indices |
+| 13424 | `2d68d4789ea6e1d9` (VS `67c8aecda7f7894b`) | `tpp3dfw_generativeClouds_ps` | generated clouds: `inLowEnergyTexture` t0, `inPotentialTexture` t2 (a 438 KB shader); 1632 indices |
+
+All read `g_tex_fog` (res 1710) so the sky takes Fox's aerial haze. Consequences: the Bruneton `Sky_*` precompute shaders (FINDINGS earlier, ADR-0030) fill the baked in-scatter texture when the time of day changes, and the visible sky is that table sampled; a better atmosphere means either replacing `Sky_Draw_TppBaked_ps` (same bindings, our model for the colour) or regenerating the baked texture. Not yet read: the 293 KB `Sky_Draw_TppBaked` disassembly (sun disc / highlight clipping), the day captures (Africa/Mother Base) for the same draw list, and what writes `inInscattering`.
 
 ## Water
 
@@ -483,4 +514,20 @@ Constant-buffer sizes cb0/cb2/cb5 match the Nexus 2615 source exactly. Render si
 **Nexus 2615 notes (dev package):** `SceneJitterDraw` gates on `playtestEnabled && preciseMotionReady && mainSceneDepth learned`, skips PS `6c3754e98c3381c0`, binds private b2 only when viewport = scene size and DSV = main depth (VS projector) or the PS reads main depth (reconstruct PS, row 28 += offset); frame = Present count + 1; Halton(2,3) over 32 phases. Object motion gets `+ jitter_px · mask` (same sign as ours). Release notes: "StartAfterMenu defaults on"; Motion Blur + FXAA remain requirements; open issues include startup crashes and multi-minute freezes.
 
 **VERIFIED (jitter v2, human 2026-10-04 11:12):** game loads normally; `main depth learned`; jitter active with `misses=0`; spontaneous on/off only around load transitions. **Human:** small vibration on Snake and some trees when idle; static world fine. **HYPOTHESIS:** object pixels (t3.r > 0) carry the sub-pixel jitter in Fox's object velocity; 8-bit + dead zone rounds it to 0, then `+jitter` fix adds a per-frame error of the jitter size → vibration only on objects. Same class as Nexus 2615's open "first-person gun instability". Next: float object velocity (#6) + jitter.
+
+### DLAA resume 2026-10-06 — velocity shader read from a capture (`water_River_africa.rdc`, EID 10541)
+
+**VERIFIED (disassembly `GBufferVelocity_vs` VS `e2ecdca3ad9fbcda` / PS `2816917a8a906472`; bytes dumped with `tools/rdc_dump_shader_bytes.py`, disassembled with debug info off because the source comments are Shift-JIS):**
+- Object velocity is a **separate pass** (1 BGRA8 output, depth = main depth, VS reads `cVSScene` b2 + `cVSObject` b5 + `VSBones` b6 with a previous-bone block at +1536). Two VS variants in this capture (`e2ecdca3…` 65 draws, `54e130fd…` 20 draws).
+- VS: current clip = `m_projection` (cb2 rows 4–7) × `m_viewWorld` × skinned pos → **jittered by our patch**. Previous clip = `m_shadowProjection2` (cb2 rows 16–19, cols x,y,w) × `m_shadowProjection` (rows 12–15) × previous-bone position → **never patched** (engine's own previous-frame data, unjittered).
+- PS: `ndc = clip.xy / w` for both; `d = (cur − prev) · (renderInfo.xy · 0.5 / 64)`; length clamped to 1 (= 64 px) keeping direction; output `(1, 0, 0.5 + 0.5·dx, 0.5 − 0.5·dy_ndc)`. So **`ba = 0.5 + (cur − prev)_px / 128`, screen-down y** and our `decode = −(ba − 0.5)·128` = prev − cur in pixels, y down = exactly the DLSS convention. Sign and scale of the decode are right.
+- Therefore, with our jitter, Fox's object motion = `true + j_n`, and `+ j_n` (jitter_object_fix) is the correct cancel **only if the velocity draws used the same jitter index `n` that DLAA is told**.
+
+**VERIFIED (scene census, `tools/rdc_scene_census.py`, River Africa, 62 VS blobs classified with our own `mgsvcs_scene_shader.h`):** every VS that draws into the main depth before the combine and reads the 480-byte scene cb is a class-1 scene projector (jittered). The 6 that are not have no scene cb at all (`cVSSystem` only; 2 draws each, 16-bit targets). So "Snake's shader is not jittered" is **ruled out**.
+
+**HYPOTHESIS (next test, `[dlaa] probe = 1`):** the jitter index is advanced at the camera-velocity draw in *record* order, but Fox records passes on several deferred contexts/threads; the object-velocity draws can carry a different index than the one DLAA gets (and the G-buffer one). Static world stays fine, moving objects get an error of `j_other − j_n` every frame = vibration. Probe logs per-label draw counts and the real mean object motion read back from the GPU.
+
+**2026-10-06 probe run 1 (human: "stuck on loading"):** no DLAA evaluation (`[smaa] enable = 1` made `smaa_draw` swallow Fox's FXAA draw, so the post-FXAA DLAA hook never ran — my config error; fixed: DLAA wins when both are on). Render logging stopped at 20:49:40 while the process stayed alive (real hang, ~4 min into the session, right after Snake's parts/fova load and two IHHook `OnReset`s; boot RT `#6 1024x576` and `2560x1440` made float as before). **Not** a crash signature: all 10 `mgsvtpp` dumps of that day (DLAA off ones too) show the same `msvcr110.dll+0x740c4` fast-fail from `mgsvtpp.exe+0x1a0634f` = the game's normal quit path in this exe+IHHook setup. Cause of the hang unproven; next time run `tools/hang_stacks.py` while it is frozen.
+
+**VERIFIED (probe run 2, human 2026-10-06, `[dlaa] probe = 1`, game log; DLAA ran: 21307 evaluations, `misses=0`):** with DLAA working the human reports "removes aliasing, looks a bit blurrier". The object-velocity texture read back from the GPU (float, r > 0.5 pixels, mean decoded motion) tracks **minus the jitter of label+1** (e.g. label 2319: mean (0.470, -0.096) vs -j[2320] = (0.469, -0.093)); best-fit offset over 188 lines with objects: +1 in 119, 0 in 4 (rest = real motion). Sign/scale of the decode confirmed in practice. **LIKELY (explains blur and vibration):** Fox records a frame's geometry after that frame's camera-velocity draw (record-order label close), so geometry (and therefore the picture DLAA sees) carries jitter label+1 while DLAA was told label. A one-phase mismatch = softness + object shimmer. Fix built: `[dlaa] jitter_offset = 1` (job jitter = label + 1; also used for the object-motion fix and the camera unjitter). Needs human A/B (0 vs 1).
 

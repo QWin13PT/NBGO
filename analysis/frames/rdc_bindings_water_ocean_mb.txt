@@ -1,0 +1,8 @@
+=== EID 22534
+b3 res=2625 off=0 [8]=(0.028571 -176.15 1.0546 0)
+t14 res=2105 off=0
+s15 cmp=Less filter=Comparison
+=== EID 22939
+b3 res=2625 off=0 [8]=(0.028571 -176.15 1.0546 0)
+t14 res=2105 off=0
+s15 cmp=Less filter=Comparison

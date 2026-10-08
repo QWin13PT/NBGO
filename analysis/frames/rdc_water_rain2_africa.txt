@@ -1,0 +1,4 @@
+rdc_find_water capture=C:\Users\Miguel\Desktop\MGSV Modding\captures\inbox\rain2_africa.rdc
+draws=2075
+full_width=2560
+copy destinations=5
