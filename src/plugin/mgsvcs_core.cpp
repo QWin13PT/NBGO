@@ -8480,6 +8480,44 @@ static unsigned long long ll_detour(void* self, void* lua, void* a, void* b)
         log_core(line);
         if (ll_readable(self, 0x200))
         {
+            // the preset list: this+0x38 is a list head, each node starts with the next pointer (4 nodes seen on the
+            // first run); dump 0x70 bytes of every node as int / float pairs
+            {
+                const unsigned long long* head = (const unsigned long long*)((const char*)self + 0x38);
+                unsigned long long node = head[0];
+                for (int k = 0; k < 12 && node > 0x10000ull && ll_readable((const void*)node, 0x70); ++k)
+                {
+                    char tag[64];
+                    char text[1024];
+                    int n = 0;
+                    const unsigned* d = (const unsigned*)node;
+                    sprintf_s(tag, sizeof(tag), "node %d", k);
+                    n += sprintf_s(text + n, sizeof(text) - n, "mgsvcs_core: local lights %s %p:", tag, (const void*)node);
+                    for (int i = 0; i < 28; ++i)
+                    {
+                        float f;
+                        memcpy(&f, &d[i], 4);
+                        n += sprintf_s(text + n, sizeof(text) - n, " %x/%g", d[i], (double)f);
+                    }
+                    log_core(text);
+                    {
+                        const char* nm = (const char*)((const unsigned long long*)node)[1];
+                        if (ll_readable(nm, 32))
+                        {
+                            char name[33];
+                            memcpy(name, nm, 32);
+                            name[32] = 0;
+                            sprintf_s(text, sizeof(text), "mgsvcs_core: local lights node %d name? '%.32s'", k, name);
+                            log_core(text);
+                        }
+                    }
+                    node = ((const unsigned long long*)node)[0];
+                    if (node == (unsigned long long)(const void*)head)
+                    {
+                        break;
+                    }
+                }
+            }
             ll_dump_floats("this+0", self, 64);
             // every pointer member that leads to readable memory: its first 24 floats (the preset entries)
             for (int i = 0; i < 64; ++i)
