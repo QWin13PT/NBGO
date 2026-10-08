@@ -393,3 +393,19 @@ The trick that makes simulated water go around obstacles instead of through them
 ## Red-black Gauss-Seidel (SOR)
 
 A way to do those averaging rounds on a GPU: colour the cells like a chessboard and update all red cells at once, then all black cells, so no two cells that depend on each other change in the same step. "SOR" over-shoots each update slightly (factor 1.6) to converge faster.
+
+## Advection (semi-Lagrangian)
+
+Carrying something along with the flow. The cheap, stable way on a GPU: for each cell, ask "where was the water that is here now, one moment ago?" (step backwards along the velocity) and copy what was there. Foam, dye and smoke are all moved like this; it blurs a little, which suits foam.
+
+## Foam field and lace
+
+Two layers of the white water. The *field* is a coarse map (one number per 0.5 m cell) of how much foam there should be: rocks, rapids and shore add to it, the flow carries it downstream, it fades over a few seconds. The *lace* is the fine pattern drawn per pixel: moving noise that is cut off at a threshold which falls as the field rises, so a little foam is a few patches and a lot is an almost closed sheet with holes.
+
+## Two-phase flow map
+
+How to make a pattern follow a flow without stretching into streaks forever: draw it twice, one copy being dragged along for half a period and one for the other half, and cross-fade between them so each copy is reset while it is invisible.
+
+## Overlay pass
+
+A second draw of the same river mesh, with our pixel shader, on top of Fox's finished water. Fox's colours stay underneath; we only add (foam, streaks) or tint. Cheap to turn off and impossible to break Fox's own look with.

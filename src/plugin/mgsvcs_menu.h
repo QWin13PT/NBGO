@@ -365,6 +365,10 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "sim_foam", &g_waterSweFoam, 0.0f },
 };
 
+    { "water", "river3_foam", &g_river3Foam, 0.0f },
+    { "water", "river3_foam_decay", &g_river3FoamDecay, 0.0f },
+    { "water", "river3_foam_shore", &g_river3FoamShore, 0.0f },
+    { "water", "river3_streaks", &g_river3Streaks, 0.0f },
 static MenuIntSetting g_menuInts[] = {
     { "contact_shadows", "samples", &g_csSamples, 0 },
     { "sun_shadow", "blocker_taps", &g_sunBlockerTaps, 12 },
@@ -866,7 +870,7 @@ static void menu_draw_ui(void)
             {
                 ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "Water setup failed - see mgsvcs_core.log");
             }
-            ImGui::Combo("View##water", &g_waterDebug, "Final Normals Foam Reflection (red = SSR hit) Water transmittance Slope variance (ocean) River simulation (R foam, G speed, B active) Ripple field foam (river) Sun shadow (ocean) Reflection: R sky visible, G SSR hit (ocean) ");
+            ImGui::Combo("View##water", &g_waterDebug, "Final\0Normals\0Foam\0Reflection (red = SSR hit)\0Water transmittance\0Slope variance (ocean)\0River simulation (R foam, G speed, B active)\0Ripple field foam (river)\0Sun shadow (ocean)\0Reflection: R sky visible, G SSR hit (ocean)\0");
             if (ImGui::TreeNodeEx("Waves##water", ImGuiTreeNodeFlags_DefaultOpen))
             {
                 bool w3 = g_waterWaves3d != 0;
@@ -1007,77 +1011,90 @@ static void menu_draw_ui(void)
             }
             if (ImGui::TreeNodeEx("Rivers##water", ImGuiTreeNodeFlags_DefaultOpen))
             {
-                bool rv = g_waterRiver != 0;
-                if (ImGui::Checkbox("Our river shading##water", &rv))
-                {
-                    g_waterRiver = rv ? 1 : 0;
-                }
-                ImGui::SliderFloat("Flow detail##water", &g_waterRiverFlow, 0.0f, 3.0f, "%.2f");
-                ImGui::SliderFloat("White water##water", &g_waterRiverFoam, 0.0f, 3.0f, "%.2f");
-                ImGui::SliderFloat("River clarity##water", &g_waterRiverClarity, 0.2f, 4.0f, "%.2f");
-                ImGui::SliderFloat("Ripples##water", &g_waterRipple, 0.0f, 3.0f, "%.2f");
-                bool r3 = g_waterRiver3d != 0;
-                if (ImGui::Checkbox("3D river surface##water", &r3))
-                {
-                    g_waterRiver3d = r3 ? 1 : 0;
-                }
-                if (g_waterRiver3d)
-                {
-                    ImGui::SliderFloat("River wave height (m)##water", &g_waterRiverWaveAmp, 0.0f, 0.6f, "%.2f");
-                    ImGui::SliderFloat("River wave size##water", &g_waterRiverWaveScale, 0.25f, 4.0f, "%.2f");
-                    ImGui::SliderFloat("River wave speed (m/s)##water", &g_waterRiverFlowSpeed, 0.0f, 4.0f, "%.2f");
-                    ImGui::SliderFloat("Mesh detail (px per triangle)##water", &g_waterRiverTessPx, 4.0f, 40.0f, "%.0f");
-                    bool ri = g_waterRiverInteract != 0;
-                    if (ImGui::Checkbox("River reacts (wakes, waves at rocks)##water", &ri))
-                    {
-                        g_waterRiverInteract = ri ? 1 : 0;
-                    }
-                    if (g_waterRiverInteract)
-                    {
-                        ImGui::SliderFloat("Wake / ripple height##water", &g_waterRiverInteractHeight, 0.0f, 3.0f, "%.2f");
-                    }
-                    ImGui::Combo("3D river debug##water", &g_waterRiver3dDebug,
-                        "Off\0Red tint, big waves everywhere\0Gates (green = waves on, blue = faded)\0Flow map (green = found, red = missing)\0");
-                }
-                menu_help("3D river: Fox's river surface is subdivided near you and moved as real waves that travel "
-                    "downstream (Fox's own shading on top). Works with Fox's river shading only.");
-                bool sim = g_waterSwe != 0;
-                if (ImGui::Checkbox("River simulation (flow around rocks)##water", &sim))
-                {
-                    g_waterSwe = sim ? 1 : 0;
-                }
-                if (g_waterSwe)
-                {
-                    ImGui::SliderFloat("Flowing ripples##water", &g_waterSweFlowMap, 0.0f, 2.0f, "%.2f");
-                    ImGui::SliderFloat("Standing waves##water", &g_waterSweWaves, 0.0f, 3.0f, "%.2f");
-                    ImGui::SliderFloat("Simulated white water##water", &g_waterSweFoam, 0.0f, 3.0f, "%.2f");
-                }
-                menu_help("Shallow-water simulation in 128 m around you: water piles up against rocks, speeds "
-                    "up beside them and leaves a wake; ripples and foam follow the simulated flow. Rocks and banks "
-                    "are learned from what is on screen.");
-                ImGui::Separator();
                 bool v3 = g_river3 != 0;
-                if (ImGui::Checkbox("River v3: terrain-aware flow##water", &v3))
+                if (ImGui::Checkbox("River v3: foam and flow that follow the terrain##water", &v3))
                 {
                     g_river3 = v3 ? 1 : 0;
                 }
                 if (g_river3)
                 {
-                    ImGui::Combo("River v3 view##water", &g_river3Debug,
-                        "Off Depth Flow speed and direction (solved) Froude number (rapids) Cell kinds (water, obstacle, bank) Bernoulli surface Fox's own measured flow ");
-                    ImGui::SliderInt("Solver iterations per frame##water", &g_river3Iter, 1, 32);
-                    ImGui::SliderFloat("Flow speed x##water", &g_river3Speed, 0.0f, 4.0f, "%.2f");
-                    ImGui::SliderFloat("Flow smoothing (s)##water", &g_river3Smooth, 0.1f, 5.0f, "%.1f");
+                    ImGui::SliderFloat("Foam##water", &g_river3Foam, 0.0f, 1.0f, "%.2f");
+                    ImGui::SliderFloat("Streaks in fast water##water", &g_river3Streaks, 0.0f, 1.0f, "%.2f");
+                    ImGui::SliderFloat("Foam along the shore##water", &g_river3FoamShore, 0.0f, 1.0f, "%.2f");
+                    ImGui::SliderFloat("Foam lasts (s)##water", &g_river3FoamDecay, 0.5f, 8.0f, "%.1f");
                     ImGui::SliderFloat("Dead water behind rocks##water", &g_river3Wake, 0.0f, 1.0f, "%.2f");
                     ImGui::SliderFloat("Bank friction##water", &g_river3Bank, 0.0f, 1.0f, "%.2f");
-                    ImGui::SliderFloat("Speed limit (m/s)##water", &g_river3Cap, 0.5f, 10.0f, "%.1f");
-                    ImGui::Combo("Flow follows Fox's normal map##water", &g_river3Layer, "First layer Second layer Mean of both ");
-                    ImGui::SliderFloat("Vertex displacement (experimental)##water", &g_river3Disp, 0.0f, 3.0f, "%.2f");
+                    ImGui::SliderFloat("Flow speed x##water", &g_river3Speed, 0.0f, 4.0f, "%.2f");
+                    ImGui::Combo("View (to check the solution)##water", &g_river3Debug,
+                        "Normal (foam and streaks)\0Depth\0Flow speed and direction (solved)\0Froude number (rapids)\0Cell kinds (water, obstacle, bank)\0Bernoulli surface\0Fox's own measured flow\0Foam amount\0");
+                    if (ImGui::TreeNodeEx("Advanced##riverv3", 0))
+                    {
+                        ImGui::SliderInt("Solver iterations per frame##water", &g_river3Iter, 1, 32);
+                        ImGui::SliderFloat("Flow smoothing (s)##water", &g_river3Smooth, 0.1f, 5.0f, "%.1f");
+                        ImGui::SliderFloat("Speed limit (m/s)##water", &g_river3Cap, 0.5f, 10.0f, "%.1f");
+                        ImGui::Combo("Flow follows Fox's normal map##water", &g_river3Layer, "First layer\0Second layer\0Mean of both\0");
+                        ImGui::SliderFloat("Vertex displacement (experimental)##water", &g_river3Disp, 0.0f, 3.0f, "%.2f");
+                        ImGui::TreePop();
+                    }
                 }
-                menu_help("River v3: Fox's own terrain heightmap gives the river its exact bed and shore, boulders and bodies "
-                    "come from the depth buffer above it, and Fox's measured flow is projected around them (faster through "
-                    "narrows, dead water behind rocks). The view selector paints the result over the water to check it; "
-                    "the log lines 'river v3' show the terrain check and Fox's scroll rates.");
+                menu_help("River v3 draws white water where the river hits rocks, logs and Snake's legs and in rapids, "
+                    "and it carries that foam downstream, so rocks leave trails. Streaks show where the water runs fast. "
+                    "Under it, Fox's own terrain heightmap gives the exact bed and shore, boulders and bodies come "
+                    "from the depth buffer, and Fox's measured flow is projected around them (faster through narrows, "
+                    "dead water behind rocks). Fox's water shading is untouched underneath. "
+                    "The View selector paints the hidden maps over the water to check them.");
+                if (ImGui::TreeNodeEx("Old river experiments (outdated)##water", 0))
+                {
+                    menu_help("Earlier attempts, superseded by river v3. Kept for comparison; leave them off. "
+                        "They do not combine with v3 foam in any useful way.");
+                    bool rv = g_waterRiver != 0;
+                    if (ImGui::Checkbox("v1: our river shading instead of Fox's##water", &rv))
+                    {
+                        g_waterRiver = rv ? 1 : 0;
+                    }
+                    ImGui::SliderFloat("v1 flow detail##water", &g_waterRiverFlow, 0.0f, 3.0f, "%.2f");
+                    ImGui::SliderFloat("v1 white water##water", &g_waterRiverFoam, 0.0f, 3.0f, "%.2f");
+                    ImGui::SliderFloat("v1 river clarity##water", &g_waterRiverClarity, 0.2f, 4.0f, "%.2f");
+                    ImGui::SliderFloat("Ripples (older river field)##water", &g_waterRipple, 0.0f, 3.0f, "%.2f");
+                    bool r3 = g_waterRiver3d != 0;
+                    if (ImGui::Checkbox("v2: 3D river surface (tessellated waves)##water", &r3))
+                    {
+                        g_waterRiver3d = r3 ? 1 : 0;
+                    }
+                    if (g_waterRiver3d)
+                    {
+                        ImGui::SliderFloat("v2 wave height (m)##water", &g_waterRiverWaveAmp, 0.0f, 0.6f, "%.2f");
+                        ImGui::SliderFloat("v2 wave size##water", &g_waterRiverWaveScale, 0.25f, 4.0f, "%.2f");
+                        ImGui::SliderFloat("v2 wave speed (m/s)##water", &g_waterRiverFlowSpeed, 0.0f, 4.0f, "%.2f");
+                        ImGui::SliderFloat("v2 mesh detail (px per triangle)##water", &g_waterRiverTessPx, 4.0f, 40.0f, "%.0f");
+                        bool ri = g_waterRiverInteract != 0;
+                        if (ImGui::Checkbox("v2 river reacts (wakes, waves at rocks)##water", &ri))
+                        {
+                            g_waterRiverInteract = ri ? 1 : 0;
+                        }
+                        if (g_waterRiverInteract)
+                        {
+                            ImGui::SliderFloat("v2 wake / ripple height##water", &g_waterRiverInteractHeight, 0.0f, 3.0f, "%.2f");
+                        }
+                        ImGui::Combo("v2 debug view##water", &g_waterRiver3dDebug,
+                            "Off\0Red tint, big waves everywhere\0Gates (green = waves on, blue = faded)\0Flow map (green = found, red = missing)\0");
+                    }
+                    menu_help("v2 subdivides Fox's river near you and moves it as waves that travel downstream. "
+                        "The mesh is too coarse for it to follow a real channel.");
+                    bool sim = g_waterSwe != 0;
+                    if (ImGui::Checkbox("v1b: river simulation (flow around rocks)##water", &sim))
+                    {
+                        g_waterSwe = sim ? 1 : 0;
+                    }
+                    if (g_waterSwe)
+                    {
+                        ImGui::SliderFloat("v1b flowing ripples##water", &g_waterSweFlowMap, 0.0f, 2.0f, "%.2f");
+                        ImGui::SliderFloat("v1b standing waves##water", &g_waterSweWaves, 0.0f, 3.0f, "%.2f");
+                        ImGui::SliderFloat("v1b simulated white water##water", &g_waterSweFoam, 0.0f, 3.0f, "%.2f");
+                    }
+                    menu_help("A shallow-water simulation in 128 m around you; needs 'v1: our river shading' to be visible.");
+                    ImGui::TreePop();
+                }
                 ImGui::TreePop();
             }
         }

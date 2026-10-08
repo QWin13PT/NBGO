@@ -365,6 +365,7 @@ int main(int argc, char** argv)
     const char* r3dir = nullptr;
     ID3D11ShaderResourceView* r3Srv[3] = {};   // flow, bed, geom (river v3)
     ID3D11Buffer* r3Cb = nullptr;
+    ID3D11ShaderResourceView* r3FoamSrv = nullptr;   // EMU_R3_FOAM: foam field of river_foam_cs.hlsl run to steady state on the dump
     ID3D11PixelShader* r3Overlay = nullptr;   // EMU_R3_OVERLAY=1: river3_overlay_ps.hlsl drawn over Fox's surface (debug views)
     if (tessAmp >= 0.0f)
     {
@@ -446,10 +447,13 @@ int main(int argc, char** argv)
                 g_dev->CreateTexture2D(&td, &sd0, &t);
                 g_dev->CreateShaderResourceView(t, nullptr, &r3Srv[i]);
             }
-            float rc[28] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
+            float foamAmt = getenv("EMU_R3_FOAM_AMT") ? (float)atof(getenv("EMU_R3_FOAM_AMT")) : 1.0f;
+            float rc[32] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
                 1.0f, getenv("EMU_R3_CHOP") ? (float)atof(getenv("EMU_R3_CHOP")) : 0.12f,
                 getenv("EMU_R3_DEBUG") ? (float)atof(getenv("EMU_R3_DEBUG")) : 0.0f, tessTime,
-                0, 0.016f, getenv("EMU_R3_DISP") ? (float)atof(getenv("EMU_R3_DISP")) : 1.0f, 1.0f,  1.0f, 0, 0, 0 };   // r5.z displacement scale: 0 must equal Fox
+                0, 1.0f / 60.0f, getenv("EMU_R3_DISP") ? (float)atof(getenv("EMU_R3_DISP")) : 1.0f, 1.0f,   // r5.z displacement scale: 0 must equal Fox
+                1.0f, 3.0f, 1.0f, foamAmt,    // r6: scroll smoothing, foam decay (s), foam source scale, foam drawn
+                getenv("EMU_R3_SHORE") ? (float)atof(getenv("EMU_R3_SHORE")) : 0.25f, 1.0f, 0, 0 };   // r7: shore weight, streaks
             std::vector<char> rcv((char*)rc, (char*)rc + sizeof(rc));
             r3Cb = MakeBuffer(rcv, D3D11_BIND_CONSTANT_BUFFER);
             printf("river v3: domain shader on the solver dump %s\n", r3dir);
@@ -458,6 +462,60 @@ int main(int argc, char** argv)
                 ID3DBlob* ob = CompileOurs(L"src\\shaders\\custom\\river3_overlay_ps.hlsl", "ps_5_0");
                 if (!ob) return 1;
                 g_dev->CreatePixelShader(ob->GetBufferPointer(), ob->GetBufferSize(), nullptr, &r3Overlay);
+            }
+            if (getenv("EMU_R3_OVERLAY") && !getenv("EMU_R3_NOFOAM"))
+            {
+                // foam: ping-pong R32_FLOAT, run the pass long enough to reach steady state (decay 3 s at 60 Hz)
+                ID3DBlob* fb = CompileOurs(L"src\\shaders\\custom\\river_foam_cs.hlsl", "cs_5_0");
+                if (!fb) return 1;
+                ID3D11ComputeShader* fcs = nullptr;
+                g_dev->CreateComputeShader(fb->GetBufferPointer(), fb->GetBufferSize(), nullptr, &fcs);
+                ID3D11ShaderResourceView* fsrv[2] = {};
+                ID3D11UnorderedAccessView* fuav[2] = {};
+                for (int i = 0; i < 2; ++i)
+                {
+                    D3D11_TEXTURE2D_DESC td = {};
+                    td.Width = td.Height = 256; td.MipLevels = td.ArraySize = 1; td.Format = DXGI_FORMAT_R32_FLOAT; td.SampleDesc.Count = 1;
+                    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+                    ID3D11Texture2D* t = nullptr;
+                    g_dev->CreateTexture2D(&td, nullptr, &t);
+                    g_dev->CreateShaderResourceView(t, nullptr, &fsrv[i]);
+                    g_dev->CreateUnorderedAccessView(t, nullptr, &fuav[i]);
+                }
+                ID3D11Buffer* fscene = nullptr;   // the river VS cb2: camera for the window
+                for (auto& dr : g_draws)
+                    for (auto& c : dr.cbs)
+                        if (!fscene && c.stage == "VS" && c.slot == 2 && dr.vs == "92210d1703fadd70")
+                            fscene = MakeBuffer(ReadFile(c.file), D3D11_BIND_CONSTANT_BUFFER);
+                int iters = getenv("EMU_R3_FOAM_ITERS") ? atoi(getenv("EMU_R3_FOAM_ITERS")) : 600;
+                int cur = 0;
+                g_ctx->ClearState();
+                g_ctx->CSSetShader(fcs, nullptr, 0);
+                g_ctx->CSSetConstantBuffers(2, 1, &fscene);
+                g_ctx->CSSetConstantBuffers(8, 1, &r3Cb);
+                for (int it = 0; it < iters; ++it)
+                {
+                    ID3D11ShaderResourceView* nulls[8] = {};
+                    ID3D11UnorderedAccessView* nu[1] = {};
+                    g_ctx->CSSetShaderResources(0, 8, nulls);
+                    g_ctx->CSSetUnorderedAccessViews(0, 1, nu, nullptr);
+                    ID3D11ShaderResourceView* in[6] = { r3Srv[2], r3Srv[0], fsrv[cur] };   // t2 geom, t6 flow, t7 previous foam
+                    g_ctx->CSSetShaderResources(2, 1, &in[0]);
+                    g_ctx->CSSetShaderResources(6, 1, &in[1]);
+                    g_ctx->CSSetShaderResources(7, 1, &in[2]);
+                    g_ctx->CSSetUnorderedAccessViews(0, 1, &fuav[1 - cur], nullptr);
+                    g_ctx->Dispatch(32, 32, 1);
+                    cur = 1 - cur;
+                }
+                {
+                    ID3D11ShaderResourceView* nulls[8] = {};
+                    ID3D11UnorderedAccessView* nu[1] = {};
+                    g_ctx->CSSetShaderResources(0, 8, nulls);
+                    g_ctx->CSSetUnorderedAccessViews(0, 1, nu, nullptr);
+                }
+                g_ctx->ClearState();
+                r3FoamSrv = fsrv[cur];
+                printf("river v3 foam: %d iterations on the solver dump\n", iters);
             }
         }
 
@@ -897,6 +955,7 @@ int main(int argc, char** argv)
             g_ctx->PSSetShader(r3Overlay, nullptr, 0);
             g_ctx->PSSetShaderResources(16, 3, ov);
             g_ctx->PSSetConstantBuffers(8, 1, &r3Cb);
+            g_ctx->PSSetShaderResources(19, 1, &r3FoamSrv);
             g_ctx->DrawIndexedInstanced(dr.count, dr.inst, dr.start, dr.base, dr.startInst);
         }
     }

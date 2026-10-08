@@ -90,6 +90,16 @@ The R1 pieces (terrain bed, obstacles, projected flow, Froude / Bernoulli) are v
 - v3 is **additive in this first build**: the v2 depth-band field keeps running; v3 changes only what the flow-map pass writes (Fox's measured scroll instead of the guessed axis) and adds the solver + views.
 - Verification chain used (keep for later steps): numpy reference -> HLSL on the GPU with the real capture inputs -> domain/pixel shader probes -> frame emulator on Fox's captured draws -> in-game log counters (`river v3` lines: terrain check, cell counts, scroll rates).
 
+### Amendment 2026-10-08 (2) — after the first in-game round: foam look by default, v3 independent of the v2 tessellation, one clear menu
+
+Human, first round: "I don't see Menu (Insert) > Water > Rivers > River v3 view. Also it seems like the river is exactly the same as the Fox one. And there's a mix of rivers techs in there, not sure if outdated or not." Causes (FINDINGS "River v3 foam round"): NUL bytes in the combo strings, nothing drawn with the view Off, and v3 only ran inside the v2 "3D river surface" branch. Changes:
+
+- **Foam** (R3, first half): `river_foam_cs.hlsl` keeps a persistent 256 x 256 foam amount on the solver's world grid. Per frame: semi-Lagrangian advection by the solved flow, decay (`river3_foam_decay` 3 s, 1.8x slower in dead water), sources = obstacle contact (strong), rapids (Froude above 0.75), shore (weight `river3_foam_shore` 0.25: human 2026-10-05, "foam should only appear where water hits a hard surface"). The overlay PS draws it as lace (flow-carried two-phase noise cut at a threshold that falls with the amount), lit like Fox's river (sun, cascade shadow, hemisphere ambient, fog, display gamma), plus streaks along fast water. Fox's own shading stays underneath untouched.
+- **Independence:** `water_river3d_draw` now also runs with `river_3d = 0`: Fox's draw exactly as Fox issues it, flow map and solver as before, then the overlay. The v2 tessellated path runs only when its switch is on. `river_3d` default is now 0 (v2 is outdated: Fox's polygons are too coarse for its waves).
+- **Menu:** River v3 on top with its own sliders; v1 (our river shading), v2 (3D river surface) and v1b (shallow-water simulation) moved under a collapsed "Old river experiments (outdated)". Debug views are now 0 = the look, 1-7 views (7 = foam amount), 8-12 developer tests.
+- **Still open for R3:** the per-pixel shore line from the depth buffer, rings where Snake enters the water (R2), waterfall (R4). Flow-following of Fox's own ripples still needs a copy of Fox's PS (unchanged route).
+- **ADR numbering:** another session also wrote an ADR-0037 (voxel GI) in the working tree. This ADR was committed first; the other one should be renumbered.
+
 ---
 
 ## ADR-0035 — Backlog from the first in-game test of soft shadows and shafts (human 2026-10-08), ordered

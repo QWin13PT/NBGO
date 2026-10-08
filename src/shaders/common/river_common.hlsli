@@ -16,6 +16,8 @@
 #define RMASK 255
 
 // Fox's VS scene constants (bound at b2 while Fox draws a river: identical to the PS ones, FINDINGS).
+// Pixel shaders that also include water_common.hlsli get the same buffer (cPSScene) from there: same field names.
+#ifndef MGSVCS_WATER_COMMON_HLSLI
 cbuffer cVSScene : register(b2)
 {
     float4 g_pv[4];
@@ -27,6 +29,7 @@ cbuffer cVSScene : register(b2)
     float4 g_projParam;
     float4 g_viewportSize;
 };
+#endif
 
 // Camera from the (rigid) view matrix: eye = -R^T t. (m_eyepos did not match the river's world in-game.)
 float3 FoxEye()

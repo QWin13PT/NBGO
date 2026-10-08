@@ -2439,6 +2439,22 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
             water_river_draw_flow(ctx, a, b, c);   // this river piece into the map, while its buffers are valid
             g_waterRiverFlowValid = 1;
         }
+        int tessellate = g_waterRiver3d;   // the older tessellated river (v2); river v3 runs without it
+        if (!tessellate)
+        {
+            // Fox's surface exactly as Fox draws it, then river v3's per-pixel pass (foam, streaks, debug views) over it
+            issue(ctx, fn, a, b, c);
+            if (surface && mainPass)
+            {
+                river3_overlay_draw(ctx, issue, fn, a, b, c);
+            }
+            handled = 1;
+            if (!g_waterLoggedRiver3d)
+            {
+                g_waterLoggedRiver3d = 1;
+                log_core("mgsvcs_core: water river drawn (first time, river v3 without tessellation)");
+            }
+        }
         ID3D11HullShader* oHs = NULL;
         ID3D11DomainShader* oDs = NULL;
         ID3D11Buffer* oCb[4] = { NULL, NULL, NULL, NULL };   // HS b2, HS b12, DS b2, DS b12
@@ -2462,7 +2478,7 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
             ctx->DSGetConstantBuffers(8, 1, &oDsCb8);
         }
         ctx->VSGetConstantBuffers(2, 1, &scene);
-        if (scene != NULL)
+        if (scene != NULL && tessellate)
         {
             ctx->HSSetShader(g_waterRiverHs, NULL, 0);
             ctx->DSSetShader(r3 ? river3_ds() : g_waterRiverDs, NULL, 0);
@@ -2692,7 +2708,7 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
         }
         return 0;
     }
-    if (indexed && g_waterRiver3d && !g_waterRiver && t_lastVsCtx == ctx && t_lastVs != NULL &&
+    if (indexed && (g_waterRiver3d || river3_enabled()) && !g_waterRiver && t_lastVsCtx == ctx && t_lastVs != NULL &&
         (t_lastVs == g_waterRiverVs[0] || t_lastVs == g_waterRiverVs[1]))
     {
         ctx->GetDevice(&dev);

@@ -14,7 +14,9 @@ cbuffer cRiverSim : register(b8)
     float4 r3;   // x wake strength (0..1), y speed cap (m/s), z obstacle persistence (frames), w 1 = count cells for the log
     float4 r4;   // x v3 flow textures valid (surface), y chop amplitude (m), z debug view, w time (s)
     float4 r5;   // x frame index, y dt (s), z displacement scale, w authored speed multiplier
-    float4 r6;   // x smoothing time of Fox's measured scroll rate (s), yzw unused
+    float4 r6;   // x smoothing time of Fox's measured scroll rate (s), y foam decay time (s), z foam source scale,
+                 // w foam amount drawn (0 = no foam)
+    float4 r7;   // x shore foam weight (0..1), y streak amount (fast water), z flow ripple amount, w unused
 };
 
 #endif

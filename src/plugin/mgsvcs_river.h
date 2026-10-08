@@ -30,7 +30,12 @@ static float g_river3Speed = 1.0f;          // multiplier on Fox's measured flow
 static int g_river3Layer = 0;               // flow from Fox's normal layer 0 / 1 / mean of both (2)
 static int g_river3Scroll = 1;              // 1 = Fox's measured scroll rate, 0 = v2 assumed axis
 static float g_river3Smooth = 1.0f;         // s, time constant of the filter on Fox's scroll rate (ticks make single frames useless)
-static int g_river3Debug = 0;               // 0 off, 1 depth, 2 speed, 3 Froude, 4 kind, 5 Bernoulli
+static int g_river3Debug = 0;               // 0 = the look (foam, streaks), 1 depth, 2 speed, 3 Froude, 4 kind, 5 Bernoulli, 6 authored flow, 12 foam
+static float g_river3Foam = 1.0f;           // foam drawn (0 = none, 1 = as designed)
+static float g_river3FoamDecay = 3.0f;      // s, how long foam lasts in fast water (twice as long in dead water)
+static float g_river3FoamSource = 1.0f;     // multiplier on how fast rocks, rapids and shore make foam
+static float g_river3FoamShore = 0.25f;     // shore foam weight (0..1): banks stay clean, foam is for things that break the water
+static float g_river3Streaks = 0.5f;        // streaks along fast water (0 = none)
 
 // ---- terrain capture
 static const uint64_t kRiver3TerrainVsHash[3] = { 0xd5c49820e663fd0eULL, 0x71a334cc21c89253ULL, 0x63e7f14d2ee6a980ULL };
@@ -51,6 +56,9 @@ struct River3Tex
     ID3D11UnorderedAccessView* u;
 };
 static River3Tex g_r3Bed = {}, g_r3Obs = {}, g_r3Geom = {}, g_r3P = {}, g_r3Rhs = {}, g_r3Flow = {};
+static River3Tex g_r3Foam[2] = {};                          // persistent foam amount, ping-pong
+static int g_r3FoamCur = 0;                                 // index of the texture holding the latest foam
+static ID3D11ComputeShader* g_r3FoamCs = NULL;              // river_foam_cs.hlsl (optional)
 static ID3D11Buffer* g_r3ObsState = NULL;
 static ID3D11UnorderedAccessView* g_r3ObsStateU = NULL;
 static ID3D11Buffer* g_r3Centre = NULL;                     // [0..1] camera cell, [8..16] counters for the log
@@ -67,7 +75,7 @@ static ID3D11ComputeShader* g_r3Cs[R3_CS_COUNT] = {};
 static ID3D11ComputeShader* g_r3ScrollCs = NULL;            // river_scroll_cs.hlsl: filtered scroll rate per river material
 static ID3D11Texture2D* g_r3FlowMapStage = NULL;            // river map copy for the world-flow statistics in the log
 #define R3_SCROLL_SLOT 28
-#define R3_CB_FLOATS 28
+#define R3_CB_FLOATS 32
 static ID3D11DomainShader* g_river3Ds = NULL;
 static ID3D11PixelShader* g_river3OverlayPs = NULL;         // per-pixel pass over Fox's surface (debug views today)
 static int g_river3Ready = 0;
@@ -308,10 +316,15 @@ static int river3_prepare_locked(ID3D11Device* dev)
     }
     g_r3ScrollCs = water_cs_entry(dev, "river_scroll_cs.hlsl", NULL, "main");
     ok = ok && g_r3ScrollCs != NULL;
-    g_river3OverlayPs = water_ps(dev, "river3_overlay_ps.hlsl");   // optional: without it only the debug views are lost
+    g_river3OverlayPs = water_ps(dev, "river3_overlay_ps.hlsl");   // optional: without it the foam and the debug views are lost
     if (g_river3OverlayPs == NULL)
     {
-        log_core("mgsvcs_core: river v3 overlay shader missing (no debug views)");
+        log_core("mgsvcs_core: river v3 overlay shader missing (no foam, no debug views)");
+    }
+    g_r3FoamCs = water_cs_entry(dev, "river_foam_cs.hlsl", NULL, "main");   // optional too
+    if (g_r3FoamCs == NULL)
+    {
+        log_core("mgsvcs_core: river v3 foam shader missing (no foam)");
     }
     g_inCreateMagenta = 0;
     ok = ok && river3_make_tex(dev, &g_r3Bed, DXGI_FORMAT_R32_FLOAT, 1, 1);
@@ -320,6 +333,10 @@ static int river3_prepare_locked(ID3D11Device* dev)
     ok = ok && river3_make_tex(dev, &g_r3P, DXGI_FORMAT_R32_FLOAT, 1, 1);
     ok = ok && river3_make_tex(dev, &g_r3Rhs, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 1);
     ok = ok && river3_make_tex(dev, &g_r3Flow, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, 1);
+    if (!river3_make_tex(dev, &g_r3Foam[0], DXGI_FORMAT_R32_FLOAT, 1, 1) || !river3_make_tex(dev, &g_r3Foam[1], DXGI_FORMAT_R32_FLOAT, 1, 1))
+    {
+        g_r3FoamCs = NULL;   // no foam textures: the rest of v3 still works
+    }
     if (ok)
     {
         D3D11_BUFFER_DESC bd = {};
@@ -441,6 +458,11 @@ static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
     c[22] = g_river3Disp;
     c[23] = g_river3Speed;
     c[24] = g_river3Smooth;
+    c[25] = g_river3FoamDecay;
+    c[26] = g_river3FoamSource;
+    c[27] = g_r3FoamCs != NULL ? g_river3Foam : 0.0f;   // 0 = the overlay draws no foam
+    c[28] = g_river3FoamShore;
+    c[29] = g_river3Streaks;
 }
 
 // Constants for the flow-map pass and the domain shader (outside river3_frame): same layout, refreshed per river frame.
@@ -625,6 +647,23 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
     ctx->CSSetShader(g_r3Cs[R3_VEL], NULL, 0);
     ctx->Dispatch(g256, g256, 1);
     clear();
+    // 6) foam: last frame's foam carried by the new flow, decayed, plus this frame's sources (rocks, rapids, shore)
+    if (g_r3FoamCs != NULL && g_river3Foam > 0.0f)
+    {
+        int prev = g_r3FoamCur, next = 1 - g_r3FoamCur;
+        ID3D11ShaderResourceView* nullS2 = NULL;
+        ID3D11ShaderResourceView* in[2] = { g_r3Flow.s, g_r3Foam[prev].s };   // t6 flow, t7 previous foam
+        ID3D11ShaderResourceView* nullS67[2] = { NULL, NULL };
+        ctx->CSSetShaderResources(2, 1, &g_r3Geom.s);
+        ctx->CSSetShaderResources(6, 2, in);
+        ctx->CSSetUnorderedAccessViews(0, 1, &g_r3Foam[next].u, NULL);
+        ctx->CSSetShader(g_r3FoamCs, NULL, 0);
+        ctx->Dispatch(g256, g256, 1);
+        ctx->CSSetUnorderedAccessViews(0, 1, nullUav, NULL);
+        ctx->CSSetShaderResources(2, 1, &nullS2);
+        ctx->CSSetShaderResources(6, 2, nullS67);
+        g_r3FoamCur = next;
+    }
     if (diag)
     {
         ctx->CopyResource(g_r3CentreStage, g_r3Centre);
@@ -663,33 +702,34 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
     return 1;
 }
 
-// Second pass over Fox's river surface with our pixel shader (river3_overlay_ps.hlsl): the same mesh, drawn untessellated
-// after Fox's own draw (blend and depth state are Fox's: premultiplied, depth tested, no depth write). The caller has
+// Second pass over Fox's river surface with our pixel shader (river3_overlay_ps.hlsl): foam lace and streaks (the look) or
+// a debug view of the solution. The same mesh, drawn untessellated after Fox's own draw (blend and depth state are Fox's: premultiplied, depth tested, no depth write). The caller has
 // already restored the hull / domain stage. Reads the solution per pixel, so it does not depend on how coarse Fox's
 // polygons are.
 static void river3_overlay_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c)
 {
-    if (g_river3Debug <= 0 || g_river3OverlayPs == NULL || !river3_surface_ready() || g_origPSSet == NULL)
+    int look = g_river3Debug == 0 && g_river3Foam > 0.0f && g_r3FoamCs != NULL;   // the foam / streak look
+    if ((g_river3Debug <= 0 && !look) || g_river3OverlayPs == NULL || !river3_surface_ready() || g_origPSSet == NULL)
     {
         return;
     }
     ID3D11PixelShader* oPs = NULL;
-    ID3D11ShaderResourceView* oSrv[3] = { NULL, NULL, NULL };
+    ID3D11ShaderResourceView* oSrv[4] = { NULL, NULL, NULL, NULL };
     ID3D11Buffer* oCb8 = NULL;
     ctx->PSGetShader(&oPs, NULL, NULL);
-    ctx->PSGetShaderResources(16, 3, oSrv);
+    ctx->PSGetShaderResources(16, 4, oSrv);
     ctx->PSGetConstantBuffers(8, 1, &oCb8);
-    ID3D11ShaderResourceView* srv[3] = { g_r3Flow.s, g_r3Bed.s, g_r3Geom.s };
+    ID3D11ShaderResourceView* srv[4] = { g_r3Flow.s, g_r3Bed.s, g_r3Geom.s, g_r3Foam[g_r3FoamCur].s };
     g_origPSSet(ctx, g_river3OverlayPs, NULL, 0);
-    ctx->PSSetShaderResources(16, 3, srv);
+    ctx->PSSetShaderResources(16, 4, srv);
     ctx->PSSetConstantBuffers(8, 1, &g_river3Cb);
     issue(ctx, fn, a, b, c);
     g_origPSSet(ctx, oPs, NULL, 0);
-    ctx->PSSetShaderResources(16, 3, oSrv);
+    ctx->PSSetShaderResources(16, 4, oSrv);
     ctx->PSSetConstantBuffers(8, 1, &oCb8);
     gi_release((IUnknown**)&oPs);
     gi_release((IUnknown**)&oCb8);
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 4; ++i)
     {
         gi_release((IUnknown**)&oSrv[i]);
     }
@@ -830,6 +870,11 @@ static int river3_ini_line(const char* line, const char* val)
     else if (strstr(line, "river3_flow_layer")) { int n = atoi(val); g_river3Layer = n < 0 ? 0 : (n > 2 ? 2 : n); }
     else if (strstr(line, "river3_scroll")) g_river3Scroll = atoi(val) != 0;
     else if (strstr(line, "river3_flow_smooth")) g_river3Smooth = water_clampf(val, 0.1f, 10.0f);
-    else if (strstr(line, "river3_debug")) { int n = atoi(val); g_river3Debug = n < 0 ? 0 : (n > 11 ? 11 : n); }   // 1-6 views, 7-11 developer tests
+    else if (strstr(line, "river3_foam_decay")) g_river3FoamDecay = water_clampf(val, 0.5f, 20.0f);
+    else if (strstr(line, "river3_foam_source")) g_river3FoamSource = water_clampf(val, 0.0f, 4.0f);
+    else if (strstr(line, "river3_foam_shore")) g_river3FoamShore = water_clampf(val, 0.0f, 1.0f);
+    else if (strstr(line, "river3_foam")) g_river3Foam = water_clampf(val, 0.0f, 1.0f);
+    else if (strstr(line, "river3_streaks")) g_river3Streaks = water_clampf(val, 0.0f, 1.0f);
+    else if (strstr(line, "river3_debug")) { int n = atoi(val); g_river3Debug = n < 0 ? 0 : (n > 12 ? 12 : n); }   // 1-6 and 12 views, 7-11 developer tests
     return 1;
 }

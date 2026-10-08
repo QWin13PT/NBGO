@@ -226,7 +226,8 @@ int main(int argc, char** argv)
     ID3D11Buffer* cbScene = Cb(sceneB.data(), (UINT)sceneB.size());
     ID3D11Buffer* cbObj = Cb(objB.data(), (UINT)objB.size());
     ID3D11Buffer* cbMat = Cb(matB.data(), (UINT)matB.size());
-    float rp[28] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 0,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 1.0f,  1, 0.15f, 0, 0,  0, 0.016f, 1.0f, 1.0f,  1.0f, 0, 0, 0 };
+    float rp[32] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 0,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 1.0f,  1, 0.15f, 0, 0,  0, 0.016f, 1.0f, 1.0f,
+        1.0f, 3.0f, 1.0f, 1.0f,  0.25f, 0.5f, 0, 0 };
     ID3D11Buffer* cbRiver = Cb(rp, sizeof(rp));
     D3D11_SAMPLER_DESC smd = {};
     smd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; smd.AddressU = smd.AddressV = smd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP; smd.MaxLOD = D3D11_FLOAT32_MAX;
