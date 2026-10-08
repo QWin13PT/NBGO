@@ -16,7 +16,9 @@ cbuffer cRiverSim : register(b8)
     float4 r5;   // x frame index, y dt (s), z displacement scale, w authored speed multiplier
     float4 r6;   // x smoothing time of Fox's measured scroll rate (s), y foam decay time (s), z foam source scale,
                  // w foam amount drawn (0 = no foam)
-    float4 r7;   // x shore foam weight (0..1), y streak amount (fast water), z flow ripple amount, w unused
+    float4 r7;   // x shore foam weight (0..1), y streak amount (fast water), z flow-following ripples (0 = Fox's scroll, 1 = solved
+                 // flow), w macro slope gain (bow waves, wakes, Bernoulli dip tilt the surface)
+    float4 r8;   // x wave source per changed obstacle cell (m), y wave damping (1/s), z wave speed scale, w height relaxation (1/s)
 };
 
 #endif

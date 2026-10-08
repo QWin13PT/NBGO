@@ -64,6 +64,6 @@ void main(uint3 id : SV_DispatchThreadID)
         bank = max(bank, kn == KIND_BANK ? 1.0 : 0.0);
     }
     float rapids = smoothstep(0.75, 1.25, f.w) * saturate(speed);
-    float src = 1.2 * shore + 1.1 * obstacle * move + 0.7 * bank * move * r7.x + 1.2 * rapids;
+    float src = 0.6 * shore + 0.55 * obstacle * move + 0.35 * bank * move * r7.x + 0.6 * rapids;
     g_foamOut[id.xy] = saturate(F + src * r6.z * dt);
 }

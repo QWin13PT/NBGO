@@ -1,0 +1,357 @@
+// River v3 surface (ADR-0037): Fox's river pixel shader, ported line by line from its annotated disassembly
+// (analysis/raw/mgsvcs_asm_ac5ca67fc05aac36.txt, Prim_TppPrimRiverTlHnmRpl_ps), with hooks where river v3 changes the water.
+//
+// Why a port: the surface can only react per pixel if the pixel shader is ours (Fox's polygons are 7-12 m between vertices, so
+// the vertex stage cannot show a 30 m channel). With MGSVCS_RIVER_V3 = 0 this shader must reproduce Fox's frame exactly
+// (checked against the capture's reference image in the frame emulator); river v3 then changes only
+//   - the two scrolling normal layers: carried by the SOLVED flow instead of one uniform scroll (flow around rocks, faster
+//     in narrows, dead water behind obstacles),
+//   - a macro slope from the wave field + Bernoulli surface (bow waves, wakes, standing waves),
+//   - foam lace, lit as the rest of the water.
+//
+// Variants: MGSVCS_RIVER_RIPPLE 1 = reads Fox's screen-space ripple texture (t6): TlHnmRpl (ac5c) and TlRpl (b1c7).
+//
+// Bindings: Fox's own for this draw (b0 system, b2 scene, b3 light, b4 material, b5 object; t0 base, t1 normal, t2 cube,
+// t3 scene copy, t4 second base, t5 mask, t6 ripple, t12 fog, t13 depth, t14 shadow; samplers s9 s10 s11 s15), plus for v3:
+// b8 = cRiverSim, t16 flow (xy velocity, z Bernoulli, w Froude), t17 bed, t18 geometry, t19 foam, t20 wave field (x height).
+#ifndef MGSVCS_RIVER_RIPPLE
+#define MGSVCS_RIVER_RIPPLE 1
+#endif
+#ifndef MGSVCS_RIVER_V3
+#define MGSVCS_RIVER_V3 0
+#endif
+#define RIVER_NO_TERRAIN
+#define RIVER_NO_MAP
+#include "water_common.hlsli"
+#include "river_common.hlsli"
+#include "river_lace.hlsli"
+
+Texture2D g_fxBase : register(t0);       // inBaseTexture
+Texture2D g_fxNormal : register(t1);     // inNormalTexture (wy = normal xy)
+TextureCube g_fxCube : register(t2);     // inCubeMap
+Texture2D g_fxScene : register(t3);      // inDistortionTexture: Fox's copy of the frame so far
+Texture2D g_fxSecond : register(t4);     // inSecondBaseTexture
+Texture2D g_fxMask : register(t5);       // inMaskTexture
+Texture2D g_fxRipple : register(t6);     // inRippleTexture (screen-space ripples)
+Texture2D g_fxFog : register(t12);
+Texture2D g_fxDepth : register(t13);
+Texture2D g_fxShadow : register(t14);
+#if MGSVCS_RIVER_V3
+Texture2D<float4> g_r3Flow : register(t16);
+Texture2D<float4> g_r3Geom : register(t18);
+Texture2D<float> g_r3Foam : register(t19);
+Texture2D<float4> g_r3Wave : register(t20);
+#endif
+
+struct RiverIn
+{
+    float4 color : COLOR0;
+    float4 pos : SV_Position;
+    float2 uv0 : TEXCOORD0;
+    float2 uv1 : TEXCOORD5;
+    float3 t1 : TEXCOORD1;      // z = view distance
+    float4 shadow : TEXCOORD2;  // xyz cascade-0 shadow position
+    float4 t3 : TEXCOORD3;
+    float3 world : TEXCOORD4;
+    float3 tbn0 : TEXCOORD6;
+    float3 tbn1 : TEXCOORD7;
+    float3 tbn2 : TEXCOORD8;
+};
+
+// GammaDecodeIshiyama: Fox's cheap sRGB -> linear
+float3 FxDecode(float3 c)
+{
+    return c * 0.015996 + c * c * 0.668276 + c * c * c * 0.317465;
+}
+
+// Normal map sample: xy from the w and y channels, z rebuilt (DecodeNormalTexture)
+float3 FxNormalSample(float2 uv)
+{
+    float2 t = g_fxNormal.Sample(g_samplerLinearWrap, uv).wy * 2.0 - 1.0;
+    float z = saturate(1.0 - t.x * t.x - t.y * t.y) + 0.0001;
+    return float3(t, z * rsqrt(z));
+}
+
+float FxPow5(float x)   // (1 - x)^5 the way Fox writes it
+{
+    float y = 1.0 - x;
+    float w = y;
+    y = y * y;
+    y = y * y;
+    return y * w;
+}
+
+#if MGSVCS_RIVER_V3
+// ---- river v3 helpers
+float4 R3Load(Texture2D<float4> tex, int2 c, int2 lo)
+{
+    return InWindow(c, lo) ? tex.Load(int3(TexelOf(c), 0)) : float4(0.0, 0.0, 0.0, 0.0);
+}
+
+float4 R3Bilinear(Texture2D<float4> tex, float2 xz, int2 lo)
+{
+    float2 p = xz / r0.x - 0.5;
+    int2 i = int2(floor(p));
+    float2 f = p - float2(i);
+    return lerp(lerp(R3Load(tex, i, lo), R3Load(tex, i + int2(1, 0), lo), f.x),
+                lerp(R3Load(tex, i + int2(0, 1), lo), R3Load(tex, i + int2(1, 1), lo), f.x), f.y);
+}
+
+float R3WaterAt(int2 c, int2 lo)
+{
+    return R3Load(g_r3Geom, c, lo).y == KIND_WATER ? 1.0 : 0.0;
+}
+
+// fraction of water around xz (smooth near banks and obstacles)
+float R3WaterFraction(float2 xz, int2 lo)
+{
+    float2 p = xz / r0.x - 0.5;
+    int2 i = int2(floor(p));
+    float2 f = p - float2(i);
+    return lerp(lerp(R3WaterAt(i, lo), R3WaterAt(i + int2(1, 0), lo), f.x),
+                lerp(R3WaterAt(i + int2(0, 1), lo), R3WaterAt(i + int2(1, 1), lo), f.x), f.y);
+}
+
+float R3FoamAt(int2 c, int2 lo)
+{
+    return InWindow(c, lo) ? g_r3Foam.Load(int3(TexelOf(c), 0)) : 0.0;
+}
+
+float R3FoamBilinear(float2 xz, int2 lo)
+{
+    float2 p = xz / r0.x - 0.5;
+    int2 i = int2(floor(p));
+    float2 f = p - float2(i);
+    return lerp(lerp(R3FoamAt(i, lo), R3FoamAt(i + int2(1, 0), lo), f.x),
+                lerp(R3FoamAt(i + int2(0, 1), lo), R3FoamAt(i + int2(1, 1), lo), f.x), f.y);
+}
+
+// Macro surface height (m): the Bernoulli dip / bulge of the solved flow plus the wave field (wakes, bow waves)
+float R3Height(float2 xz, int2 lo)
+{
+    return R3Bilinear(g_r3Flow, xz, lo).z + R3Bilinear(g_r3Wave, xz, lo).x;
+}
+
+// Two-phase flow-mapped normal sample (see GLOSSARY): the pattern is dragged along by the flow for half a period and cross-faded
+// with a copy half a period apart, with the cross-fade weights normalised so the ripple strength does not pulse.
+float3 R3FlowNormal(float2 base, float scale, float2 uvDelta0, float2 uvDelta1, float w0, float w1, float2 shiftB)
+{
+    float3 a = FxNormalSample(base + scale * uvDelta0);
+    float3 b = FxNormalSample(base + shiftB + scale * uvDelta1);
+    float2 xy = (a.xy * w0 + b.xy * w1) * rsqrt(w0 * w0 + w1 * w1);
+    float z = saturate(1.0 - dot(xy, xy)) + 0.0001;
+    return float3(xy, z * rsqrt(z));
+}
+#endif
+
+float4 main(RiverIn i) : SV_Target0
+{
+    float2 pixel = i.pos.xy - 0.5;                       // inVPos
+    float viewZ = i.t1.z;
+    float2 uv0 = i.uv0;
+    float2 uv1 = i.uv1;
+    float4 off = g_mat[0];                               // scroll offsets: layer 0 xy, layer 1 zw
+    float oil = g_mat[5].z;
+
+    // ---- normal: two scrolling layers
+    float3 n0 = FxNormalSample(off.xy + g_mat[6].x * uv0);
+    float3 n1 = FxNormalSample(off.zw + g_mat[6].y * uv0 * 0.97);
+    float3 ln = normalize(n0 + n1);
+#if MGSVCS_RIVER_V3
+    // derivatives first, outside any branch
+    float3 dPdx = ddx(i.world);
+    float3 dPdy = ddy(i.world);
+    float2 dUdx = ddx(uv0);
+    float2 dUdy = ddy(uv0);
+    float2 xzw = i.world.xz;
+    int2 lo = WinLo();
+    float3 eyeW = FoxEye();
+    float winFade = saturate((60.0 - max(abs(xzw.x - eyeW.x), abs(xzw.y - eyeW.z))) / 8.0);
+    float waterFrac = R3WaterFraction(xzw, lo) * winFade;
+    float4 solved = R3Bilinear(g_r3Flow, xzw, lo);   // xy velocity (m/s), z Bernoulli, w Froude
+    float flowFollow = saturate(r7.z * waterFrac * 1.5);
+    float det = dPdx.x * dPdy.z - dPdy.x * dPdx.z;
+    flowFollow *= abs(det) > 1e-9 ? 1.0 : 0.0;
+    if (flowFollow > 0.0)
+    {
+        // the solved velocity in uv units: pattern coordinates move by J^-1 v, J = d world / d uv from the screen derivatives
+        float2 ab = float2(solved.x * dPdy.z - dPdy.x * solved.y, dPdx.x * solved.y - dPdx.z * solved.x) / det;
+        float2 uvVel = clamp(dUdx * ab.x + dUdy * ab.y, -4.0, 4.0);   // uv units per second (the clamp only guards degenerate derivatives)
+        const float period = 2.0;
+        float ph0 = frac(r4.w / period);
+        float ph1 = frac(r4.w / period + 0.5);
+        float w0 = 1.0 - abs(2.0 * ph0 - 1.0);
+        float w1 = 1.0 - w0;
+        float2 d0 = uv0 - uvVel * (ph0 * period);
+        float2 d1 = uv0 - uvVel * (ph1 * period);
+        float3 f0 = R3FlowNormal(float2(0.13, 0.71), g_mat[6].x, d0, d1, w0, w1, float2(0.37, 0.19));
+        float3 f1 = R3FlowNormal(float2(0.43, 0.29), g_mat[6].y * 0.97, d0, d1, w0, w1, float2(0.23, 0.41));
+        ln = normalize(lerp(ln, normalize(f0 + f1), flowFollow));
+    }
+#endif
+    float3 Npre = ln.x * i.tbn0 + ln.y * i.tbn1 + ln.z * i.tbn2;   // world normal before the ripple
+    float3 N = Npre;
+#if MGSVCS_RIVER_RIPPLE
+    {
+        float2 sUV = pixel / g_renderInfo.xy;
+        float base = g_fxRipple.Sample(g_samplerLinearWrap, sUV).x;
+        float right = g_fxRipple.Sample(g_samplerLinearWrap, sUV + float2(g_mat[2].z, 0.0)).x;
+        float bottom = g_fxRipple.Sample(g_samplerLinearWrap, sUV + float2(0.0, g_mat[2].w)).x;
+        float3 rl = float3(base - right, 0.0, base - bottom);
+        rl.y = 2.0 - max(abs(rl.x), abs(rl.z));
+        rl = normalize(rl);
+        // camera axes the way Fox derives them from the first column of the view matrix
+        float3 colX = float3(g_view[0].x, g_view[1].x, g_view[2].x);
+        float3 camZ = normalize(float3(colX.z, 0.0, -colX.x));
+        float3 camX = float3(-camZ.z, 0.0, camZ.x);
+        float2 rn = float2(dot(camX, rl), dot(camZ, rl));
+        N.xz += g_mat[2].y * rn;
+        N = normalize(N);
+    }
+#endif
+#if MGSVCS_RIVER_V3
+    if (r7.w > 0.0 && waterFrac > 0.0)
+    {
+        // bow waves, wakes and the Bernoulli dip beside rocks tilt the surface: central differences of the height one cell apart
+        const float e = 0.5;
+        float2 slope = float2(R3Height(xzw + float2(e, 0.0), lo) - R3Height(xzw - float2(e, 0.0), lo),
+                              R3Height(xzw + float2(0.0, e), lo) - R3Height(xzw - float2(0.0, e), lo)) / (2.0 * e);
+        N.xz -= slope * (r7.w * waterFrac);
+        N = normalize(N);
+    }
+#endif
+
+    // ---- second texture mask: where the second material (oil / whitewater look) replaces the first
+    float2 pickUV = uv1 + Npre.xz * 0.04 * g_mat[5].y;
+    float2 bUV = uv0 + g_mat[3].w * 4.0 * N.xz;
+    float s0 = g_fxSecond.Sample(g_samplerLinearWrap, g_mat[4].xy + g_mat[6].z * bUV).w;
+    float s1 = g_fxSecond.Sample(g_samplerLinearWrap, g_mat[4].zw + g_mat[6].w * bUV).w;
+    float maskTex = g_fxMask.Sample(g_samplerLinearWrap, pickUV).y;
+    float mr = saturate(s0 + s1) * maskTex;
+    float inv = 1.0 - mr;
+    float transparency = inv * g_mat[1].x + mr * g_mat[3].x;
+    float transparencyDepthBlend = inv * g_mat[1].y + mr * g_mat[3].y;
+    float reflectionRate = inv * g_mat[1].z + mr * g_mat[3].z;
+    float distortionPower = inv * g_mat[1].w + mr * g_mat[3].w;
+    float shadowRate = inv * g_mat[2].x + mr * g_mat[5].x;
+    float3 weatherColor = g_mat[7].xyz;
+
+    // ---- sun shadow with Fox's distance correction
+    float shadowTerm = WFoxSunShadow(g_fxShadow, i.shadow.xyz, viewZ);
+    float correction = saturate(1.0 - shadowRate + (viewZ - 30.0) / 40.0);
+    float shadow = correction + shadowTerm * (1.0 - correction);
+
+    // ---- scene depth (two layers) and the transparency depth blend
+    float2 suvRaw = (pixel + 0.496094) * g_renderBuffer.zw;
+    float2 dRaw = g_fxDepth.SampleLevel(g_samplerPointClamp, suvRaw, 0).xy;
+    float2 sceneZ = float2(g_projParam.z / (dRaw.x - g_projParam.w), g_projParam.z / (dRaw.y - g_projParam.w));
+    float zBlendFactor = saturate(transparencyDepthBlend * (sceneZ.x - viewZ));
+
+    // ---- distortion: the scene copy, shifted by the normal, folded back into the valid screen area
+    float2 shifted = suvRaw + N.xz * distortionPower;
+    float2 repeatStart = (g_renderInfo.xy / g_renderBuffer.xy) * 0.995;
+    if (shifted.x >= repeatStart.x)
+    {
+        shifted.x = repeatStart.x * (1.0 - frac(shifted.x / repeatStart.x));
+    }
+    if (shifted.y >= repeatStart.y)
+    {
+        shifted.y = repeatStart.y * (1.0 - frac(shifted.y / repeatStart.y));
+    }
+    float3 distortion = FxDecode(g_fxScene.Sample(g_samplerLinearWrap, abs(shifted)).rgb);
+
+    // ---- light, reflection
+    float3 L = g_objLocal[0].xyz;
+    float3 sunColor = g_exposure.z * g_objLocal[1].xyz;
+    float3 E = normalize(i.world - g_eyepos.xyz);        // from the eye to the point
+    float EN = saturate(dot(-E, N));
+    float fresnel = 0.05 + 0.95 * FxPow5(EN);
+    float3 R = E - 2.0 * dot(E, N) * N;
+    float3 cube = FxDecode(g_fxCube.Sample(g_samplerLinearWrap, R).rgb);
+    cube *= max(saturate(1.0 / (g_exposure.z * 10000.0)), 0.45);
+    float3 sunTint;
+    sunTint.x = sunColor.x + (sunColor.z - sunColor.x) * 0.6;
+    sunTint.y = sunColor.y + (sunColor.z - sunColor.y) * 0.8;
+    sunTint.z = sunColor.z;
+    sunTint = saturate(max(sunTint, float3(0.2, 0.2, 0.3)));
+    cube = weatherColor * (cube * sunTint);
+
+    float NL = saturate(dot(N, L));
+    float fresnelD = 0.3 + 0.7 * FxPow5(NL);
+    float3 diffuse = shadow * (NL * sunColor) * (1.0 - fresnelD);
+    float3 Ns = normalize(N * float3(4.0, 1.0, 4.0));    // flattened normal for the sun's glint
+    float NLs = saturate(dot(Ns, L));
+    float fresnelS = 0.3 + 0.7 * FxPow5(NLs);
+    float3 H = normalize(L - E);
+    float NH = max(dot(Ns, H), 0.0);
+    float3 sunSpec = fresnelS * (shadow * (exp2(log2(NH) * 512.0) * sunColor));
+    float3 ambient = g_exposure.z * (g_light[1].xyz + N.y * g_light[0].xyz);
+
+    // ---- base colour: Fox's per-river texture (shifted by the normal) mixed with the second material
+    float2 uvB = uv0 + N.xz * (distortionPower * 4.0);
+    float4 baseTex = g_fxBase.Sample(g_samplerLinearWrap, uvB);
+    float3 sec0 = g_fxSecond.Sample(g_samplerLinearWrap, g_mat[4].xy + g_mat[6].z * uvB).rgb;
+    float4 sec1 = g_fxSecond.Sample(g_samplerLinearWrap, g_mat[4].zw + g_mat[6].w * uvB);
+    float3 second = (1.0 - sec1.a) * sec0 + sec1.a * sec1.rgb;
+    float3 waterColor = mr * FxDecode(second) + inv * FxDecode(baseTex.rgb);
+    float4 tinted = i.color * float4(waterColor, baseTex.a);
+
+    // ---- compose
+    float T = 1.0 - zBlendFactor * (1.0 - transparency);
+    float shadowFactor = saturate(1.0 - fresnel + shadow);
+    float3 lit = (ambient + shadowFactor * diffuse) * tinted.rgb;
+    float3 baseLight = lerp(lit, distortion, T);
+    float3 specular = reflectionRate * (shadowFactor * (fresnel * cube)) + sunSpec;
+    // colour fringes ("oil")
+    float3 fr;
+    fr.x = frac(abs(N.x * 31.0 + N.z * 7.0));
+    fr.y = frac(abs(N.x * 22.0 + N.z * 19.0));
+    fr.z = frac(abs(N.x * 10.0 + N.z * 24.0));
+    baseLight += baseLight * fr * oil * 0.2;
+    specular += specular * fr * oil;
+    float3 col = baseLight + specular;
+
+    // ---- fog, gamma, soft depth blend
+    float4 fog = WFoxFog(g_fxFog, pixel, viewZ);
+    float blendMask = g_objLocal[3].y < 0.0 ? 1.0 : 0.0;
+    float fogAlpha = 1.0 - (1.0 - fog.a) * blendMask;
+    float3 fogged = fog.rgb + fog.a * col;
+    fogged += blendMask * (col - fogged);
+    float alpha = fogAlpha * tinted.a;
+    fogged = WFoxGammaEncode(fogged);
+
+    float db = g_objLocal[2].x;
+    float zb0 = saturate(db * (sceneZ.x - viewZ));
+    float b0 = 1.0 - pow(1.0 - zb0, 3.0);
+    float a0 = b0 * alpha;
+#if MGSVCS_RIVER_V3
+    if (r6.w > 0.0)
+    {
+        // foam lace and streaks over the water, lit like the water; foam sits right at the contact line, so only a few cm of fade
+        float Fa = R3FoamBilinear(xzw, lo);
+        float fw = max(fwidth(xzw.x), fwidth(xzw.y));
+        float foamMask = 0.0;
+        if (Fa > 0.02)
+        {
+            float lace = 0.5 + (OvFlowLace(xzw, solved.xy, r4.w, fw) - 0.5) * 2.0;
+            foamMask = OvFoamMask(Fa, lace);
+        }
+        float streak = 0.0;
+        if (r7.y > 0.0)
+        {
+            streak = OvStreaks(xzw, solved.xy, r4.w, fw) * r7.y * waterFrac;
+        }
+        float edge = saturate(max(sceneZ.x - viewZ, 0.0) * 25.0);
+        float fa = saturate(foamMask * r6.w + streak * 0.35) * edge;
+        if (fa > 0.004)
+        {
+            float3 Nf = normalize(i.tbn2);
+            float3 foamCol = (ambient + shadow * saturate(dot(Nf, L)) * sunColor) * 0.85;
+            float3 foamEnc = WFoxGammaEncode(saturate(fog.rgb + fog.a * foamCol));
+            float4 o = float4(fogged * a0, a0);
+            return float4(foamEnc * fa + o.rgb * (1.0 - fa), fa + o.a * (1.0 - fa));
+        }
+    }
+#endif
+    return float4(fogged * a0, a0);
+}

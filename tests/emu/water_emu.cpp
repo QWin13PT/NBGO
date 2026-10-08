@@ -365,6 +365,7 @@ int main(int argc, char** argv)
     const char* r3dir = nullptr;
     ID3D11ShaderResourceView* r3Srv[3] = {};   // flow, bed, geom (river v3)
     ID3D11Buffer* r3Cb = nullptr;
+    ID3D11ShaderResourceView* r3WaveSrv = nullptr;   // river wave field (height, velocity), when run
     ID3D11ShaderResourceView* r3FoamSrv = nullptr;   // EMU_R3_FOAM: foam field of river_foam_cs.hlsl run to steady state on the dump
     ID3D11PixelShader* r3Overlay = nullptr;   // EMU_R3_OVERLAY=1: river3_overlay_ps.hlsl drawn over Fox's surface (debug views)
     if (tessAmp >= 0.0f)
@@ -448,12 +449,14 @@ int main(int argc, char** argv)
                 g_dev->CreateShaderResourceView(t, nullptr, &r3Srv[i]);
             }
             float foamAmt = getenv("EMU_R3_FOAM_AMT") ? (float)atof(getenv("EMU_R3_FOAM_AMT")) : 1.0f;
-            float rc[32] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
+            float rc[36] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
                 1.0f, getenv("EMU_R3_CHOP") ? (float)atof(getenv("EMU_R3_CHOP")) : 0.12f,
                 getenv("EMU_R3_DEBUG") ? (float)atof(getenv("EMU_R3_DEBUG")) : 0.0f, tessTime,
                 0, 1.0f / 60.0f, getenv("EMU_R3_DISP") ? (float)atof(getenv("EMU_R3_DISP")) : 1.0f, 1.0f,   // r5.z displacement scale: 0 must equal Fox
-                1.0f, 3.0f, 1.0f, foamAmt,    // r6: scroll smoothing, foam decay (s), foam source scale, foam drawn
-                getenv("EMU_R3_SHORE") ? (float)atof(getenv("EMU_R3_SHORE")) : 0.25f, 1.0f, 0, 0 };   // r7: shore weight, streaks
+                1.0f, 2.0f, 1.0f, foamAmt,    // r6: scroll smoothing, foam decay (s), foam source scale, foam drawn
+                getenv("EMU_R3_SHORE") ? (float)atof(getenv("EMU_R3_SHORE")) : 0.25f, getenv("EMU_R3_STREAK") ? (float)atof(getenv("EMU_R3_STREAK")) : 0.0f,
+                getenv("EMU_R3_FOLLOW") ? (float)atof(getenv("EMU_R3_FOLLOW")) : 1.0f, getenv("EMU_R3_SLOPE") ? (float)atof(getenv("EMU_R3_SLOPE")) : 3.0f,   // r7: shore weight, streaks, flow follow, slope gain
+                0.02f, 1.5f, 1.0f, 0.25f };   // r8: wave source, damping, speed, relaxation
             std::vector<char> rcv((char*)rc, (char*)rc + sizeof(rc));
             r3Cb = MakeBuffer(rcv, D3D11_BIND_CONSTANT_BUFFER);
             printf("river v3: domain shader on the solver dump %s\n", r3dir);
@@ -790,6 +793,37 @@ int main(int argc, char** argv)
         printf("combine: our copy + caustics (normal %s, shadow %s, light %s, cmp %s)\n", caNormal ? "ok" : "MISSING",
             caShadow ? "ok" : "MISSING", caLight ? "ok" : "MISSING", caCmp ? "ok" : "MISSING");
     }
+    // EMU_PS_FILE=<our pixel shader, from the repo root>, EMU_PS_DEFS=NAME=VALUE;NAME=VALUE: draw Fox's river surface (PS ac5c)
+    // with ours, for an A/B against Fox's own result (the capture's reference image)
+    ID3D11PixelShader* swapPs = nullptr;
+    if (getenv("EMU_PS_FILE"))
+    {
+        std::vector<std::string> names, values;
+        if (getenv("EMU_PS_DEFS"))
+        {
+            std::string defs = getenv("EMU_PS_DEFS");
+            size_t pos = 0;
+            while (pos < defs.size())
+            {
+                size_t semi = defs.find(';', pos);
+                std::string kv = defs.substr(pos, semi == std::string::npos ? std::string::npos : semi - pos);
+                size_t eq = kv.find('=');
+                names.push_back(kv.substr(0, eq));
+                values.push_back(eq == std::string::npos ? "1" : kv.substr(eq + 1));
+                if (semi == std::string::npos) break;
+                pos = semi + 1;
+            }
+        }
+        std::vector<D3D_SHADER_MACRO> mac;
+        for (size_t k = 0; k < names.size(); ++k) mac.push_back({ names[k].c_str(), values[k].c_str() });
+        mac.push_back({ nullptr, nullptr });
+        std::string f8 = getenv("EMU_PS_FILE");
+        std::wstring wf(f8.begin(), f8.end());
+        ID3DBlob* sb = CompileOurs(wf.c_str(), "ps_5_0", mac.data());
+        if (!sb) return 1;
+        g_dev->CreatePixelShader(sb->GetBufferPointer(), sb->GetBufferSize(), nullptr, &swapPs);
+        printf("EMU_PS_FILE: river surface drawn with %s\n", f8.c_str());
+    }
     for (auto& dr : g_draws)
     {
         if (combinePs && (dr.ps == "94ebfbaef8847e35" || dr.ps == "88bb7688e2536007"))
@@ -875,6 +909,16 @@ int main(int argc, char** argv)
         }
         g_ctx->VSSetShader(vs, nullptr, 0);
         g_ctx->PSSetShader(ps, nullptr, 0);
+        if (swapPs && dr.ps == "ac5ca67fc05aac36")
+        {
+            g_ctx->PSSetShader(swapPs, nullptr, 0);
+            if (r3Cb)
+            {
+                ID3D11ShaderResourceView* ovs[5] = { r3Srv[0], r3Srv[1], r3Srv[2], r3FoamSrv, r3WaveSrv };
+                g_ctx->PSSetShaderResources(16, 5, ovs);
+                g_ctx->PSSetConstantBuffers(8, 1, &r3Cb);
+            }
+        }
         if (combinePs && dr.ps == "b94d5406d4afc98b")
         {
             g_ctx->PSSetShader(combinePs, nullptr, 0);
@@ -945,7 +989,7 @@ int main(int argc, char** argv)
             g_ctx->DrawIndexedInstanced(dr.count, dr.inst, dr.start, dr.base, dr.startInst);
         else
             g_ctx->DrawInstanced(dr.count, dr.inst, dr.start, dr.startInst);
-        if (r3Overlay && tessThis && dr.vs == "92210d1703fadd70" && dr.indexed)
+        if (r3Overlay && !swapPs && tessThis && dr.vs == "92210d1703fadd70" && dr.indexed)
         {
             // the plugin's second pass: same mesh untessellated, our pixel shader, Fox's blend / depth state
             ID3D11ShaderResourceView* ov[3] = { r3Srv[0], r3Srv[1], r3Srv[2] };

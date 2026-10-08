@@ -9,7 +9,10 @@
 // around the camera, texel = world cell & 255. The window is [lo, lo + 255] with lo = cameraCell - 128; a
 // texel outside it holds data from 256 cells away and must never be read as neighbour data.
 
+// Pixel shaders that bind their own t0 / t4 / t5 define RIVER_NO_TERRAIN / RIVER_NO_MAP first.
+#ifndef RIVER_NO_TERRAIN
 #include "river_terrain.hlsli"
+#endif
 #include "river_constants.hlsli"
 
 #define RN 256
@@ -75,6 +78,7 @@ float DecodeH(uint e)
     return e / 256.0 - 3000.0;
 }
 
+#ifndef RIVER_NO_MAP
 // River map (the flow-map pass of water_river_flow_*): xy = flow (m/s), z = tile stamp, w = surface height.
 // Same grid (256 x 0.5 m) and same tile stamps as water_river_tess.hlsli: a texel is valid only if it was written
 // for the 128 m world tile its cell belongs to.
@@ -93,6 +97,7 @@ float4 RiverCell(int2 c)
     bool ok = abs(f.z - RiverStamp(tile)) < 0.5;
     return ok ? float4(f.xy, 1.0, f.w) : float4(0.0, 0.0, 0.0, 0.0);
 }
+#endif
 
 // Cell kinds in geom.y
 #define KIND_NONE 0.0       // no river mesh here

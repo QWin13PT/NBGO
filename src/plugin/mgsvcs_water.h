@@ -32,6 +32,8 @@ static void river3_refresh_cb(ID3D11DeviceContext* ctx);
 static void river3_poll(ID3D11DeviceContext* ctx);
 static int river3_ini_line(const char* line, const char* val);
 static void river3_overlay_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c);
+static int river3_surface_active(void);
+static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c);
 
 // ---- settings (INI [water], menu)
 static int g_waterEnable = 1;
@@ -2442,8 +2444,16 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
         int tessellate = g_waterRiver3d;   // the older tessellated river (v2); river v3 runs without it
         if (!tessellate)
         {
-            // Fox's surface exactly as Fox draws it, then river v3's per-pixel pass (foam, streaks, debug views) over it
-            issue(ctx, fn, a, b, c);
+            // Fox's surface, then river v3's per-pixel pass (debug views, or the foam look when the surface shader is off) over it.
+            // The main view's surface draws (Fox's TlHnmRpl pixel shader, slot 2) use our port of that shader with the v3 changes.
+            if (surface && mainPass && river3_surface_active() && t_lastPs != NULL && t_lastPs == g_waterFoxPs[2])
+            {
+                river3_surface_draw(ctx, issue, fn, a, b, c);
+            }
+            else
+            {
+                issue(ctx, fn, a, b, c);
+            }
             if (surface && mainPass)
             {
                 river3_overlay_draw(ctx, issue, fn, a, b, c);

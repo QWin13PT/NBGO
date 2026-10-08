@@ -12,6 +12,7 @@
 // t18 = geometry (x depth, y kind, zw authored flow), t19 = foam amount.
 #include "water_common.hlsli"
 #include "river_common.hlsli"
+#include "river_lace.hlsli"
 
 Texture2D g_ovFog : register(t12);
 Texture2D g_ovDepth : register(t13);
@@ -94,56 +95,6 @@ float OvFoamBilinear(float2 xz, int2 lo)
                 lerp(OvFoamAt(i + int2(0, 1), lo), OvFoamAt(i + int2(1, 1), lo), f.x), f.y);
 }
 
-// Lace pattern: four octaves of value noise; the fine ones fade out where a pixel covers more than their period (distance),
-// so the lace does not shimmer into moire.
-float OvLace(float2 q, float fw)
-{
-    float n1 = WValueNoise(q * 1.7);
-    float n2 = WValueNoise(q * 4.1 + 3.1);
-    float n3 = WValueNoise(q * 9.3 + 9.7);
-    float n4 = WValueNoise(q * 19.0 + 1.3);
-    float w2 = saturate(1.0 - fw * 4.1 * 1.5);
-    float w3 = saturate(1.0 - fw * 9.3 * 1.5);
-    float w4 = saturate(1.0 - fw * 19.0 * 1.5);
-    return 0.5 + (n1 - 0.5) * 0.40 + (n2 - 0.5) * 0.32 * w2 + (n3 - 0.5) * 0.22 * w3 + (n4 - 0.5) * 0.12 * w4;
-}
-
-// Two-phase flow map: the pattern is carried by the velocity for half a period and blended with a copy shifted by half a
-// period, so it follows the flow without stretching forever.
-float OvFlowLace(float2 xz, float2 v, float t, float fw)
-{
-    const float period = 1.6;
-    float ph0 = frac(t / period);
-    float ph1 = frac(t / period + 0.5);
-    float w0 = 1.0 - abs(2.0 * ph0 - 1.0);
-    float a = OvLace(xz - v * ph0 * period, fw);
-    float b = OvLace(xz - v * ph1 * period + 7.3, fw);
-    return lerp(b, a, w0);
-}
-
-// Streaks along the flow in fast water: stretched along the direction, thin across.
-float OvStreaks(float2 xz, float2 v, float t, float fw)
-{
-    float speed = length(v);
-    if (speed < 0.3)
-    {
-        return 0.0;
-    }
-    float2 dir = v / speed;
-    float2 side = float2(-dir.y, dir.x);
-    const float period = 1.6;
-    float ph0 = frac(t / period);
-    float ph1 = frac(t / period + 0.5);
-    float w0 = 1.0 - abs(2.0 * ph0 - 1.0);
-    float2 qa = xz - v * ph0 * period;
-    float2 qb = xz - v * ph1 * period + 5.7;
-    float na = WValueNoise(float2(dot(qa, dir) * 0.35, dot(qa, side) * 2.6));
-    float nb = WValueNoise(float2(dot(qb, dir) * 0.35, dot(qb, side) * 2.6));
-    float n = lerp(nb, na, w0);
-    float aa = saturate(1.0 - fw * 2.6 * 1.5);
-    return smoothstep(0.6, 0.85, n) * aa * smoothstep(0.3, 1.2, speed);
-}
-
 float4 FoamLook(OvIn i)
 {
     float2 xz = i.world.xz;
@@ -163,8 +114,7 @@ float4 FoamLook(OvIn i)
     if (F > 0.02)
     {
         float lace = 0.5 + (OvFlowLace(xz, f.xy, t, fw) - 0.5) * 2.0;
-        float thr = 0.78 - 0.45 * F;
-        foamMask = smoothstep(thr - 0.07, thr + 0.07, lace) * smoothstep(0.0, 0.2, F);
+        foamMask = OvFoamMask(F, lace);
     }
     float streak = 0.0;
     if (r7.y > 0.0 && OvLoad(g_ovGeom, c, lo).y == KIND_WATER)

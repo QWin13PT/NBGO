@@ -409,3 +409,15 @@ How to make a pattern follow a flow without stretching into streaks forever: dra
 ## Overlay pass
 
 A second draw of the same river mesh, with our pixel shader, on top of Fox's finished water. Fox's colours stay underneath; we only add (foam, streaks) or tint. Cheap to turn off and impossible to break Fox's own look with.
+
+## Shader port (exact copy)
+
+Rewriting someone else's shader by hand from its disassembly (the machine instructions) so that it produces the same pixels, then changing only what we want. We prove it by drawing the same captured frame with Fox's shader and with ours and comparing: here no pixel differs by more than 1 out of 255. Without that proof, "our version" is just a different water that happens to look similar.
+
+## Wave field (height field)
+
+A grid where each cell stores how high the water surface is and how fast it is moving up or down. Each cell is pulled toward the average of its neighbours, so a disturbance spreads out as rings; the current carries the rings downstream; walls (banks, rocks) reflect them. Here something that steps into or out of a cell pushes the water around it up or down, which is what makes the bow wave in front of a wading body and the wake behind it.
+
+## Macro slope (surface tilt)
+
+The slow tilt of the water surface over a metre or so (the dip beside a rock, a wave front), as opposed to the small ripples of the normal map. Fox's shader already bends reflections and the view of the riverbed by how tilted the water is at each pixel, so tilting the surface a little makes the water visibly react without moving any vertex.

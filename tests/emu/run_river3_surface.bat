@@ -1,0 +1,42 @@
+@echo off
+REM River v3 surface shader (ADR-0037) in the frame emulator, Fox's captured river draws (captures\emu\river_africa_walking_river):
+REM   1) port check: our port of Fox's river pixel shader (river3_surface_ps.hlsl, v3 off) must reproduce the frame Fox's own shader
+REM      draws (max channel difference 1). This is what makes "Fox's water + our changes" trustworthy.
+REM   2) v3 frame: flow-following ripples, deformation (slope gain 3) and foam on the real solver dump (run tests\run_river_test.bat first).
+REM Usage: tests\emu\run_river3_surface.bat   (from the repo root; needs MSVC + numpy + Pillow)
+setlocal
+set "ROOT=%~dp0..\.."
+set "CAP=river_africa_walking_river"
+set "DUMP=%TEMP%\mgsvcs_river_test"
+set "OUT=%TEMP%\mgsvcs_river3_emu"
+if not exist "%OUT%" mkdir "%OUT%"
+set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+for /f "usebackq tokens=*" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS=%%i"
+call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
+pushd "%ROOT%"
+cl /nologo /O2 /EHsc /W3 "tests\emu\water_emu.cpp" /Fe:"%OUT%\water_emu.exe" /Fo:"%OUT%\\" >nul
+if errorlevel 1 (
+  echo build failed
+  popd
+  exit /b 1
+)
+set EMU_TAG=_plain
+"%OUT%\water_emu.exe" %CAP% "%OUT%" >nul
+set EMU_PS_FILE=src/shaders/custom/river3_surface_ps.hlsl
+set EMU_PS_DEFS=MGSVCS_RIVER_RIPPLE=1;MGSVCS_RIVER_V3=0
+set EMU_TAG=_port
+"%OUT%\water_emu.exe" %CAP% "%OUT%" >nul
+python tests\emu\port_check.py "%OUT%\emu_%CAP%_ours_plain.bgra" "%OUT%\emu_%CAP%_ours_port.bgra"
+set ERR=%ERRORLEVEL%
+set EMU_PS_DEFS=MGSVCS_RIVER_RIPPLE=1;MGSVCS_RIVER_V3=1
+set EMU_TESS=0.12
+set EMU_RIVER3=%DUMP%
+set EMU_FLOW=0
+set EMU_TIME=10
+set EMU_R3_DISP=0
+set EMU_R3_OVERLAY=1
+set EMU_TAG=_v3
+"%OUT%\water_emu.exe" %CAP% "%OUT%" >nul
+python tests\emu\emu_png.py "%OUT%" %CAP% 960 540 captures/results
+popd
+exit /b %ERR%

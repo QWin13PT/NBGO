@@ -369,6 +369,10 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "river3_foam_decay", &g_river3FoamDecay, 0.0f },
     { "water", "river3_foam_shore", &g_river3FoamShore, 0.0f },
     { "water", "river3_streaks", &g_river3Streaks, 0.0f },
+    { "water", "river3_flow_follow", &g_river3FlowFollow, 0.0f },
+    { "water", "river3_slope", &g_river3Slope, 0.0f },
+    { "water", "river3_wave_source", &g_river3WaveSource, 0.0f },
+    { "water", "river3_wave_damp", &g_river3WaveDamp, 0.0f },
 static MenuIntSetting g_menuInts[] = {
     { "contact_shadows", "samples", &g_csSamples, 0 },
     { "sun_shadow", "blocker_taps", &g_sunBlockerTaps, 12 },
@@ -398,6 +402,7 @@ static MenuIntSetting g_menuInts[] = {
     { "water", "weather_waves", &g_waterWeather, 0 },
     { "water", "weather_test", &g_waterWeatherTest, 0 },
     { "water", "interaction", &g_waterInteract, 0 },
+    { "water", "river3_surface", &g_river3Surface, 0 },
     { "water", "simulation", &g_waterSwe, 0 },
     { "core", "status_hud", &g_statusHud, 0 },
 };
@@ -1037,7 +1042,10 @@ static void menu_draw_ui(void)
                         ImGui::TreePop();
                     }
                 }
-                menu_help("River v3 draws white water where the river hits rocks, logs and Snake's legs and in rapids, "
+                menu_help("River v3 changes how the water behaves. Fox's own water shader is copied exactly and then changed: its ripples are carried by the "
+                    "simulated current instead of one uniform drift (so they bend around rocks and run faster through narrows), rocks tilt the surface "
+                    "(the water dips beside them), and anything that wades through the water pushes waves out in front and leaves a wake. "
+                    "It also draws white water where the river hits rocks, logs and Snake's legs and in rapids, "
                     "and it carries that foam downstream, so rocks leave trails. Streaks show where the water runs fast. "
                     "Under it, Fox's own terrain heightmap gives the exact bed and shore, boulders and bodies come "
                     "from the depth buffer, and Fox's measured flow is projected around them (faster through narrows, "
@@ -1099,6 +1107,18 @@ static void menu_draw_ui(void)
             }
         }
         else
+                    bool sf = g_river3Surface != 0;
+                    if (ImGui::Checkbox("Surface reacts: ripples follow the current, rocks and bodies deform it##water", &sf))
+                    {
+                        g_river3Surface = sf ? 1 : 0;
+                    }
+                    if (g_river3Surface)
+                    {
+                        ImGui::SliderFloat("Ripples follow the current##water", &g_river3FlowFollow, 0.0f, 1.0f, "%.2f");
+                        ImGui::SliderFloat("Surface deformation (rocks, waves)##water", &g_river3Slope, 0.0f, 12.0f, "%.1f");
+                        ImGui::SliderFloat("Wake from bodies in the water##water", &g_river3WaveSource, 0.0f, 0.12f, "%.3f");
+                        ImGui::SliderFloat("Wave damping##water", &g_river3WaveDamp, 0.1f, 4.0f, "%.2f");
+                    }
         {
             menu_off_note("[water] enable = 1");
         }

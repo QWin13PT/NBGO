@@ -100,6 +100,16 @@ Human, first round: "I don't see Menu (Insert) > Water > Rivers > River v3 view.
 - **Still open for R3:** the per-pixel shore line from the depth buffer, rings where Snake enters the water (R2), waterfall (R4). Flow-following of Fox's own ripples still needs a copy of Fox's PS (unchanged route).
 - **ADR numbering:** another session also wrote an ADR-0037 (voxel GI) in the working tree. This ADR was committed first; the other one should be renumbered.
 
+### Amendment 2026-10-08 (3) — the surface itself reacts: exact port of Fox's river pixel shader, flow-following ripples, deformation, wave field
+
+Human, after the foam-only build: "that's the main part from our initial proposal, the deformation / interaction". Right: foam is garnish. The decision (FINDINGS "River v3 surface round"):
+
+- **Our own pixel shader for Fox's main-view river surface** (`river3_surface_ps.hlsl`), but as a **verified exact port** of Fox's `ac5c`, not our old v1 shader (which was never Fox-faithful). With v3 off it matches Fox's frame within 1/255 (`tests/emu/run_river3_surface.bat`), so "Fox's water + our changes" is true by construction. Other river families stay Fox's. `river3_surface = 0` returns to Fox's shader plus the foam overlay.
+- **Changes on top of the port:** (1) the two scrolling normal layers are carried by the SOLVED flow (two-phase flow map, velocity in uv units from the screen derivatives), blended with Fox's drift by `river3_flow_follow`; (2) a macro slope = gradient of (Bernoulli surface + wave field) x `river3_slope` tilts the normal before Fox's distortion / reflection / lighting code uses it (that is where the visible reaction comes from: bed refraction shifts, reflections bend); (3) foam lace composited over the water, lit like it.
+- **Wave field** (`river_wave_cs.hlsl`, 256 x 256 on the solver grid, ping-pong RGBA16F): wave equation with c = sqrt(g depth), advected by the flow, reflecting at banks and obstacles, damped and relaxed; driven by bodies entering or leaving cells next to water (only cells observed in both frames count, so a rock the camera sees for the first time makes no wave). `tests/run_wave_test.bat` checks stability and settling.
+- **Rejected for now:** real geometry displacement (needs our own mesh from a river attribute map); streaks (off by default); using Fox's ripple texture or splash particles as sources for gunfire / rain (recon first).
+- **Next:** in-game test; then rain and gunfire taps, the per-pixel shore line, the waterfall, region profiles.
+
 ---
 
 ## ADR-0035 — Backlog from the first in-game test of soft shadows and shafts (human 2026-10-08), ordered
