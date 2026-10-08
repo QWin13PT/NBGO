@@ -329,6 +329,7 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "intensity", &g_waterIntensity, 0.0f },
     { "water", "refraction", &g_waterRefraction, 0.0f },
     { "water", "clarity", &g_waterClarity, 0.0f },
+    { "water", "depth_scale", &g_waterDepthScale, 2.0f },
     { "water", "subsurface", &g_waterSss, 0.0f },
     { "water", "specular", &g_waterSpec, 0.0f },
     { "water", "glitter", &g_waterGlitter, 0.0f },
@@ -894,6 +895,8 @@ static void menu_draw_ui(void)
                 }
                 ImGui::SliderFloat("Refraction##water", &g_waterRefraction, 0.0f, 3.0f, "%.2f");
                 ImGui::SliderFloat("Clarity (m)##water", &g_waterClarity, 0.5f, 40.0f, "%.1f");
+                ImGui::SliderFloat("Depth exaggeration##water", &g_waterDepthScale, 1.0f, 6.0f, "%.1f");
+                menu_help("Multiplies the light path below the surface: submerged things fade into the deep colour as if they went deeper. 1 = physical; about 2-3 gives Mother Base's legs the long, dark gradient they should have.");
                 ImGui::SliderFloat("Subsurface glow##water", &g_waterSss, 0.0f, 4.0f, "%.2f");
                 ImGui::SliderFloat("Sun specular##water", &g_waterSpec, 0.0f, 4.0f, "%.2f");
                 ImGui::SliderFloat("Glitter + aureole##water", &g_waterGlitter, 0.0f, 4.0f, "%.2f");

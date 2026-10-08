@@ -467,7 +467,11 @@ OceanOut OceanMain(OceanIn i)
     }
 
     // ---- refraction and absorption (what is under the surface)
-    float thickness = max(sceneZ - viewZ, 0.0) * dist / max(viewZ, 1e-3);
+    // Depth exaggeration: g_w13.y carries the ocean-present flag and, as its value, the depth scale (>= 1). Light path
+    // lengths below the surface are multiplied by it, so short submerged structures (Mother Base legs) fade into the
+    // deep colour as if they were as long as they feel.
+    float depthScale = max(g_w13.y, 1.0);
+    float thickness = max(sceneZ - viewZ, 0.0) * dist / max(viewZ, 1e-3) * depthScale;
     float3 sigma = (3.0 / s.clarity) * float3(1.6, 0.45, 0.28);
     float3 transmit = exp(-sigma * thickness);
     if (physBody)

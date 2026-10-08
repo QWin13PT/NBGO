@@ -115,9 +115,12 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] 2026-10-08 human test: sun shadows and shafts work. Feedback sorted into **ADR-0035** (waves A/B/C/D). Next: A1 toggle independence, A2 master hotkey, A3 GPU profiler, then A4-A9
 - [x] A1 toggle independence, A2 master hotkey (End), A3 GPU profiler (menu > Performance): built + deployed 2026-10-08, untested in game (code: combine copy bound for any of GI / shafts / caustics; GI-off feeds neutral params and a zeroed t14; Tonemap 'Fox' = curve only)
 - [x] A5 two blocker layers (near/far penumbra, product), A7 haze follows Fox's fog volume (+ clear-air floor), A8 stronger default (2.0) + wide phase lobe, A9 moonlight boost: built + deployed 2026-10-08 (A5 checked in the emulator, cost up to 2.7 ms worst case; A7-A9 not testable offline: no fog texture in the exports)
-- [ ] A4 menu redo, A6 shadow resolution (needs a screenshot spot), B1..B4, C1..C5, D (ADR-0035)
+- [x] A4 menu redo (categories, what-it-does/what-you-get, Advanced groups), C1 ocean test weather + follow-game switch, C2 depth exaggeration (water depth_scale 2.0): built + deployed 2026-10-08, untested
+- [ ] A6 shadow resolution (needs a screenshot spot), B1..B4, C3..C5, D (ADR-0035)
 
 ## HUMAN ACTION REQUIRED
+
+**Also in the 2026-10-08 build:** new menu layout; Water > Weather has 'Follow the game's weather' + a Test weather dropdown (Clear / Overcast / Rain / Storm, greyed while following); Water > 'Depth exaggeration' (2.0 default): look at Mother Base's legs from the side and from above, try 1 / 2 / 4.
 
 **Test of the A5/A7-A9 build:** light shafts now follow Fox's fog: compare Afghanistan, Africa and Mother Base, a clear and a foggy/rainy moment, and night with the moon (your saved Strength 1.0 was kept; the new default is 2.0, try it). Menu > Light shafts: 'Follow Fox fog', 'Moonlight boost'. Shadows: look at where Snake's shadow meets a building/tree shadow (should now be blurred there). Send screenshots plus the Performance list.
 

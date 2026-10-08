@@ -188,6 +188,7 @@ static ID3D11Buffer* g_waterSeaCb = NULL;    // copy of Fox's ocean cVSObject (m
 static int g_waterSeaCopied = 0;
 static int g_waterSurfRan = 0;
 static int g_waterSeaRecent = 0;
+static float g_waterDepthScale = 2.0f;   // ocean: light path below the surface x this (Mother Base legs look short)
 static int g_waterLoggedCaustics = 0;
 // Diagnostics (water_river_obstacle_cs u2): counters + both camera positions, read back every 5 s.
 static ID3D11Buffer* g_waterRiverDiagBuf = NULL;
@@ -896,7 +897,7 @@ static void water_fill_params(float p[64], float time)
     p[50] = g_waterWeathering;
     p[51] = (float)g_waterOceanObstacles;
     p[52] = (float)(g_waterSurfRan && g_waterCausticLight);   // g_w13: caustics in the combine (water_caustics.hlsli)
-    p[53] = (float)g_waterSeaRecent;
+    p[53] = g_waterSeaRecent ? g_waterDepthScale : 0.0f;   // g_w13.y: ocean present, value = depth scale
     p[54] = g_waterCausticUnder;
     p[55] = g_waterCausticReflect;
     p[56] = g_waterAbsorb[0];                  // g_w14: absorption a (1/m, RGB), w = physical body colour on
@@ -2948,6 +2949,7 @@ static void water_ini_line(const char* line, const char* val)
     else if (strstr(line, "foam")) g_waterFoam = water_clampf(val, 0.0f, 3.0f);
     else if (strstr(line, "subsurface")) g_waterSss = water_clampf(val, 0.0f, 4.0f);
     else if (strstr(line, "glitter")) g_waterGlitter = water_clampf(val, 0.0f, 4.0f);
+    else if (strstr(line, "depth_scale")) g_waterDepthScale = water_clampf(val, 1.0f, 6.0f);
     else if (strstr(line, "clarity")) g_waterClarity = water_clampf(val, 0.5f, 40.0f);
     else if (strstr(line, "shore_width")) g_waterShore = water_clampf(val, 0.05f, 6.0f);
     else if (strstr(line, "specular")) g_waterSpec = water_clampf(val, 0.0f, 4.0f);

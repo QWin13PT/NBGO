@@ -299,6 +299,7 @@ MENU_SAVED_KEYS = {
     ("water", "ssr"),
     ("water", "refraction"),
     ("water", "clarity"),
+    ("water", "depth_scale"),
     ("water", "subsurface"),
     ("water", "specular"),
     ("water", "glitter"),
