@@ -1,0 +1,338 @@
+// River v3 (ADR-0037) steady flow: terrain bed, obstacles, depth-aware projection, Froude and Bernoulli surface.
+// World-anchored toroidal grid, 256 x 256 cells of 0.5 m around the camera (river_common.hlsli).
+//
+// Passes, dispatched by the plugin at the first main-pass river draw of a frame (before Fox's river meshes):
+//   obs_main     (one thread per 2x2 depth pixels) Fox depth -> world position -> height above the terrain heightmap.
+//                A pixel clearly above it, near the river surface, is a prop or body (rock, log, Snake): max-encoded
+//                top height into u1; a pixel on the terrain is a "clear" observation (value 1).
+//   prep_main    per cell: terrain bed (u0), persistent obstacle state (u5), geometry (u2): x = depth H (0 if not
+//                fluid), y = kind, zw = authored flow (m/s) scaled by the reach slope. Resets cells the window just wrapped.
+//   div_main     per cell: divergence of the authored discharge q* = H * u0 across open faces -> u4
+//   gs_main      one red-black Gauss-Seidel (SOR) half sweep on the pressure p (u3); the plugin runs K x 2 per frame,
+//                warm-started: the geometry is mostly static, so the solution converges over frames
+//   vel_main     per cell: q = q* - grad p on open faces -> velocity, bank taper, wake behind obstacles, Froude number,
+//                Bernoulli surface height -> u7 (xy = velocity, z = surface offset (m), w = Froude)
+//   centre_main  stores this frame's camera cell (wrap detection next frame)
+// Reference + test: tests/river_flow_ref.py, tests/river_gpu_test.cpp.
+#include "river_common.hlsli"
+
+Texture2D<float> g_depth : register(t1);
+Texture2D<float4> g_geomIn : register(t2);
+Texture2D<float4> g_rhsIn : register(t3);
+
+RWTexture2D<float> g_bed : register(u0);
+RWTexture2D<uint> g_obsMax : register(u1);      // 0 nothing seen, 1 terrain seen (clear), >= 2 encoded top of a prop
+RWTexture2D<float4> g_geom : register(u2);
+RWTexture2D<float> g_p : register(u3);
+RWTexture2D<float4> g_rhs : register(u4);        // x rhs, y open face count, z open mask (bit0 L, 1 R, 2 B, 3 T)
+RWStructuredBuffer<float2> g_obsState : register(u5);   // x top height (-1e9 = none), y age (frames)
+RWBuffer<int> g_centre : register(u6);
+RWTexture2D<float4> g_flow : register(u7);
+
+static const int2 kDir[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };   // L R B T (world x, z)
+
+// ------------------------------------------------------------------ obstacles from the depth buffer
+float3 WorldFromDepth(float2 pix, float2 size, float d, float3 eye)
+{
+    float viewZ = g_projParam.z / (d - g_projParam.w);
+    float2 ndc = float2(pix.x / size.x * 2.0 - 1.0, 1.0 - pix.y / size.y * 2.0);
+    float3 v = float3(ndc.x * viewZ / g_proj[0].x, ndc.y * viewZ / g_proj[1].y, viewZ);
+    return eye + g_view[0].xyz * v.x + g_view[1].xyz * v.y + g_view[2].xyz * v.z;
+}
+
+[numthreads(8, 8, 1)]
+void obs_main(uint3 id : SV_DispatchThreadID)
+{
+    uint2 dim;
+    g_depth.GetDimensions(dim.x, dim.y);
+    uint2 px = id.xy * 2u + 1u;
+    if (any(px >= dim) || !TerrainValid())
+    {
+        return;
+    }
+    float d = g_depth.Load(int3(px, 0));
+    if (d <= 0.0 || d >= 1.0)
+    {
+        return;   // sky / cleared
+    }
+    float3 eye = FoxEye();
+    float3 wp = WorldFromDepth(float2(px) + 0.5, float2(dim), d, eye);
+    int2 lo = int2(floor(eye.xz / r0.x)) - RN / 2;
+    int2 c = int2(floor(wp.xz / r0.x));
+    if (!InWindow(c, lo))
+    {
+        return;
+    }
+    float4 rm = RiverCell(c);
+    if (rm.z < 0.5)
+    {
+        return;   // not under a river mesh
+    }
+    float above = wp.y - TerrainHeight(wp.xz);
+    if (above > r2.x && wp.y < rm.w + r2.y)
+    {
+        InterlockedMax(g_obsMax[TexelOf(c)], EncodeH(wp.y));
+    }
+    else if (abs(above) < 0.12)
+    {
+        InterlockedMax(g_obsMax[TexelOf(c)], 1u);   // the heightmap is what the camera sees here: no prop
+    }
+}
+
+// ------------------------------------------------------------------ geometry
+[numthreads(8, 8, 1)]
+void prep_main(uint3 id : SV_DispatchThreadID)
+{
+    int2 t = int2(id.xy);
+    int2 cNow = int2(floor(FoxEye().xz / r0.x));
+    int2 lo = cNow - RN / 2;
+    int2 c = WorldCell(t, lo);
+    int2 prev = int2(g_centre[0], g_centre[1]);
+    bool wrapped = prev.x == 2147483647 || any(WorldCell(t, prev - RN / 2) != c);
+    float2 xz = CellCentre(c);
+    float4 rm = RiverCell(c);
+    bool terrain = TerrainValid();
+    float bed = terrain ? TerrainHeight(xz) : 0.0;
+    g_bed[id.xy] = bed;
+
+    // persistent obstacle state: a prop is kept until the terrain is seen there again
+    uint o = g_obsMax[id.xy];
+    g_obsMax[id.xy] = 0u;
+    uint si = id.y * RN + id.x;
+    float2 os = wrapped ? float2(-1e9, 0.0) : g_obsState[si];
+    if (o >= 2u)
+    {
+        os = float2(DecodeH(o), 0.0);
+    }
+    else if (o == 1u)
+    {
+        os = float2(-1e9, 0.0);
+    }
+    else
+    {
+        os.y += 1.0;
+        if (os.y > r3.z)
+        {
+            os.x = -1e9;
+        }
+    }
+    g_obsState[si] = os;
+    if (wrapped)
+    {
+        g_p[id.xy] = 0.0;
+    }
+
+    float kind = KIND_NONE;
+    float H = 0.0;
+    float2 u0 = 0.0;
+    if (rm.z > 0.5 && terrain)
+    {
+        float Hs = rm.w;
+        if (bed > Hs - 0.03)
+        {
+            kind = KIND_BANK;       // dry ground: props on it (grass, bushes, trees) are not in the water
+        }
+        else if (os.x > Hs - 0.03)
+        {
+            kind = KIND_OBSTACLE;   // a prop or body pokes through the surface
+        }
+        else
+        {
+            kind = KIND_WATER;
+            H = Hs - max(bed, os.x);   // a submerged prop makes the water shallower
+        }
+        // authored flow, smoothed over 3 x 3 cells (mesh seams)
+        float2 fs = 0.0;
+        float fn = 0.0;
+        [unroll]
+        for (int j = -1; j <= 1; ++j)
+        {
+            [unroll]
+            for (int i = -1; i <= 1; ++i)
+            {
+                float4 n = RiverCell(c + int2(i, j));
+                fs += n.xy * n.z;
+                fn += n.z;
+            }
+        }
+        u0 = fn > 0.0 ? fs / fn : 0.0;
+        // reach slope (Manning: speed ~ sqrt(slope)): faster on steeper reaches, authored speed on flat ones
+        float sp = length(u0);
+        if (kind == KIND_WATER && sp > 1e-3)
+        {
+            float2 dir = u0 / sp;
+            float s = (TerrainHeight(xz - dir * 4.0) - TerrainHeight(xz + dir * 4.0)) / 8.0;
+            u0 *= clamp(sqrt(max(s, 0.0) / 0.01), 1.0, 2.5);
+        }
+    }
+    g_geom[id.xy] = float4(H, kind, u0);
+}
+
+[numthreads(1, 1, 1)]
+void centre_main(uint3 id : SV_DispatchThreadID)
+{
+    int2 c = int2(floor(FoxEye().xz / r0.x));
+    g_centre[0] = c.x;
+    g_centre[1] = c.y;
+}
+
+// ------------------------------------------------------------------ projection
+float FacePair(float4 Gc, float4 Gn, bool nInWin, int dir, out bool open)
+{
+    bool fc = Gc.x > 0.0;
+    float2 q;
+    if (!nInWin)
+    {
+        open = fc;   // the window edge is open to fluid cells (p = 0 beyond it)
+        q = Gc.x * Gc.zw;
+    }
+    else
+    {
+        open = fc && Gn.x > 0.0;
+        q = 0.5 * (Gc.x * Gc.zw + Gn.x * Gn.zw);
+    }
+    return open ? (dir < 2 ? q.x : q.y) : 0.0;
+}
+
+float PAt(int2 c, int2 lo)
+{
+    return InWindow(c, lo) ? g_p[TexelOf(c)] : 0.0;
+}
+
+[numthreads(8, 8, 1)]
+void div_main(uint3 id : SV_DispatchThreadID)
+{
+    int2 t = int2(id.xy);
+    int2 lo = WinLo();
+    int2 c = WorldCell(t, lo);
+    float4 G = g_geomIn.Load(int3(t, 0));
+    float qf[4];
+    float mask = 0.0;
+    float nb = 0.0;
+    [unroll]
+    for (int k = 0; k < 4; ++k)
+    {
+        int2 n = c + kDir[k];
+        bool inw = InWindow(n, lo);
+        float4 Gn = inw ? g_geomIn.Load(int3(TexelOf(n), 0)) : float4(0, 0, 0, 0);
+        bool open;
+        qf[k] = FacePair(G, Gn, inw, k, open);
+        if (open)
+        {
+            mask += float(1 << k);
+            nb += 1.0;
+        }
+    }
+    float div = (qf[1] - qf[0] + qf[3] - qf[2]) / r0.x;
+    g_rhs[id.xy] = float4(div * r0.x * r0.x, nb, mask, 0.0);
+}
+
+[numthreads(8, 8, 1)]
+void gs_main(uint3 id : SV_DispatchThreadID)
+{
+    int2 t = int2(id.xy);
+    int2 lo = WinLo();
+    int2 c = WorldCell(t, lo);
+    if (((c.x + c.y) & 1) != (int)r0.w)
+    {
+        return;
+    }
+    float4 R = g_rhsIn.Load(int3(t, 0));
+    if (R.y < 0.5)
+    {
+        g_p[id.xy] = 0.0;
+        return;
+    }
+    uint mask = (uint)R.z;
+    float s = 0.0;
+    [unroll]
+    for (int k = 0; k < 4; ++k)
+    {
+        if (mask & (1u << k))
+        {
+            s += PAt(c + kDir[k], lo);
+        }
+    }
+    float pn = (s - R.x) / (R.y + r1.y);
+    g_p[id.xy] = lerp(g_p[id.xy], pn, r1.x);
+}
+
+// ------------------------------------------------------------------ velocity
+[numthreads(8, 8, 1)]
+void vel_main(uint3 id : SV_DispatchThreadID)
+{
+    int2 t = int2(id.xy);
+    int2 lo = WinLo();
+    int2 c = WorldCell(t, lo);
+    float4 G = g_geomIn.Load(int3(t, 0));
+    if (G.x <= 0.0)
+    {
+        g_flow[id.xy] = float4(0, 0, 0, 0);
+        return;
+    }
+    float pc = g_p[id.xy];
+    float qf[4];
+    [unroll]
+    for (int k = 0; k < 4; ++k)
+    {
+        int2 n = c + kDir[k];
+        bool inw = InWindow(n, lo);
+        float4 Gn = inw ? g_geomIn.Load(int3(TexelOf(n), 0)) : float4(0, 0, 0, 0);
+        bool open;
+        float q = FacePair(G, Gn, inw, k, open);
+        if (open)
+        {
+            float pn = PAt(n, lo);
+            // gradient across the face, positive towards +axis: (p_hi - p_lo) / dx
+            q -= (k & 1) ? (pn - pc) / r0.x : (pc - pn) / r0.x;
+        }
+        qf[k] = q;
+    }
+    float H = G.x;
+    float Heff = max(H, r0.z);
+    float2 u = float2(0.5 * (qf[0] + qf[1]), 0.5 * (qf[2] + qf[3])) / Heff;
+    float2 ubar = G.zw;
+    float potential2 = dot(u, u);
+
+    // bank friction: fewer fluid cells around = nearer a bank
+    float fluid = 0.0;
+    [loop]
+    for (int j = -2; j <= 2; ++j)
+    {
+        [loop]
+        for (int i = -2; i <= 2; ++i)
+        {
+            int2 n = c + int2(i, j);
+            fluid += InWindow(n, lo) ? (g_geomIn.Load(int3(TexelOf(n), 0)).x > 0.0 ? 1.0 : 0.0) : 1.0;
+        }
+    }
+    float bank = lerp(1.0, smoothstep(0.30, 0.75, fluid / 25.0), r2.w);
+    u *= bank * smoothstep(0.03, 0.15, H);
+
+    // wake: dead water behind obstacles, along the authored flow
+    float sp0 = length(ubar);
+    float wake = 0.0;
+    if (sp0 > 1e-3 && r3.x > 0.0)
+    {
+        float2 dir = ubar / sp0;
+        [loop]
+        for (int m = 1; m <= 8; ++m)
+        {
+            int2 n = c - int2(round(dir.x * m), round(dir.y * m));
+            if (InWindow(n, lo) && g_geomIn.Load(int3(TexelOf(n), 0)).y == KIND_OBSTACLE)
+            {
+                wake = max(wake, exp(-0.25 * m));
+            }
+        }
+    }
+    u *= 1.0 - r3.x * wake;
+    float sp = length(u);
+    u = sp > r3.y ? u * (r3.y / sp) : u;
+    sp = min(sp, r3.y);
+
+    float Fr = sp / sqrt(r0.y * Heff);
+    // Bernoulli: the free surface dips where the potential flow speeds up and bulges where it stalls
+    float bern = (dot(ubar, ubar) - potential2) / (2.0 * r0.y) * r2.z;
+    bern = clamp(bern, -0.7 * H, 0.35);
+    g_flow[id.xy] = float4(u, bern, Fr);
+}

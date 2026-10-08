@@ -4,6 +4,85 @@ Architecture Decision Records. Newest first.
 
 ---
 
+## ADR-0037 — River v3: a terrain-aware river (Fox heightmap bed, projected flow, wave perturbation) on Fox's own tessellated river meshes
+
+**Status:** proposed (human 2026-10-08: "a new river system like RDR2 / Crimson Desert, water that interacts with shore, rocks, grass, player, waterfall, gunfire; tessellated river or shallow water equation, do what you think is best; flow faster/slower with terrain and obstacles; colour/properties by location, Afghanistan or Africa"); R1 in progress
+**Date:** 2026-10-08
+**Phase:** 7 (ADR-0035 C3 "Rivers restart" + C4 caustics). Supersedes the river parts of ADR-0031 amendments 2-3 (W9 simulation, field "river mode"); the ocean is untouched.
+
+### Why the previous river failed (evidence, not opinion)
+
+Human verdict on v2: "the foam reacts but there is no 3D deformation and it is not better than Fox". Reading our code and the captures:
+
+1. **Everything was inferred from screen space.** Bed = what the depth buffer happened to see, shore = guessed from depth bands, obstacles = "geometry near the surface". The last in-game river log (2026-10-06) shows `0 over river, 0 obstacle` while the flow map held 21 949 river texels: the chain broke at its first link and nothing downstream could move.
+2. **Three overlapping mechanisms** (flow map, interaction field "river mode", W9 shallow-water solver), each with its own guesses; none drove the *visible* geometry strongly: the 3D surface was 0.12 m of noise amplitude plus a field bump, hidden under Fox's uniform normal-map scroll.
+3. **The flow itself was never measured.** The flow-map pass assumes "flow = along the mesh u axis, 1 m/s". FINDINGS (River v3 recon): the mesh UVs are not aligned with the channel; Fox's direction is the uv-space scroll vector of `cPSMaterial[0]`.
+4. **A full nonlinear shallow-water solve needs a perfect bathymetry** and produced the "foam sheets" (small bed errors become spurious pressure gradients). Rivers here are 0.1-0.4 m deep, so every error is large relative to the depth.
+
+### What we now know (VERIFIED, FINDINGS "River v3 recon")
+
+- **Fox's terrain is a heightmap we can read**: the terrain VS (`NewTerrain_Depth_vs`, hash `d5c49820e663fd0e`, same on Afghanistan and Africa) fetches heights from a 1024x2048 R16 atlas through a 128x128 tile table (2 m grid, 64 m tiles). Our port of its math matches the depth buffer: **82 % of pixels within 10 cm, 99.9 % within 2 m**. The riverbed, banks and valley are all in it.
+- `depth - terrain` isolates what the heightmap does not contain: **boulders, Snake and NPCs, tree trunks, grass**. That is exactly the obstacle / body set a river needs, with no heuristic depth bands.
+- **The shore is exact**: wet = `river polygon surface - terrain > 0`. Fox's flat polygons extend under the banks (36 % of the area in the measured reach); the heightmap clips them.
+- The flat reach is **~0.2 m deep, almost no bed relief**: speed variation must come from the banks, the obstacles and the reach slope (cascades), not from bed relief. Prototype on the real data (numpy; moves to `tests/river_flow_ref.py` in R1): an authored 1.0 m/s flow projected around the real boulders and banks gives speeds from p5 0.17 to p95 1.17 m/s over the fluid cells (slow behind and between the boulders, fast through the neck and along the banks; a minimum depth and a bank taper are still needed, banks reach 7 m/s without them), divergence 0.48 -> 0.02. On a synthetic 5-cell rock in a channel: 1.00 far upstream, 1.16 beside, 0.41 in front, 0.59 behind.
+
+### Decision
+
+**Tessellation or shallow-water equations? Both, with different jobs, and not the full nonlinear solver.**
+
+- *Display* = Fox's own river meshes, tessellated and displaced (hull + domain shader, already working in-game). Coverage, UVs, TBN, fog, refraction stay Fox's; no seams, no guessing where water is.
+- *Physics* = two cheap, stable layers on a world-anchored toroidal grid around the camera (256 x 256 at 0.5 m = 128 m; waves 512 x 512 at 0.25 m later):
+  1. **Steady flow** (depth-aware continuity): authored discharge `q* = H * u_fox` is projected to be divergence free with solid walls at banks and obstacles (Poisson, warm-started red-black Gauss-Seidel, screened with a small leak so cut-off pockets stay solvable). Speed rises in constrictions and shallows, drops in pools and in the wake behind rocks (wake mask added, potential flow has none), tapers near the banks, scales with the reach slope (Manning-style, from the heightmap). Froude number `Fr = |u|/sqrt(g H)` comes out of it.
+  2. **Wave perturbation** (linear shallow water about that flow: `eta'`, `u'`, advected by `u`, wave speed `sqrt(g H)`, damped): wakes, rings, bow waves, shore reflection. Sources below. The linear form has an exact rest state, so bed noise cannot create flow (the failure of the nonlinear solve).
+- *Displacement* = Bernoulli surface (`(u0^2 - |u|^2)/2g`, art-scaled: bulge in front of rocks, trough beside them) + wave perturbation + Froude-driven flow-aligned chop (rapids rough, pools glassy). Normals follow (Fox's PS lights through our tilted tangent frame).
+- *Shading* beyond Fox's PS is **additive** (an extra pass with our own PS: foam, shore line, contact rings), not a rewrite; a Fox-exact PS copy (verified in the emulator, like the sun pass) comes later only if flow-following normal maps need it.
+- *Measured flow*: Fox's scroll rate per material (offset history, as in v1) replaces the "1 m/s along u" guess; it gives direction and speed, mapped to world by the mesh's dP/du, dP/dv.
+
+**Interaction sources** (all feed the wave layer or the flow walls):
+
+| What | Source | Status |
+|---|---|---|
+| Shore | heightmap shoreline (exact), shallow-water speed-up, shore foam + wet line | R1/R3 |
+| Rocks, logs, piers | `depth - terrain` above the surface, persistent (static) | R1 |
+| Grass / reeds / thin props | contact rings and foam at depth intersections in the PS (cheap); no flow walls (too thin, too noisy) | R3 |
+| Player, NPCs, animals, vehicles | the same mask when moving: change of footprint = displacement source (leading edge pushes, trailing edge pulls) | R2 |
+| Waterfall | steep river-mesh triangles (the flow-map pass already drops them) = inflow line at the plunge pool: foam, turbulence, spray | R4 |
+| Gunfire, grenades, splashes | **HYPOTHESIS:** Fox's own screen-space ripple texture (t6, 512x288; verified: one ring at Snake's feet) and its `Liquid2Final` splash particles mark the events; tap them as impulse positions. Needs recon with a shot captured | R5 |
+| Rain | drop impulses (exists in the ocean code, reuse) | R2 |
+
+**Location look (Afghanistan vs Africa):** a *water profile* (absorption/turbidity/scatter colour, foam amount and whiteness, chop, flow multiplier, algae/sediment tint) applied on top of Fox's own per-river colours, so each river keeps its authored character. Selection: menu override, auto by region. **HYPOTHESIS (unverified):** region from the game's location variable; fallback = a fingerprint of the terrain atlas / map extent measured at runtime (both maps load their own atlas and constants). R6; the terrain constants read in R1 are a free first signal and will be logged for both maps.
+
+### Milestones and gates (each with offline verification first, in-game test last)
+
+| # | Work | Gate |
+|---|---|---|
+| R0 | Recon: terrain heightmap, river polygons, ripple texture, flow prototype | **done 2026-10-08** (FINDINGS, `tools/terrain_height.py`) |
+| R1 | Terrain capture in the plugin + bed pass (HLSL port vs numpy), obstacles from `depth - terrain`, steady flow solver, measured scroll rate, debug views (bed, depth, obstacles, speed, Froude), DS displacement from the solution | HLSL bed == numpy within 1 cm; GPU solver test on the real data reproduces the prototype; in-game log self-check "terrain agrees with depth >= 80 %" on both maps; debug views look right |
+| R2 | Wave perturbation + sources (moving bodies, rain), wakes visible | wake behind Snake, rings from rain, stable 10 min, no NaN |
+| R3 | Foam / shore / contact pass (additive PS), wet line, caustics hookup | A/B vs Fox: rocks and shore read as interacting |
+| R4 | Waterfall inflow + plunge pool, cascade foam, spray from the ocean code | Africa waterfall capture + in-game |
+| R5 | Gunfire/splash taps (recon first) | a shot into the river makes rings |
+| R6 | Water profiles + region detection + menu | Afghanistan vs Africa visibly different, switchable |
+| R7 | Cost, edge cases (pause, cutscene, NVG, night, underwater camera), defaults | `bench_report.md` numbers, budget below |
+
+### Budget (target, to be measured in the profiler, never claimed before)
+
+Rivers only cost when a river is in view. Targets at 1440p: bed 0.02 ms, obstacles 0.05, flow solve (12 iterations/frame, warm start) 0.15, waves 0.15, DS tessellation as today, extra pass 0.2: about 0.6 ms, inside the 0.7 ms water budget (`40-testing.mdc`).
+
+### Risks
+
+- Terrain constants and textures are captured from Fox's bound resources at a terrain draw (copy at draw time, same pattern as the ocean's sea-level copy): if Fox rebinds differently in some mode the bed is empty; fallback = the old depth-observed bed (W9 code stays, off). Runtime self-check against the depth buffer logs the agreement.
+- Tile table / atlas stream while moving: we read the live resources every frame (no stale copy), the grid snaps cleanly.
+- The authored flow direction depends on the scroll measurement; if a material's offsets wrap or reset the direction drops out for a frame (history validity checks, as v1).
+- Obstacle mask includes grass and Snake: grass is filtered by persistence + minimum footprint, Snake is a body (R2), not a wall.
+- Concurrent work: another session edits `mgsvcs_core.cpp` / `DECISIONS.md` (lighting). River v3 lives in new files (`mgsvcs_river.h`, `river_*.hlsl`, `tests/river_*`) with minimal call sites in `mgsvcs_water.h`.
+
+### Rejected
+
+Full nonlinear SWE (above); a second top-down terrain render (not needed: the heightmap is a texture); Fox PS copy as step one (large, and the additive pass gets the visible interaction sooner).
+
+---
+
 ## ADR-0035 — Backlog from the first in-game test of soft shadows and shafts (human 2026-10-08), ordered
 
 **Status:** accepted as an ordering; each item gets its own ADR/gate when its turn comes
