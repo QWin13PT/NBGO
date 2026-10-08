@@ -101,6 +101,7 @@ copy /Y "%ROOT%\src\shaders\common\river_tess3.hlsli" "%ROOT%\dist\mgsvcs_shader
 copy /Y "%ROOT%\src\shaders\custom\river_sim_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\river3_tess_ds.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\river3_overlay_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\river_scroll_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\water_surface_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\water_spray.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\water_spray_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul

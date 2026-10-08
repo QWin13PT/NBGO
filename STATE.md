@@ -124,7 +124,8 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] River v3 R1 offline: bed / obstacles / geometry / projection / Froude / Bernoulli (`river_sim_cs.hlsl`) GPU == numpy on real data; terrain self-check pass; frame emulator `tests/emu/run_river3_emu.bat`
 - [x] River v3: vertex displacement cannot resolve Fox's polygons (7-12 m vertices on a 30 m channel) -> per-pixel overlay pass (`river3_overlay_ps.hlsl`), displacement opt-in
 - [x] River v3 plugin integration (`mgsvcs_river.h`): terrain capture at terrain draws, measured scroll rate in the flow-map PS, per-frame passes, log counters, menu "River v3", INI `river3_*`; builds clean (not yet deployed / in-game tested)
-- [ ] **River v3 in-game test (human)**: terrain check in the log, Fox's scroll rates, the views on an Africa and an Afghanistan river
+- [x] River v3 in-game, Africa (human 2026-10-08): terrain capture VERIFIED (82 % / 96 %); the only visible change was buggy caustics = noisy measured flow (Fox's tick-quantised scroll); fixed with a time filter (`river_scroll_cs.hlsl`), built + deployed 19:52, untested
+- [ ] **River v3 in-game test, round 2 (human)**: caustics steady?, the views (River v3 view in the menu), an Afghanistan river; log lines `river v3 flow map` (world speeds) and `scroll slot` (filtered rates)
 - [ ] River v3 R2 waves + interaction sources, R3 foam / shore / contact (per pixel), R4 waterfall, R5 gunfire taps (recon), R6 Afghanistan / Africa profiles, R7 cost + edge cases (ADR-0037)
 
 ## HUMAN ACTION REQUIRED

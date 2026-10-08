@@ -358,6 +358,7 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "river3_bank_taper", &g_river3Bank, 0.0f },
     { "water", "river3_speed_cap", &g_river3Cap, 0.0f },
     { "water", "river3_displacement", &g_river3Disp, 0.0f },
+    { "water", "river3_flow_smooth", &g_river3Smooth, 0.0f },
     { "water", "caustics", &g_waterCaustics, 0.0f },
     { "water", "sim_flowmap", &g_waterSweFlowMap, 0.0f },
     { "water", "sim_waves", &g_waterSweWaves, 0.0f },
@@ -1066,6 +1067,7 @@ static void menu_draw_ui(void)
                         "Off Depth Flow speed and direction (solved) Froude number (rapids) Cell kinds (water, obstacle, bank) Bernoulli surface Fox's own measured flow ");
                     ImGui::SliderInt("Solver iterations per frame##water", &g_river3Iter, 1, 32);
                     ImGui::SliderFloat("Flow speed x##water", &g_river3Speed, 0.0f, 4.0f, "%.2f");
+                    ImGui::SliderFloat("Flow smoothing (s)##water", &g_river3Smooth, 0.1f, 5.0f, "%.1f");
                     ImGui::SliderFloat("Dead water behind rocks##water", &g_river3Wake, 0.0f, 1.0f, "%.2f");
                     ImGui::SliderFloat("Bank friction##water", &g_river3Bank, 0.0f, 1.0f, "%.2f");
                     ImGui::SliderFloat("Speed limit (m/s)##water", &g_river3Cap, 0.5f, 10.0f, "%.1f");

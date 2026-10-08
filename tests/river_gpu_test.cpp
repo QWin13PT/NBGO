@@ -226,7 +226,7 @@ int main(int argc, char** argv)
     ID3D11Buffer* cbScene = Cb(sceneB.data(), (UINT)sceneB.size());
     ID3D11Buffer* cbObj = Cb(objB.data(), (UINT)objB.size());
     ID3D11Buffer* cbMat = Cb(matB.data(), (UINT)matB.size());
-    float rp[24] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 0,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 1.0f,  1, 0.15f, 0, 0,  0, 0.016f, 1.0f, 1.0f };
+    float rp[28] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 0,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 1.0f,  1, 0.15f, 0, 0,  0, 0.016f, 1.0f, 1.0f,  1.0f, 0, 0, 0 };
     ID3D11Buffer* cbRiver = Cb(rp, sizeof(rp));
     D3D11_SAMPLER_DESC smd = {};
     smd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; smd.AddressU = smd.AddressV = smd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP; smd.MaxLOD = D3D11_FLOAT32_MAX;
@@ -424,6 +424,83 @@ int main(int argc, char** argv)
         printf("domain-shader lookups (%u points, %d in window): nearest depth max err %.4f (%d bad), bilinear depth %.4f (%d bad), bilinear Froude %.4f (%d bad)\n",
             n, inw, mxN, badNearest, mxB, badBilin, mxF, badFr);
         g_ctx->Unmap(stg, 0);
+    }
+
+    // ---- scroll filter (river_scroll_cs.hlsl): Fox's offsets advance in 60 Hz game ticks while frames arrive irregularly;
+    // the per-frame quotient is useless (this is what jittered the caustic ripples), the filtered rate must match the truth.
+    {
+        static CommonInclude inc2;
+        ID3DBlob* b2 = nullptr; ID3DBlob* e2 = nullptr;
+        if (FAILED(D3DCompileFromFile(L"src/shaders/custom/river_scroll_cs.hlsl", nullptr, &inc2, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b2, &e2)))
+        {
+            printf("scroll CS compile failed\n%s\n", e2 ? (const char*)e2->GetBufferPointer() : "");
+            return 1;
+        }
+        ID3D11ComputeShader* scs = nullptr;
+        g_dev->CreateComputeShader(b2->GetBufferPointer(), b2->GetBufferSize(), nullptr, &scs);
+        const UINT SLOTU = 28;
+        D3D11_BUFFER_DESC sbd = {}; sbd.ByteWidth = 64 * SLOTU * 4; sbd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+        ID3D11Buffer* sb = nullptr; g_dev->CreateBuffer(&sbd, nullptr, &sb);
+        D3D11_UNORDERED_ACCESS_VIEW_DESC sud = {}; sud.Format = DXGI_FORMAT_R32_UINT; sud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER; sud.Buffer.NumElements = 64 * SLOTU;
+        ID3D11UnorderedAccessView* su = nullptr; g_dev->CreateUnorderedAccessView(sb, &sud, &su);
+        D3D11_BUFFER_DESC stb = sbd; stb.Usage = D3D11_USAGE_STAGING; stb.BindFlags = 0; stb.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ID3D11Buffer* sst = nullptr; g_dev->CreateBuffer(&stb, nullptr, &sst);
+        const UINT slot = 5, base = slot * SLOTU;
+        const float scale0 = 66.667f, scale1 = 55.556f;
+        const float trueOff[4] = { 0.0f, 0.027f, -0.0167f, 0.0167f };   // offset velocity per second (layer 0 xy, layer 1 xy)
+        unsigned rng = 777u;
+        auto rnd = [&]() { rng = rng * 1664525u + 1013904223u; return (rng >> 8) / 16777216.0f; };
+        double t = 0.0, prevT = 0.0;
+        float prevOff[4] = { 0.3f, 0.6f, 0.9f, 0.1f }, rawMean = 0, rawSq = 0; int rawN = 0;
+        std::vector<unsigned> clearv(64 * SLOTU, 0);
+        g_ctx->UpdateSubresource(sb, 0, nullptr, clearv.data(), 0, 0);
+        g_ctx->CSSetShader(scs, nullptr, 0);
+        g_ctx->CSSetUnorderedAccessViews(0, 1, &su, nullptr);
+        float estY = 0, estX1 = 0;
+        for (int N = 1; N <= 900; ++N)   // 15 s of frames, 60 Hz render with +-30 % jitter, 60 Hz game ticks
+        {
+            t += (1.0 / 60.0) * (0.7 + 0.6 * rnd());
+            double gameT = floor(t * 60.0) / 60.0;
+            float off[4];
+            for (int k = 0; k < 4; ++k)
+            {
+                double o = 0.3 + trueOff[k] * gameT + (k == 1 ? 0.3 : 0.0);
+                off[k] = (float)(o - floor(o));
+            }
+            // what the flow pass of frame N-1 writes: parity (N-1)&1, stamp N, timestamp, scales
+            unsigned rec[6]; memcpy(rec, off, 16); rec[4] = (unsigned)N; float tf = (float)fmod(t, 4096.0); memcpy(&rec[5], &tf, 4);
+            D3D11_BOX bx = { (base + ((N - 1) & 1) * 6) * 4, 0, 0, (base + ((N - 1) & 1) * 6 + 6) * 4, 1, 1 };
+            g_ctx->UpdateSubresource(sb, 0, &bx, rec, 0, 0);
+            float sc[2] = { scale0, scale1 };
+            D3D11_BOX bs = { (base + 16) * 4, 0, 0, (base + 18) * 4, 1, 1 };
+            g_ctx->UpdateSubresource(sb, 0, &bs, sc, 0, 0);
+            rp[20] = (float)N;
+            g_ctx->UpdateSubresource(cbRiver, 0, nullptr, rp, 0, 0);
+            g_ctx->Dispatch(1, 1, 1);
+            if (N > 1)
+            {
+                float d = off[1] - prevOff[1]; d -= roundf(d);
+                float raw = -d / (float)(t - prevT) / scale0;
+                rawMean += raw; rawSq += raw * raw; ++rawN;
+            }
+            for (int k = 0; k < 4; ++k) prevOff[k] = off[k];
+            prevT = t;
+        }
+        Unbind();
+        g_ctx->CopyResource(sst, sb);
+        D3D11_MAPPED_SUBRESOURCE sm = {}; g_ctx->Map(sst, 0, D3D11_MAP_READ, 0, &sm);
+        const unsigned* su32 = (const unsigned*)sm.pData;
+        float e[4]; memcpy(e, su32 + base + 12, 16);
+        unsigned cnt = su32[base + 18];
+        g_ctx->Unmap(sst, 0);
+        float truth0y = -trueOff[1] / scale0, truth1x = -trueOff[2] / scale1;
+        float rm = rawMean / rawN, rstd = sqrtf(fmaxf(rawSq / rawN - rm * rm, 0.0f));
+        printf("scroll filter: truth layer0 y %.6f, layer1 x %.6f uv/s | raw per-frame mean %.6f std %.6f (%.0f %% noise) | filtered layer0 y %.6f (%.1f %% off), layer1 x %.6f (%.1f %% off), %u observations\n",
+            truth0y, truth1x, rm, rstd, 100.0f * rstd / fabsf(truth0y), e[1], 100.0f * fabsf(e[1] - truth0y) / fabsf(truth0y),
+            e[2], 100.0f * fabsf(e[2] - truth1x) / fabsf(truth1x), cnt);
+        bool pass = fabsf(e[1] - truth0y) < 0.05f * fabsf(truth0y) && fabsf(e[2] - truth1x) < 0.05f * fabsf(truth1x) && cnt > 800;
+        printf("scroll filter: %s\n", pass ? "PASS" : "FAIL");
+        if (!pass) return 3;
     }
 
     // timing run: same passes again on the warm GPU (the state persists, as it does frame to frame in the plugin)

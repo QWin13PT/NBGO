@@ -29,6 +29,7 @@ static float g_river3Disp = 0.0f;           // vertex displacement scale (opt-in
 static float g_river3Speed = 1.0f;          // multiplier on Fox's measured flow speed
 static int g_river3Layer = 0;               // flow from Fox's normal layer 0 / 1 / mean of both (2)
 static int g_river3Scroll = 1;              // 1 = Fox's measured scroll rate, 0 = v2 assumed axis
+static float g_river3Smooth = 1.0f;         // s, time constant of the filter on Fox's scroll rate (ticks make single frames useless)
 static int g_river3Debug = 0;               // 0 off, 1 depth, 2 speed, 3 Froude, 4 kind, 5 Bernoulli
 
 // ---- terrain capture
@@ -63,6 +64,10 @@ static ID3D11SamplerState* g_r3Smp = NULL;
 enum { R3_OBS, R3_PREP, R3_CENTRE, R3_DIV, R3_GS, R3_VEL, R3_CHECK, R3_CS_COUNT };
 static const char* kRiver3CsEntry[R3_CS_COUNT] = { "obs_main", "prep_main", "centre_main", "div_main", "gs_main", "vel_main", "check_main" };
 static ID3D11ComputeShader* g_r3Cs[R3_CS_COUNT] = {};
+static ID3D11ComputeShader* g_r3ScrollCs = NULL;            // river_scroll_cs.hlsl: filtered scroll rate per river material
+static ID3D11Texture2D* g_r3FlowMapStage = NULL;            // river map copy for the world-flow statistics in the log
+#define R3_SCROLL_SLOT 28
+#define R3_CB_FLOATS 28
 static ID3D11DomainShader* g_river3Ds = NULL;
 static ID3D11PixelShader* g_river3OverlayPs = NULL;         // per-pixel pass over Fox's surface (debug views today)
 static int g_river3Ready = 0;
@@ -301,6 +306,8 @@ static int river3_prepare_locked(ID3D11Device* dev)
     {
         b->Release();
     }
+    g_r3ScrollCs = water_cs_entry(dev, "river_scroll_cs.hlsl", NULL, "main");
+    ok = ok && g_r3ScrollCs != NULL;
     g_river3OverlayPs = water_ps(dev, "river3_overlay_ps.hlsl");   // optional: without it only the debug views are lost
     if (g_river3OverlayPs == NULL)
     {
@@ -350,23 +357,32 @@ static int river3_prepare_locked(ID3D11Device* dev)
     {
         D3D11_BUFFER_DESC bd = {};
         D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
-        bd.ByteWidth = 64 * 18 * 4;
+        bd.ByteWidth = 64 * R3_SCROLL_SLOT * 4;
         bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
         ud.Format = DXGI_FORMAT_R32_UINT;
         ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-        ud.Buffer.NumElements = 64 * 18;
+        ud.Buffer.NumElements = 64 * R3_SCROLL_SLOT;
         ok = SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_r3Scroll)) &&
             SUCCEEDED(dev->CreateUnorderedAccessView(g_r3Scroll, &ud, &g_river3ScrollU));
         D3D11_BUFFER_DESC st = {};
-        st.ByteWidth = 64 * 18 * 4;
+        st.ByteWidth = 64 * R3_SCROLL_SLOT * 4;
         st.Usage = D3D11_USAGE_STAGING;
         st.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         ok = ok && SUCCEEDED(dev->CreateBuffer(&st, NULL, &g_r3ScrollStage));
+        if (ok && g_waterRiverFlowTex != NULL)
+        {
+            D3D11_TEXTURE2D_DESC fd = {};
+            g_waterRiverFlowTex->GetDesc(&fd);
+            fd.Usage = D3D11_USAGE_STAGING;
+            fd.BindFlags = 0;
+            fd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            dev->CreateTexture2D(&fd, NULL, &g_r3FlowMapStage);   // optional: only the statistics line needs it
+        }
     }
     if (ok)
     {
         D3D11_BUFFER_DESC cd = {};
-        cd.ByteWidth = 24 * 4;
+        cd.ByteWidth = R3_CB_FLOATS * 4;
         cd.Usage = D3D11_USAGE_DEFAULT;
         cd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         D3D11_SAMPLER_DESC sm = {};
@@ -397,9 +413,9 @@ static int river3_prepare_locked(ID3D11Device* dev)
     return 1;
 }
 
-static void river3_fill_constants(float c[24], int gsColour, int diag)
+static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
 {
-    memset(c, 0, 24 * sizeof(float));
+    memset(c, 0, R3_CB_FLOATS * sizeof(float));
     c[0] = 0.5f;
     c[1] = 9.81f;
     c[2] = g_river3MinDepth;
@@ -419,11 +435,12 @@ static void river3_fill_constants(float c[24], int gsColour, int diag)
     c[16] = (float)g_river3SurfaceValid;
     c[17] = g_river3Chop;
     c[18] = (float)g_river3Debug;
-    c[19] = (float)fmod(g_river3Time, 256.0);
+    c[19] = (float)fmod(g_river3Time, 4096.0);   // the scroll filter timestamps with it (wraps at 4096)
     c[20] = (float)(g_river3FrameNo & 0xffffff);
     c[21] = g_river3Dt;
     c[22] = g_river3Disp;
     c[23] = g_river3Speed;
+    c[24] = g_river3Smooth;
 }
 
 // Constants for the flow-map pass and the domain shader (outside river3_frame): same layout, refreshed per river frame.
@@ -514,7 +531,7 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
     ctx->CSGetSamplers(4, 1, &oSmp);
     ctx->CSGetUnorderedAccessViews(0, 8, oUav);
 
-    float c[24];
+    float c[R3_CB_FLOATS];
     river3_fill_constants(c, 0, diag);
     ctx->UpdateSubresource(g_river3Cb, 0, NULL, c, 0, 0);
     ctx->CSSetConstantBuffers(2, 1, &vsScene);
@@ -550,6 +567,14 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
         ctx->CSSetShaderResources(0, 6, nullSrv);
     };
     const UINT g256 = R3_N / 8;
+    // 0) Fox's scroll rate per material: fold last frame's observations of the flow pass into the filtered velocity
+    if (g_river3Scroll)
+    {
+        setUav(g_river3ScrollU, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+        ctx->CSSetShader(g_r3ScrollCs, NULL, 0);
+        ctx->Dispatch(1, 1, 1);
+        clear();
+    }
     // 1) obstacles: Fox's depth above the terrain heightmap, near the river surface
     setSrv(g_waterRiverFlowSrv, depth, NULL, NULL, 1);
     setUav(NULL, g_r3Obs.u, NULL, NULL, NULL, NULL, g_r3CentreU, NULL);
@@ -604,6 +629,10 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
     {
         ctx->CopyResource(g_r3CentreStage, g_r3Centre);
         ctx->CopyResource(g_r3ScrollStage, g_r3Scroll);
+        if (g_r3FlowMapStage != NULL && g_waterRiverFlowTex != NULL)
+        {
+            ctx->CopyResource(g_r3FlowMapStage, g_waterRiverFlowTex);
+        }
         g_river3DiagT = now;
         InterlockedExchange(&g_river3DiagPending, 1);
     }
@@ -673,7 +702,7 @@ static void river3_refresh_cb(ID3D11DeviceContext* ctx)
     {
         return;
     }
-    float c[24];
+    float c[R3_CB_FLOATS];
     river3_fill_constants(c, 0, 0);
     ctx->UpdateSubresource(g_river3Cb, 0, NULL, c, 0, 0);
 }
@@ -709,18 +738,69 @@ static void river3_poll(ID3D11DeviceContext* ctx)
         const unsigned* u = (const unsigned*)m.pData;
         for (int s = 0; s < 64; ++s)
         {
-            const unsigned* r = u + s * 18 + 10;
-            if (r[7] == 0)
+            const unsigned* r = u + s * R3_SCROLL_SLOT;
+            if (r[19] == 0)
             {
                 continue;
             }
-            float f[6];
-            memcpy(f, r, sizeof(f));
-            sprintf_s(line, sizeof(line), "mgsvcs_core: river v3 scroll slot %d: uv velocity layer0 (%.4f, %.4f) layer1 (%.4f, %.4f) per s, scales "
-                "(%.3f, %.3f), measured %s, %u pixel hits", s, f[0], f[1], f[2], f[3], f[4], f[5], r[6] ? "yes" : "no", r[7]);
+            float f[8];
+            memcpy(f, r + 12, 6 * sizeof(float));
+            memcpy(f + 6, r + 26, 2 * sizeof(float));
+            sprintf_s(line, sizeof(line), "mgsvcs_core: river v3 scroll slot %d: filtered uv velocity layer0 (%.5f, %.5f) layer1 (%.5f, %.5f) per s, "
+                "uv scales (%.3f, %.3f), %u observations, last raw layer0 (%.5f, %.5f) (tick noise), %u pixel hits", s, f[0], f[1], f[2], f[3],
+                f[4], f[5], r[18], f[6], f[7], r[19]);
             log_core(line);
         }
         ctx->Unmap(g_r3ScrollStage, 0);
+    }
+    if (g_r3FlowMapStage != NULL && SUCCEEDED(ctx->Map(g_r3FlowMapStage, 0, D3D11_MAP_READ, 0, &m)))
+    {
+        // world flow in the river map (what the solver, the caustics and the v2 field read): speed statistics
+        static float sp[256 * 256];
+        int n = 0, still = 0;
+        double sx = 0.0, sz = 0.0, sum = 0.0;
+        float mx = 0.0f;
+        for (int y = 0; y < 256; ++y)
+        {
+            const float* row = (const float*)((const char*)m.pData + (size_t)y * m.RowPitch);
+            for (int x = 0; x < 256; ++x)
+            {
+                const float* t = row + x * 4;
+                if (t[2] == 0.0f)
+                {
+                    continue;
+                }
+                float v = sqrtf(t[0] * t[0] + t[1] * t[1]);
+                sp[n++] = v;
+                sx += t[0];
+                sz += t[1];
+                sum += v;
+                still += v < 0.02f;
+                mx = v > mx ? v : mx;
+            }
+        }
+        ctx->Unmap(g_r3FlowMapStage, 0);
+        if (n > 0)
+        {
+            // p50 / p95 by partial selection: a histogram is enough for a log line
+            int hist[64] = {};
+            for (int i = 0; i < n; ++i)
+            {
+                int bin = (int)(sp[i] / 0.05f);
+                hist[bin > 63 ? 63 : bin]++;
+            }
+            int acc = 0;
+            float p50 = 0.0f, p95 = 0.0f;
+            for (int bin = 0; bin < 64; ++bin)
+            {
+                acc += hist[bin];
+                if (p50 == 0.0f && acc * 2 >= n) p50 = (bin + 1) * 0.05f;
+                if (p95 == 0.0f && acc * 20 >= n * 19) p95 = (bin + 1) * 0.05f;
+            }
+            sprintf_s(line, sizeof(line), "mgsvcs_core: river v3 flow map: %d river texels, speed mean %.3f m/s (p50 <= %.2f, p95 <= %.2f, max %.2f), "
+                "%d%% nearly still, mean direction (%.3f, %.3f) m/s", n, sum / n, p50, p95, mx, still * 100 / n, sx / n, sz / n);
+            log_core(line);
+        }
     }
     InterlockedExchange(&g_river3DiagPending, 0);
 }
@@ -749,6 +829,7 @@ static int river3_ini_line(const char* line, const char* val)
     else if (strstr(line, "river3_flow_speed")) g_river3Speed = water_clampf(val, 0.0f, 4.0f);
     else if (strstr(line, "river3_flow_layer")) { int n = atoi(val); g_river3Layer = n < 0 ? 0 : (n > 2 ? 2 : n); }
     else if (strstr(line, "river3_scroll")) g_river3Scroll = atoi(val) != 0;
+    else if (strstr(line, "river3_flow_smooth")) g_river3Smooth = water_clampf(val, 0.1f, 10.0f);
     else if (strstr(line, "river3_debug")) { int n = atoi(val); g_river3Debug = n < 0 ? 0 : (n > 11 ? 11 : n); }   // 1-6 views, 7-11 developer tests
     return 1;
 }

@@ -14,6 +14,7 @@ cbuffer cRiverSim : register(b8)
     float4 r3;   // x wake strength (0..1), y speed cap (m/s), z obstacle persistence (frames), w 1 = count cells for the log
     float4 r4;   // x v3 flow textures valid (surface), y chop amplitude (m), z debug view, w time (s)
     float4 r5;   // x frame index, y dt (s), z displacement scale, w authored speed multiplier
+    float4 r6;   // x smoothing time of Fox's measured scroll rate (s), yzw unused
 };
 
 #endif
