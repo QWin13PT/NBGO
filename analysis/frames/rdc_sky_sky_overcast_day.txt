@@ -1,0 +1,1652 @@
+rdc_find_sky capture=C:\Users\Miguel\Desktop\MGSV Modding\captures\inbox\sky_overcast_day.rdc
+draws=1221
+full_width=1920
+copy destinations=2
+combine EID=10479
+
+=== ALL POST-COMBINE FULL-RES DRAWS (70) ===
+EID  10493 idx*inst=      3 VS=bedcaf892a85f584 PS=0ed0c26e2772f89f score=4 ps-depth,quad/tri
+EID  10520 idx*inst=      3 VS=9ad3706965b0a01f PS=050f90052bbd59ea score=5 far-test(GreaterEqual,nowrite),lut-or-noise-size,quad/tri
+EID  10575 idx*inst=   1632 VS=74534ceb6bebf428 PS=7e8e97ceb177a44a score=4 far-test(GreaterEqual,nowrite),lut-or-noise-size
+EID  10597 idx*inst=      6 VS=97cfd24dd54bde95 PS=12816c9e4a2633ff score=9 cube,far-test(GreaterEqual),lut-or-noise-size,ps-depth,quad/tri
+EID  10611 idx*inst=      6 VS=97cfd24dd54bde95 PS=12816c9e4a2633ff score=9 cube,far-test(GreaterEqual),lut-or-noise-size,ps-depth,quad/tri
+EID  10663 idx*inst=    192 VS=36ef1b422d19a6a6 PS=efc6e22534d65822 score=7 far-test(GreaterEqual),lut-or-noise-size,ps-depth
+EID  10720 idx*inst=      3 VS=57d72951762d55b4 PS=6fae854ac69c9837 score=4 ps-depth,quad/tri
+EID  10772 idx*inst=     60 VS=36ef1b422d19a6a6 PS=efc6e22534d65822 score=4 far-test(GreaterEqual,nowrite),lut-or-noise-size
+EID  10796 idx*inst=     24 VS=ea9a1937da96f222 PS=383926b81618d730 score=8 cube,far-test(GreaterEqual,nowrite),lut-or-noise-size,ps-depth
+EID  10803 idx*inst=     24 VS=ea9a1937da96f222 PS=383926b81618d730 score=8 cube,far-test(GreaterEqual,nowrite),lut-or-noise-size,ps-depth
+EID  10818 idx*inst=      6 VS=d7bbf3437761df3b PS=d2b66fecc37f5cd7 score=5 far-test(GreaterEqual,nowrite),lut-or-noise-size,quad/tri
+EID  10830 idx*inst=      6 VS=373d93326583dd9b PS=5bdd8598d620c2fd score=5 far-test(GreaterEqual,nowrite),lut-or-noise-size,quad/tri
+EID  10842 idx*inst=      6 VS=d7bbf3437761df3b PS=d2b66fecc37f5cd7 score=5 far-test(GreaterEqual,nowrite),lut-or-noise-size,quad/tri
+EID  10851 idx*inst=      6 VS=d7bbf3437761df3b PS=d2b66fecc37f5cd7 score=5 far-test(GreaterEqual,nowrite),lut-or-noise-size,quad/tri
+EID  10857 idx*inst=      6 VS=d7bbf3437761df3b PS=d2b66fecc37f5cd7 score=5 far-test(GreaterEqual,nowrite),lut-or-noise-size,quad/tri
+EID  10869 idx*inst=      6 VS=373d93326583dd9b PS=5bdd8598d620c2fd score=5 far-test(GreaterEqual,nowrite),lut-or-noise-size,quad/tri
+EID  10881 idx*inst=      6 VS=d7bbf3437761df3b PS=d2b66fecc37f5cd7 score=5 far-test(GreaterEqual,nowrite),lut-or-noise-size,quad/tri
+EID  10893 idx*inst=      6 VS=373d93326583dd9b PS=5bdd8598d620c2fd score=5 far-test(GreaterEqual,nowrite),lut-or-noise-size,quad/tri
+EID  10905 idx*inst=      6 VS=d7bbf3437761df3b PS=d2b66fecc37f5cd7 score=5 far-test(GreaterEqual,nowrite),lut-or-noise-size,quad/tri
+EID  10917 idx*inst=      6 VS=373d93326583dd9b PS=5bdd8598d620c2fd score=5 far-test(GreaterEqual,nowrite),lut-or-noise-size,quad/tri
+EID  10929 idx*inst=      6 VS=d7bbf3437761df3b PS=d2b66fecc37f5cd7 score=5 far-test(GreaterEqual,nowrite),lut-or-noise-size,quad/tri
+EID  10945 idx*inst=     30 VS=14bafbdb8010c0a6 PS=449f5fb2b46f679b score=7 far-test(GreaterEqual,nowrite),lut-or-noise-size,ps-depth
+EID  10959 idx*inst=     36 VS=31e772e7d73a62f3 PS=3fde3c1f4f9c837c score=7 far-test(GreaterEqual,nowrite),lut-or-noise-size,ps-depth
+EID  10973 idx*inst=     30 VS=14bafbdb8010c0a6 PS=449f5fb2b46f679b score=7 far-test(GreaterEqual,nowrite),lut-or-noise-size,ps-depth
+EID  10987 idx*inst=     42 VS=31e772e7d73a62f3 PS=3fde3c1f4f9c837c score=7 far-test(GreaterEqual,nowrite),lut-or-noise-size,ps-depth
+EID  10999 idx*inst=     54 VS=d7bbf3437761df3b PS=d2b66fecc37f5cd7 score=4 far-test(GreaterEqual,nowrite),lut-or-noise-size
+EID  11014 idx*inst=     36 VS=14bafbdb8010c0a6 PS=449f5fb2b46f679b score=7 far-test(GreaterEqual,nowrite),lut-or-noise-size,ps-depth
+EID  11028 idx*inst=     66 VS=31e772e7d73a62f3 PS=3fde3c1f4f9c837c score=7 far-test(GreaterEqual,nowrite),lut-or-noise-size,ps-depth
+EID  11042 idx*inst=     24 VS=14bafbdb8010c0a6 PS=449f5fb2b46f679b score=7 far-test(GreaterEqual,nowrite),lut-or-noise-size,ps-depth
+EID  11056 idx*inst=     72 VS=31e772e7d73a62f3 PS=3fde3c1f4f9c837c score=7 far-test(GreaterEqual,nowrite),lut-or-noise-size,ps-depth
+EID  11070 idx*inst=     30 VS=14bafbdb8010c0a6 PS=449f5fb2b46f679b score=7 far-test(GreaterEqual,nowrite),lut-or-noise-size,ps-depth
+EID  11084 idx*inst=     60 VS=31e772e7d73a62f3 PS=3fde3c1f4f9c837c score=7 far-test(GreaterEqual,nowrite),lut-or-noise-size,ps-depth
+EID  11098 idx*inst=     36 VS=14bafbdb8010c0a6 PS=449f5fb2b46f679b score=7 far-test(GreaterEqual,nowrite),lut-or-noise-size,ps-depth
+EID  11112 idx*inst=     24 VS=31e772e7d73a62f3 PS=3fde3c1f4f9c837c score=7 far-test(GreaterEqual,nowrite),lut-or-noise-size,ps-depth
+EID  11120 idx*inst=     18 VS=31e772e7d73a62f3 PS=3fde3c1f4f9c837c score=7 far-test(GreaterEqual,nowrite),lut-or-noise-size,ps-depth
+EID  11131 idx*inst=      6 VS=29f1d303ba67515c PS=d71c276429eb84c0 score=5 far-test(GreaterEqual,nowrite),lut-or-noise-size,quad/tri
+EID  11137 idx*inst=      6 VS=29f1d303ba67515c PS=d71c276429eb84c0 score=5 far-test(GreaterEqual,nowrite),lut-or-noise-size,quad/tri
+EID  11143 idx*inst=      6 VS=29f1d303ba67515c PS=d71c276429eb84c0 score=5 far-test(GreaterEqual,nowrite),lut-or-noise-size,quad/tri
+EID  11149 idx*inst=      6 VS=29f1d303ba67515c PS=d71c276429eb84c0 score=5 far-test(GreaterEqual,nowrite),lut-or-noise-size,quad/tri
+EID  11155 idx*inst=      6 VS=29f1d303ba67515c PS=d71c276429eb84c0 score=5 far-test(GreaterEqual,nowrite),lut-or-noise-size,quad/tri
+EID  11161 idx*inst=      6 VS=29f1d303ba67515c PS=d71c276429eb84c0 score=5 far-test(GreaterEqual,nowrite),lut-or-noise-size,quad/tri
+EID  11212 idx*inst=      3 VS=bae7a5c2e694980a PS=557bfb449acedfec score=4 ps-depth,quad/tri
+EID  11462 idx*inst=      3 VS=bc592d384afb0671 PS=a4cc73f29a69b274 score=4 ps-depth,quad/tri
+EID  11593 idx*inst=      3 VS=8445c1227637ff7c PS=223322ed5a0638a2 score=4 quad/tri,scene-copy(11463)
+EID  11646 idx*inst=      3 VS=89e0f6baa7d6c9df PS=15ec856fdd2eaa32 score=1 quad/tri
+EID  11814 idx*inst=      3 VS=89e0f6baa7d6c9df PS=15ec856fdd2eaa32 score=1 quad/tri
+EID  11851 idx*inst=      3 VS=f0feb64b1606e53b PS=47d41359f6b415ce score=4 quad/tri,scene-copy(11835)
+EID  11858 idx*inst=      3 VS=c3f1cdf25af5e887 PS=b728ad3ba40157d9 score=4 quad/tri,scene-copy(11852)
+EID  11909 idx*inst=      4 VS=9c556834204b7bea PS=194a8c02df0ee052 score=2 lut-or-noise-size,quad/tri
+EID  11916 idx*inst=      4 VS=9c556834204b7bea PS=194a8c02df0ee052 score=2 lut-or-noise-size,quad/tri
+EID  11934 idx*inst=      6 VS=4c7fe9e5425c49a7 PS=d7f0ff9cec9920e1 score=2 lut-or-noise-size,quad/tri
+EID  11947 idx*inst=     54 VS=4c7fe9e5425c49a7 PS=d7f0ff9cec9920e1 score=0 
+EID  11960 idx*inst=      6 VS=4c7fe9e5425c49a7 PS=d7f0ff9cec9920e1 score=2 lut-or-noise-size,quad/tri
+EID  11968 idx*inst=      6 VS=4c7fe9e5425c49a7 PS=d7f0ff9cec9920e1 score=2 lut-or-noise-size,quad/tri
+EID  11981 idx*inst=      6 VS=4c7fe9e5425c49a7 PS=d7f0ff9cec9920e1 score=1 quad/tri
+EID  11994 idx*inst=      6 VS=4c7fe9e5425c49a7 PS=d7f0ff9cec9920e1 score=2 lut-or-noise-size,quad/tri
+EID  12007 idx*inst=      4 VS=9c556834204b7bea PS=194a8c02df0ee052 score=2 lut-or-noise-size,quad/tri
+EID  12010 idx*inst=      4 VS=9c556834204b7bea PS=194a8c02df0ee052 score=2 lut-or-noise-size,quad/tri
+EID  12013 idx*inst=      4 VS=9c556834204b7bea PS=194a8c02df0ee052 score=2 lut-or-noise-size,quad/tri
+EID  12016 idx*inst=      4 VS=9c556834204b7bea PS=194a8c02df0ee052 score=2 lut-or-noise-size,quad/tri
+EID  12019 idx*inst=      4 VS=9c556834204b7bea PS=194a8c02df0ee052 score=2 lut-or-noise-size,quad/tri
+EID  12022 idx*inst=      4 VS=9c556834204b7bea PS=194a8c02df0ee052 score=2 lut-or-noise-size,quad/tri
+EID  12025 idx*inst=      4 VS=9c556834204b7bea PS=194a8c02df0ee052 score=2 lut-or-noise-size,quad/tri
+EID  12028 idx*inst=      4 VS=9c556834204b7bea PS=194a8c02df0ee052 score=2 lut-or-noise-size,quad/tri
+EID  12035 idx*inst=      4 VS=9c556834204b7bea PS=194a8c02df0ee052 score=2 lut-or-noise-size,quad/tri
+EID  12043 idx*inst=      4 VS=9c556834204b7bea PS=194a8c02df0ee052 score=2 lut-or-noise-size,quad/tri
+EID  12046 idx*inst=      4 VS=9c556834204b7bea PS=194a8c02df0ee052 score=2 lut-or-noise-size,quad/tri
+EID  12049 idx*inst=      4 VS=9c556834204b7bea PS=194a8c02df0ee052 score=2 lut-or-noise-size,quad/tri
+EID  12067 idx*inst=      6 VS=4c7fe9e5425c49a7 PS=d7f0ff9cec9920e1 score=2 lut-or-noise-size,quad/tri
+EID  12085 idx*inst=      6 VS=9c556834204b7bea PS=194a8c02df0ee052 score=1 quad/tri
+
+=== PS HASH SUMMARY ===
+PS=12816c9e4a2633ff draws=2 max_score=9 first=10597 last=10611
+PS=383926b81618d730 draws=2 max_score=8 first=10796 last=10803
+PS=efc6e22534d65822 draws=2 max_score=7 first=10663 last=10772
+PS=449f5fb2b46f679b draws=6 max_score=7 first=10945 last=11098
+PS=3fde3c1f4f9c837c draws=7 max_score=7 first=10959 last=11120
+PS=050f90052bbd59ea draws=1 max_score=5 first=10520 last=10520
+PS=d2b66fecc37f5cd7 draws=8 max_score=5 first=10818 last=10999
+PS=5bdd8598d620c2fd draws=4 max_score=5 first=10830 last=10917
+PS=d71c276429eb84c0 draws=6 max_score=5 first=11131 last=11161
+PS=0ed0c26e2772f89f draws=1 max_score=4 first=10493 last=10493
+PS=7e8e97ceb177a44a draws=1 max_score=4 first=10575 last=10575
+PS=6fae854ac69c9837 draws=1 max_score=4 first=10720 last=10720
+PS=557bfb449acedfec draws=1 max_score=4 first=11212 last=11212
+PS=a4cc73f29a69b274 draws=1 max_score=4 first=11462 last=11462
+PS=223322ed5a0638a2 draws=1 max_score=4 first=11593 last=11593
+PS=47d41359f6b415ce draws=1 max_score=4 first=11851 last=11851
+PS=b728ad3ba40157d9 draws=1 max_score=4 first=11858 last=11858
+PS=194a8c02df0ee052 draws=15 max_score=2 first=11909 last=12085
+PS=d7f0ff9cec9920e1 draws=7 max_score=2 first=11934 last=12067
+PS=15ec856fdd2eaa32 draws=2 max_score=1 first=11646 last=11814
+
+=== TOP 24 CANDIDATES (detail) ===
+
+--- EID 10597 score=9 cube,far-test(GreaterEqual),lut-or-noise-size,ps-depth,quad/tri ---
+  VS=97cfd24dd54bde95 PS=12816c9e4a2633ff HS=- DS=- idx*inst=6 inst=0
+  outs=2221 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  depth=2231 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t0 res=69662 128x128x1 a1 m6 BC1_UNORM
+  PS t1 res=69664 128x128x1 a1 m6 BC3_UNORM
+  PS t2 res=251 2048x2048x1 a1 m1 D24S8_TYPELESS
+  PS t3 res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM
+  PS t4 res=65104 64x64x1 a6 m5 BC1_SRGB cube
+  PS t5 res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t6 res=125 8x8x1 a1 m1 B8G8R8A8_UNORM
+  blend0 enabled=True src=BlendMultiplier.One dst=BlendMultiplier.InvSrcAlpha op=BlendOperation.Add
+  depth test=True write=True func=CompareFunction.GreaterEqual stencil=False ref=0
+  VS cb2 'cVSScene' size=480
+    [ 0] -1.6677 -2.7824e-05 -0.53032  111.05
+    [ 1]  0.28012  2.9706 -0.88107 -142.29
+    [ 2]  4.9914e-06 -5.1263e-06 -1.5696e-05  0.085029
+    [ 3] -0.28935  0.29717  0.90993 -929.12
+    [ 4] -1.75  0  0  0
+    [ 5]  0  3.1111  0  0
+    [ 6]  0  0 -1.725e-05  0.069001
+    [ 7]  0  0  1  0
+    [ 8]  0.95298  1.59e-05  0.30304 -63.458
+    [ 9]  0.09004  0.95482 -0.2832 -45.737
+    [10] -0.28935  0.29717  0.90993 -929.12
+    [11]  0  0  0  1
+    [12]  0.13769 -0.080799  0.2596 -0.52817
+    [13]  0.14314 -0.22586 -0.14622  0.29747
+    [14]  0.23115  0.18799 -0.064088  0.13039
+    [15]  0  0  0  1
+    [16] -0.5806 -0.7816 -0.87067  0.010548
+    [17]  0.32701  0.44022  0.49039  0.069
+    [18]  0.14333  0.19295  0.21494  0.25439
+    [19]  0.41373  0.20252  0.10672  0
+    [20] -204.25  319.78  851.71  1
+    [21] -0.57143  0.32143  0.069001 -1.725e-05
+    [22]  1920  1080  0.069  4000
+    [23]  5.2673e-05  1.8  9.4811e-05  0
+  VS cb5 'cVSObject' size=208
+    [ 0] -0.99145  0.11404  0.06339  0.57122
+    [ 1]  0.030017  0.67219 -0.73977 -0.59731
+    [ 2] -0.12697 -0.73155 -0.66986  5.0079
+    [ 3]  0  0  0  1
+    [ 4] -0.90539  0.38087  0.18763 -205.21
+    [ 5] -0.0090871  0.42443 -0.90542  320.7
+    [ 6] -0.42448 -0.82146 -0.38081  856.61
+    [ 7]  0  0  0  1
+    [ 8]  1  0  0  1
+    [ 9] -0.8392 -0.5265  0.13619  1
+    [10]  7772.9  7772.9  7772.9  0
+    [11]  0  0  0  0
+    [12]  0  0  0  0
+  VS cb6 'VSBones' size=3072
+    [ 0]  1  0  0  0.02
+    [ 1]  0  1  0  0.053996
+    [ 2]  0  0  1  0.28295
+    [ 3]  0  0  0  0
+    [ 4]  1.4349e-42  8.0715e-43  0  0
+    [ 5]  0  0  0  0
+    [ 6]  0  0  9.8091e-45  0
+    [ 7]  18951  5.0786e-41  0  0
+    [ 8]  0  0  1.4938e-42  8.4078e-43
+    [ 9]  0  0  0  0
+    [10]  0  0  0  0
+    [11]  9.8091e-45  0  18951  5.0786e-41
+    [12]  0  0  0  0
+    [13]  1.6143e-42  9.0804e-43  0  0
+    [14]  0  0  0  0
+    [15]  0  0  9.8091e-45  0
+    [16]  18951  5.0786e-41  0  0
+    [17]  0  0  1.7937e-42  1.0089e-42
+    [18]  0  0  0  0
+    [19]  0  0  0  0
+    [20]  9.8091e-45  0  18951  5.0786e-41
+    [21]  0  0  0  0
+    [22]  1.9058e-42  1.0762e-42  0  0
+    [23]  0  0  0  0
+  PS cb2 'cPSScene' size=480
+    [ 0] -1.6677 -2.7824e-05 -0.53032  111.05
+    [ 1]  0.28012  2.9706 -0.88107 -142.29
+    [ 2]  4.9914e-06 -5.1263e-06 -1.5696e-05  0.085029
+    [ 3] -0.28935  0.29717  0.90993 -929.12
+    [ 4] -1.75  0  0  0
+    [ 5]  0  3.1111  0  0
+    [ 6]  0  0 -1.725e-05  0.069001
+    [ 7]  0  0  1  0
+    [ 8]  0.95298  1.59e-05  0.30304 -63.458
+    [ 9]  0.09004  0.95482 -0.2832 -45.737
+    [10] -0.28935  0.29717  0.90993 -929.12
+    [11]  0  0  0  1
+    [12]  0.13769 -0.080799  0.2596 -0.52817
+    [13]  0.14314 -0.22586 -0.14622  0.29747
+    [14]  0.23115  0.18799 -0.064088  0.13039
+    [15]  0  0  0  1
+    [16] -0.5806 -0.7816 -0.87067  0.010548
+    [17]  0.32701  0.44022  0.49039  0.069
+    [18]  0.14333  0.19295  0.21494  0.25439
+    [19]  0.41373  0.20252  0.10672  0
+    [20] -204.25  319.78  851.71  1
+    [21] -0.57143  0.32143  0.069001 -1.725e-05
+    [22]  1920  1080  0.069  4000
+    [23]  5.2673e-05  1.8  9.4811e-05  0
+  PS cb5 'cPSObject' size=208
+    [ 0] -0.99145  0.11404  0.06339  0.57122
+    [ 1]  0.030017  0.67219 -0.73977 -0.59731
+    [ 2] -0.12697 -0.73155 -0.66986  5.0079
+    [ 3]  0  0  0  1
+    [ 4] -0.90539  0.38087  0.18763 -205.21
+    [ 5] -0.0090871  0.42443 -0.90542  320.7
+    [ 6] -0.42448 -0.82146 -0.38081  856.61
+    [ 7]  0  0  0  1
+    [ 8]  1  0  0  1
+    [ 9] -0.8392 -0.5265  0.13619  1
+    [10]  7772.9  7772.9  7772.9  0
+    [11]  0  0  0  0
+    [12]  0  0  0  0
+  PS cb3 'cPSLight' size=176
+    [ 0]  890.55  1331  1898.2  0
+    [ 1]  3484.1  3261.7  3111.7  0
+    [ 2]  0  0  0  0
+    [ 3]  0  0  0  0
+    [ 4]  0  0  0  0
+    [ 5]  0  0  0  0
+    [ 6]  0  0  0  0
+    [ 7]  0  0  0  0
+    [ 8]  0.066667 -49.207  1.1487  0
+    [ 9]  1.9142e-42  1.0762e-42  0  0
+    [10]  0  0  0  0
+  PS cb4 'cPSMaterial' size=128
+    [ 0]  0.60392  0.60392  0.60392  0.60392
+    [ 1]  1  0.549  0.216  0.60392
+    [ 2]  1  0.552  0.204  1
+    [ 3]  0.60392  0.25  0.60392  0.60392
+    [ 4]  0.71593  0.20736  15  1.3396e+06
+    [ 5]  20  0.58532  1.0714  1
+    [ 6]  0.02 -1.0204  1513.8  1603.9
+    [ 7]  0  0.78042  25  1772
+
+--- EID 10796 score=8 cube,far-test(GreaterEqual,nowrite),lut-or-noise-size,ps-depth ---
+  VS=ea9a1937da96f222 PS=383926b81618d730 HS=- DS=- idx*inst=24 inst=0
+  outs=2282 960x540x1 a1 m1 B8G8R8A8_TYPELESS; 2285 960x540x1 a1 m1 B8G8R8A8_TYPELESS
+  depth=2241 960x540x1 a1 m1 D32S8_TYPELESS
+  PS t0 res=79333 256x128x1 a1 m7 BC3_UNORM
+  PS t1 res=74419 128x128x1 a1 m6 BC3_UNORM
+  PS t2 res=251 2048x2048x1 a1 m1 D24S8_TYPELESS
+  PS t3 res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM
+  PS t4 res=65104 64x64x1 a6 m5 BC1_SRGB cube
+  PS t5 res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t6 res=2249 960x540x1 a1 m1 R16G16_TYPELESS
+  PS t7 res=125 8x8x1 a1 m1 B8G8R8A8_UNORM
+  blend0 enabled=True src=BlendMultiplier.One dst=BlendMultiplier.InvSrcAlpha op=BlendOperation.Add
+  depth test=True write=False func=CompareFunction.GreaterEqual stencil=False ref=0
+  VS cb2 'cVSScene' size=480
+    [ 0] -1.6677 -2.7824e-05 -0.53032  111.05
+    [ 1]  0.28012  2.9706 -0.88107 -142.29
+    [ 2]  4.9914e-06 -5.1263e-06 -1.5696e-05  0.085029
+    [ 3] -0.28935  0.29717  0.90993 -929.12
+    [ 4] -1.75  0  0  0
+    [ 5]  0  3.1111  0  0
+    [ 6]  0  0 -1.725e-05  0.069001
+    [ 7]  0  0  1  0
+    [ 8]  0.95298  1.59e-05  0.30304 -63.458
+    [ 9]  0.09004  0.95482 -0.2832 -45.737
+    [10] -0.28935  0.29717  0.90993 -929.12
+    [11]  0  0  0  1
+    [12]  0.13769 -0.080799  0.2596 -0.52817
+    [13]  0.14314 -0.22586 -0.14622  0.29747
+    [14]  0.23115  0.18799 -0.064088  0.13039
+    [15]  0  0  0  1
+    [16] -0.5806 -0.7816 -0.87067  0.010548
+    [17]  0.32701  0.44022  0.49039  0.069
+    [18]  0.14333  0.19295  0.21494  0.25439
+    [19]  0.41373  0.20252  0.10672  0
+    [20] -204.25  319.78  851.71  1
+    [21] -0.57143  0.32143  0.069001 -1.725e-05
+    [22]  1920  1080  0.069  4000
+    [23]  5.2673e-05  1.8  9.4811e-05  0
+  VS cb5 'cVSObject' size=208
+    [ 0] -0.99145  0.11404  0.06339  0.57122
+    [ 1]  0.030017  0.67219 -0.73977 -0.59731
+    [ 2] -0.12697 -0.73155 -0.66986  5.0079
+    [ 3]  0  0  0  1
+    [ 4] -0.90539  0.38087  0.18763 -205.21
+    [ 5] -0.0090871  0.42443 -0.90542  320.7
+    [ 6] -0.42448 -0.82146 -0.38081  856.61
+    [ 7]  0  0  0  1
+    [ 8]  1  0  0  1
+    [ 9]  0.8392  0.5265 -0.13619  1
+    [10]  7772.9  7772.9  7772.9  0
+    [11]  0  0  0  0
+    [12] -1  0.7  1  0
+  VS cb6 'VSBones' size=3072
+    [ 0]  1  0  0  0
+    [ 1]  0  1  0  0.12857
+    [ 2]  0  0  1 -0.016544
+    [ 3]  0  0  0  0
+    [ 4]  1.4349e-42  8.0715e-43  0  0
+    [ 5]  0  0  0  0
+    [ 6]  0  0  9.8091e-45  0
+    [ 7]  18951  5.0786e-41  0  0
+    [ 8]  0  0  1.4938e-42  8.4078e-43
+    [ 9]  0  0  0  0
+    [10]  0  0  0  0
+    [11]  9.8091e-45  0  18951  5.0786e-41
+    [12]  0  0  0  0
+    [13]  1.6143e-42  9.0804e-43  0  0
+    [14]  0  0  0  0
+    [15]  0  0  9.8091e-45  0
+    [16]  18951  5.0786e-41  0  0
+    [17]  0  0  1.7937e-42  1.0089e-42
+    [18]  0  0  0  0
+    [19]  0  0  0  0
+    [20]  9.8091e-45  0  18951  5.0786e-41
+    [21]  0  0  0  0
+    [22]  1.9058e-42  1.0762e-42  0  0
+    [23]  0  0  0  0
+  PS cb2 'cPSScene' size=480
+    [ 0] -1.6677 -2.7824e-05 -0.53032  111.05
+    [ 1]  0.28012  2.9706 -0.88107 -142.29
+    [ 2]  4.9914e-06 -5.1263e-06 -1.5696e-05  0.085029
+    [ 3] -0.28935  0.29717  0.90993 -929.12
+    [ 4] -1.75  0  0  0
+    [ 5]  0  3.1111  0  0
+    [ 6]  0  0 -1.725e-05  0.069001
+    [ 7]  0  0  1  0
+    [ 8]  0.95298  1.59e-05  0.30304 -63.458
+    [ 9]  0.09004  0.95482 -0.2832 -45.737
+    [10] -0.28935  0.29717  0.90993 -929.12
+    [11]  0  0  0  1
+    [12]  0.13769 -0.080799  0.2596 -0.52817
+    [13]  0.14314 -0.22586 -0.14622  0.29747
+    [14]  0.23115  0.18799 -0.064088  0.13039
+    [15]  0  0  0  1
+    [16] -0.5806 -0.7816 -0.87067  0.010548
+    [17]  0.32701  0.44022  0.49039  0.069
+    [18]  0.14333  0.19295  0.21494  0.25439
+    [19]  0.41373  0.20252  0.10672  0
+    [20] -204.25  319.78  851.71  1
+    [21] -0.57143  0.32143  0.069001 -1.725e-05
+    [22]  1920  1080  0.069  4000
+    [23]  5.2673e-05  1.8  9.4811e-05  0
+  PS cb5 'cPSObject' size=208
+    [ 0] -0.99145  0.11404  0.06339  0.57122
+    [ 1]  0.030017  0.67219 -0.73977 -0.59731
+    [ 2] -0.12697 -0.73155 -0.66986  5.0079
+    [ 3]  0  0  0  1
+    [ 4] -0.90539  0.38087  0.18763 -205.21
+    [ 5] -0.0090871  0.42443 -0.90542  320.7
+    [ 6] -0.42448 -0.82146 -0.38081  856.61
+    [ 7]  0  0  0  1
+    [ 8]  1  0  0  1
+    [ 9]  0.8392  0.5265 -0.13619  1
+    [10]  7772.9  7772.9  7772.9  0
+    [11]  0  0  0  0
+    [12] -1  0.7  1  0
+  PS cb3 'cPSLight' size=176
+    [ 0]  890.55  1331  1898.2  0
+    [ 1]  3484.1  3261.7  3111.7  0
+    [ 2]  0  0  0  0
+    [ 3]  0  0  0  0
+    [ 4]  0  0  0  0
+    [ 5]  0  0  0  0
+    [ 6]  0  0  0  0
+    [ 7]  0  0  0  0
+    [ 8]  0.066667 -49.207  1.1487  0
+    [ 9]  1.9142e-42  1.0762e-42  0  0
+    [10]  0  0  0  0
+  PS cb4 'cPSMaterial' size=128
+    [ 0]  0.4  0.4  0.4  0.4
+    [ 1]  1  1  1  0.4
+    [ 2]  1  1  1  1
+    [ 3]  0.4  0  0.4  0.4
+    [ 4]  1.9535e+06  1.9535e+06  1.9535e+06  1
+    [ 5]  0.2  0.2  0.2  1
+    [ 6]  1 -1.0204  420  1
+    [ 7]  23560  0.8392  0.5265 -0.13619
+  PS cb0 'cPSSystem' size=64
+    [ 0]  0  0  0  0
+    [ 1]  960  540  0  0
+    [ 2]  960  540  0.0010417  0.0018519
+    [ 3] -0.75847 -0.61685  0.21029  1
+
+--- EID 10663 score=7 far-test(GreaterEqual),lut-or-noise-size,ps-depth ---
+  VS=36ef1b422d19a6a6 PS=efc6e22534d65822 HS=- DS=- idx*inst=192 inst=0
+  outs=2221 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  depth=2231 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t0 res=66302 1024x128x1 a1 m9 BC3_UNORM
+  PS t1 res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t2 res=2237 1920x1080x1 a1 m1 D32S8_TYPELESS
+  blend0 enabled=True src=BlendMultiplier.One dst=BlendMultiplier.InvSrcAlpha op=BlendOperation.Add
+  depth test=True write=True func=CompareFunction.GreaterEqual stencil=False ref=1
+  VS cb2 'cVSScene' size=480
+    [ 0] -1.6677 -2.7824e-05 -0.53032  111.05
+    [ 1]  0.28012  2.9706 -0.88107 -142.29
+    [ 2]  4.9914e-06 -5.1263e-06 -1.5696e-05  0.085029
+    [ 3] -0.28935  0.29717  0.90993 -929.12
+    [ 4] -1.75  0  0  0
+    [ 5]  0  3.1111  0  0
+    [ 6]  0  0 -1.725e-05  0.069001
+    [ 7]  0  0  1  0
+    [ 8]  0.95298  1.59e-05  0.30304 -63.458
+    [ 9]  0.09004  0.95482 -0.2832 -45.737
+    [10] -0.28935  0.29717  0.90993 -929.12
+    [11]  0  0  0  1
+    [12]  0.13769 -0.080799  0.2596 -0.52817
+    [13]  0.14314 -0.22586 -0.14622  0.29747
+    [14]  0.23115  0.18799 -0.064088  0.13039
+    [15]  0  0  0  1
+    [16] -0.5806 -0.7816 -0.87067  0.010548
+    [17]  0.32701  0.44022  0.49039  0.069
+    [18]  0.14333  0.19295  0.21494  0.25439
+    [19]  0.41373  0.20252  0.10672  0
+    [20] -204.25  319.78  851.71  1
+    [21] -0.57143  0.32143  0.069001 -1.725e-05
+    [22]  1920  1080  0.069  4000
+    [23]  5.2673e-05  1.8  9.4811e-05  0
+  VS cb5 'cVSObject' size=208
+    [ 0] -809.66  0.051475  3610.3 -0.003176
+    [ 1]  1072.9  3091.2  240.55 -190.96
+    [ 2] -3447.2  962.09 -773.1 -59.434
+    [ 3]  0  0  0  1
+    [ 4]  322.48  0  3685.9 -204.25
+    [ 5]  0  3237.5  0  119.78
+    [ 6] -3685.9  0  322.48  851.71
+    [ 7]  0  0  0  1
+    [ 8]  0  0  2.0186e-39  0
+    [ 9]  0.8392  0.5265 -0.13619  1
+    [10]  7772.9  7772.9  7772.9  0
+    [11]  inf  1  0.00052083  0.00092593
+    [12]  1  0.01 -0.01  0
+  PS cb2 'cPSScene' size=480
+    [ 0] -1.6677 -2.7824e-05 -0.53032  111.05
+    [ 1]  0.28012  2.9706 -0.88107 -142.29
+    [ 2]  4.9914e-06 -5.1263e-06 -1.5696e-05  0.085029
+    [ 3] -0.28935  0.29717  0.90993 -929.12
+    [ 4] -1.75  0  0  0
+    [ 5]  0  3.1111  0  0
+    [ 6]  0  0 -1.725e-05  0.069001
+    [ 7]  0  0  1  0
+    [ 8]  0.95298  1.59e-05  0.30304 -63.458
+    [ 9]  0.09004  0.95482 -0.2832 -45.737
+    [10] -0.28935  0.29717  0.90993 -929.12
+    [11]  0  0  0  1
+    [12]  0.13769 -0.080799  0.2596 -0.52817
+    [13]  0.14314 -0.22586 -0.14622  0.29747
+    [14]  0.23115  0.18799 -0.064088  0.13039
+    [15]  0  0  0  1
+    [16] -0.5806 -0.7816 -0.87067  0.010548
+    [17]  0.32701  0.44022  0.49039  0.069
+    [18]  0.14333  0.19295  0.21494  0.25439
+    [19]  0.41373  0.20252  0.10672  0
+    [20] -204.25  319.78  851.71  1
+    [21] -0.57143  0.32143  0.069001 -1.725e-05
+    [22]  1920  1080  0.069  4000
+    [23]  5.2673e-05  1.8  9.4811e-05  0
+  PS cb5 'cPSObject' size=208
+    [ 0] -809.66  0.051475  3610.3 -0.003176
+    [ 1]  1072.9  3091.2  240.55 -190.96
+    [ 2] -3447.2  962.09 -773.1 -59.434
+    [ 3]  0  0  0  1
+    [ 4]  322.48  0  3685.9 -204.25
+    [ 5]  0  3237.5  0  119.78
+    [ 6] -3685.9  0  322.48  851.71
+    [ 7]  0  0  0  1
+    [ 8]  0  0  2.0186e-39  0
+    [ 9]  0.8392  0.5265 -0.13619  1
+    [10]  7772.9  7772.9  7772.9  0
+    [11]  inf  1  0.00052083  0.00092593
+    [12]  1  0.01 -0.01  0
+  PS cb3 'cPSLight' size=176
+    [ 0]  1133.6  1558  2063.8  0
+    [ 1]  3622  3480.9  3503.1  0
+    [ 2]  0  0  0  0
+    [ 3]  0  0  0  0
+    [ 4]  0  0  0  0
+    [ 5]  0  0  0  0
+    [ 6]  0  0  0  0
+    [ 7]  0  0  0  0
+    [ 8]  0.066667 -49.207  1.1487  0
+    [ 9]  1.9142e-42  1.0762e-42  0  0
+    [10]  0  0  0  0
+  PS cb4 'cPSMaterial' size=128
+    [ 0]  1  1  0.25  0
+    [ 1]  4.8659  0.6  0.45333  0
+    [ 2]  0.077431  3800  0  1
+    [ 3]  0.8392  0.5265 -0.13619  2.3562e+05
+    [ 4]  1.9535e+06  1.9535e+06  1.9535e+06  1
+    [ 5]  0.2  0.2  0.2  1
+    [ 6]  1 -1.0204  420  1
+    [ 7]  23560  0.8392  0.5265 -0.13619
+  PS cb0 'cPSSystem' size=64
+    [ 0]  0  0  0  0
+    [ 1]  1920  1080  0  0
+    [ 2]  1920  1080  0.00052083  0.00092593
+    [ 3] -0.75847 -0.61685  0.21029  1
+
+--- EID 10945 score=7 far-test(GreaterEqual,nowrite),lut-or-noise-size,ps-depth ---
+  VS=14bafbdb8010c0a6 PS=449f5fb2b46f679b HS=- DS=- idx*inst=30 inst=0
+  outs=2282 960x540x1 a1 m1 B8G8R8A8_TYPELESS; 2285 960x540x1 a1 m1 B8G8R8A8_TYPELESS
+  depth=2241 960x540x1 a1 m1 D32S8_TYPELESS
+  PS t0 res=5625 1024x1024x1 a1 m9 BC3_UNORM
+  PS t1 res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t2 res=2249 960x540x1 a1 m1 R16G16_TYPELESS
+  PS t3 res=251 2048x2048x1 a1 m1 D24S8_TYPELESS
+  blend0 enabled=True src=BlendMultiplier.One dst=BlendMultiplier.InvSrcAlpha op=BlendOperation.Add
+  depth test=True write=False func=CompareFunction.GreaterEqual stencil=False ref=0
+  VS cb2 'cVSScene' size=480
+    [ 0] -1.6677 -2.7824e-05 -0.53032  111.05
+    [ 1]  0.28012  2.9706 -0.88107 -142.29
+    [ 2]  4.9914e-06 -5.1263e-06 -1.5696e-05  0.085029
+    [ 3] -0.28935  0.29717  0.90993 -929.12
+    [ 4] -1.75  0  0  0
+    [ 5]  0  3.1111  0  0
+    [ 6]  0  0 -1.725e-05  0.069001
+    [ 7]  0  0  1  0
+    [ 8]  0.95298  1.59e-05  0.30304 -63.458
+    [ 9]  0.09004  0.95482 -0.2832 -45.737
+    [10] -0.28935  0.29717  0.90993 -929.12
+    [11]  0  0  0  1
+    [12]  0.13769 -0.080799  0.2596 -0.52817
+    [13]  0.14314 -0.22586 -0.14622  0.29747
+    [14]  0.23115  0.18799 -0.064088  0.13039
+    [15]  0  0  0  1
+    [16] -0.5806 -0.7816 -0.87067  0.010548
+    [17]  0.32701  0.44022  0.49039  0.069
+    [18]  0.14333  0.19295  0.21494  0.25439
+    [19]  0.41373  0.20252  0.10672  0
+    [20] -204.25  319.78  851.71  1
+    [21] -0.57143  0.32143  0.069001 -1.725e-05
+    [22]  1920  1080  0.069  4000
+    [23]  5.2673e-05  1.8  9.4811e-05  0
+  VS cb5 'cVSObject' size=208
+    [ 0]  0.95298  1.59e-05  0.30304 -63.458
+    [ 1]  0.09004  0.95482 -0.2832 -45.737
+    [ 2] -0.28935  0.29717  0.90993 -929.12
+    [ 3]  0  0  0  1
+    [ 4]  1  0  0  0
+    [ 5]  0  1  0  0
+    [ 6]  0  0  1  0
+    [ 7]  0  0  0  1
+    [ 8]  1  0  0  1
+    [ 9]  0.8392  0.5265 -0.13619  1
+    [10]  7772.9  7772.9  7772.9  0
+    [11]  0.66667  1  0.0010417  0.0018519
+    [12]  1  0.01  0.01  0
+  PS cb2 'cPSScene' size=480
+    [ 0] -1.6677 -2.7824e-05 -0.53032  111.05
+    [ 1]  0.28012  2.9706 -0.88107 -142.29
+    [ 2]  4.9914e-06 -5.1263e-06 -1.5696e-05  0.085029
+    [ 3] -0.28935  0.29717  0.90993 -929.12
+    [ 4] -1.75  0  0  0
+    [ 5]  0  3.1111  0  0
+    [ 6]  0  0 -1.725e-05  0.069001
+    [ 7]  0  0  1  0
+    [ 8]  0.95298  1.59e-05  0.30304 -63.458
+    [ 9]  0.09004  0.95482 -0.2832 -45.737
+    [10] -0.28935  0.29717  0.90993 -929.12
+    [11]  0  0  0  1
+    [12]  0.13769 -0.080799  0.2596 -0.52817
+    [13]  0.14314 -0.22586 -0.14622  0.29747
+    [14]  0.23115  0.18799 -0.064088  0.13039
+    [15]  0  0  0  1
+    [16] -0.5806 -0.7816 -0.87067  0.010548
+    [17]  0.32701  0.44022  0.49039  0.069
+    [18]  0.14333  0.19295  0.21494  0.25439
+    [19]  0.41373  0.20252  0.10672  0
+    [20] -204.25  319.78  851.71  1
+    [21] -0.57143  0.32143  0.069001 -1.725e-05
+    [22]  1920  1080  0.069  4000
+    [23]  5.2673e-05  1.8  9.4811e-05  0
+  PS cb5 'cPSObject' size=208
+    [ 0]  0.95298  1.59e-05  0.30304 -63.458
+    [ 1]  0.09004  0.95482 -0.2832 -45.737
+    [ 2] -0.28935  0.29717  0.90993 -929.12
+    [ 3]  0  0  0  1
+    [ 4]  1  0  0  0
+    [ 5]  0  1  0  0
+    [ 6]  0  0  1  0
+    [ 7]  0  0  0  1
+    [ 8]  1  0  0  1
+    [ 9]  0.8392  0.5265 -0.13619  1
+    [10]  7772.9  7772.9  7772.9  0
+    [11]  0.66667  1  0.0010417  0.0018519
+    [12]  1  0.01  0.01  0
+  PS cb3 'cPSLight' size=176
+    [ 0]  1133.6  1558  2063.8  0
+    [ 1]  3622  3480.9  3503.1  0
+    [ 2]  0  0  0  0
+    [ 3]  0  0  0  0
+    [ 4]  0  0  0  0
+    [ 5]  0  0  0  0
+    [ 6]  0  0  0  0
+    [ 7]  0  0  0  0
+    [ 8]  0.066667 -49.207  1.1487  0
+    [ 9]  1.9142e-42  1.0762e-42  0  0
+    [10]  0  0  0  0
+  PS cb4 'cPSMaterial' size=128
+    [ 0]  1  0.5  0.25  0
+    [ 1]  1  1  1  0.4
+    [ 2]  1  1  1  1
+    [ 3]  0.4  0  0.4  0.4
+    [ 4]  1.9535e+06  1.9535e+06  1.9535e+06  1
+    [ 5]  0.2  0.2  0.2  1
+    [ 6]  1 -1.0204  420  1
+    [ 7]  23560  0.8392  0.5265 -0.13619
+  PS cb0 'cPSSystem' size=64
+    [ 0]  0  0  0  0
+    [ 1]  960  540  0  0
+    [ 2]  960  540  0.0010417  0.0018519
+    [ 3] -0.75847 -0.61685  0.21029  1
+
+--- EID 10959 score=7 far-test(GreaterEqual,nowrite),lut-or-noise-size,ps-depth ---
+  VS=31e772e7d73a62f3 PS=3fde3c1f4f9c837c HS=- DS=- idx*inst=36 inst=0
+  outs=2282 960x540x1 a1 m1 B8G8R8A8_TYPELESS; 2285 960x540x1 a1 m1 B8G8R8A8_TYPELESS
+  depth=2241 960x540x1 a1 m1 D32S8_TYPELESS
+  PS t0 res=5625 1024x1024x1 a1 m9 BC3_UNORM
+  PS t1 res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t2 res=2249 960x540x1 a1 m1 R16G16_TYPELESS
+  PS t3 res=251 2048x2048x1 a1 m1 D24S8_TYPELESS
+  blend0 enabled=True src=BlendMultiplier.One dst=BlendMultiplier.InvSrcAlpha op=BlendOperation.Add
+  depth test=True write=False func=CompareFunction.GreaterEqual stencil=False ref=0
+  VS cb2 'cVSScene' size=480
+    [ 0] -1.6677 -2.7824e-05 -0.53032  111.05
+    [ 1]  0.28012  2.9706 -0.88107 -142.29
+    [ 2]  4.9914e-06 -5.1263e-06 -1.5696e-05  0.085029
+    [ 3] -0.28935  0.29717  0.90993 -929.12
+    [ 4] -1.75  0  0  0
+    [ 5]  0  3.1111  0  0
+    [ 6]  0  0 -1.725e-05  0.069001
+    [ 7]  0  0  1  0
+    [ 8]  0.95298  1.59e-05  0.30304 -63.458
+    [ 9]  0.09004  0.95482 -0.2832 -45.737
+    [10] -0.28935  0.29717  0.90993 -929.12
+    [11]  0  0  0  1
+    [12]  0.13769 -0.080799  0.2596 -0.52817
+    [13]  0.14314 -0.22586 -0.14622  0.29747
+    [14]  0.23115  0.18799 -0.064088  0.13039
+    [15]  0  0  0  1
+    [16] -0.5806 -0.7816 -0.87067  0.010548
+    [17]  0.32701  0.44022  0.49039  0.069
+    [18]  0.14333  0.19295  0.21494  0.25439
+    [19]  0.41373  0.20252  0.10672  0
+    [20] -204.25  319.78  851.71  1
+    [21] -0.57143  0.32143  0.069001 -1.725e-05
+    [22]  1920  1080  0.069  4000
+    [23]  5.2673e-05  1.8  9.4811e-05  0
+  VS cb5 'cVSObject' size=208
+    [ 0]  0.95298  1.59e-05  0.30304 -63.458
+    [ 1]  0.09004  0.95482 -0.2832 -45.737
+    [ 2] -0.28935  0.29717  0.90993 -929.12
+    [ 3]  0  0  0  1
+    [ 4]  1  0  0  0
+    [ 5]  0  1  0  0
+    [ 6]  0  0  1  0
+    [ 7]  0  0  0  1
+    [ 8]  1  0  0  1
+    [ 9]  0.8392  0.5265 -0.13619  1
+    [10]  7772.9  7772.9  7772.9  0
+    [11]  1  1  0.0010417  0.0018519
+    [12] -1  1  3  0
+  PS cb2 'cPSScene' size=480
+    [ 0] -1.6677 -2.7824e-05 -0.53032  111.05
+    [ 1]  0.28012  2.9706 -0.88107 -142.29
+    [ 2]  4.9914e-06 -5.1263e-06 -1.5696e-05  0.085029
+    [ 3] -0.28935  0.29717  0.90993 -929.12
+    [ 4] -1.75  0  0  0
+    [ 5]  0  3.1111  0  0
+    [ 6]  0  0 -1.725e-05  0.069001
+    [ 7]  0  0  1  0
+    [ 8]  0.95298  1.59e-05  0.30304 -63.458
+    [ 9]  0.09004  0.95482 -0.2832 -45.737
+    [10] -0.28935  0.29717  0.90993 -929.12
+    [11]  0  0  0  1
+    [12]  0.13769 -0.080799  0.2596 -0.52817
+    [13]  0.14314 -0.22586 -0.14622  0.29747
+    [14]  0.23115  0.18799 -0.064088  0.13039
+    [15]  0  0  0  1
+    [16] -0.5806 -0.7816 -0.87067  0.010548
+    [17]  0.32701  0.44022  0.49039  0.069
+    [18]  0.14333  0.19295  0.21494  0.25439
+    [19]  0.41373  0.20252  0.10672  0
+    [20] -204.25  319.78  851.71  1
+    [21] -0.57143  0.32143  0.069001 -1.725e-05
+    [22]  1920  1080  0.069  4000
+    [23]  5.2673e-05  1.8  9.4811e-05  0
+  PS cb5 'cPSObject' size=208
+    [ 0]  0.95298  1.59e-05  0.30304 -63.458
+    [ 1]  0.09004  0.95482 -0.2832 -45.737
+    [ 2] -0.28935  0.29717  0.90993 -929.12
+    [ 3]  0  0  0  1
+    [ 4]  1  0  0  0
+    [ 5]  0  1  0  0
+    [ 6]  0  0  1  0
+    [ 7]  0  0  0  1
+    [ 8]  1  0  0  1
+    [ 9]  0.8392  0.5265 -0.13619  1
+    [10]  7772.9  7772.9  7772.9  0
+    [11]  1  1  0.0010417  0.0018519
+    [12] -1  1  3  0
+  PS cb3 'cPSLight' size=176
+    [ 0]  1133.6  1558  2063.8  0
+    [ 1]  3622  3480.9  3503.1  0
+    [ 2]  0  0  0  0
+    [ 3]  0  0  0  0
+    [ 4]  0  0  0  0
+    [ 5]  0  0  0  0
+    [ 6]  0  0  0  0
+    [ 7]  0  0  0  0
+    [ 8]  0.066667 -49.207  1.1487  0
+    [ 9]  1.9142e-42  1.0762e-42  0  0
+    [10]  0  0  0  0
+  PS cb4 'cPSMaterial' size=128
+    [ 0]  0.8  0.25  0.1  0
+    [ 1]  1  1  1  0.4
+    [ 2]  1  1  1  1
+    [ 3]  0.4  0  0.4  0.4
+    [ 4]  1.9535e+06  1.9535e+06  1.9535e+06  1
+    [ 5]  0.2  0.2  0.2  1
+    [ 6]  1 -1.0204  420  1
+    [ 7]  23560  0.8392  0.5265 -0.13619
+  PS cb0 'cPSSystem' size=64
+    [ 0]  0  0  0  0
+    [ 1]  960  540  0  0
+    [ 2]  960  540  0.0010417  0.0018519
+    [ 3] -0.75847 -0.61685  0.21029  1
+
+--- EID 10520 score=5 far-test(GreaterEqual,nowrite),lut-or-noise-size,quad/tri ---
+  VS=9ad3706965b0a01f PS=050f90052bbd59ea HS=- DS=- idx*inst=3 inst=0
+  outs=2221 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  depth=2231 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t0 res=5443 128x128x1 a1 m6 BC3_UNORM
+  PS t1 res=2845 128x64x1 a1 m1 R16G16B16A16_FLOAT
+  PS t2 res=119 8x8x1 a1 m1 B8G8R8A8_UNORM
+  PS t3 res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS
+  blend0 enabled=False src=BlendMultiplier.One dst=BlendMultiplier.Zero op=BlendOperation.Add
+  depth test=True write=False func=CompareFunction.GreaterEqual stencil=False ref=10
+  VS cb2 'cVSScene' size=480
+    [ 0] -1.6677 -2.7824e-05 -0.53032  111.05
+    [ 1]  0.28012  2.9706 -0.88107 -142.29
+    [ 2]  4.9914e-06 -5.1263e-06 -1.5696e-05  0.085029
+    [ 3] -0.28935  0.29717  0.90993 -929.12
+    [ 4] -1.75  0  0  0
+    [ 5]  0  3.1111  0  0
+    [ 6]  0  0 -1.725e-05  0.069001
+    [ 7]  0  0  1  0
+    [ 8]  0.95298  1.59e-05  0.30304 -63.458
+    [ 9]  0.09004  0.95482 -0.2832 -45.737
+    [10] -0.28935  0.29717  0.90993 -929.12
+    [11]  0  0  0  1
+    [12]  0.13769 -0.080799  0.2596 -0.52817
+    [13]  0.14314 -0.22586 -0.14622  0.29747
+    [14]  0.23115  0.18799 -0.064088  0.13039
+    [15]  0  0  0  1
+    [16] -0.5806 -0.7816 -0.87067  0.010548
+    [17]  0.32701  0.44022  0.49039  0.069
+    [18]  0.14333  0.19295  0.21494  0.25439
+    [19]  0.41373  0.20252  0.10672  0
+    [20] -204.25  319.78  851.71  1
+    [21] -0.57143  0.32143  0.069001 -1.725e-05
+    [22]  1920  1080  0.069  4000
+    [23]  5.2673e-05  1.8  9.4811e-05  0
+  VS cb3 'cVSLight' size=176
+    [ 0]  3999.9  0  0 -200
+    [ 1]  0  0  0  1
+    [ 2]  1  0.64955  0.21  0
+    [ 3]  0.7  0.7  0.7  0
+    [ 4]  2.7575e-40  0  1.9058e-42  1.0762e-42
+    [ 5]  0  0  0  0
+    [ 6]  0.066667 -29  1.1487  0
+    [ 7]  0  0.1  0.00025  4000
+    [ 8]  33.461  15.746  0  0
+    [ 9]  1.9142e-42  1.0762e-42  0  0
+    [10]  0  0  0  0
+  VS cb4 'cVSMaterial' size=128
+    [ 0]  0.04  0.04  0.04  1
+    [ 1]  4.8659  0.6  0.45333  0
+    [ 2]  0.077431  3800  0  1
+    [ 3]  0.8392  0.5265 -0.13619  2.3562e+05
+    [ 4]  1.9535e+06  1.9535e+06  1.9535e+06  1
+    [ 5]  0.2  0.2  0.2  1
+    [ 6]  1 -1.0204  420  1
+    [ 7]  23560  0.8392  0.5265 -0.13619
+  VS cb7 'cVSWork' size=576
+    [ 0]  1  0  0  0
+    [ 1]  0  1  0  0
+    [ 2]  0  0  1  0
+    [ 3]  0  0  0  1
+    [ 4] -0.57143 -0  0 -0
+    [ 5] -0  0.32143 -0  0
+    [ 6]  0 -0  0  1
+    [ 7] -0  0  14.493  0.00025
+    [ 8]  0.95298  0.09004 -0.28935 -204.25
+    [ 9]  1.5907e-05  0.95482  0.29717  319.78
+    [10]  0.30304 -0.2832  0.90993  851.71
+    [11] -0  0 -0  1
+    [12]  0  0  0  0
+    [13]  0  0  0  0
+    [14]  0  0  0  0
+    [15]  0  0  0  0
+    [16] -16.426  7.219  44.597  54.468
+    [17]  7.219  16.426  3.0628  2.5819
+    [18]  44.597  3.0628 -314.08  566.81
+    [19]  54.468  2.5819  566.81  3936.1
+    [20] -17.073  7.5109  40.109  47.246
+    [21]  7.5109  17.073  3.4755  3.2259
+    [22]  40.109  3.4755 -291.21  779
+    [23]  47.246  3.2259  779  3772.1
+  PS cb2 'cPSScene' size=480
+    [ 0] -1.6677 -2.7824e-05 -0.53032  111.05
+    [ 1]  0.28012  2.9706 -0.88107 -142.29
+    [ 2]  4.9914e-06 -5.1263e-06 -1.5696e-05  0.085029
+    [ 3] -0.28935  0.29717  0.90993 -929.12
+    [ 4] -1.75  0  0  0
+    [ 5]  0  3.1111  0  0
+    [ 6]  0  0 -1.725e-05  0.069001
+    [ 7]  0  0  1  0
+    [ 8]  0.95298  1.59e-05  0.30304 -63.458
+    [ 9]  0.09004  0.95482 -0.2832 -45.737
+    [10] -0.28935  0.29717  0.90993 -929.12
+    [11]  0  0  0  1
+    [12]  0.13769 -0.080799  0.2596 -0.52817
+    [13]  0.14314 -0.22586 -0.14622  0.29747
+    [14]  0.23115  0.18799 -0.064088  0.13039
+    [15]  0  0  0  1
+    [16] -0.5806 -0.7816 -0.87067  0.010548
+    [17]  0.32701  0.44022  0.49039  0.069
+    [18]  0.14333  0.19295  0.21494  0.25439
+    [19]  0.41373  0.20252  0.10672  0
+    [20] -204.25  319.78  851.71  1
+    [21] -0.57143  0.32143  0.069001 -1.725e-05
+    [22]  1920  1080  0.069  4000
+    [23]  5.2673e-05  1.8  9.4811e-05  0
+  PS cb5 'cPSObject' size=208
+    [ 0]  0.95298  1.59e-05  0.30304 -63.458
+    [ 1]  0.09004  0.95482 -0.2832 -45.737
+    [ 2] -0.28935  0.29717  0.90993 -929.12
+    [ 3]  0  0  0  1
+    [ 4]  0.95298  1.59e-05  0.30304 -63.458
+    [ 5]  0.09004  0.95482 -0.2832 -45.737
+    [ 6] -0.28935  0.29717  0.90993 -929.12
+    [ 7]  0  0  0  1
+    [ 8]  0  0  2.0186e-39  0
+    [ 9]  0  0  0.00052083  0.00092593
+    [10]  1  0  0  0
+    [11]  0  0  0  0
+    [12]  0  0  0  0
+  PS cb4 'cPSMaterial' size=128
+    [ 0]  0.04  0.04  0.04  1
+    [ 1]  4.8659  0.6  0.45333  0
+    [ 2]  0.077431  3800  0  1
+    [ 3]  0.8392  0.5265 -0.13619  2.3562e+05
+    [ 4]  1.9535e+06  1.9535e+06  1.9535e+06  1
+    [ 5]  0.2  0.2  0.2  1
+    [ 6]  1 -1.0204  420  1
+    [ 7]  23560  0.8392  0.5265 -0.13619
+  PS cb0 'cPSSystem' size=64
+    [ 0]  0  0  0  0
+    [ 1]  1920  1080  0  0
+    [ 2]  1920  1080  0.00052083  0.00092593
+    [ 3] -0.75847 -0.61685  0.21029  1
+
+--- EID 10818 score=5 far-test(GreaterEqual,nowrite),lut-or-noise-size,quad/tri ---
+  VS=d7bbf3437761df3b PS=d2b66fecc37f5cd7 HS=- DS=- idx*inst=6 inst=0
+  outs=2282 960x540x1 a1 m1 B8G8R8A8_TYPELESS; 2285 960x540x1 a1 m1 B8G8R8A8_TYPELESS
+  depth=2241 960x540x1 a1 m1 D32S8_TYPELESS
+  PS t0 res=6325 128x128x1 a1 m6 BC3_UNORM
+  PS t1 res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t2 res=2249 960x540x1 a1 m1 R16G16_TYPELESS
+  blend0 enabled=True src=BlendMultiplier.One dst=BlendMultiplier.One op=BlendOperation.Add
+  depth test=True write=False func=CompareFunction.GreaterEqual stencil=False ref=0
+  VS cb2 'cVSScene' size=480
+    [ 0] -1.6677 -2.7824e-05 -0.53032  111.05
+    [ 1]  0.28012  2.9706 -0.88107 -142.29
+    [ 2]  4.9914e-06 -5.1263e-06 -1.5696e-05  0.085029
+    [ 3] -0.28935  0.29717  0.90993 -929.12
+    [ 4] -1.75  0  0  0
+    [ 5]  0  3.1111  0  0
+    [ 6]  0  0 -1.725e-05  0.069001
+    [ 7]  0  0  1  0
+    [ 8]  0.95298  1.59e-05  0.30304 -63.458
+    [ 9]  0.09004  0.95482 -0.2832 -45.737
+    [10] -0.28935  0.29717  0.90993 -929.12
+    [11]  0  0  0  1
+    [12]  0.13769 -0.080799  0.2596 -0.52817
+    [13]  0.14314 -0.22586 -0.14622  0.29747
+    [14]  0.23115  0.18799 -0.064088  0.13039
+    [15]  0  0  0  1
+    [16] -0.5806 -0.7816 -0.87067  0.010548
+    [17]  0.32701  0.44022  0.49039  0.069
+    [18]  0.14333  0.19295  0.21494  0.25439
+    [19]  0.41373  0.20252  0.10672  0
+    [20] -204.25  319.78  851.71  1
+    [21] -0.57143  0.32143  0.069001 -1.725e-05
+    [22]  1920  1080  0.069  4000
+    [23]  5.2673e-05  1.8  9.4811e-05  0
+  VS cb5 'cVSObject' size=208
+    [ 0]  0.95298  1.59e-05  0.30304 -63.458
+    [ 1]  0.09004  0.95482 -0.2832 -45.737
+    [ 2] -0.28935  0.29717  0.90993 -929.12
+    [ 3]  0  0  0  1
+    [ 4]  1  0  0  0
+    [ 5]  0  1  0  0
+    [ 6]  0  0  1  0
+    [ 7]  0  0  0  1
+    [ 8]  1  0  0  1
+    [ 9]  0.8392  0.5265 -0.13619  1
+    [10]  7772.9  7772.9  7772.9  0
+    [11]  0.01  1  0.0010417  0.0018519
+    [12] -0 -50  200  0
+  VS cb4 'cVSMaterial' size=128
+    [ 0]  4  11  0.1  0
+    [ 1]  1  1  1  0.4
+    [ 2]  1  1  1  1
+    [ 3]  0.4  0  0.4  0.4
+    [ 4]  1.9535e+06  1.9535e+06  1.9535e+06  1
+    [ 5]  0.2  0.2  0.2  1
+    [ 6]  1 -1.0204  420  1
+    [ 7]  23560  0.8392  0.5265 -0.13619
+  PS cb2 'cPSScene' size=480
+    [ 0] -1.6677 -2.7824e-05 -0.53032  111.05
+    [ 1]  0.28012  2.9706 -0.88107 -142.29
+    [ 2]  4.9914e-06 -5.1263e-06 -1.5696e-05  0.085029
+    [ 3] -0.28935  0.29717  0.90993 -929.12
+    [ 4] -1.75  0  0  0
+    [ 5]  0  3.1111  0  0
+    [ 6]  0  0 -1.725e-05  0.069001
+    [ 7]  0  0  1  0
+    [ 8]  0.95298  1.59e-05  0.30304 -63.458
+    [ 9]  0.09004  0.95482 -0.2832 -45.737
+    [10] -0.28935  0.29717  0.90993 -929.12
+    [11]  0  0  0  1
+    [12]  0.13769 -0.080799  0.2596 -0.52817
+    [13]  0.14314 -0.22586 -0.14622  0.29747
+    [14]  0.23115  0.18799 -0.064088  0.13039
+    [15]  0  0  0  1
+    [16] -0.5806 -0.7816 -0.87067  0.010548
+    [17]  0.32701  0.44022  0.49039  0.069
+    [18]  0.14333  0.19295  0.21494  0.25439
+    [19]  0.41373  0.20252  0.10672  0
+    [20] -204.25  319.78  851.71  1
+    [21] -0.57143  0.32143  0.069001 -1.725e-05
+    [22]  1920  1080  0.069  4000
+    [23]  5.2673e-05  1.8  9.4811e-05  0
+  PS cb5 'cPSObject' size=208
+    [ 0]  0.95298  1.59e-05  0.30304 -63.458
+    [ 1]  0.09004  0.95482 -0.2832 -45.737
+    [ 2] -0.28935  0.29717  0.90993 -929.12
+    [ 3]  0  0  0  1
+    [ 4]  1  0  0  0
+    [ 5]  0  1  0  0
+    [ 6]  0  0  1  0
+    [ 7]  0  0  0  1
+    [ 8]  1  0  0  1
+    [ 9]  0.8392  0.5265 -0.13619  1
+    [10]  7772.9  7772.9  7772.9  0
+    [11]  0.01  1  0.0010417  0.0018519
+    [12] -0 -50  200  0
+  PS cb0 'cPSSystem' size=64
+    [ 0]  0  0  0  0
+    [ 1]  960  540  0  0
+    [ 2]  960  540  0.0010417  0.0018519
+    [ 3] -0.75847 -0.61685  0.21029  1
+
+--- EID 10830 score=5 far-test(GreaterEqual,nowrite),lut-or-noise-size,quad/tri ---
+  VS=373d93326583dd9b PS=5bdd8598d620c2fd HS=- DS=- idx*inst=6 inst=0
+  outs=2282 960x540x1 a1 m1 B8G8R8A8_TYPELESS; 2285 960x540x1 a1 m1 B8G8R8A8_TYPELESS
+  depth=2241 960x540x1 a1 m1 D32S8_TYPELESS
+  PS t0 res=5477 128x128x1 a1 m6 BC3_UNORM
+  PS t1 res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t2 res=2249 960x540x1 a1 m1 R16G16_TYPELESS
+  blend0 enabled=True src=BlendMultiplier.One dst=BlendMultiplier.One op=BlendOperation.Add
+  depth test=True write=False func=CompareFunction.GreaterEqual stencil=False ref=0
+  VS cb2 'cVSScene' size=480
+    [ 0] -1.6677 -2.7824e-05 -0.53032  111.05
+    [ 1]  0.28012  2.9706 -0.88107 -142.29
+    [ 2]  4.9914e-06 -5.1263e-06 -1.5696e-05  0.085029
+    [ 3] -0.28935  0.29717  0.90993 -929.12
+    [ 4] -1.75  0  0  0
+    [ 5]  0  3.1111  0  0
+    [ 6]  0  0 -1.725e-05  0.069001
+    [ 7]  0  0  1  0
+    [ 8]  0.95298  1.59e-05  0.30304 -63.458
+    [ 9]  0.09004  0.95482 -0.2832 -45.737
+    [10] -0.28935  0.29717  0.90993 -929.12
+    [11]  0  0  0  1
+    [12]  0.13769 -0.080799  0.2596 -0.52817
+    [13]  0.14314 -0.22586 -0.14622  0.29747
+    [14]  0.23115  0.18799 -0.064088  0.13039
+    [15]  0  0  0  1
+    [16] -0.5806 -0.7816 -0.87067  0.010548
+    [17]  0.32701  0.44022  0.49039  0.069
+    [18]  0.14333  0.19295  0.21494  0.25439
+    [19]  0.41373  0.20252  0.10672  0
+    [20] -204.25  319.78  851.71  1
+    [21] -0.57143  0.32143  0.069001 -1.725e-05
+    [22]  1920  1080  0.069  4000
+    [23]  5.2673e-05  1.8  9.4811e-05  0
+  VS cb5 'cVSObject' size=208
+    [ 0]  0.95298  1.59e-05  0.30304 -63.458
+    [ 1]  0.09004  0.95482 -0.2832 -45.737
+    [ 2] -0.28935  0.29717  0.90993 -929.12
+    [ 3]  0  0  0  1
+    [ 4]  1  0  0  0
+    [ 5]  0  1  0  0
+    [ 6]  0  0  1  0
+    [ 7]  0  0  0  1
+    [ 8]  1  0  0  1
+    [ 9]  0.8392  0.5265 -0.13619  1
+    [10]  7772.9  7772.9  7772.9  0
+    [11]  inf  1  0.0010417  0.0018519
+    [12] -0 -0.01  0.01  0
+  VS cb4 'cVSMaterial' size=128
+    [ 0]  4  16  3  3
+    [ 1]  1  1  1  0.4
+    [ 2]  1  1  1  1
+    [ 3]  0.4  0  0.4  0.4
+    [ 4]  1.9535e+06  1.9535e+06  1.9535e+06  1
+    [ 5]  0.2  0.2  0.2  1
+    [ 6]  1 -1.0204  420  1
+    [ 7]  23560  0.8392  0.5265 -0.13619
+  PS cb2 'cPSScene' size=480
+    [ 0] -1.6677 -2.7824e-05 -0.53032  111.05
+    [ 1]  0.28012  2.9706 -0.88107 -142.29
+    [ 2]  4.9914e-06 -5.1263e-06 -1.5696e-05  0.085029
+    [ 3] -0.28935  0.29717  0.90993 -929.12
+    [ 4] -1.75  0  0  0
+    [ 5]  0  3.1111  0  0
+    [ 6]  0  0 -1.725e-05  0.069001
+    [ 7]  0  0  1  0
+    [ 8]  0.95298  1.59e-05  0.30304 -63.458
+    [ 9]  0.09004  0.95482 -0.2832 -45.737
+    [10] -0.28935  0.29717  0.90993 -929.12
+    [11]  0  0  0  1
+    [12]  0.13769 -0.080799  0.2596 -0.52817
+    [13]  0.14314 -0.22586 -0.14622  0.29747
+    [14]  0.23115  0.18799 -0.064088  0.13039
+    [15]  0  0  0  1
+    [16] -0.5806 -0.7816 -0.87067  0.010548
+    [17]  0.32701  0.44022  0.49039  0.069
+    [18]  0.14333  0.19295  0.21494  0.25439
+    [19]  0.41373  0.20252  0.10672  0
+    [20] -204.25  319.78  851.71  1
+    [21] -0.57143  0.32143  0.069001 -1.725e-05
+    [22]  1920  1080  0.069  4000
+    [23]  5.2673e-05  1.8  9.4811e-05  0
+  PS cb5 'cPSObject' size=208
+    [ 0]  0.95298  1.59e-05  0.30304 -63.458
+    [ 1]  0.09004  0.95482 -0.2832 -45.737
+    [ 2] -0.28935  0.29717  0.90993 -929.12
+    [ 3]  0  0  0  1
+    [ 4]  1  0  0  0
+    [ 5]  0  1  0  0
+    [ 6]  0  0  1  0
+    [ 7]  0  0  0  1
+    [ 8]  1  0  0  1
+    [ 9]  0.8392  0.5265 -0.13619  1
+    [10]  7772.9  7772.9  7772.9  0
+    [11]  inf  1  0.0010417  0.0018519
+    [12] -0 -0.01  0.01  0
+  PS cb0 'cPSSystem' size=64
+    [ 0]  0  0  0  0
+    [ 1]  960  540  0  0
+    [ 2]  960  540  0.0010417  0.0018519
+    [ 3] -0.75847 -0.61685  0.21029  1
+
+--- EID 11131 score=5 far-test(GreaterEqual,nowrite),lut-or-noise-size,quad/tri ---
+  VS=29f1d303ba67515c PS=d71c276429eb84c0 HS=- DS=- idx*inst=6 inst=0
+  outs=2282 960x540x1 a1 m1 B8G8R8A8_TYPELESS; 2285 960x540x1 a1 m1 B8G8R8A8_TYPELESS
+  depth=2241 960x540x1 a1 m1 D32S8_TYPELESS
+  PS t0 res=5477 128x128x1 a1 m6 BC3_UNORM
+  PS t1 res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t2 res=2249 960x540x1 a1 m1 R16G16_TYPELESS
+  blend0 enabled=True src=BlendMultiplier.One dst=BlendMultiplier.One op=BlendOperation.Add
+  depth test=True write=False func=CompareFunction.GreaterEqual stencil=False ref=0
+  VS cb2 'cVSScene' size=480
+    [ 0] -1.6677 -2.7824e-05 -0.53032  111.05
+    [ 1]  0.28012  2.9706 -0.88107 -142.29
+    [ 2]  4.9914e-06 -5.1263e-06 -1.5696e-05  0.085029
+    [ 3] -0.28935  0.29717  0.90993 -929.12
+    [ 4] -1.75  0  0  0
+    [ 5]  0  3.1111  0  0
+    [ 6]  0  0 -1.725e-05  0.069001
+    [ 7]  0  0  1  0
+    [ 8]  0.95298  1.59e-05  0.30304 -63.458
+    [ 9]  0.09004  0.95482 -0.2832 -45.737
+    [10] -0.28935  0.29717  0.90993 -929.12
+    [11]  0  0  0  1
+    [12]  0.13769 -0.080799  0.2596 -0.52817
+    [13]  0.14314 -0.22586 -0.14622  0.29747
+    [14]  0.23115  0.18799 -0.064088  0.13039
+    [15]  0  0  0  1
+    [16] -0.5806 -0.7816 -0.87067  0.010548
+    [17]  0.32701  0.44022  0.49039  0.069
+    [18]  0.14333  0.19295  0.21494  0.25439
+    [19]  0.41373  0.20252  0.10672  0
+    [20] -204.25  319.78  851.71  1
+    [21] -0.57143  0.32143  0.069001 -1.725e-05
+    [22]  1920  1080  0.069  4000
+    [23]  5.2673e-05  1.8  9.4811e-05  0
+  VS cb5 'cVSObject' size=208
+    [ 0]  0.95298  1.59e-05  0.30304 -63.458
+    [ 1]  0.09004  0.95482 -0.2832 -45.737
+    [ 2] -0.28935  0.29717  0.90993 -929.12
+    [ 3]  0  0  0  1
+    [ 4]  1  0  0  0
+    [ 5]  0  1  0  0
+    [ 6]  0  0  1  0
+    [ 7]  0  0  0  1
+    [ 8]  1  0  0  1
+    [ 9]  0.8392  0.5265 -0.13619  1
+    [10]  7772.9  7772.9  7772.9  0
+    [11]  1  1  0.0010417  0.0018519
+    [12] -40 -0.01  0.01  0.1
+  PS cb2 'cPSScene' size=480
+    [ 0] -1.6677 -2.7824e-05 -0.53032  111.05
+    [ 1]  0.28012  2.9706 -0.88107 -142.29
+    [ 2]  4.9914e-06 -5.1263e-06 -1.5696e-05  0.085029
+    [ 3] -0.28935  0.29717  0.90993 -929.12
+    [ 4] -1.75  0  0  0
+    [ 5]  0  3.1111  0  0
+    [ 6]  0  0 -1.725e-05  0.069001
+    [ 7]  0  0  1  0
+    [ 8]  0.95298  1.59e-05  0.30304 -63.458
+    [ 9]  0.09004  0.95482 -0.2832 -45.737
+    [10] -0.28935  0.29717  0.90993 -929.12
+    [11]  0  0  0  1
+    [12]  0.13769 -0.080799  0.2596 -0.52817
+    [13]  0.14314 -0.22586 -0.14622  0.29747
+    [14]  0.23115  0.18799 -0.064088  0.13039
+    [15]  0  0  0  1
+    [16] -0.5806 -0.7816 -0.87067  0.010548
+    [17]  0.32701  0.44022  0.49039  0.069
+    [18]  0.14333  0.19295  0.21494  0.25439
+    [19]  0.41373  0.20252  0.10672  0
+    [20] -204.25  319.78  851.71  1
+    [21] -0.57143  0.32143  0.069001 -1.725e-05
+    [22]  1920  1080  0.069  4000
+    [23]  5.2673e-05  1.8  9.4811e-05  0
+  PS cb5 'cPSObject' size=208
+    [ 0]  0.95298  1.59e-05  0.30304 -63.458
+    [ 1]  0.09004  0.95482 -0.2832 -45.737
+    [ 2] -0.28935  0.29717  0.90993 -929.12
+    [ 3]  0  0  0  1
+    [ 4]  1  0  0  0
+    [ 5]  0  1  0  0
+    [ 6]  0  0  1  0
+    [ 7]  0  0  0  1
+    [ 8]  1  0  0  1
+    [ 9]  0.8392  0.5265 -0.13619  1
+    [10]  7772.9  7772.9  7772.9  0
+    [11]  1  1  0.0010417  0.0018519
+    [12] -40 -0.01  0.01  0.1
+  PS cb0 'cPSSystem' size=64
+    [ 0]  0  0  0  0
+    [ 1]  960  540  0  0
+    [ 2]  960  540  0.0010417  0.0018519
+    [ 3] -0.75847 -0.61685  0.21029  1
+
+--- EID 10493 score=4 ps-depth,quad/tri ---
+  VS=bedcaf892a85f584 PS=0ed0c26e2772f89f HS=- DS=- idx*inst=3 inst=0
+  outs=2221 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  depth=2231 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t0 res=2237 1920x1080x1 a1 m1 D32S8_TYPELESS
+  blend0 enabled=False src=BlendMultiplier.One dst=BlendMultiplier.Zero op=BlendOperation.Add
+  depth test=True write=True func=CompareFunction.AlwaysTrue stencil=False ref=10
+  PS cb0 'cPSSystem' size=64
+    [ 0]  0  0  0  0
+    [ 1]  1920  1080  0  0
+    [ 2]  1920  1080  0.00052083  0.00092593
+    [ 3] -0.75847 -0.61685  0.21029  1
+
+--- EID 10575 score=4 far-test(GreaterEqual,nowrite),lut-or-noise-size ---
+  VS=74534ceb6bebf428 PS=7e8e97ceb177a44a HS=- DS=- idx*inst=1632 inst=0
+  outs=2221 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  depth=2231 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t0 res=64100 2048x2048x1 a1 m1 BC3_UNORM
+  PS t1 res=3437 2048x512x1 a1 m1 BC3_UNORM
+  PS t2 res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS
+  PS t3 res=125 8x8x1 a1 m1 B8G8R8A8_UNORM
+  blend0 enabled=True src=BlendMultiplier.One dst=BlendMultiplier.InvSrcAlpha op=BlendOperation.Add
+  depth test=True write=False func=CompareFunction.GreaterEqual stencil=False ref=0
+  VS cb2 'cVSScene' size=480
+    [ 0] -1.6677 -2.7824e-05 -0.53032  111.05
+    [ 1]  0.28012  2.9706 -0.88107 -142.29
+    [ 2]  4.9914e-06 -5.1263e-06 -1.5696e-05  0.085029
+    [ 3] -0.28935  0.29717  0.90993 -929.12
+    [ 4] -1.75  0  0  0
+    [ 5]  0  3.1111  0  0
+    [ 6]  0  0 -1.725e-05  0.069001
+    [ 7]  0  0  1  0
+    [ 8]  0.95298  1.59e-05  0.30304 -63.458
+    [ 9]  0.09004  0.95482 -0.2832 -45.737
+    [10] -0.28935  0.29717  0.90993 -929.12
+    [11]  0  0  0  1
+    [12]  0.13769 -0.080799  0.2596 -0.52817
+    [13]  0.14314 -0.22586 -0.14622  0.29747
+    [14]  0.23115  0.18799 -0.064088  0.13039
+    [15]  0  0  0  1
+    [16] -0.5806 -0.7816 -0.87067  0.010548
+    [17]  0.32701  0.44022  0.49039  0.069
+    [18]  0.14333  0.19295  0.21494  0.25439
+    [19]  0.41373  0.20252  0.10672  0
+    [20] -204.25  319.78  851.71  1
+    [21] -0.57143  0.32143  0.069001 -1.725e-05
+    [22]  1920  1080  0.069  4000
+    [23]  5.2673e-05  1.8  9.4811e-05  0
+  VS cb5 'cVSObject' size=208
+    [ 0]  3621.3  0.024167  1151.5  0.0015935
+    [ 1]  342.15  1451.3 -1076.2  95.693
+    [ 2] -1099.5  451.7  3457.7  29.783
+    [ 3]  0  0  0  1
+    [ 4]  3800  0  0 -204.25
+    [ 5]  0  1520  0  420
+    [ 6]  0  0  3800  851.71
+    [ 7]  0  0  0  1
+    [ 8]  0  0  0  1
+    [ 9] -0.8392 -0.5265  0.13619  1
+    [10]  7772.9  7772.9  7772.9  0
+    [11]  0  0  0  0
+    [12]  0  0  0  0
+  VS cb4 'cVSMaterial' size=128
+    [ 0]  0.8275  0.54517 -0.13429  0.24145
+    [ 1]  0.43909  0.024462  0.59688  3.355e+06
+    [ 2]  3.187e+06  1.0714  0.60981  0.9
+    [ 3]  5  3.3218e+05  0.40245  0.98
+    [ 4]  0.71593  0.20736  15  1.3396e+06
+    [ 5]  20  0.58532  1.0714  1
+    [ 6]  0.02 -1.0204  1513.8  1603.9
+    [ 7]  0  0.78042  25  1772
+  PS cb2 'cPSScene' size=480
+    [ 0] -1.6677 -2.7824e-05 -0.53032  111.05
+    [ 1]  0.28012  2.9706 -0.88107 -142.29
+    [ 2]  4.9914e-06 -5.1263e-06 -1.5696e-05  0.085029
+    [ 3] -0.28935  0.29717  0.90993 -929.12
+    [ 4] -1.75  0  0  0
+    [ 5]  0  3.1111  0  0
+    [ 6]  0  0 -1.725e-05  0.069001
+    [ 7]  0  0  1  0
+    [ 8]  0.95298  1.59e-05  0.30304 -63.458
+    [ 9]  0.09004  0.95482 -0.2832 -45.737
+    [10] -0.28935  0.29717  0.90993 -929.12
+    [11]  0  0  0  1
+    [12]  0.13769 -0.080799  0.2596 -0.52817
+    [13]  0.14314 -0.22586 -0.14622  0.29747
+    [14]  0.23115  0.18799 -0.064088  0.13039
+    [15]  0  0  0  1
+    [16] -0.5806 -0.7816 -0.87067  0.010548
+    [17]  0.32701  0.44022  0.49039  0.069
+    [18]  0.14333  0.19295  0.21494  0.25439
+    [19]  0.41373  0.20252  0.10672  0
+    [20] -204.25  319.78  851.71  1
+    [21] -0.57143  0.32143  0.069001 -1.725e-05
+    [22]  1920  1080  0.069  4000
+    [23]  5.2673e-05  1.8  9.4811e-05  0
+  PS cb5 'cPSObject' size=208
+    [ 0]  3621.3  0.024167  1151.5  0.0015935
+    [ 1]  342.15  1451.3 -1076.2  95.693
+    [ 2] -1099.5  451.7  3457.7  29.783
+    [ 3]  0  0  0  1
+    [ 4]  3800  0  0 -204.25
+    [ 5]  0  1520  0  420
+    [ 6]  0  0  3800  851.71
+    [ 7]  0  0  0  1
+    [ 8]  0  0  0  1
+    [ 9] -0.8392 -0.5265  0.13619  1
+    [10]  7772.9  7772.9  7772.9  0
+    [11]  0  0  0  0
+    [12]  0  0  0  0
+  PS cb4 'cPSMaterial' size=128
+    [ 0]  0.8275  0.54517 -0.13429  0.24145
+    [ 1]  0.43909  0.024462  0.59688  3.355e+06
+    [ 2]  3.187e+06  1.0714  0.60981  0.9
+    [ 3]  5  3.3218e+05  0.40245  0.98
+    [ 4]  0.71593  0.20736  15  1.3396e+06
+    [ 5]  20  0.58532  1.0714  1
+    [ 6]  0.02 -1.0204  1513.8  1603.9
+    [ 7]  0  0.78042  25  1772
+  PS cb0 'cPSSystem' size=64
+    [ 0]  0  0  0  0
+    [ 1]  1920  1080  0  0
+    [ 2]  1920  1080  0.00052083  0.00092593
+    [ 3] -0.75847 -0.61685  0.21029  1
+
+--- EID 10720 score=4 ps-depth,quad/tri ---
+  VS=57d72951762d55b4 PS=6fae854ac69c9837 HS=- DS=- idx*inst=3 inst=0
+  outs=2249 960x540x1 a1 m1 R16G16_TYPELESS
+  depth=2241 960x540x1 a1 m1 D32S8_TYPELESS
+  PS t0 res=2231 1920x1080x1 a1 m1 D32S8_TYPELESS
+  blend0 enabled=False src=BlendMultiplier.One dst=BlendMultiplier.Zero op=BlendOperation.Add
+  depth test=True write=True func=CompareFunction.AlwaysTrue stencil=False ref=1
+  PS cb5 'cPSObject' size=208
+    [ 0]  0.95298  1.59e-05  0.30304 -63.458
+    [ 1]  0.09004  0.95482 -0.2832 -45.737
+    [ 2] -0.28935  0.29717  0.90993 -929.12
+    [ 3]  0  0  0  1
+    [ 4]  0.95298  1.59e-05  0.30304 -63.458
+    [ 5]  0.09004  0.95482 -0.2832 -45.737
+    [ 6] -0.28935  0.29717  0.90993 -929.12
+    [ 7]  0  0  0  1
+    [ 8]  0  0  2.0186e-39  0
+    [ 9]  0.8392  0.5265 -0.13619  1
+    [10]  7772.9  7772.9  7772.9  0
+    [11]  0.00026042  0.00046296  0  0
+    [12]  0  0  0  0
+  PS cb0 'cPSSystem' size=64
+    [ 0]  0  0  0  0
+    [ 1]  960  540  0  0
+    [ 2]  960  540  0.0010417  0.0018519
+    [ 3] -0.75847 -0.61685  0.21029  1
+
+--- EID 11212 score=4 ps-depth,quad/tri ---
+  VS=bae7a5c2e694980a PS=557bfb449acedfec HS=- DS=- idx*inst=3 inst=0
+  outs=2221 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  depth=2231 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t0 res=2282 960x540x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t1 res=2237 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t2 res=2249 960x540x1 a1 m1 R16G16_TYPELESS
+  PS t3 res=2285 960x540x1 a1 m1 B8G8R8A8_TYPELESS
+  blend0 enabled=True src=BlendMultiplier.One dst=BlendMultiplier.SrcAlpha op=BlendOperation.Add
+  depth test=False write=True func=CompareFunction.Less stencil=False ref=1
+  VS cb5 'cVSObject' size=208
+    [ 0]  0.95298  1.59e-05  0.30304 -63.458
+    [ 1]  0.09004  0.95482 -0.2832 -45.737
+    [ 2] -0.28935  0.29717  0.90993 -929.12
+    [ 3]  0  0  0  1
+    [ 4]  0.95298  1.59e-05  0.30304 -63.458
+    [ 5]  0.09004  0.95482 -0.2832 -45.737
+    [ 6] -0.28935  0.29717  0.90993 -929.12
+    [ 7]  0  0  0  1
+    [ 8]  0  0  2.0186e-39  0
+    [ 9]  1920  1080  0.00052083  0.00092593
+    [10]  7772.9  7772.9  7772.9  0
+    [11]  0.00026042  0.00046296  0  0
+    [12]  0  0  0  0
+  PS cb2 'cPSScene' size=480
+    [ 0] -1.6677 -2.7824e-05 -0.53032  111.05
+    [ 1]  0.28012  2.9706 -0.88107 -142.29
+    [ 2]  4.9914e-06 -5.1263e-06 -1.5696e-05  0.085029
+    [ 3] -0.28935  0.29717  0.90993 -929.12
+    [ 4] -1.75  0  0  0
+    [ 5]  0  3.1111  0  0
+    [ 6]  0  0 -1.725e-05  0.069001
+    [ 7]  0  0  1  0
+    [ 8]  0.95298  1.59e-05  0.30304 -63.458
+    [ 9]  0.09004  0.95482 -0.2832 -45.737
+    [10] -0.28935  0.29717  0.90993 -929.12
+    [11]  0  0  0  1
+    [12]  0.13769 -0.080799  0.2596 -0.52817
+    [13]  0.14314 -0.22586 -0.14622  0.29747
+    [14]  0.23115  0.18799 -0.064088  0.13039
+    [15]  0  0  0  1
+    [16] -0.5806 -0.7816 -0.87067  0.010548
+    [17]  0.32701  0.44022  0.49039  0.069
+    [18]  0.14333  0.19295  0.21494  0.25439
+    [19]  0.41373  0.20252  0.10672  0
+    [20] -204.25  319.78  851.71  1
+    [21] -0.57143  0.32143  0.069001 -1.725e-05
+    [22]  1920  1080  0.069  4000
+    [23]  5.2673e-05  1.8  9.4811e-05  0
+  PS cb5 'cPSObject' size=208
+    [ 0]  0.95298  1.59e-05  0.30304 -63.458
+    [ 1]  0.09004  0.95482 -0.2832 -45.737
+    [ 2] -0.28935  0.29717  0.90993 -929.12
+    [ 3]  0  0  0  1
+    [ 4]  0.95298  1.59e-05  0.30304 -63.458
+    [ 5]  0.09004  0.95482 -0.2832 -45.737
+    [ 6] -0.28935  0.29717  0.90993 -929.12
+    [ 7]  0  0  0  1
+    [ 8]  0  0  2.0186e-39  0
+    [ 9]  1920  1080  0.00052083  0.00092593
+    [10]  7772.9  7772.9  7772.9  0
+    [11]  0.00026042  0.00046296  0  0
+    [12]  0  0  0  0
+
+--- EID 11462 score=4 ps-depth,quad/tri ---
+  VS=bc592d384afb0671 PS=a4cc73f29a69b274 HS=- DS=- idx*inst=3 inst=0
+  outs=2221 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  depth=2231 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t0 res=2237 1920x1080x1 a1 m1 D32S8_TYPELESS
+  blend0 enabled=False src=BlendMultiplier.One dst=BlendMultiplier.Zero op=BlendOperation.Add
+  depth test=False write=True func=CompareFunction.Less stencil=False ref=1
+  PS cb2 'cPSScene' size=480
+    [ 0] -1.6677 -2.7824e-05 -0.53032  111.05
+    [ 1]  0.28012  2.9706 -0.88107 -142.29
+    [ 2]  4.9914e-06 -5.1263e-06 -1.5696e-05  0.085029
+    [ 3] -0.28935  0.29717  0.90993 -929.12
+    [ 4] -1.75  0  0  0
+    [ 5]  0  3.1111  0  0
+    [ 6]  0  0 -1.725e-05  0.069001
+    [ 7]  0  0  1  0
+    [ 8]  0.95298  1.59e-05  0.30304 -63.458
+    [ 9]  0.09004  0.95482 -0.2832 -45.737
+    [10] -0.28935  0.29717  0.90993 -929.12
+    [11]  0  0  0  1
+    [12]  0.13769 -0.080799  0.2596 -0.52817
+    [13]  0.14314 -0.22586 -0.14622  0.29747
+    [14]  0.23115  0.18799 -0.064088  0.13039
+    [15]  0  0  0  1
+    [16] -0.5806 -0.7816 -0.87067  0.010548
+    [17]  0.32701  0.44022  0.49039  0.069
+    [18]  0.14333  0.19295  0.21494  0.25439
+    [19]  0.41373  0.20252  0.10672  0
+    [20] -204.25  319.78  851.71  1
+    [21] -0.57143  0.32143  0.069001 -1.725e-05
+    [22]  1920  1080  0.069  4000
+    [23]  5.2673e-05  1.8  9.4811e-05  0
+  PS cb5 'cPSObject' size=208
+    [ 0]  0.95298  1.59e-05  0.30304 -63.458
+    [ 1]  0.09004  0.95482 -0.2832 -45.737
+    [ 2] -0.28935  0.29717  0.90993 -929.12
+    [ 3]  0  0  0  1
+    [ 4]  0.95298  1.59e-05  0.30304 -63.458
+    [ 5]  0.09004  0.95482 -0.2832 -45.737
+    [ 6] -0.28935  0.29717  0.90993 -929.12
+    [ 7]  0  0  0  1
+    [ 8]  0  0  2.0186e-39  0
+    [ 9]  8.75  30  0.035926  1
+    [10]  3.9024  3.913  0.3619  0
+    [11]  1  1  1  1
+    [12] -0.0010417 -0.0018519  0.5125  0.51111
+  PS cb0 'cPSSystem' size=64
+    [ 0]  0  0  0  0
+    [ 1]  1920  1080  0  0
+    [ 2]  1920  1080  0.00052083  0.00092593
+    [ 3] -0.75847 -0.61685  0.21029  1
+
+--- EID 11593 score=4 quad/tri,scene-copy(11463) ---
+  VS=8445c1227637ff7c PS=223322ed5a0638a2 HS=- DS=- idx*inst=3 inst=0
+  outs=2221 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  depth=2231 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t0 res=2224 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS <copy dst at EID [10667, 11463, 11835, 11852]>
+  PS t1 res=2432 480x270x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t2 res=2415 480x270x1 a1 m1 B8G8R8A8_TYPELESS
+  blend0 enabled=False src=BlendMultiplier.One dst=BlendMultiplier.Zero op=BlendOperation.Add
+  depth test=False write=True func=CompareFunction.Less stencil=False ref=1
+  PS cb5 'cPSObject' size=208
+    [ 0]  0.95298  1.59e-05  0.30304 -63.458
+    [ 1]  0.09004  0.95482 -0.2832 -45.737
+    [ 2] -0.28935  0.29717  0.90993 -929.12
+    [ 3]  0  0  0  1
+    [ 4]  0.95298  1.59e-05  0.30304 -63.458
+    [ 5]  0.09004  0.95482 -0.2832 -45.737
+    [ 6] -0.28935  0.29717  0.90993 -929.12
+    [ 7]  0  0  0  1
+    [ 8]  0  0  2.0186e-39  0
+    [ 9]  1  0.26667  0.17963  1
+    [10]  1.375  0.26667  1.3636  0
+    [11]  0  0  0.99948  0.99907
+    [12] -0.0010417 -0.0018519  0.5125  0.51111
+  PS cb0 'cPSSystem' size=64
+    [ 0]  0  0  0  0
+    [ 1]  1920  1080  0  0
+    [ 2]  1920  1080  0.00052083  0.00092593
+    [ 3] -0.75847 -0.61685  0.21029  1
+
+--- EID 11851 score=4 quad/tri,scene-copy(11835) ---
+  VS=f0feb64b1606e53b PS=47d41359f6b415ce HS=- DS=- idx*inst=3 inst=0
+  outs=2221 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  depth=2231 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t0 res=2224 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS <copy dst at EID [10667, 11463, 11835, 11852]>
+  PS t1 res=1578 256x16x1 a1 m1 B8G8R8A8_TYPELESS
+  PS t2 res=2420 480x270x1 a1 m1 B8G8R8A8_TYPELESS
+  blend0 enabled=False src=BlendMultiplier.One dst=BlendMultiplier.Zero op=BlendOperation.Add
+  depth test=False write=True func=CompareFunction.Less stencil=False ref=1
+  PS cb0 'cPSSystem' size=64
+    [ 0]  0  0  0  0
+    [ 1]  1920  1080  0  0
+    [ 2]  1920  1080  0.00052083  0.00092593
+    [ 3] -0.75847 -0.61685  0.21029  1
+
+--- EID 11858 score=4 quad/tri,scene-copy(11852) ---
+  VS=c3f1cdf25af5e887 PS=b728ad3ba40157d9 HS=- DS=- idx*inst=3 inst=0
+  outs=2221 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  depth=2231 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t0 res=2224 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS <copy dst at EID [10667, 11463, 11835, 11852]>
+  blend0 enabled=False src=BlendMultiplier.One dst=BlendMultiplier.Zero op=BlendOperation.Add
+  depth test=False write=True func=CompareFunction.Less stencil=False ref=1
+  PS cb0 'cPSSystem' size=64
+    [ 0]  0  0  0  0
+    [ 1]  1920  1080  0  0
+    [ 2]  1920  1080  0.00052083  0.00092593
+    [ 3] -0.75847 -0.61685  0.21029  1
+
+--- EID 11909 score=2 lut-or-noise-size,quad/tri ---
+  VS=9c556834204b7bea PS=194a8c02df0ee052 HS=- DS=- idx*inst=4 inst=0
+  outs=2221 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  depth=2231 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t0 res=5449 512x512x1 a1 m8 BC3_UNORM
+  blend0 enabled=True src=BlendMultiplier.SrcAlpha dst=BlendMultiplier.InvSrcAlpha op=BlendOperation.Add
+  depth test=False write=True func=CompareFunction.Less stencil=False ref=1
+  VS cb5 'cVSObject' size=208
+    [ 0]  0.95298  1.59e-05  0.30304 -63.458
+    [ 1]  0.09004  0.95482 -0.2832 -45.737
+    [ 2] -0.28935  0.29717  0.90993 -929.12
+    [ 3]  0  0  0  1
+    [ 4]  0.1  0  0 -41.868
+    [ 5]  0  0.1  0  20.423
+    [ 6]  0  0  0.1  0
+    [ 7]  0  0  0  1
+    [ 8]  0  0  2.0186e-39  0
+    [ 9]  1  1  1  0
+    [10]  0  0  0  0
+    [11]  2  4  1  0.5
+    [12]  0  0  1  1
+  VS cb3 'cVSLight' size=176
+    [ 0]  0  0  0  0
+    [ 1]  0.94971  1  1  0
+    [ 2]  0  0  0  0
+    [ 3]  0.7  0.7  0.7  0
+    [ 4]  2.7575e-40  0  1.9058e-42  1.0762e-42
+    [ 5]  0  0  0  0
+    [ 6]  0.066667 -29  1.1487  0
+    [ 7]  0  0.1  0.00025  4000
+    [ 8]  0.066667 -49.207  1.1487  0
+    [ 9]  1.9142e-42  1.0762e-42  0  0
+    [10]  0  0  0  0
+  VS cb7 'cVSWork' size=576
+    [ 0]  1  0  0  0
+    [ 1]  0  1  0  0
+    [ 2]  0  0  1  0
+    [ 3]  0  0  0  1
+    [ 4]  0.015625  0 -0  0
+    [ 5]  0  0.027778  0  0
+    [ 6] -0  0  0.00025  0.97501
+    [ 7]  0  0  0  1
+    [ 8]  0.95298  0.09004 -0.28935 -204.25
+    [ 9]  1.5907e-05  0.95482  0.29717  319.78
+    [10]  0.30304 -0.2832  0.90993  851.71
+    [11] -0  0 -0  1
+    [12]  0  0  0  0
+    [13]  0  0  0  0
+    [14]  0  0  0  0
+    [15]  0  0  0  0
+    [16] -16.426  7.219  44.597  54.468
+    [17]  7.219  16.426  3.0628  2.5819
+    [18]  44.597  3.0628 -314.08  566.81
+    [19]  54.468  2.5819  566.81  3936.1
+    [20] -17.073  7.5109  40.109  47.246
+    [21]  7.5109  17.073  3.4755  3.2259
+    [22]  40.109  3.4755 -291.21  779
+    [23]  47.246  3.2259  779  3772.1
+
+--- EID 11934 score=2 lut-or-noise-size,quad/tri ---
+  VS=4c7fe9e5425c49a7 PS=d7f0ff9cec9920e1 HS=- DS=- idx*inst=6 inst=0
+  outs=2221 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  depth=2231 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t0 res=2794 128x128x1 a1 m6 BC1_UNORM
+  PS t1 res=109 1x1x1 a1 m1 B8G8R8A8_UNORM
+  PS t2 res=128597 256x256x1 a1 m7 BC1_UNORM
+  PS t3 res=2790 64x64x1 a1 m5 BC1_UNORM
+  blend0 enabled=True src=BlendMultiplier.SrcAlpha dst=BlendMultiplier.One op=BlendOperation.Add
+  depth test=False write=True func=CompareFunction.Less stencil=False ref=1
+  VS cb5 'cVSObject' size=208
+    [ 0]  0.95298  1.59e-05  0.30304 -63.458
+    [ 1]  0.09004  0.95482 -0.2832 -45.737
+    [ 2] -0.28935  0.29717  0.90993 -929.12
+    [ 3]  0  0  0  1
+    [ 4]  91.752  28.487 -0.61785  39.472
+    [ 5]  8.0273  120.99  0.33412 -20.624
+    [ 6]  92.102 -38.924  0.58638 -0.1466
+    [ 7]  0  0  0  1
+    [ 8]  0  0  2.0186e-39  0
+    [ 9]  1  1  1  0
+    [10]  0  0  0  0
+    [11]  2  4  1  0.5
+    [12]  0  0  1  1
+  VS cb3 'cVSLight' size=176
+    [ 0]  0  0  0  0
+    [ 1]  0.94971  1  1  0.3999
+    [ 2]  0  0  0  0
+    [ 3]  0.7  0.7  0.7  0
+    [ 4]  2.7575e-40  0  1.9058e-42  1.0762e-42
+    [ 5]  0  0  0  0
+    [ 6]  0.066667 -29  1.1487  0
+    [ 7]  0  0.1  0.00025  4000
+    [ 8]  0.066667 -49.207  1.1487  0
+    [ 9]  1.9142e-42  1.0762e-42  0  0
+    [10]  0  0  0  0
+  VS cb4 'cVSMaterial' size=128
+    [ 0]  0.5  0.5  0  0
+    [ 1]  1  1  0.5  0.5
+    [ 2]  0  0  1  1
+    [ 3]  0.5  0.5  0  0
+    [ 4]  1  1  0.5  0.5
+    [ 5]  0  0  300  300
+    [ 6]  1  0  1  0.5
+    [ 7]  0.28935 -0.29717 -0.90993  0
+  VS cb7 'cVSWork' size=576
+    [ 0]  1  0  0  0
+    [ 1]  0  1  0  0
+    [ 2]  0  0  1  0
+    [ 3]  0  0  0  1
+    [ 4]  2.4605  0 -0  0
+    [ 5]  0  4.3742  0  0
+    [ 6] -0  0  1.25e-05  0.048313
+    [ 7]  0  0 -1  135
+    [ 8]  0.95298  0.09004 -0.28935 -204.25
+    [ 9]  1.5907e-05  0.95482  0.29717  319.78
+    [10]  0.30304 -0.2832  0.90993  851.71
+    [11] -0  0 -0  1
+    [12]  0  0  0  0
+    [13]  0  0  0  0
+    [14]  0  0  0  0
+    [15]  0  0  0  0
+    [16] -16.426  7.219  44.597  54.468
+    [17]  7.219  16.426  3.0628  2.5819
+    [18]  44.597  3.0628 -314.08  566.81
+    [19]  54.468  2.5819  566.81  3936.1
+    [20] -17.073  7.5109  40.109  47.246
+    [21]  7.5109  17.073  3.4755  3.2259
+    [22]  40.109  3.4755 -291.21  779
+    [23]  47.246  3.2259  779  3772.1
+  PS cb4 'cPSMaterial' size=128
+    [ 0]  0.5  0.5  0  0
+    [ 1]  1  1  0.5  0.5
+    [ 2]  0  0  1  1
+    [ 3]  0.5  0.5  0  0
+    [ 4]  1  1  0.5  0.5
+    [ 5]  0  0  300  300
+    [ 6]  1  0  1  0.5
+    [ 7]  0.28935 -0.29717 -0.90993  0
+  PS cb0 'cPSSystem' size=64
+    [ 0]  0  0  0  0
+    [ 1]  1920  1080  0  0
+    [ 2]  1920  1080  0.00052083  0.00092593
+    [ 3] -0.75847 -0.61685  0.21029  1
+
+--- EID 11646 score=1 quad/tri ---
+  VS=89e0f6baa7d6c9df PS=15ec856fdd2eaa32 HS=- DS=- idx*inst=3 inst=0
+  outs=2221 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+  depth=2231 1920x1080x1 a1 m1 D32S8_TYPELESS
+  PS t0 res=2282 960x540x1 a1 m1 B8G8R8A8_TYPELESS
+  blend0 enabled=True src=BlendMultiplier.One dst=BlendMultiplier.SrcAlpha op=BlendOperation.Add
+  depth test=False write=True func=CompareFunction.Less stencil=False ref=1
+  PS cb5 'cPSObject' size=208
+    [ 0]  0.95298  1.59e-05  0.30304 -63.458
+    [ 1]  0.09004  0.95482 -0.2832 -45.737
+    [ 2] -0.28935  0.29717  0.90993 -929.12
+    [ 3]  0  0  0  1
+    [ 4]  0.95298  1.59e-05  0.30304 -63.458
+    [ 5]  0.09004  0.95482 -0.2832 -45.737
+    [ 6] -0.28935  0.29717  0.90993 -929.12
+    [ 7]  0  0  0  1
+    [ 8]  0  0  2.0186e-39  0
+    [ 9]  1  0.26667  0.17963  1
+    [10]  1.375  0.26667  1.3636  0
+    [11]  0  0  0.99948  0.99907
+    [12]  0  0  1  1
+
+DONE_SKY_SCAN

@@ -292,6 +292,20 @@ So Fox's "GI" is **baked spherical-harmonic light probes** (authored volumes ble
 
 **VERIFIED (tests/emu/sun_emu.cpp, `water_ocean_mb_combine`, 2560×1440, RTX 4060):** `src/shaders/custom/sun_light_ps.hlsl` (our copy of the ES variant, mode 0) vs Fox's own DXBC on the same exported draw: on the 2.70 M geometry channels the mean absolute difference is 1.4e-6, 12 channels differ by more than 1 % (the cascade-blend noise), 0 non-finite. Sky pixels differ only because the replay has no depth test (never drawn in-game). Cost on the same frame: Fox 0.33 ms, ours in soft mode 1.4 ms for all 3.7 M pixels (in-game the sky is culled).
 
+### Local lights already have shadow maps for some lights (Phase 5b recon 2026-10-08, captures `light_lantern_table_night`, `light_campfire_night`, tool `rdc_find_ambient.py` + asm dumps)
+
+**VERIFIED (lantern-table night capture, 1920x1080, EIDs in `analysis/frames/rdc_ambient_light_lantern_table_night.txt`, `rdc_usage_lantern_res254/2229.txt`):** after the ambient (EID 4011) and before the sun (12538) Fox draws its local lights additively into the same two light buffers, one volume mesh per light (stencil pre-pass + light draw per light, two draws per light):
+
+| PS | Fox source | Volume | `t3 g_ShadowTexture` |
+|---|---|---|---|
+| `ba4c81e1f2d4e250` (VS `124e29ce…`) | point/spot without shadow | 36-index box | **none**: a 4x4 dummy texture. Drawn twice = 2 lights in this frame |
+| `fd5e07cb10796392` (VS `e0349b83…`) | `Lighting_Spot_NA_ps` (spot with shadow) | 90-index cone | **1024x1024 D24S8** shadow map (res 254), cleared at EID 4087 and filled by **279 DrawIndexed** (the caster pass) just before the light |
+| `226e94c143753ba4` (VS `fa1ba70c…`) | `SSLighting2_Point_ps` (point with shadow) | 36-index box | **2048x1024 D24S8** shadow map (res 2229), cleared at EID 6946, **51 DrawIndexed** casters |
+
+So Fox *does* render per-light shadow maps (spot 1024², point 2048x1024 atlas), but only for some lights per frame (1 spot + 1 point here, the other two lights used the unshadowed variant): a per-frame shadow budget, chosen by the engine, not a missing feature. The campfire capture shows the same shader set (`fd5e07…`, `226e94…`, no `ba4c81…`). **HYPOTHESIS:** the choice is a per-light "casts shadow" flag plus a count limit set by game data / settings; not yet found where.
+
+**VERIFIED (sky scans `sky_sun_clear_day`, `sky_twilight_africa`, `sky_overcast_day`):** the sky draw list is the same in clear, twilight and overcast frames: `Sky_Draw_TppBaked` `050f9005…` first after the combine, then the cloud layers (`7e8e97ce…` constant sky clouds in day / overcast; stars only at night), so the sky model is one pipeline for all weather and the weather lives in the textures and constants it reads.
+
 ## Depth
 
 **VERIFIED (2026-10-02 Extra High):** DSVs:
