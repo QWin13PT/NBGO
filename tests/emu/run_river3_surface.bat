@@ -28,6 +28,18 @@ set EMU_TAG=_port
 "%OUT%\water_emu.exe" %CAP% "%OUT%" >nul
 python tests\emu\port_check.py "%OUT%\emu_%CAP%_ours_plain.bgra" "%OUT%\emu_%CAP%_ours_port.bgra"
 set ERR=%ERRORLEVEL%
+REM the same check on the Afghanistan capture (waterfall pool, 2560 x 1440)
+set "CAP2=water_river_afegan"
+set EMU_PS_FILE=
+set EMU_PS_DEFS=
+set EMU_TAG=_plain
+"%OUT%\water_emu.exe" %CAP2% "%OUT%" >nul
+set EMU_PS_FILE=src/shaders/custom/river3_surface_ps.hlsl
+set EMU_PS_DEFS=MGSVCS_RIVER_RIPPLE=1;MGSVCS_RIVER_V3=0
+set EMU_TAG=_port
+"%OUT%\water_emu.exe" %CAP2% "%OUT%" >nul
+python tests\emu\port_check.py "%OUT%\emu_%CAP2%_ours_plain.bgra" "%OUT%\emu_%CAP2%_ours_port.bgra"
+if errorlevel 1 set ERR=1
 set EMU_PS_DEFS=MGSVCS_RIVER_RIPPLE=1;MGSVCS_RIVER_V3=1
 set EMU_TESS=0.12
 set EMU_RIVER3=%DUMP%

@@ -4,9 +4,15 @@
 // Passes, dispatched by the plugin at the first main-pass river draw of a frame (before Fox's river meshes):
 //   obs_main     (one thread per 2x2 depth pixels) Fox depth -> world position -> height above the terrain heightmap.
 //                A pixel clearly above it, near the river surface, is a prop or body (rock, log, Snake): max-encoded
-//                top height into u1; a pixel on the terrain is a "clear" observation (value 1).
+//                top height into u1; a pixel on (or below) the terrain is a "clear" observation (value 1). The heightmap
+//                is not exact everywhere (Afghanistan: rock beds sit 0.1-0.5 m off it), so "clear" means "not a prop",
+//                not "within 12 cm of the terrain": otherwise a prop that left (Snake) would never be forgotten.
+//                Also marks the waterline contact map u7 (0.25 m cells): depth pixels 3-50 cm above the river surface,
+//                independent of the heightmap (legs, rock edges, logs) for the wave field.
 //   prep_main    per cell: terrain bed (u0), persistent obstacle state (u5), geometry (u2): x = depth H (0 if not
 //                fluid), y = kind, zw = authored flow (m/s) scaled by the reach slope. Resets cells the window just wrapped.
+//                A prop only becomes an OBSTACLE once it has been there for about two seconds (static coverage w > 0.7):
+//                a wading body passes through cells without ever becoming a wall, a rock is a wall at first sight.
 //   div_main     per cell: divergence of the authored discharge q* = H * u0 across open faces -> u4
 //   gs_main      one red-black Gauss-Seidel (SOR) half sweep on the pressure p (u3); the plugin runs K x 2 per frame,
 //                warm-started: the geometry is mostly static, so the solution converges over frames
@@ -26,9 +32,10 @@ RWTexture2D<uint> g_obsMax : register(u1);      // 0 nothing seen, 1 terrain see
 RWTexture2D<float4> g_geom : register(u2);
 RWTexture2D<float> g_p : register(u3);
 RWTexture2D<float4> g_rhs : register(u4);        // x rhs, y open face count, z open mask (bit0 L, 1 R, 2 B, 3 T)
-RWStructuredBuffer<float2> g_obsState : register(u5);   // x top height (-1e9 = none), y age (frames)
+RWStructuredBuffer<float4> g_obsState : register(u5);   // x top height (-1e9 = none), y frames since observed, z clear streak (frames), w static coverage (-1 = unknown)
 RWBuffer<int> g_centre : register(u6);
-RWTexture2D<float4> g_flow : register(u7);
+RWTexture2D<float4> g_flow : register(u7);       // vel_main
+RWTexture2D<uint> g_contact : register(u7);      // obs_main only: waterline contact map, 512 x 512 (0.25 m cells)
 
 static const int2 kDir[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };   // L R B T (world x, z)
 
@@ -70,7 +77,13 @@ void obs_main(uint3 id : SV_DispatchThreadID)
         return;   // not under a river mesh
     }
     float above = wp.y - TerrainHeight(wp.xz);
-    if (above > r2.x && wp.y < rm.w + r2.y)
+    float dy = wp.y - rm.w;                 // height above the river surface
+    if (r8.x > 0.0 && dy > 0.03 && dy < 0.5)
+    {
+        // waterline contact: something that stands in the water here (legs, a rock's edge, a log): independent of the heightmap
+        g_contact[uint2(int2(floor(wp.xz / (0.5 * r0.x))) & 511)] = 1u;
+    }
+    if (above > r2.x && dy < r2.y)
     {
         InterlockedMax(g_obsMax[TexelOf(c)], EncodeH(wp.y));
         if (r3.w > 0.5)
@@ -78,12 +91,17 @@ void obs_main(uint3 id : SV_DispatchThreadID)
             InterlockedAdd(g_centre[11], 1);
         }
     }
-    else if (abs(above) < 0.12)
+    else if (above <= r2.x)
     {
-        InterlockedMax(g_obsMax[TexelOf(c)], 1u);   // the heightmap is what the camera sees here: no prop
+        InterlockedMax(g_obsMax[TexelOf(c)], 1u);   // not a prop: what the camera sees here is the ground (or a rock bed)
         if (r3.w > 0.5)
         {
             InterlockedAdd(g_centre[12], 1);
+            if (dy < -0.02)
+            {
+                // how far the visible bed is from the heightmap, 10 cm bins from -1.5 m (log: median / p10 / p90)
+                InterlockedAdd(g_centre[32 + clamp((int)floor((above + 1.5) * 10.0), 0, 29)], 1);
+            }
         }
     }
 }
@@ -139,18 +157,33 @@ void prep_main(uint3 id : SV_DispatchThreadID)
     float bed = terrain ? TerrainHeight(xz) : 0.0;
     g_bed[id.xy] = bed;
 
-    // persistent obstacle state: a prop is kept until the terrain is seen there again
+    // persistent obstacle state. A prop is remembered while the cell is out of sight and forgotten after three frames in which
+    // the camera sees the ground there. w = how long the prop has been there (EMA over ~1.5 s of "prop seen" frames): a body
+    // walking through a cell never reaches 0.7, a rock does at first sight (a cell without history takes its first value).
     uint o = g_obsMax[id.xy];
     g_obsMax[id.xy] = 0u;
     uint si = id.y * RN + id.x;
-    float2 os = wrapped ? float2(-1e9, 0.0) : g_obsState[si];
+    float4 os = wrapped ? float4(-1e9, 0.0, 0.0, -1.0) : g_obsState[si];
+    float ema = 1.0 - exp(-r5.y / 1.5);
     if (o >= 2u)
     {
-        os = float2(DecodeH(o), 0.0);
+        os.x = DecodeH(o);
+        os.y = 0.0;
+        os.z = 0.0;
+        // only a prop that reaches the water surface counts as "there": where the heightmap is off (Afghanistan: the bed itself reads
+        // as a prop 0.3 m above it) a bed below the surface must not look like a rock
+        float reach = os.x > rm.w - 0.03 ? 1.0 : 0.0;
+        os.w = os.w < 0.0 ? reach : lerp(os.w, reach, ema);
     }
     else if (o == 1u)
     {
-        os = float2(-1e9, 0.0);
+        os.y = 0.0;
+        os.z += 1.0;
+        os.w = os.w < 0.0 ? 0.0 : lerp(os.w, 0.0, ema);
+        if (os.z >= 3.0)
+        {
+            os.x = -1e9;
+        }
     }
     else
     {
@@ -158,6 +191,7 @@ void prep_main(uint3 id : SV_DispatchThreadID)
         if (os.y > r3.z)
         {
             os.x = -1e9;
+            os.w = -1.0;
         }
     }
     g_obsState[si] = os;
@@ -176,14 +210,15 @@ void prep_main(uint3 id : SV_DispatchThreadID)
         {
             kind = KIND_BANK;       // dry ground: props on it (grass, bushes, trees) are not in the water
         }
-        else if (os.x > Hs - 0.03)
+        else if (os.x > Hs - 0.03 && os.w > 0.7)
         {
-            kind = KIND_OBSTACLE;   // a prop or body pokes through the surface
+            kind = KIND_OBSTACLE;   // a prop pokes through the surface and has been there for a while (rock, log, a body standing still)
         }
         else
         {
             kind = KIND_WATER;
-            H = Hs - max(bed, os.x);   // a submerged prop makes the water shallower
+            // a submerged prop makes the water shallower; a passing body (pokes through, not static) does not
+            H = Hs - (os.x > Hs - 0.03 ? bed : max(bed, os.x));
         }
         // authored flow, smoothed over 3 x 3 cells (mesh seams)
         float2 fs = 0.0;

@@ -17,7 +17,8 @@ if errorlevel 1 (
   popd
   exit /b 1
 )
-"%OUT%\river_wave_test.exe" "%DUMP%" "captures\emu\river_africa_walking_river\cb_14773_VS_2.bin" "%OUT%"
+REM the wader starts 3 m in front of the capture camera and walks 7.5 m away from it (-z) over 5 s
+"%OUT%\river_wave_test.exe" "%DUMP%" "captures\emu\river_africa_walking_river\cb_14773_VS_2.bin" "%OUT%" 2687.0 -1846.0 0.0 -1.0
 set ERR=%ERRORLEVEL%
 popd
 exit /b %ERR%

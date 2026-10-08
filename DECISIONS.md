@@ -110,6 +110,17 @@ Human, after the foam-only build: "that's the main part from our initial proposa
 - **Rejected for now:** real geometry displacement (needs our own mesh from a river attribute map); streaks (off by default); using Fox's ripple texture or splash particles as sources for gunfire / rain (recon first).
 - **Next:** in-game test; then rain and gunfire taps, the per-pixel shore line, the waterfall, region profiles.
 
+### Amendment 2026-10-08 (4) — after the Afghanistan test: impact-only foam, waterline contact waves on a fine grid, ghost-proof obstacles, a lighter river
+
+Human: foam too high (only where water impacts something, and carried a bit further), the deformation leaves a trail instead of following the player, the deformation of the player is a square instead of following the legs, performance too heavy, the water shader can be improved. Causes in FINDINGS "River v3 round 3". Changes:
+
+- **Obstacles:** a prop is forgotten after three frames in which the camera sees something that is not a prop there (the ground *or a rock bed*: no longer "within 12 cm of the heightmap"); it becomes an OBSTACLE only after it has reached the water surface in about 2 s of observation (an average, `w > 0.7`; a rock counts at first sight, a wading body never does while it moves) and only up to 0.9 m above the water (legs, not torso). A prop that does not reach the surface no longer counts as there at all (Afghanistan: the bed read as a prop).
+- **Waves** run on a **0.25 m grid** (512 x 512) and are driven by the **change of waterline contact** (depth pixels 3-50 cm above the surface, independent of the heightmap): a soft footprint minus its 0.3 s average pushes the water up where a leg arrives and down where it leaves. They drift with only 0.3 x the current and die in about a second: the disturbance moves with the legs. Static rocks make no waves.
+- **Foam** only from impacts (authored flow into an obstacle face, head-on weighted) and from the wave field's activity (bodies), carried by the flow with the trail capped at about 3 m (decay 1.2 s). No rapids, no bank, shore off by default.
+- **Cost:** the v2 interaction field no longer runs while v3 is active; the scroll bookkeeping moved from every pixel of the flow pass to one compute thread per river draw, log counters to one pixel in 64; the surface pixel shader reads one prepared fine surface map (tilt, water fraction, foam: `river_surf_cs.hlsl`) and the flow with two hardware-filtered fetches instead of about 50 loads; red / black solver sweeps use two prepared constant buffers; 8 solver iterations by default. The plugin now measures its own GPU time (`river v3 gpu` in the log).
+- **Defaults:** slope gain 6, wake 0.25, wave damping 1.2, foam lasts 1.2 s, shore foam 0, streaks 0.
+- **Not decided:** what "the water shader can be improved" should mean (the exact port of Fox's shader is the safe base for changes; options: clarity / depth colour, reflections and sun glints, wave detail, region colours).
+
 ---
 
 ## ADR-0035 — Backlog from the first in-game test of soft shadows and shafts (human 2026-10-08), ordered

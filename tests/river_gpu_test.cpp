@@ -211,16 +211,16 @@ int main(int argc, char** argv)
     Tex flow = Make(RN, RN, DXGI_FORMAT_R16G16B16A16_FLOAT, true, true, nullptr, 0);
 
     D3D11_BUFFER_DESC sb = {};
-    sb.ByteWidth = RN * RN * 8; sb.StructureByteStride = 8; sb.BindFlags = D3D11_BIND_UNORDERED_ACCESS; sb.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    sb.ByteWidth = RN * RN * 16; sb.StructureByteStride = 16; sb.BindFlags = D3D11_BIND_UNORDERED_ACCESS; sb.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
     ID3D11Buffer* obsStateB = nullptr; g_dev->CreateBuffer(&sb, nullptr, &obsStateB);
     D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
     ud.Format = DXGI_FORMAT_UNKNOWN; ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER; ud.Buffer.NumElements = RN * RN;
     ID3D11UnorderedAccessView* obsStateU = nullptr; g_dev->CreateUnorderedAccessView(obsStateB, &ud, &obsStateU);
-    int init[32] = { 0x7fffffff, 0x7fffffff };
-    D3D11_BUFFER_DESC bd = {}; bd.ByteWidth = 128; bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    int init[64] = { 0x7fffffff, 0x7fffffff };
+    D3D11_BUFFER_DESC bd = {}; bd.ByteWidth = 256; bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
     D3D11_SUBRESOURCE_DATA isd = { init, 0, 0 };
     ID3D11Buffer* centreB = nullptr; g_dev->CreateBuffer(&bd, &isd, &centreB);
-    D3D11_UNORDERED_ACCESS_VIEW_DESC cud = {}; cud.Format = DXGI_FORMAT_R32_SINT; cud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER; cud.Buffer.NumElements = 32;
+    D3D11_UNORDERED_ACCESS_VIEW_DESC cud = {}; cud.Format = DXGI_FORMAT_R32_SINT; cud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER; cud.Buffer.NumElements = 64;
     ID3D11UnorderedAccessView* centreU = nullptr; g_dev->CreateUnorderedAccessView(centreB, &cud, &centreU);
 
     ID3D11Buffer* cbScene = Cb(sceneB.data(), (UINT)sceneB.size());
@@ -347,7 +347,7 @@ int main(int argc, char** argv)
     RunAll();   // warm-up (shader JIT, clocks) and the run that is dumped
 
     {
-        D3D11_BUFFER_DESC sd2 = {}; sd2.ByteWidth = 128; sd2.Usage = D3D11_USAGE_STAGING; sd2.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        D3D11_BUFFER_DESC sd2 = {}; sd2.ByteWidth = 256; sd2.Usage = D3D11_USAGE_STAGING; sd2.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         ID3D11Buffer* st = nullptr; g_dev->CreateBuffer(&sd2, nullptr, &st);
         g_ctx->CopyResource(st, centreB);
         D3D11_MAPPED_SUBRESOURCE m = {};

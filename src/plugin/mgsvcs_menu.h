@@ -359,12 +359,6 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "river3_speed_cap", &g_river3Cap, 0.0f },
     { "water", "river3_displacement", &g_river3Disp, 0.0f },
     { "water", "river3_flow_smooth", &g_river3Smooth, 0.0f },
-    { "water", "caustics", &g_waterCaustics, 0.0f },
-    { "water", "sim_flowmap", &g_waterSweFlowMap, 0.0f },
-    { "water", "sim_waves", &g_waterSweWaves, 0.0f },
-    { "water", "sim_foam", &g_waterSweFoam, 0.0f },
-};
-
     { "water", "river3_foam", &g_river3Foam, 0.0f },
     { "water", "river3_foam_decay", &g_river3FoamDecay, 0.0f },
     { "water", "river3_foam_shore", &g_river3FoamShore, 0.0f },
@@ -373,6 +367,12 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "river3_slope", &g_river3Slope, 0.0f },
     { "water", "river3_wave_source", &g_river3WaveSource, 0.0f },
     { "water", "river3_wave_damp", &g_river3WaveDamp, 0.0f },
+    { "water", "caustics", &g_waterCaustics, 0.0f },
+    { "water", "sim_flowmap", &g_waterSweFlowMap, 0.0f },
+    { "water", "sim_waves", &g_waterSweWaves, 0.0f },
+    { "water", "sim_foam", &g_waterSweFoam, 0.0f },
+};
+
 static MenuIntSetting g_menuInts[] = {
     { "contact_shadows", "samples", &g_csSamples, 0 },
     { "sun_shadow", "blocker_taps", &g_sunBlockerTaps, 12 },
@@ -395,6 +395,7 @@ static MenuIntSetting g_menuInts[] = {
     { "water", "river_interact", &g_waterRiverInteract, 0 },
     { "water", "river3_enable", &g_river3, 0 },
     { "water", "river3_debug", &g_river3Debug, 0 },
+    { "water", "river3_surface", &g_river3Surface, 0 },
     { "water", "river3_iterations", &g_river3Iter, 0 },
     { "water", "river3_scroll", &g_river3Scroll, 0 },
     { "water", "river3_flow_layer", &g_river3Layer, 0 },
@@ -402,7 +403,6 @@ static MenuIntSetting g_menuInts[] = {
     { "water", "weather_waves", &g_waterWeather, 0 },
     { "water", "weather_test", &g_waterWeatherTest, 0 },
     { "water", "interaction", &g_waterInteract, 0 },
-    { "water", "river3_surface", &g_river3Surface, 0 },
     { "water", "simulation", &g_waterSwe, 0 },
     { "core", "status_hud", &g_statusHud, 0 },
 };
@@ -1023,10 +1023,22 @@ static void menu_draw_ui(void)
                 }
                 if (g_river3)
                 {
+                    bool sf = g_river3Surface != 0;
+                    if (ImGui::Checkbox("Surface reacts: ripples follow the current, rocks and bodies deform it##water", &sf))
+                    {
+                        g_river3Surface = sf ? 1 : 0;
+                    }
+                    if (g_river3Surface)
+                    {
+                        ImGui::SliderFloat("Ripples follow the current##water", &g_river3FlowFollow, 0.0f, 1.0f, "%.2f");
+                        ImGui::SliderFloat("Surface deformation (rocks, waves)##water", &g_river3Slope, 0.0f, 12.0f, "%.1f");
+                        ImGui::SliderFloat("Wake from bodies in the water##water", &g_river3WaveSource, 0.0f, 0.6f, "%.2f");
+                        ImGui::SliderFloat("Wave damping##water", &g_river3WaveDamp, 0.3f, 4.0f, "%.2f");
+                    }
                     ImGui::SliderFloat("Foam##water", &g_river3Foam, 0.0f, 1.0f, "%.2f");
                     ImGui::SliderFloat("Streaks in fast water##water", &g_river3Streaks, 0.0f, 1.0f, "%.2f");
-                    ImGui::SliderFloat("Foam along the shore##water", &g_river3FoamShore, 0.0f, 1.0f, "%.2f");
-                    ImGui::SliderFloat("Foam lasts (s)##water", &g_river3FoamDecay, 0.5f, 8.0f, "%.1f");
+                    ImGui::SliderFloat("Foam along the shore (off by default)##water", &g_river3FoamShore, 0.0f, 1.0f, "%.2f");
+                    ImGui::SliderFloat("Foam lasts (s)##water", &g_river3FoamDecay, 0.3f, 4.0f, "%.1f");
                     ImGui::SliderFloat("Dead water behind rocks##water", &g_river3Wake, 0.0f, 1.0f, "%.2f");
                     ImGui::SliderFloat("Bank friction##water", &g_river3Bank, 0.0f, 1.0f, "%.2f");
                     ImGui::SliderFloat("Flow speed x##water", &g_river3Speed, 0.0f, 4.0f, "%.2f");
@@ -1107,18 +1119,6 @@ static void menu_draw_ui(void)
             }
         }
         else
-                    bool sf = g_river3Surface != 0;
-                    if (ImGui::Checkbox("Surface reacts: ripples follow the current, rocks and bodies deform it##water", &sf))
-                    {
-                        g_river3Surface = sf ? 1 : 0;
-                    }
-                    if (g_river3Surface)
-                    {
-                        ImGui::SliderFloat("Ripples follow the current##water", &g_river3FlowFollow, 0.0f, 1.0f, "%.2f");
-                        ImGui::SliderFloat("Surface deformation (rocks, waves)##water", &g_river3Slope, 0.0f, 12.0f, "%.1f");
-                        ImGui::SliderFloat("Wake from bodies in the water##water", &g_river3WaveSource, 0.0f, 0.12f, "%.3f");
-                        ImGui::SliderFloat("Wave damping##water", &g_river3WaveDamp, 0.1f, 4.0f, "%.2f");
-                    }
         {
             menu_off_note("[water] enable = 1");
         }

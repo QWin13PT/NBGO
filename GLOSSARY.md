@@ -421,3 +421,15 @@ A grid where each cell stores how high the water surface is and how fast it is m
 ## Macro slope (surface tilt)
 
 The slow tilt of the water surface over a metre or so (the dip beside a rock, a wave front), as opposed to the small ripples of the normal map. Fox's shader already bends reflections and the view of the riverbed by how tilted the water is at each pixel, so tilting the surface a little makes the water visibly react without moving any vertex.
+
+## Waterline contact
+
+What a depth camera sees of something standing in the water: the depth buffer pixels that lie 3 to 50 cm above the river surface. For a wading body that is its boots and calves, for a rock the rim where it meets the water. It does not depend on the terrain heightmap, so it works where the heightmap is off, and it is thin enough to follow the legs instead of the whole body.
+
+## Moving average as a background
+
+A number that follows another one slowly (here over about 0.3 s). Subtracting it from the current value leaves only what changed recently: a leg that has just arrived in a spot is "new" for a third of a second, then becomes background; a rock never is. That difference is what pushes the water, so a still body or a rock makes no waves.
+
+## Impact foam
+
+White water made where the current runs INTO something, in proportion to how head-on it hits (flow along a wall makes none), plus where a body moves through the water. It is carried a little downstream and fades in about a second. It is not made by speed alone: a fast, smooth river is not foamy.

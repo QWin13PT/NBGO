@@ -13,7 +13,8 @@
 //
 // Bindings: Fox's own for this draw (b0 system, b2 scene, b3 light, b4 material, b5 object; t0 base, t1 normal, t2 cube,
 // t3 scene copy, t4 second base, t5 mask, t6 ripple, t12 fog, t13 depth, t14 shadow; samplers s9 s10 s11 s15), plus for v3:
-// b8 = cRiverSim, t16 flow (xy velocity, z Bernoulli, w Froude), t17 bed, t18 geometry, t19 foam, t20 wave field (x height).
+// b8 = cRiverSim, t16 flow (xy velocity, z Bernoulli, w Froude, 256^2 at 0.5 m), t20 surface map (xy surface tilt, z water fraction,
+// w foam; 512^2 at 0.25 m, river_surf_cs.hlsl). Both are read with ONE hardware-filtered fetch each (toroidal: uv = world xz / 128, wrap).
 #ifndef MGSVCS_RIVER_RIPPLE
 #define MGSVCS_RIVER_RIPPLE 1
 #endif
@@ -38,9 +39,7 @@ Texture2D g_fxDepth : register(t13);
 Texture2D g_fxShadow : register(t14);
 #if MGSVCS_RIVER_V3
 Texture2D<float4> g_r3Flow : register(t16);
-Texture2D<float4> g_r3Geom : register(t18);
-Texture2D<float> g_r3Foam : register(t19);
-Texture2D<float4> g_r3Wave : register(t20);
+Texture2D<float4> g_r3Surf : register(t20);
 #endif
 
 struct RiverIn
@@ -82,56 +81,7 @@ float FxPow5(float x)   // (1 - x)^5 the way Fox writes it
 }
 
 #if MGSVCS_RIVER_V3
-// ---- river v3 helpers
-float4 R3Load(Texture2D<float4> tex, int2 c, int2 lo)
-{
-    return InWindow(c, lo) ? tex.Load(int3(TexelOf(c), 0)) : float4(0.0, 0.0, 0.0, 0.0);
-}
-
-float4 R3Bilinear(Texture2D<float4> tex, float2 xz, int2 lo)
-{
-    float2 p = xz / r0.x - 0.5;
-    int2 i = int2(floor(p));
-    float2 f = p - float2(i);
-    return lerp(lerp(R3Load(tex, i, lo), R3Load(tex, i + int2(1, 0), lo), f.x),
-                lerp(R3Load(tex, i + int2(0, 1), lo), R3Load(tex, i + int2(1, 1), lo), f.x), f.y);
-}
-
-float R3WaterAt(int2 c, int2 lo)
-{
-    return R3Load(g_r3Geom, c, lo).y == KIND_WATER ? 1.0 : 0.0;
-}
-
-// fraction of water around xz (smooth near banks and obstacles)
-float R3WaterFraction(float2 xz, int2 lo)
-{
-    float2 p = xz / r0.x - 0.5;
-    int2 i = int2(floor(p));
-    float2 f = p - float2(i);
-    return lerp(lerp(R3WaterAt(i, lo), R3WaterAt(i + int2(1, 0), lo), f.x),
-                lerp(R3WaterAt(i + int2(0, 1), lo), R3WaterAt(i + int2(1, 1), lo), f.x), f.y);
-}
-
-float R3FoamAt(int2 c, int2 lo)
-{
-    return InWindow(c, lo) ? g_r3Foam.Load(int3(TexelOf(c), 0)) : 0.0;
-}
-
-float R3FoamBilinear(float2 xz, int2 lo)
-{
-    float2 p = xz / r0.x - 0.5;
-    int2 i = int2(floor(p));
-    float2 f = p - float2(i);
-    return lerp(lerp(R3FoamAt(i, lo), R3FoamAt(i + int2(1, 0), lo), f.x),
-                lerp(R3FoamAt(i + int2(0, 1), lo), R3FoamAt(i + int2(1, 1), lo), f.x), f.y);
-}
-
-// Macro surface height (m): the Bernoulli dip / bulge of the solved flow plus the wave field (wakes, bow waves)
-float R3Height(float2 xz, int2 lo)
-{
-    return R3Bilinear(g_r3Flow, xz, lo).z + R3Bilinear(g_r3Wave, xz, lo).x;
-}
-
+// ---- river v3 helper
 // Two-phase flow-mapped normal sample (see GLOSSARY): the pattern is dragged along by the flow for half a period and cross-faded
 // with a copy half a period apart, with the cross-fade weights normalised so the ripple strength does not pulse.
 float3 R3FlowNormal(float2 base, float scale, float2 uvDelta0, float2 uvDelta1, float w0, float w1, float2 shiftB)
@@ -164,11 +114,12 @@ float4 main(RiverIn i) : SV_Target0
     float2 dUdx = ddx(uv0);
     float2 dUdy = ddy(uv0);
     float2 xzw = i.world.xz;
-    int2 lo = WinLo();
     float3 eyeW = FoxEye();
     float winFade = saturate((60.0 - max(abs(xzw.x - eyeW.x), abs(xzw.y - eyeW.z))) / 8.0);
-    float waterFrac = R3WaterFraction(xzw, lo) * winFade;
-    float4 solved = R3Bilinear(g_r3Flow, xzw, lo);   // xy velocity (m/s), z Bernoulli, w Froude
+    float2 wuv = xzw / (RN * r0.x);                                          // toroidal world uv (128 m)
+    float4 solved = g_r3Flow.SampleLevel(g_samplerLinearWrap, wuv, 0);       // xy velocity (m/s), z Bernoulli, w Froude
+    float4 surf = g_r3Surf.SampleLevel(g_samplerLinearWrap, wuv, 0);         // xy tilt, z water fraction, w foam
+    float waterFrac = surf.z * winFade;
     float flowFollow = saturate(r7.z * waterFrac * 1.5);
     float det = dPdx.x * dPdy.z - dPdy.x * dPdx.z;
     flowFollow *= abs(det) > 1e-9 ? 1.0 : 0.0;
@@ -212,11 +163,8 @@ float4 main(RiverIn i) : SV_Target0
 #if MGSVCS_RIVER_V3
     if (r7.w > 0.0 && waterFrac > 0.0)
     {
-        // bow waves, wakes and the Bernoulli dip beside rocks tilt the surface: central differences of the height one cell apart
-        const float e = 0.5;
-        float2 slope = float2(R3Height(xzw + float2(e, 0.0), lo) - R3Height(xzw - float2(e, 0.0), lo),
-                              R3Height(xzw + float2(0.0, e), lo) - R3Height(xzw - float2(0.0, e), lo)) / (2.0 * e);
-        N.xz -= slope * (r7.w * waterFrac);
+        // bow waves, wakes and the Bernoulli dip beside rocks tilt the surface (the tilt map is prepared on the fine grid)
+        N.xz -= surf.xy * (r7.w * waterFrac);
         N = normalize(N);
     }
 #endif
@@ -328,7 +276,7 @@ float4 main(RiverIn i) : SV_Target0
     if (r6.w > 0.0)
     {
         // foam lace and streaks over the water, lit like the water; foam sits right at the contact line, so only a few cm of fade
-        float Fa = R3FoamBilinear(xzw, lo);
+        float Fa = surf.w * winFade;
         float fw = max(fwidth(xzw.x), fwidth(xzw.y));
         float foamMask = 0.0;
         if (Fa > 0.02)

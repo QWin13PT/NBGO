@@ -174,7 +174,7 @@ def reference(terrain: Terrain, scene, rmap_tex, depth, P, iters):
     prop = (above > P["obs_min"]) & (wp[:, 1] < rvh + P["obs_top"])
     enc = np.clip((wp[:, 1] + 3000.0) * 256.0, 2.0, 4294967040.0).astype(np.uint32)
     np.maximum.at(obs_max, (ccz[prop] - lo[1], ccx[prop] - lo[0]), enc[prop])
-    clear = (~prop) & (np.abs(above) < 0.12)
+    clear = (~prop) & (above <= P["obs_min"])   # not a prop: the ground (or a rock bed) is what the camera sees
     np.maximum.at(obs_max, (ccz[clear] - lo[1], ccx[clear] - lo[0]), np.uint32(1))
 
     # --- prep (first frame: every cell counts as wrapped, so the obstacle state starts empty)

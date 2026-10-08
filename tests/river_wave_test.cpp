@@ -1,11 +1,17 @@
-// River v3 wave field (river_wave_cs.hlsl) on the real solver dump of tests\run_river_test.bat: a synthetic 2 x 2 cell body walks
-// across the Africa river at 1.5 m/s for 4 s, then stands still; the height field is run for 10 s at 60 Hz.
-// Checks: finite and bounded (no blow-up), waves exist while the body moves, they settle after it stops, and the wake is not
-// wild next to the body. Writes h at a few frames for tests\river_wave_png.py.
+// River v3 wave field (river_wave_cs.hlsl, fine 0.25 m grid) on the real solver dump of tests\run_river_test.bat: a synthetic wader
+// (two legs, 25 x 50 cm of waterline contact each, striding) walks across the Africa river at 1.5 m/s for 5 s, then stands still;
+// the field is run for 10 s at 60 Hz.
+// Checks (human 2026-10-08: "the deformation is leaving a trail instead of following the player", "it is like a square"):
+//   - finite and bounded (no blow-up), waves exist while the wader moves (visible: >= 1 cm),
+//   - no trail: at the end of the walk the disturbance behind the wader (|h| > 4 mm) reaches at most 3 m back,
+//   - it settles: 1.5 s after the wader stops it is below 25 % of the peak, 3 s after it is below 4 %,
+//   - the footprint follows the legs: the disturbance spans a width (across the walk) of at most 2 m.
+// Writes h at a few frames for the PNG of tests\river_wave_png.py.
 // Build / run: tests\run_wave_test.bat (needs MSVC; run tests\run_river_test.bat first for the dump).
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -66,11 +72,11 @@ struct Tex
     ID3D11UnorderedAccessView* u = nullptr;
 };
 
-static Tex MakeTex(DXGI_FORMAT f, const void* data, UINT rowBytes)
+static Tex MakeTex(int n, DXGI_FORMAT f, const void* data, UINT rowBytes)
 {
     Tex r;
     D3D11_TEXTURE2D_DESC d = {};
-    d.Width = d.Height = 256;
+    d.Width = d.Height = n;
     d.MipLevels = d.ArraySize = 1;
     d.Format = f;
     d.SampleDesc.Count = 1;
@@ -80,6 +86,13 @@ static Tex MakeTex(DXGI_FORMAT f, const void* data, UINT rowBytes)
     g_dev->CreateShaderResourceView(r.t, nullptr, &r.s);
     g_dev->CreateUnorderedAccessView(r.t, nullptr, &r.u);
     return r;
+}
+
+static float Half2Float(uint16_t h)
+{
+    uint32_t s = (h >> 15) & 1, e = (h >> 10) & 31, m = h & 1023;
+    float v = e == 0 ? ldexpf((float)m, -24) : (e == 31 ? INFINITY : ldexpf((float)(m | 1024), (int)e - 25));
+    return s ? -v : v;
 }
 
 int main(int argc, char** argv)
@@ -110,12 +123,14 @@ int main(int argc, char** argv)
         memcpy(flow.data(), b.data(), flow.size() * 4);
     }
     std::vector<char> sc = ReadBin(sceneCb);
+    float eye[3] = {};
+    memcpy(eye, sc.data() + 80 * 4, sizeof(eye));   // cVSScene m_eyepos (float4 index 20)
     ID3D11Buffer* cbScene = Cb(sc.data(), (UINT)sc.size());
+    // r8: wave source 0.25 m/s, damping 1.2 /s, drift 0.3 x flow, relaxation 0.8 /s (the plugin defaults)
     float rp[36] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
-        1.0f, 0.12f, 0, 0,  0, 1.0f / 60.0f, 1.0f, 1.0f,  1.0f, 2.0f, 1.0f, 1.0f,  0.25f, 0.0f, 1.0f, 3.0f,  0.03f, 0.5f, 1.0f, 0.25f };
+        1.0f, 0.12f, 0, 0,  0, 1.0f / 60.0f, 1.0f, 1.0f,  1.0f, 1.2f, 1.0f, 1.0f,  0.0f, 0.0f, 1.0f, 3.0f,  0.25f, 1.2f, 0.3f, 0.8f };
     ID3D11Buffer* cbRiver = Cb(rp, sizeof(rp));
 
-    // compile
     Inc inc;
     ID3DBlob* blob = nullptr;
     ID3DBlob* err = nullptr;
@@ -127,46 +142,36 @@ int main(int argc, char** argv)
     ID3D11ComputeShader* cs = nullptr;
     g_dev->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &cs);
 
-    Tex tGeom = MakeTex(DXGI_FORMAT_R32G32B32A32_FLOAT, geom.data(), 256 * 16);
-    Tex tFlow = MakeTex(DXGI_FORMAT_R32G32B32A32_FLOAT, flow.data(), 256 * 16);
-    std::vector<uint16_t> waveInit(256 * 256 * 4, 0);
-    for (size_t i = 0; i < 256 * 256; ++i) waveInit[i * 4 + 2] = 0xBC00;   // z = -1: nothing observed yet
-    Tex wave[2] = { MakeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, waveInit.data(), 256 * 8), MakeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, waveInit.data(), 256 * 8) };
-    // wave state starts as "nothing observed" (z = -1): the first frame makes no sources
-    std::vector<float> obsInit(256 * 256 * 2);
-    for (size_t i = 0; i < 256 * 256; ++i)
-    {
-        obsInit[i * 2] = -1e9f;
-        obsInit[i * 2 + 1] = 0.0f;   // observed this frame, everywhere
-    }
-    ID3D11Buffer* obsBuf = nullptr;
-    ID3D11UnorderedAccessView* obsU = nullptr;
-    {
-        D3D11_BUFFER_DESC bd = {};
-        bd.ByteWidth = 256 * 256 * 8;
-        bd.StructureByteStride = 8;
-        bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-        D3D11_SUBRESOURCE_DATA sd = { obsInit.data(), 0, 0 };
-        g_dev->CreateBuffer(&bd, &sd, &obsBuf);
-        D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
-        ud.Format = DXGI_FORMAT_UNKNOWN;
-        ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-        ud.Buffer.NumElements = 256 * 256;
-        g_dev->CreateUnorderedAccessView(obsBuf, &ud, &obsU);
-    }
+    Tex tGeom = MakeTex(256, DXGI_FORMAT_R32G32B32A32_FLOAT, geom.data(), 256 * 16);
+    Tex tFlow = MakeTex(256, DXGI_FORMAT_R32G32B32A32_FLOAT, flow.data(), 256 * 16);
+    Tex wave[2] = { MakeTex(512, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, 0), MakeTex(512, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, 0) };
+    Tex tContact = MakeTex(512, DXGI_FORMAT_R32_UINT, nullptr, 0);
 
-    // synthetic body: 2 x 2 cells, walks along +x at row 150 from texel 236 (in the water) at 3 cells/s (1.5 m/s) for 4 s
-    const int cy = 150;
+    // world fine cell (0.25 m) <-> texel: texel = cell & 511. The wader walks in +x along a row of the river.
+    const int camCellX = (int)floorf(eye[0] / 0.5f), camCellZ = (int)floorf(eye[2] / 0.5f);
+    const int loX = camCellX - 128, loZ = camCellZ - 128;
+    auto cellOfTexel = [&](int t, int lo, int n) { return lo + (((t - lo) % n) + n) % n; };
+    const int startCell = cellOfTexel(236, loX, 256), rowCell = cellOfTexel(150, loZ, 256);   // coarse cells (0.5 m)
+    float x0 = (startCell + 0.5f) * 0.5f, z0 = (rowCell + 0.5f) * 0.5f;                       // metres
+    float dirX = 1.0f, dirZ = 0.0f;                                                            // walking direction
+    if (argc > 7)
+    {
+        x0 = (float)atof(argv[4]);
+        z0 = (float)atof(argv[5]);
+        dirX = (float)atof(argv[6]);
+        dirZ = (float)atof(argv[7]);
+    }
+    printf("wader starts at world (%.2f, %.2f), walks along (%.2f, %.2f)\n", x0, z0, dirX, dirZ);
+
     const int frames = 600;
     int cur = 0;
-    float maxAbs = 0.0f, maxAbsMoving = 0.0f, maxAbsEnd = 0.0f;
     bool finite = true;
-    std::vector<uint16_t> half(256 * 256 * 4);
+    float peak = 0.0f, peakMoving = 0.0f;
+    float trail = 0.0f, width = 0.0f, after15 = 0.0f, after30 = 0.0f;
     ID3D11Texture2D* stage = nullptr;
     {
         D3D11_TEXTURE2D_DESC sd = {};
-        sd.Width = sd.Height = 256;
+        sd.Width = sd.Height = 512;
         sd.MipLevels = sd.ArraySize = 1;
         sd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
         sd.SampleDesc.Count = 1;
@@ -174,90 +179,93 @@ int main(int argc, char** argv)
         sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         g_dev->CreateTexture2D(&sd, nullptr, &stage);
     }
-    auto half2float = [](uint16_t h) {
-        uint32_t s = (h >> 15) & 1, e = (h >> 10) & 31, m = h & 1023;
-        float v = e == 0 ? ldexpf((float)m, -24) : (e == 31 ? INFINITY : ldexpf((float)(m | 1024), (int)e - 25));
-        return s ? -v : v;
-    };
-    const int dumpAt[3] = { 120, 240, 599 };
+    const float walkT = 5.0f;
+    const int dumpAt[3] = { 120, 299, 599 };
+    std::vector<float> hf(512 * 512);
     for (int f = 0; f < frames; ++f)
     {
-        std::vector<float> g2 = geom;
         float t = f / 60.0f;
-        if (t < 4.0f)
+        float walkT2 = t < walkT ? t : walkT;
+        float walked = 1.5f * walkT2;    // metres along the walking direction
+        std::vector<uint32_t> contact(512 * 512, 0);
+        for (int leg = 0; leg < 2; ++leg)
         {
-            int bx = 236 + (int)floorf(t * 3.0f);
-            for (int dy = 0; dy < 2; ++dy)
-                for (int dx = 0; dx < 2; ++dx)
-                {
-                    float* p = &g2[((size_t)(cy + dy) * 256 + (bx + dx)) * 4];
-                    p[0] = 0.0f;
-                    p[1] = 3.0f;   // KIND_OBSTACLE
-                }
+            float stride = t < walkT ? 0.3f * sinf(t * 2.0f * 3.14159f * 0.9f + leg * 3.14159f) : 0.0f;
+            float along = walked + stride, side = leg ? 0.45f : 0.0f;
+            float lx = x0 + dirX * along - dirZ * side, lz = z0 + dirZ * along + dirX * side;
+            for (int k = 0; k < 2; ++k)   // 25 x 50 cm of contact along the walking direction
+            {
+                int fx = (int)floorf((lx + dirX * 0.25f * k) / 0.25f), fz = (int)floorf((lz + dirZ * 0.25f * k) / 0.25f);
+                contact[(size_t)(fz & 511) * 512 + (fx & 511)] = 1u;
+            }
         }
-        else
-        {
-            int bx = 236 + (int)floorf(4.0f * 3.0f);   // stands still where it stopped
-            for (int dy = 0; dy < 2; ++dy)
-                for (int dx = 0; dx < 2; ++dx)
-                {
-                    float* p = &g2[((size_t)(cy + dy) * 256 + (bx + dx)) * 4];
-                    p[0] = 0.0f;
-                    p[1] = 3.0f;
-                }
-        }
-        g_ctx->UpdateSubresource(tGeom.t, 0, nullptr, g2.data(), 256 * 16, 0);
-        ID3D11ShaderResourceView* srvs[2] = { tFlow.s, wave[cur].s };
+        g_ctx->UpdateSubresource(tContact.t, 0, nullptr, contact.data(), 512 * 4, 0);
+        ID3D11ShaderResourceView* srvs[8] = { nullptr, nullptr, tGeom.s, nullptr, nullptr, nullptr, tFlow.s, wave[cur].s };
         g_ctx->CSSetShader(cs, nullptr, 0);
         g_ctx->CSSetConstantBuffers(2, 1, &cbScene);
         g_ctx->CSSetConstantBuffers(8, 1, &cbRiver);
-        g_ctx->CSSetShaderResources(2, 1, &tGeom.s);
-        g_ctx->CSSetShaderResources(6, 2, srvs);
-        ID3D11UnorderedAccessView* uavs[2] = { wave[1 - cur].u, obsU };
-        g_ctx->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
-        g_ctx->Dispatch(32, 32, 1);
-        ID3D11ShaderResourceView* nulls[8] = {};
-        ID3D11UnorderedAccessView* nu[2] = {};
-        g_ctx->CSSetShaderResources(0, 8, nulls);
-        g_ctx->CSSetUnorderedAccessViews(0, 2, nu, nullptr);
+        g_ctx->CSSetShaderResources(0, 8, srvs);
+        g_ctx->CSSetShaderResources(8, 1, &tContact.s);
+        g_ctx->CSSetUnorderedAccessViews(0, 1, &wave[1 - cur].u, nullptr);
+        g_ctx->Dispatch(64, 64, 1);
+        ID3D11ShaderResourceView* nulls[9] = {};
+        ID3D11UnorderedAccessView* nu[1] = {};
+        g_ctx->CSSetShaderResources(0, 9, nulls);
+        g_ctx->CSSetUnorderedAccessViews(0, 1, nu, nullptr);
         cur = 1 - cur;
-        bool wanted = (f % 30) == 29 || f == dumpAt[0] || f == dumpAt[1] || f == dumpAt[2];
-        if (wanted)
+        bool wanted = (f % 15) == 14 || f == dumpAt[0] || f == dumpAt[1] || f == dumpAt[2];
+        if (!wanted)
         {
-            g_ctx->CopyResource(stage, wave[cur].t);
-            D3D11_MAPPED_SUBRESOURCE m;
-            g_ctx->Map(stage, 0, D3D11_MAP_READ, 0, &m);
-            float mx = 0.0f;
-            std::vector<float> hf(256 * 256);
-            for (int y = 0; y < 256; ++y)
-            {
-                const uint16_t* row = (const uint16_t*)((const char*)m.pData + (size_t)y * m.RowPitch);
-                for (int x = 0; x < 256; ++x)
-                {
-                    float h = half2float(row[x * 4]);
-                    hf[y * 256 + x] = h;
-                    if (!std::isfinite(h)) finite = false;
-                    mx = fmaxf(mx, fabsf(h));
-                }
-            }
-            g_ctx->Unmap(stage, 0);
-            maxAbs = fmaxf(maxAbs, mx);
-            if (t < 4.0f) maxAbsMoving = fmaxf(maxAbsMoving, mx);
-            if (f >= 540) maxAbsEnd = fmaxf(maxAbsEnd, mx);
-            if (f == dumpAt[0] || f == dumpAt[1] || f == dumpAt[2])
-            {
-                char name[512];
-                sprintf_s(name, "%s\\wave_%d.f32", outDir, f);
-                FILE* fp = nullptr;
-                fopen_s(&fp, name, "wb");
-                fwrite(hf.data(), 4, hf.size(), fp);
-                fclose(fp);
-            }
-            if ((f % 60) == 59) printf("t = %.1f s: max |h| = %.4f m\n", (f + 1) / 60.0f, mx);
+            continue;
         }
+        g_ctx->CopyResource(stage, wave[cur].t);
+        D3D11_MAPPED_SUBRESOURCE m;
+        g_ctx->Map(stage, 0, D3D11_MAP_READ, 0, &m);
+        float mx = 0.0f;
+        for (int y = 0; y < 512; ++y)
+        {
+            const uint16_t* row = (const uint16_t*)((const char*)m.pData + (size_t)y * m.RowPitch);
+            for (int x = 0; x < 512; ++x)
+            {
+                float h = Half2Float(row[x * 4]);
+                hf[y * 512 + x] = h;
+                if (!std::isfinite(h)) finite = false;
+                mx = fmaxf(mx, fabsf(h));
+            }
+        }
+        g_ctx->Unmap(stage, 0);
+        peak = fmaxf(peak, mx);
+        if (t < walkT) peakMoving = fmaxf(peakMoving, mx);
+        // extents at the end of the walk (frame 299 = 5.0 s): how far behind the wader and how wide across the walk |h| > 4 mm
+        if (f == 299)
+        {
+            int cx = (int)floorf((x0 + dirX * 1.5f * walkT) / 0.25f), cz = (int)floorf((z0 + dirZ * 1.5f * walkT) / 0.25f);
+            for (int y = 0; y < 512; ++y)
+                for (int x = 0; x < 512; ++x)
+                {
+                    if (fabsf(hf[y * 512 + x]) < 0.004f) continue;
+                    int dxc = (((x - cx) % 512) + 512 + 256) % 512 - 256, dzc = (((y - cz) % 512) + 512 + 256) % 512 - 256;
+                    float along = dxc * 0.25f * dirX + dzc * 0.25f * dirZ, across = -dxc * 0.25f * dirZ + dzc * 0.25f * dirX;
+                    if (along < 0.0f) trail = fmaxf(trail, -along);
+                    width = fmaxf(width, fabsf(across));
+                }
+        }
+        if (t >= walkT + 1.45f && t < walkT + 1.7f) after15 = fmaxf(after15, mx);
+        if (t >= walkT + 2.95f && t < walkT + 3.2f) after30 = fmaxf(after30, mx);
+        if (f == dumpAt[0] || f == dumpAt[1] || f == dumpAt[2])
+        {
+            char name[512];
+            sprintf_s(name, "%s\\wave_%d.f32", outDir, f);
+            FILE* fp = nullptr;
+            fopen_s(&fp, name, "wb");
+            fwrite(hf.data(), 4, hf.size(), fp);
+            fclose(fp);
+        }
+        if ((f % 60) == 59) printf("t = %.1f s: max |h| = %.4f m\n", (f + 1) / 60.0f, mx);
     }
-    printf("finite: %s; max |h| overall %.4f m (body moving: %.4f, after 9 s: %.4f)\n", finite ? "yes" : "NO", maxAbs, maxAbsMoving, maxAbsEnd);
-    bool ok = finite && maxAbs < 0.25f && maxAbsMoving > 0.003f && maxAbsEnd < 0.6f * maxAbsMoving;   // see the header for what is checked
+    printf("finite: %s; peak %.4f m (walking %.4f); at the end of the walk: trail behind %.2f m, width %.2f m; after stopping: 1.5 s %.4f, 3 s %.4f\n",
+        finite ? "yes" : "NO", peak, peakMoving, trail, width, after15, after30);
+    bool ok = finite && peak < 0.2f && peakMoving >= 0.01f && trail <= 3.0f && width <= 2.0f && after15 < 0.25f * peakMoving && after30 < 0.04f * peakMoving;
     printf("RESULT: %s\n", ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
 }

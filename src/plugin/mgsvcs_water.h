@@ -33,6 +33,9 @@ static void river3_poll(ID3D11DeviceContext* ctx);
 static int river3_ini_line(const char* line, const char* val);
 static void river3_overlay_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c);
 static int river3_surface_active(void);
+static void river3_prof_begin(ID3D11DeviceContext* ctx, int slot);
+static void river3_prof_end(ID3D11DeviceContext* ctx);
+static void river3_record_scroll(ID3D11DeviceContext* ctx);
 static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c);
 
 // ---- settings (INI [water], menu)
@@ -2073,6 +2076,7 @@ static void water_river_draw_flow(ID3D11DeviceContext* ctx, UINT count, UINT sta
         ctx->ClearRenderTargetView(g_waterRiverFlowRtv, zero);
         g_waterRiverFlowCleared = 1;
     }
+    river3_record_scroll(ctx);   // Fox's material state (one thread; the flow pass pixels no longer write it)
     D3D11_PRIMITIVE_TOPOLOGY oTopo;
     ID3D11InputLayout* oIl = NULL;
     ID3D11VertexShader* oVs = NULL;
@@ -2137,7 +2141,9 @@ static void water_river_draw_flow(ID3D11DeviceContext* ctx, UINT count, UINT sta
     InterlockedIncrement(&g_waterRiverFlowDraws5s);
     ctx->OMSetDepthStencilState(NULL, 0);   // defaults: no DSV bound; blend off, all channels written
     ctx->OMSetBlendState(NULL, bf, 0xffffffff);
+    river3_prof_begin(ctx, 2);
     ctx->DrawIndexedInstanced(count, 4, start, base, 0);
+    river3_prof_end(ctx);
     g_waterRiverFlowDrawn++;
 
     ctx->IASetPrimitiveTopology(oTopo);
@@ -2404,7 +2410,7 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
                 gi_release((IUnknown**)&r3Depth);
             }
             if (g_waterRiverInteract && g_waterInteract && g_waterFieldReady && g_waterRiverFlowValid &&
-                g_waterCsRiverObs != NULL && g_waterCsRiverCells != NULL && !g_waterPaused)
+                g_waterCsRiverObs != NULL && g_waterCsRiverCells != NULL && !g_waterPaused && !river3_surface_ready())
             {
                 ID3D11Buffer* vsScene = NULL;
                 ID3D11Buffer* psScene = NULL;

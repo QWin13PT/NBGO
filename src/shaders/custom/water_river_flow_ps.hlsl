@@ -20,7 +20,8 @@ struct FlowVSOut
 };
 
 // diagnostics (plugin log every 5 s; bound only while measuring): [0] pixels, [1] dropped outside the 128 m
-// window, [2] dropped steep, [3] dropped no uv gradient, [4] written
+// window, [2] dropped steep, [3] dropped no uv gradient, [4] written. Counted on one pixel in 64 only: a global atomic per pixel
+// on the same address serialises the whole pass (in-game 2026-10-08: the river was too heavy).
 RWBuffer<uint> g_flowDiag : register(u1);
 
 // Fox's cPSMaterial for this river draw: still bound at b4, we only swap the shaders.
@@ -29,9 +30,9 @@ cbuffer cFoxMaterial : register(b4)
     float4 g_fm[8];
 };
 
-// Scroll bookkeeping per material (64 slots, layout and filter in river_scroll_cs.hlsl). This pass records what Fox sets this
-// frame (offsets, a timestamp, the uv scales); river_scroll_cs turns the observations into a filtered velocity, which is read
-// back here. The velocity must not be computed per pixel from two frames: Fox advances the offsets in game ticks, so a frame
+// Scroll bookkeeping per material (64 slots, layout and filter in river_scroll_cs.hlsl). What Fox sets this frame (offsets, a
+// timestamp, the uv scales) is recorded once per draw by river_scroll_rec_cs.hlsl (one thread; it used to be written by every
+// pixel of this pass); river_scroll_cs turns the observations into a filtered velocity, which is only READ here. The velocity must not be computed per pixel from two frames: Fox advances the offsets in game ticks, so a frame
 // pair holds 0, 1 or 2 ticks and the quotient jumps (that jitter moved the caustic ripples).
 RWBuffer<uint> g_scroll : register(u2);
 #define SCROLL_SLOT 28
@@ -46,20 +47,7 @@ uint ScrollSlot()
 // Filtered pattern velocity in mesh-uv units per second for both normal layers; false until enough observations.
 bool ScrollVelocity(out float2 v0, out float2 v1)
 {
-    uint slot = ScrollSlot();
-    uint frame = (uint)r5.x;
-    uint b = slot * SCROLL_SLOT;
-    uint cur = b + (frame & 1u) * 6u;
-    float4 offNow = g_fm[0];
-    g_scroll[cur] = asuint(offNow.x);
-    g_scroll[cur + 1u] = asuint(offNow.y);
-    g_scroll[cur + 2u] = asuint(offNow.z);
-    g_scroll[cur + 3u] = asuint(offNow.w);
-    g_scroll[cur + 4u] = frame + 1u;   // frame + 1: 0 means never written
-    g_scroll[cur + 5u] = asuint(r4.w);
-    g_scroll[b + 16u] = asuint(g_fm[6].x);
-    g_scroll[b + 17u] = asuint(g_fm[6].y);
-    InterlockedAdd(g_scroll[b + 19u], 1u);
+    uint b = ScrollSlot() * SCROLL_SLOT;
     v0 = float2(asfloat(g_scroll[b + 12u]), asfloat(g_scroll[b + 13u]));
     v1 = float2(asfloat(g_scroll[b + 14u]), asfloat(g_scroll[b + 15u]));
     return g_scroll[b + 18u] >= 4u;
@@ -67,15 +55,26 @@ bool ScrollVelocity(out float2 v0, out float2 v1)
 
 float4 main(FlowVSOut i) : SV_Target
 {
-    InterlockedAdd(g_flowDiag[0], 1u);
+    uint2 pp = (uint2)i.pos.xy;
+    bool counted = ((pp.x | pp.y) & 7u) == 0u;   // one pixel in 64 feeds the log counters
+    if (counted)
+    {
+        InterlockedAdd(g_flowDiag[0], 1u);
+    }
     if (any(abs(i.world.xz - i.tile.zw) > FLOW_TILE * 0.5))
     {
-        InterlockedAdd(g_flowDiag[1], 1u);
+        if (counted)
+        {
+            InterlockedAdd(g_flowDiag[1], 1u);
+        }
         discard;   // only the 128 m around the camera: farther river would alias onto these texels
     }
     if (normalize(i.normal).y < 0.6)
     {
-        InterlockedAdd(g_flowDiag[2], 1u);
+        if (counted)
+        {
+            InterlockedAdd(g_flowDiag[2], 1u);
+        }
         discard;   // waterfalls and steep sections keep their own look
     }
     // top-down raster: screen derivatives of world xz against uv give dP/du, dP/dv on the water plane
@@ -86,10 +85,16 @@ float4 main(FlowVSOut i) : SV_Target
     float det = dUdx.x * dUdy.y - dUdx.y * dUdy.x;
     if (abs(det) < 1e-12)
     {
-        InterlockedAdd(g_flowDiag[3], 1u);
+        if (counted)
+        {
+            InterlockedAdd(g_flowDiag[3], 1u);
+        }
         discard;
     }
-    InterlockedAdd(g_flowDiag[4], 1u);
+    if (counted)
+    {
+        InterlockedAdd(g_flowDiag[4], 1u);
+    }
     float2 dPdu = (dUdy.y * dPdx - dUdx.y * dPdy) / det;
     float2 dPdv = (-dUdy.x * dPdx + dUdx.x * dPdy) / det;
     float2 flow;

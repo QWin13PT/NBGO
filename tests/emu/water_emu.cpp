@@ -365,7 +365,7 @@ int main(int argc, char** argv)
     const char* r3dir = nullptr;
     ID3D11ShaderResourceView* r3Srv[3] = {};   // flow, bed, geom (river v3)
     ID3D11Buffer* r3Cb = nullptr;
-    ID3D11ShaderResourceView* r3WaveSrv = nullptr;   // river wave field (height, velocity), when run
+    ID3D11ShaderResourceView* r3SurfSrv = nullptr;   // river surface map (river_surf_cs.hlsl run on the dump, no waves)
     ID3D11ShaderResourceView* r3FoamSrv = nullptr;   // EMU_R3_FOAM: foam field of river_foam_cs.hlsl run to steady state on the dump
     ID3D11PixelShader* r3Overlay = nullptr;   // EMU_R3_OVERLAY=1: river3_overlay_ps.hlsl drawn over Fox's surface (debug views)
     if (tessAmp >= 0.0f)
@@ -453,10 +453,10 @@ int main(int argc, char** argv)
                 1.0f, getenv("EMU_R3_CHOP") ? (float)atof(getenv("EMU_R3_CHOP")) : 0.12f,
                 getenv("EMU_R3_DEBUG") ? (float)atof(getenv("EMU_R3_DEBUG")) : 0.0f, tessTime,
                 0, 1.0f / 60.0f, getenv("EMU_R3_DISP") ? (float)atof(getenv("EMU_R3_DISP")) : 1.0f, 1.0f,   // r5.z displacement scale: 0 must equal Fox
-                1.0f, 2.0f, 1.0f, foamAmt,    // r6: scroll smoothing, foam decay (s), foam source scale, foam drawn
-                getenv("EMU_R3_SHORE") ? (float)atof(getenv("EMU_R3_SHORE")) : 0.25f, getenv("EMU_R3_STREAK") ? (float)atof(getenv("EMU_R3_STREAK")) : 0.0f,
-                getenv("EMU_R3_FOLLOW") ? (float)atof(getenv("EMU_R3_FOLLOW")) : 1.0f, getenv("EMU_R3_SLOPE") ? (float)atof(getenv("EMU_R3_SLOPE")) : 3.0f,   // r7: shore weight, streaks, flow follow, slope gain
-                0.02f, 1.5f, 1.0f, 0.25f };   // r8: wave source, damping, speed, relaxation
+                1.0f, 1.2f, 1.0f, foamAmt,    // r6: scroll smoothing, foam decay (s), foam source scale, foam drawn
+                getenv("EMU_R3_SHORE") ? (float)atof(getenv("EMU_R3_SHORE")) : 0.0f, getenv("EMU_R3_STREAK") ? (float)atof(getenv("EMU_R3_STREAK")) : 0.0f,
+                getenv("EMU_R3_FOLLOW") ? (float)atof(getenv("EMU_R3_FOLLOW")) : 1.0f, getenv("EMU_R3_SLOPE") ? (float)atof(getenv("EMU_R3_SLOPE")) : 6.0f,   // r7: shore weight, streaks, flow follow, slope gain
+                0.25f, 1.2f, 0.3f, 0.8f };   // r8: wave source, damping, drift, relaxation
             std::vector<char> rcv((char*)rc, (char*)rc + sizeof(rc));
             r3Cb = MakeBuffer(rcv, D3D11_BIND_CONSTANT_BUFFER);
             printf("river v3: domain shader on the solver dump %s\n", r3dir);
@@ -490,6 +490,15 @@ int main(int argc, char** argv)
                     for (auto& c : dr.cbs)
                         if (!fscene && c.stage == "VS" && c.slot == 2 && dr.vs == "92210d1703fadd70")
                             fscene = MakeBuffer(ReadFile(c.file), D3D11_BIND_CONSTANT_BUFFER);
+                ID3D11ShaderResourceView* zeroWave = nullptr;   // no wave field in a static frame
+                {
+                    D3D11_TEXTURE2D_DESC td = {};
+                    td.Width = td.Height = 512; td.MipLevels = td.ArraySize = 1; td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; td.SampleDesc.Count = 1;
+                    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                    ID3D11Texture2D* t = nullptr;
+                    g_dev->CreateTexture2D(&td, nullptr, &t);
+                    g_dev->CreateShaderResourceView(t, nullptr, &zeroWave);
+                }
                 int iters = getenv("EMU_R3_FOAM_ITERS") ? atoi(getenv("EMU_R3_FOAM_ITERS")) : 600;
                 int cur = 0;
                 g_ctx->ClearState();
@@ -506,6 +515,7 @@ int main(int argc, char** argv)
                     g_ctx->CSSetShaderResources(2, 1, &in[0]);
                     g_ctx->CSSetShaderResources(6, 1, &in[1]);
                     g_ctx->CSSetShaderResources(7, 1, &in[2]);
+                    g_ctx->CSSetShaderResources(8, 1, &zeroWave);
                     g_ctx->CSSetUnorderedAccessViews(0, 1, &fuav[1 - cur], nullptr);
                     g_ctx->Dispatch(32, 32, 1);
                     cur = 1 - cur;
@@ -518,6 +528,51 @@ int main(int argc, char** argv)
                 }
                 g_ctx->ClearState();
                 r3FoamSrv = fsrv[cur];
+                {
+                    // surface map (tilt, water fraction, foam) on the fine grid, as the plugin builds it for the pixel shader
+                    ID3DBlob* sb = CompileOurs(L"src\\shaders\\custom\\river_surf_cs.hlsl", "cs_5_0");
+                    if (!sb) return 1;
+                    ID3D11ComputeShader* scs = nullptr;
+                    g_dev->CreateComputeShader(sb->GetBufferPointer(), sb->GetBufferSize(), nullptr, &scs);
+                    D3D11_TEXTURE2D_DESC td = {};
+                    td.Width = td.Height = 512; td.MipLevels = td.ArraySize = 1; td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; td.SampleDesc.Count = 1;
+                    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+                    ID3D11Texture2D* st = nullptr;
+                    g_dev->CreateTexture2D(&td, nullptr, &st);
+                    ID3D11UnorderedAccessView* suav = nullptr;
+                    g_dev->CreateShaderResourceView(st, nullptr, &r3SurfSrv);
+                    g_dev->CreateUnorderedAccessView(st, nullptr, &suav);
+                    g_ctx->CSSetShader(scs, nullptr, 0);
+                    g_ctx->CSSetConstantBuffers(2, 1, &fscene);
+                    g_ctx->CSSetConstantBuffers(8, 1, &r3Cb);
+                    // EMU_R3_WAVE=<512 x 512 float32 heights, e.g. a frame of tests\run_wave_test.bat>: a wake on the surface map
+                    ID3D11ShaderResourceView* waveSrv = zeroWave;
+                    if (getenv("EMU_R3_WAVE"))
+                    {
+                        std::vector<float> h(512 * 512, 0.0f), rgba(512 * 512 * 4, 0.0f);
+                        FILE* wf = nullptr;
+                        fopen_s(&wf, getenv("EMU_R3_WAVE"), "rb");
+                        if (wf)
+                        {
+                            fread(h.data(), 4, h.size(), wf);
+                            fclose(wf);
+                            for (size_t k = 0; k < h.size(); ++k) rgba[k * 4] = h[k];
+                            D3D11_TEXTURE2D_DESC wd = {};
+                            wd.Width = wd.Height = 512; wd.MipLevels = wd.ArraySize = 1; wd.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; wd.SampleDesc.Count = 1;
+                            wd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                            D3D11_SUBRESOURCE_DATA wsd = { rgba.data(), 512 * 16, 0 };
+                            ID3D11Texture2D* wt = nullptr;
+                            g_dev->CreateTexture2D(&wd, &wsd, &wt);
+                            g_dev->CreateShaderResourceView(wt, nullptr, &waveSrv);
+                            printf("river v3: wave field from %s\n", getenv("EMU_R3_WAVE"));
+                        }
+                    }
+                    ID3D11ShaderResourceView* sin[9] = { nullptr, nullptr, r3Srv[2], nullptr, nullptr, nullptr, r3Srv[0], waveSrv, r3FoamSrv };   // t2 geom, t6 flow, t7 waves, t8 foam
+                    g_ctx->CSSetShaderResources(0, 9, sin);
+                    g_ctx->CSSetUnorderedAccessViews(0, 1, &suav, nullptr);
+                    g_ctx->Dispatch(64, 64, 1);
+                    g_ctx->ClearState();
+                }
                 printf("river v3 foam: %d iterations on the solver dump\n", iters);
             }
         }
@@ -914,7 +969,7 @@ int main(int argc, char** argv)
             g_ctx->PSSetShader(swapPs, nullptr, 0);
             if (r3Cb)
             {
-                ID3D11ShaderResourceView* ovs[5] = { r3Srv[0], r3Srv[1], r3Srv[2], r3FoamSrv, r3WaveSrv };
+                ID3D11ShaderResourceView* ovs[5] = { r3Srv[0], r3Srv[1], r3Srv[2], r3FoamSrv, r3SurfSrv };
                 g_ctx->PSSetShaderResources(16, 5, ovs);
                 g_ctx->PSSetConstantBuffers(8, 1, &r3Cb);
             }

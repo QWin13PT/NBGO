@@ -102,6 +102,12 @@ copy /Y "%ROOT%\src\shaders\custom\river_sim_cs.hlsl" "%ROOT%\dist\mgsvcs_shader
 copy /Y "%ROOT%\src\shaders\custom\river3_tess_ds.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\river3_overlay_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\river_scroll_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\river_foam_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\river_wave_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\river_surf_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\river_scroll_rec_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\river3_surface_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\common\river_lace.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\water_surface_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\water_spray.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\water_spray_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
@@ -109,10 +115,6 @@ copy /Y "%ROOT%\src\shaders\custom\water_spray_emit_cs.hlsl" "%ROOT%\dist\mgsvcs
 copy /Y "%ROOT%\src\shaders\custom\water_spray_vs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\water_spray_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\water_caustics.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
-copy /Y "%ROOT%\src\shaders\custom\river_foam_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
-copy /Y "%ROOT%\src\shaders\custom\river_wave_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
-copy /Y "%ROOT%\src\shaders\custom\river3_surface_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
-copy /Y "%ROOT%\src\shaders\common\river_lace.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 if exist "%ROOT%\third_party\dlss-runtime\nvngx_dlss.dll" (
   if not exist "%ROOT%\dist\mgsvcs_dlss" mkdir "%ROOT%\dist\mgsvcs_dlss"
   copy /Y "%ROOT%\third_party\dlss-runtime\nvngx_dlss.dll" "%ROOT%\dist\mgsvcs_dlss\" >nul
