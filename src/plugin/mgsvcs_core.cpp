@@ -206,6 +206,8 @@ static int g_menuEnable = 1;  // ADR-0028 in-game ImGui menu
 static int g_menuHotkey = VK_INSERT;
 static int g_disableInRenderdoc = 1;     // [core] disable_in_renderdoc: no hooks while RenderDoc is injected (captures show Fox's frame)
 static int g_llLog = 0;                  // [local_lights] log_budget (ADR-0035 B1)
+static int g_llStatic = 0;               // [local_lights] static_max (0 = leave the game's value)
+static int g_llDynamic = 0;              // [local_lights] dynamic_max
 static int g_allOffHotkey = VK_END;      // [core] all_effects_hotkey: every effect off / back on (0 = none)
 static int g_blitCapturedLogged = 0;
 static int g_blitPsBindLogged = 0;
@@ -8258,6 +8260,14 @@ static void read_ini(void)
                 g_csFoliage = (float)atof(eq + 1);
                 g_csFoliage = g_csFoliage < 0.0f ? 0.0f : (g_csFoliage > 1.0f ? 1.0f : g_csFoliage);
             }
+            else if (_stricmp(section, "local_lights") == 0 && strstr(line, "static_max"))
+            {
+                g_llStatic = atoi(eq + 1) < 0 ? 0 : (atoi(eq + 1) > 256 ? 256 : atoi(eq + 1));
+            }
+            else if (_stricmp(section, "local_lights") == 0 && strstr(line, "dynamic_max"))
+            {
+                g_llDynamic = atoi(eq + 1) < 0 ? 0 : (atoi(eq + 1) > 256 ? 256 : atoi(eq + 1));
+            }
             else if (_stricmp(section, "local_lights") == 0 && strstr(line, "log_budget"))
             {
                 g_llLog = atoi(eq + 1) != 0;
@@ -8472,6 +8482,35 @@ static void ll_dump_floats(const char* tag, const void* p, int count)
 static unsigned long long ll_detour(void* self, void* lua, void* a, void* b)
 {
     unsigned long long r = g_llOrig(self, lua, a, b);
+    if (g_llStatic > 0 || g_llDynamic > 0)
+    {
+        // preset list at this+0x38 (sentinel); every node holds ints { static max, dynamic max, draw count, ... } at +0x10
+        const unsigned long long* head = (const unsigned long long*)((const char*)self + 0x38);
+        unsigned long long node = ll_readable(head, 8) ? head[0] : 0;
+        int changed = 0;
+        for (int k = 0; k < 32 && node > 0x10000ull && node != (unsigned long long)(const void*)head && ll_readable((const void*)node, 0x30); ++k)
+        {
+            int* v = (int*)(node + 0x10);
+            if (v[2] >= 16 && v[0] >= 0 && v[0] < 4096 && v[1] >= 0 && v[1] < 4096)   // draw count 16+: a preset, not a stray node
+            {
+                if (g_llStatic > 0)
+                {
+                    v[0] = g_llStatic;
+                }
+                if (g_llDynamic > 0)
+                {
+                    v[1] = g_llDynamic;
+                }
+                ++changed;
+            }
+            node = ((const unsigned long long*)node)[0];
+        }
+        {
+            char line[160];
+            sprintf_s(line, sizeof(line), "mgsvcs_core: local lights budget set on %d preset(s): static %d dynamic %d", changed, g_llStatic, g_llDynamic);
+            log_core(line);
+        }
+    }
     if (g_llCalls < 6)
     {
         char line[200];
@@ -8597,7 +8636,7 @@ static DWORD WINAPI init_hooks_thread(LPVOID param)
         log_core("mgsvcs_core: RenderDoc detected: plugin idle (set [core] disable_in_renderdoc = 0 to hook anyway)");
         return 0;
     }
-    if (g_llLog)
+    if (g_llLog || g_llStatic > 0 || g_llDynamic > 0)
     {
         CreateThread(NULL, 0, ll_install_thread, NULL, 0, NULL);
     }
