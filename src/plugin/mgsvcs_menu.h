@@ -559,6 +559,16 @@ static void menu_help(const char* text)
     ImGui::PopStyleColor();
 }
 
+static void menu_about(const char* what, const char* gain)
+{
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.72f, 0.75f, 0.80f, 1.0f));
+    ImGui::TextWrapped("What it does: %s", what);
+    ImGui::PopStyleColor();
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.62f, 0.85f, 0.65f, 1.0f));
+    ImGui::TextWrapped("What you get: %s", gain);
+    ImGui::PopStyleColor();
+}
+
 static void menu_off_note(const char* ini_line)
 {
     ImGui::TextDisabled("Not loaded. Set %s in mgsvcs.ini and restart.", ini_line);
@@ -647,11 +657,13 @@ static void menu_draw_ui(void)
         }
     }
 
+    ImGui::SeparatorText("LIGHTING AND SHADOWS");
+
     if (ImGui::CollapsingHeader("Ambient occlusion (GTAO)", ImGuiTreeNodeFlags_DefaultOpen))
     {
         menu_reset_button("ao");
-        menu_help("Darkens creases, corners and the ground under objects, where light from the sky "
-            "is blocked. Replaces Fox's SSAO with a horizon-based method (GTAO). F8 = same toggle.");
+        menu_about("Darkens creases, corners and the ground under objects where sky light cannot reach (GTAO replaces Fox's SSAO). F8 = same switch.",
+            "Objects sit on the ground instead of floating; rock joints, foliage and clothing get depth.");
         if (g_aoEnable && !g_aoProbe && g_aoProbePs != NULL)
         {
             menu_live_toggle("On (off = Fox SSAO)##ao", &g_aoLive);
@@ -677,8 +689,8 @@ static void menu_draw_ui(void)
     if (ImGui::CollapsingHeader("Contact shadows", ImGuiTreeNodeFlags_DefaultOpen))
     {
         menu_reset_button("contact_shadows");
-        menu_help("Small sharp sun shadows under grass, rocks, feet and gear that the shadow map is "
-            "too coarse to catch (Bend Studio screen-space shadows). F4 = same switch.");
+        menu_about("Adds small sharp sun shadows under grass, rocks, feet and gear that the shadow map is too coarse to catch (Bend Studio screen-space shadows). F4 = same switch.",
+            "Things visibly touch the ground; the tiny shadows Fox is missing.");
         if (g_csEnable)
         {
             int mode = g_csLive;
@@ -702,9 +714,8 @@ static void menu_draw_ui(void)
     if (ImGui::CollapsingHeader("Sun shadows (soft)", ImGuiTreeNodeFlags_DefaultOpen))
     {
         menu_reset_button("sun_shadow");
-        menu_help("Fox's sun shadows have the same razor edge everywhere. Soft = contact hardening: the shadow "
-            "is sharp where an object touches the ground and softens with the distance between the object and "
-            "the surface it shades (trunk base sharp, canopy edge soft), like a real sun.");
+        menu_about("Our copy of Fox's sun pass. Soft = contact-hardening shadows: sharp where an object touches a surface, softer with the distance between the object and what it shades, like a real sun. Fox = Fox's pass; Copy of Fox = ours with Fox's maths (must look identical).",
+            "Shadows that read like sunlight instead of one razor edge everywhere: a tree's canopy shadow softens with height, its trunk base stays sharp.");
         if (g_sunEnable && !g_sunFailed && g_sunOurPs[0] != NULL)
         {
             int mode = g_sunLive;
@@ -715,14 +726,18 @@ static void menu_draw_ui(void)
             ImGui::RadioButton("Copy of Fox (A/B)##sun", &mode, 2);
             g_sunLive = mode;
             ImGui::SliderFloat("Softness##sun", &g_sunSoftness, 0.0f, 1.0f, "%.2f");
-            ImGui::SliderFloat("Widest penumbra (m)##sun", &g_sunMaxPen, 0.1f, 3.0f, "%.2f");
-            ImGui::SliderFloat("Edge contrast##sun", &g_sunContrast, 1.0f, 3.0f, "%.2f");
-            ImGui::SliderInt("Blocker taps##sun", &g_sunBlockerTaps, 4, 32);
-            ImGui::SliderInt("Filter taps##sun", &g_sunFilterTaps, 8, 48);
-            ImGui::SliderFloat("Bias (m)##sun", &g_sunBias, 0.0f, 0.1f, "%.3f");
-            menu_help("Softness 0.1 = a real sun (penumbra = 1 cm per metre between object and surface); 1 = Fox's own "
-                "sun disc (about 10x real, very soft, loses fine leaf shadows). Edge contrast 2 = Fox's darker edges, 1 = linear. Raise the taps if the soft edge "
-                "looks grainy; lower them for speed. Bias: raise if flat ground shows stripes.");
+            if (ImGui::TreeNode("Advanced##sun"))
+            {
+                ImGui::SliderFloat("Widest penumbra (m)##sun", &g_sunMaxPen, 0.1f, 3.0f, "%.2f");
+                ImGui::SliderFloat("Edge contrast##sun", &g_sunContrast, 1.0f, 3.0f, "%.2f");
+                ImGui::SliderInt("Blocker taps##sun", &g_sunBlockerTaps, 4, 32);
+                ImGui::SliderInt("Filter taps##sun", &g_sunFilterTaps, 8, 48);
+                ImGui::SliderFloat("Bias (m)##sun", &g_sunBias, 0.0f, 0.1f, "%.3f");
+                menu_help("Softness 0.1 = a real sun (penumbra = 1 cm per metre between object and surface); 1 = Fox's own "
+                    "sun disc (about 10x real, very soft, loses fine leaf shadows). Edge contrast 2 = Fox's darker edges, 1 = linear. Raise the taps if the soft edge "
+                    "looks grainy; lower them for speed. Bias: raise if flat ground shows stripes.");
+                ImGui::TreePop();
+            }
         }
         else
         {
@@ -733,19 +748,24 @@ static void menu_draw_ui(void)
     if (ImGui::CollapsingHeader("Light shafts", ImGuiTreeNodeFlags_DefaultOpen))
     {
         menu_reset_button("shafts");
-        menu_help("Sunlight scattered by a thin haze: bright beams where the sun reaches the air, dark where trees, rocks or buildings shadow it (Fox's own shadow maps are marched along every pixel's view ray). Strongest when you look toward the sun; faint when you look away, as in real air.");
+        menu_about("Sunlight (and moonlight) scattered by haze: bright beams where light gets through, dark where trees, rocks or buildings block it. The haze follows Fox's own fog for the place, time of day and weather.",
+            "Depth and atmosphere, strongest when you look toward the light; foggy or dusty places get thicker beams.");
         if (g_shaftEnable && !g_shaftFailed && g_shaftCs != NULL)
         {
             menu_live_toggle("On##shafts", &g_shaftLive);
             ImGui::SliderFloat("Strength##shafts", &g_shaftIntensity, 0.0f, 4.0f, "%.2f");
             ImGui::SliderFloat("Follow Fox fog##shafts", &g_shaftFogScale, 0.0f, 4.0f, "%.2f");
-            ImGui::SliderFloat("Clear-air haze (1/m)##shafts", &g_shaftDensity, 0.0f, 0.01f, "%.4f");
-            ImGui::SliderFloat("Moonlight boost##shafts", &g_shaftNight, 0.0f, 1.0f, "%.2f");
-            ImGui::SliderFloat("Forward scattering##shafts", &g_shaftAniso, 0.0f, 0.9f, "%.2f");
-            ImGui::SliderFloat("Reach (m)##shafts", &g_shaftDist, 20.0f, 200.0f, "%.0f");
-            ImGui::SliderFloat("Scene dimming##shafts", &g_shaftExtinction, 0.0f, 1.0f, "%.2f");
-            ImGui::SliderInt("Steps##shafts", &g_shaftSteps, 4, 48);
-            menu_help("Follow Fox fog: the haze is as thick as Fox's own fog of the place, time and weather (1 = Fox, 2 = twice as thick); clear-air haze adds a little everywhere. Forward scattering: higher = beams only toward the sun. Scene dimming: how much of the haze's own extinction also darkens distant objects. Independent of GI; needs [tonemap] probe = 1 (it is drawn inside our lighting-combine copy).");
+            if (ImGui::TreeNode("Advanced##shafts"))
+            {
+                ImGui::SliderFloat("Clear-air haze (1/m)##shafts", &g_shaftDensity, 0.0f, 0.01f, "%.4f");
+                ImGui::SliderFloat("Moonlight boost##shafts", &g_shaftNight, 0.0f, 1.0f, "%.2f");
+                ImGui::SliderFloat("Forward scattering##shafts", &g_shaftAniso, 0.0f, 0.9f, "%.2f");
+                ImGui::SliderFloat("Reach (m)##shafts", &g_shaftDist, 20.0f, 200.0f, "%.0f");
+                ImGui::SliderFloat("Scene dimming##shafts", &g_shaftExtinction, 0.0f, 1.0f, "%.2f");
+                ImGui::SliderInt("Steps##shafts", &g_shaftSteps, 4, 48);
+                menu_help("Follow Fox fog: the haze is as thick as Fox's own fog of the place, time and weather (1 = Fox, 2 = twice as thick); clear-air haze adds a little everywhere. Forward scattering: higher = beams only toward the sun. Scene dimming: how much of the haze's own extinction also darkens distant objects. Independent of GI; needs [tonemap] probe = 1 (it is drawn inside our lighting-combine copy).");
+                ImGui::TreePop();
+            }
         }
         else
         {
@@ -756,9 +776,8 @@ static void menu_draw_ui(void)
     if (ImGui::CollapsingHeader("Indirect light (GI)", ImGuiTreeNodeFlags_DefaultOpen))
     {
         menu_reset_button("gi");
-        menu_help("One bounce of sunlight and lamp light from nearby on-screen surfaces onto shaded "
-            "ones (visibility-bitmask screen-space GI, from SSRT3). Strongest in shade next to sunlit "
-            "ground or walls. Independent of the other effects. All sliders apply live. F3 = same switch.");
+        menu_about("One bounce of sunlight and lamp light from nearby on-screen surfaces onto shaded ones (screen-space GI). F3 = same switch.",
+            "Shade stops being flat: lit ground warms nearby walls and colour bleeds between surfaces.");
         if (gi_armed())
         {
             int mode = g_giLive;
@@ -775,34 +794,38 @@ static void menu_draw_ui(void)
             ImGui::RadioButton("Validate##gi", &mode, 5);
             g_giLive = mode;
             ImGui::SliderFloat("Strength##gi", &g_giIntensity, 0.0f, 20.0f, "%.1f");
-            ImGui::SliderFloat("Radius (m)##gi", &g_giRadius, 0.5f, 25.0f, "%.1f");
-            ImGui::SliderFloat("Object thickness (m)##gi", &g_giThickness, 0.05f, 5.0f, "%.2f");
-            ImGui::SliderFloat("Sample spacing##gi", &g_giExp, 1.0f, 3.0f, "%.2f");
-            ImGui::SliderInt("Steps##gi", &g_giSteps, 4, 32);
-            ImGui::SliderInt("Directions##gi", &g_giRotations, 1, 8);
-            ImGui::SliderFloat("Light through leaves##gi", &g_giBackface, 0.0f, 1.0f, "%.2f");
-            ImGui::SliderFloat("Bounce saturation##gi", &g_giSaturation, 0.0f, 4.0f, "%.2f");
-            ImGui::SliderFloat("Multi-bounce##gi", &g_giMultiBounce, 0.0f, 1.0f, "%.2f");
-            ImGui::Combo("AO source##gi", &g_giAoSource, "Fox / GTAO\0Bitmask (GI pass)\0Both\0");
-            ImGui::SliderFloat("AO strength##gi", &g_giAoStrength, 0.0f, 4.0f, "%.2f");
-            ImGui::SliderFloat("Ambient level##gi", &g_giAmbient, 0.5f, 1.5f, "%.2f");
-            menu_help("Ambient level scales Fox's sky/probe ambient (and lamps), never sunlight. Lower "
-                "it a little (0.8-0.9) if GI makes shade too bright. Needs AO only on indirect light "
-                "and contact shadows on.");
-            menu_help("Bounce only = exactly the light GI adds to the final picture (surface colour, "
-                "tonemap and grade included), no direct light. AO only = the darkening applied to ambient "
-                "light. Saturation > 1 makes colour bleed read more strongly; 1 = physical. Multi-bounce "
-                "feeds last frame's bounce back in (brighter enclosed spaces, slight lag on fast turns). "
-                "AO source: Bitmask = the GI pass's own occlusion (handles thin objects), Both = GTAO x "
-                "bitmask.");
-            bool aoInd = g_giAoIndirect != 0;
-            if (ImGui::Checkbox("AO only on indirect light##gi", &aoInd))
+            if (ImGui::TreeNode("Advanced##gi"))
             {
-                g_giAoIndirect = aoInd ? 1 : 0;
+                ImGui::SliderFloat("Radius (m)##gi", &g_giRadius, 0.5f, 25.0f, "%.1f");
+                ImGui::SliderFloat("Object thickness (m)##gi", &g_giThickness, 0.05f, 5.0f, "%.2f");
+                ImGui::SliderFloat("Sample spacing##gi", &g_giExp, 1.0f, 3.0f, "%.2f");
+                ImGui::SliderInt("Steps##gi", &g_giSteps, 4, 32);
+                ImGui::SliderInt("Directions##gi", &g_giRotations, 1, 8);
+                ImGui::SliderFloat("Light through leaves##gi", &g_giBackface, 0.0f, 1.0f, "%.2f");
+                ImGui::SliderFloat("Bounce saturation##gi", &g_giSaturation, 0.0f, 4.0f, "%.2f");
+                ImGui::SliderFloat("Multi-bounce##gi", &g_giMultiBounce, 0.0f, 1.0f, "%.2f");
+                ImGui::Combo("AO source##gi", &g_giAoSource, "Fox / GTAO\0Bitmask (GI pass)\0Both\0");
+                ImGui::SliderFloat("AO strength##gi", &g_giAoStrength, 0.0f, 4.0f, "%.2f");
+                ImGui::SliderFloat("Ambient level##gi", &g_giAmbient, 0.5f, 1.5f, "%.2f");
+                menu_help("Ambient level scales Fox's sky/probe ambient (and lamps), never sunlight. Lower "
+                    "it a little (0.8-0.9) if GI makes shade too bright. Needs AO only on indirect light "
+                    "and contact shadows on.");
+                menu_help("Bounce only = exactly the light GI adds to the final picture (surface colour, "
+                    "tonemap and grade included), no direct light. AO only = the darkening applied to ambient "
+                    "light. Saturation > 1 makes colour bleed read more strongly; 1 = physical. Multi-bounce "
+                    "feeds last frame's bounce back in (brighter enclosed spaces, slight lag on fast turns). "
+                    "AO source: Bitmask = the GI pass's own occlusion (handles thin objects), Both = GTAO x "
+                    "bitmask.");
+                bool aoInd = g_giAoIndirect != 0;
+                if (ImGui::Checkbox("AO only on indirect light##gi", &aoInd))
+                {
+                    g_giAoIndirect = aoInd ? 1 : 0;
+                }
+                menu_help("Fox darkens direct sunlight with AO too, which makes sunlit cracks look dirty. "
+                    "On: AO only darkens ambient, lamps and bounce; the sun stays unoccluded. Needs "
+                    "contact shadows on (they provide the sun-only light).");
+                ImGui::TreePop();
             }
-            menu_help("Fox darkens direct sunlight with AO too, which makes sunlit cracks look dirty. "
-                "On: AO only darkens ambient, lamps and bounce; the sun stays unoccluded. Needs "
-                "contact shadows on (they provide the sun-only light).");
         }
         else
         {
@@ -810,13 +833,13 @@ static void menu_draw_ui(void)
         }
     }
 
+    ImGui::SeparatorText("WATER");
+
     if (ImGui::CollapsingHeader("Water", ImGuiTreeNodeFlags_DefaultOpen))
     {
         menu_reset_button("water");
-        menu_help("FFT ocean (3 wave sizes), real 3D waves, reflections of nearby objects, see-through "
-            "shallow water, foam, glitter and the halo around the sun's reflection; rivers get the same "
-            "lighting plus flowing foam around rocks and Snake. F2 = ours / Fox. All sliders apply live "
-            "except where marked.");
+        menu_about("FFT ocean with real 3D waves, reflections, see-through shallows, foam and sun glitter; rivers get the same lighting plus flowing foam around rocks and Snake. F2 = ours / Fox.",
+            "Water that reacts to wind, weather and you.");
         if (water_armed())
         {
             int live = g_waterLive;
@@ -1015,11 +1038,13 @@ static void menu_draw_ui(void)
         }
     }
 
+    ImGui::SeparatorText("IMAGE");
+
     if (ImGui::CollapsingHeader("Tonemap"))
     {
         menu_reset_button("tonemap");
-        menu_help("Turns the HDR lighting into screen colours. Ours is an exact copy of Fox's curve "
-            "plus an optional hue fix for bright saturated colours. Fox only switches the curve back to Fox's; GI, shafts and water caustics keep working. F11 = same switch.");
+        menu_about("Turns the HDR lighting into screen colours, with an optional Gran Turismo curve and hue fix. Fox only switches the curve back to Fox's; GI, shafts and water caustics keep working. F11 = same switch.",
+            "Brighter highlights that keep their colour and deeper blacks.");
         if (g_toneProbe)
         {
             int mode = g_toneLive;
@@ -1063,8 +1088,8 @@ static void menu_draw_ui(void)
     if (ImGui::CollapsingHeader("Colour grade"))
     {
         menu_reset_button("grade");
-        menu_help("Fox's colour-grading LUT plus a little extra contrast and saturation. "
-            "1.0 / 1.0 = vanilla. F10 = same toggle.");
+        menu_about("Fox's colour-grading LUT plus extra contrast and saturation (1.0 / 1.0 = vanilla). F10 = same switch.",
+            "A look adjustment on top of Fox's grade.");
         if (grade_armed())
         {
             menu_live_toggle("On (off = Fox)##grade", &g_gradeLive);
@@ -1081,8 +1106,8 @@ static void menu_draw_ui(void)
 
     if (ImGui::CollapsingHeader("Anti-aliasing"))
     {
-        menu_help("SMAA smooths jagged edges with less blur than Fox's FXAA. Needs in-game Post "
-            "Processing High or above. F5 = same toggle.");
+        menu_about("SMAA replaces Fox's FXAA (needs Post Processing High or above in the game). F5 = same switch.",
+            "Cleaner edges with less blur.");
         if (g_smaaEnable)
         {
             menu_live_toggle("SMAA (off = Fox FXAA)##smaa", &g_smaaLive);
@@ -1109,6 +1134,8 @@ static void menu_draw_ui(void)
             menu_live_toggle("Ours (off = Fox)##bloom", &g_bloomLive);
         }
     }
+
+    ImGui::SeparatorText("INTERFACE");
 
     if (ImGui::CollapsingHeader("Interface"))
     {
