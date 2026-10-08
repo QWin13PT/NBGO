@@ -112,6 +112,9 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [ ] Phase 6.0b: read `Sky_Draw_TppBaked` asm (sun disc / why it clips white), check a day capture (Africa / Mother Base), find what writes the baked `inInscattering` texture; then 6.1 copy + 6.2 highlight fix
 - [ ] Next after the test: half-res soft shadow term (cost), far-field shadows, ambient takeover (ADR-0033 steps 5-6)
 
+- [x] 2026-10-08 human test: sun shadows and shafts work. Feedback sorted into **ADR-0035** (waves A/B/C/D). Next: A1 toggle independence, A2 master hotkey, A3 GPU profiler, then A4-A9
+- [ ] A1..A9, B1..B4, C1..C5, D (ADR-0035)
+
 ## HUMAN ACTION REQUIRED
 
 **Test of 2026-10-07 build (soft sun shadows + light shafts), deployed.** Free roam, day, somewhere with trees or rocks and the sun in front of you; open the menu (Sun shadows / Light shafts sections): (1) Sun shadows: flip Soft / Fox / Copy of Fox, screenshot each from the same spot (Copy of Fox must look identical to Fox; Soft should soften shadow edges of tall things, keep contact edges sharp); try Softness 0 and 0.5. (2) Light shafts: face the sun with trees/rocks between you and it; On vs off, then Haze density 0.006. (3) Tell me the frame cost (F-key HUD or the menu) with both on vs both off. I read `mgsvcs_core.log` myself (expect lines `sun soft shadows compiled`, `light shafts compiled`, `light shafts ran`).

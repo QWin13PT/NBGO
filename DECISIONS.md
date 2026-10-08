@@ -4,6 +4,52 @@ Architecture Decision Records. Newest first.
 
 ---
 
+## ADR-0035 — Backlog from the first in-game test of soft shadows and shafts (human 2026-10-08), ordered
+
+**Status:** accepted as an ordering; each item gets its own ADR/gate when its turn comes
+**Date:** 2026-10-08
+
+Human: both effects work; list of improvements, bugs and new wishes. Sorted by dependency and risk. "Plan" = decided here, "Research" = needs recon/reading before we promise anything.
+
+### Wave A — make what exists correct, measurable and tidy (next, small steps)
+
+| # | Item | Kind | Notes |
+|---|---|---|---|
+| A1 | **Toggle independence bug** (GI off kills haze, caustics, waterline weathering) | bug | Cause (read in code): shafts, water caustics, waterline weathering and the GI params all live in the GI variant of our combine copy, which is bound and run only while GI is live (`g_giLive`), and the INI `[gi] enable` is needed to compile it. Fix: one "combine extras" layer: the variant is bound whenever any of GI / shafts / caustics / weathering is live; each part runs on its own flag; the Tonemap toggle only switches the curve, never removes the copy. Sun-pass capture (shadow atlas, light copy) no longer depends on GI |
+| A2 | **Master hotkey** for all effects | plan | the menu already has "All effects off"; add `[core] all_effects_hotkey` (default End; F12 is Steam's screenshot key) |
+| A3 | **GPU profiler** ("performance impact is significant") | plan | per-pass GPU timestamp queries in the plugin, shown in the menu (sun pass, contact shadows, GI, shafts, water, SMAA, DLAA) and logged: measure before optimising. Offline numbers so far: soft shadows 1.4-1.6 ms worst case, shafts 0.8-1.2 ms, both above target |
+| A4 | **Menu redo** | plan | one card per effect: title, one-paragraph "what it is / what it adds to the picture", On switch, Reset, then Basic and Advanced groups; sections ordered Lighting, Shadows, Atmosphere, Water, Image, Interface |
+| A5 | **Shadow bug**: where Snake's shadow overlaps a building/tree shadow the join is not blurry | bug | Cause (reading the shader): one nearest-weighted blocker distance per pixel, so the near caster (Snake, 1 m) sets a crisp filter where a far caster's wide penumbra should also act. Fix: two blocker layers (near / far) with their own penumbrae, combined as a product of visibilities |
+| A6 | **Shadows look low-res** | research | need the screenshot spot. Facts: cascades are 4096² (3.2 / 7.2 / 13.6 / 23.6 mm per texel, 13 / 29 / 56 / 97 m wide); Fox cuts shadows at about 100 m; far shadows use the "distant sun" pass without shadow maps. Candidates: cascade fit (constants), texel snapping/bias, our filter in far cascades, the 100 m cut (far-field screen-space shadows) |
+| A7 | **Haze tied to location, time and weather** | plan | the shaft density is today one constant. Replace by Fox's own fog volume (it is authored per region, time of day and weather): per-step scattering weight = change of Fox's transmittance (`T_i - T_i+1`), times a user multiplier, plus a small clear-air floor. Needs the fog volume (t12, formula in the combine) bound to the shaft pass |
+| A8 | **Shafts too weak** | plan | stronger default, a second isotropic phase lobe so beams are visible off-axis, once A7 is in |
+| A9 | **Moon shafts** | plan | the moon already goes through the same sun pass (night capture: cPSLight colour is blue and dim), so the shaft pass runs at night but is faint: night gain from the light colour, tested on a night frame |
+
+### Wave B — lights and atmosphere
+
+| # | Item | Kind | Notes |
+|---|---|---|---|
+| B1 | **Native shadows for local lights** (lanterns, Snake's light, fires) | research | the "native" way = render real shadow maps for the nearest few lights by replaying Fox's own shadow-caster draws with a different view-projection into a spot/cube atlas, then our light pass samples it. Needs recon of the cascade pass (VS, cbuffer layout, draw list on deferred contexts) and a VRAM/cost budget; screen-space (Bend) stays as fallback. High payoff, medium-high effort |
+| B2 | **Volumetric light for every light** (sun, moon, lamps, fire) | research | needs B1 (a lamp's cone without shadows is only a halo). Shared design: one froxel/half-res scattering pass that loops over the lights of the frame |
+| B3 | **Sky (Phase 6)** | plan | continue ADR-0030: read `Sky_Draw_TppBaked`, day capture, vanilla copy, highlight fix, then model |
+| B4 | **Far-field shadows**, ambient takeover | plan | ADR-0033 steps 5-6 |
+
+### Wave C — water v3 (water stays on hold until A is done; ocean items first because they are small)
+
+| # | Item | Kind | Notes |
+|---|---|---|---|
+| C1 | Ocean weather dropdown + "follow game weather" switch (dropdown disabled when following) | plan | small, menu + params |
+| C2 | **Mother Base legs look too short** (no depth gradient below the water) | plan | physically right but reads short: add *optical depth exaggeration* for submerged geometry (path length = k × real depth + offset, k slider) plus a fade of the legs' ends into the deep-water colour; no geometry change |
+| C3 | **Rivers restart** | research | the human's verdict: the foam reacts but there is no 3D deformation and it is not better than Fox. New design from what we know (FINDINGS Water: Fox river draws, flow map, obstacle-from-depth, UV-scroll velocity) and the literature (shallow water equations, advected/flow-map textures, Portal 2 flow, RDR2-style rivers): study first, write the design, test in the emulator, then build |
+| C4 | **Caustics review** | research | check against geometry, light amount, weather, animation; fold into C3 |
+| C5 | "ocean water still doesn't have ..." | question | message cut off, asked back |
+
+### Wave D — upscalers (research ADR)
+
+DLAA is in (human: looks good). Notes for the ADR: DLSS Super Resolution needs the game to render below output resolution (our own resolution scale for Fox's buffers) plus correct jitter/velocity (the same inputs DLAA uses); DLSS frame generation is DX12/Vulkan only (Streamline) so not available to a D3D11 title, driver-level generation (NVIDIA app Smooth Motion, AMD AFMF) or an external tool is the realistic route; FSR upscaling and XeSS share the same inputs as DLSS and are mostly an SDK wrapper once resolution scaling exists (DX11 support of the current FSR SDK to be verified). Verified facts only after reading the SDK docs.
+
+---
+
 ## ADR-0034 — Light shafts: half-res march through Fox's sun shadow atlas, added in our combine copy
 
 **Status:** built, offline-checked (pass alone), in-game test pending
