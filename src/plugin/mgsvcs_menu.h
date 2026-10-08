@@ -378,6 +378,7 @@ static MenuIntSetting g_menuInts[] = {
     { "water", "river_interact", &g_waterRiverInteract, 0 },
     { "water", "caustics_light", &g_waterCausticLight, 0 },
     { "water", "weather_waves", &g_waterWeather, 0 },
+    { "water", "weather_test", &g_waterWeatherTest, 0 },
     { "water", "interaction", &g_waterInteract, 0 },
     { "water", "simulation", &g_waterSwe, 0 },
     { "core", "status_hud", &g_statusHud, 0 },
@@ -955,12 +956,21 @@ static void menu_draw_ui(void)
             if (ImGui::TreeNodeEx("Weather##water", ImGuiTreeNodeFlags_DefaultOpen))
             {
                 bool ww = g_waterWeather != 0;
-                if (ImGui::Checkbox("Waves follow the weather (rain, clouds, gusts)##water", &ww))
+                if (ImGui::Checkbox("Follow the game's weather (rain, clouds, gusts)##water", &ww))
                 {
                     g_waterWeather = ww ? 1 : 0;
                 }
+                if (ww)
+                {
+                    ImGui::BeginDisabled();
+                }
+                ImGui::Combo("Test weather##water", &g_waterWeatherTest, "Clear\0Overcast\0Rain\0Storm\0");
+                if (ww)
+                {
+                    ImGui::EndDisabled();
+                }
                 ImGui::SliderFloat("Rain drops on water##water", &g_waterRainRipples, 0.0f, 3.0f, "%.2f");
-                ImGui::Text("Rain now: %.0f%%", g_waterRainLevel * 100.0f);
+                ImGui::Text("Rain now: %.0f%% (game %.0f%%)", water_eff_rain() * 100.0f, g_waterRainLevel * 100.0f);
                 menu_help("Fox's ocean does not change with the weather. Ours: rain storms build up the wind (x1.6) and "
                     "the waves with it, overcast skies a little more, slow gusts; rain drops ring the rivers and the sea.");
                 ImGui::TreePop();

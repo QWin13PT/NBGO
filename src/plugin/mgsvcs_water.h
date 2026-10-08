@@ -170,7 +170,8 @@ static int g_waterCausticLight = 1;
 // recon 2026-10-06). Rain is detected from Fox's rain lighting combine (DR_TonemapRainFilter d713 / ecc2,
 // drawn every frame while it rains); cloud cover from the ocean material (cVSMaterial[6].x 0.61 clear ->
 // 0.89 overcast, HYPOTHESIS) on the GPU.
-static int g_waterWeather = 1;
+static int g_waterWeather = 1;           // 1 = follow the game's weather; 0 = use the test weather below
+static int g_waterWeatherTest = 0;       // test weather when not following: 0 clear, 1 overcast, 2 rain, 3 storm
 static float g_waterRainLevel = 0.0f;      // 0..1, eases in over ~15 s, out over ~25 s
 static double g_waterRainSeen = -100.0;
 static double g_waterWeatherT = -1.0;
@@ -924,18 +925,31 @@ static void water_weather_update(void)
     g_waterRainLevel += (target - g_waterRainLevel) * (dt / tau > 1.0f ? 1.0f : dt / tau);
 }
 
+// Weather the water uses: the game's (rain seen from Fox's rain combine) or the test preset chosen in the menu.
+static float water_eff_rain(void)
+{
+    static const float kTest[4] = { 0.0f, 0.1f, 0.7f, 1.0f };
+    return g_waterWeather ? g_waterRainLevel : kTest[g_waterWeatherTest & 3];
+}
+
+static float water_eff_cloud(void)
+{
+    static const float kTest[4] = { 0.0f, 0.6f, 0.8f, 1.0f };
+    return g_waterWeather ? 0.3f : kTest[g_waterWeatherTest & 3];
+}
+
 // Wind speed factor: rain storms blow harder (x1.6 at full rain), plus slow gusts (two incommensurate periods,
 // 47 s and 83 s, +-20%). The spectrum is rebuilt every frame and the phases are continuous, so waves grow and
 // calm smoothly.
 static float water_weather_wind_factor(float time)
 {
-    if (!g_waterWeather)
+    if (!g_waterWeather && g_waterWeatherTest == 0)
     {
         return 1.0f;
     }
     water_weather_update();
     float gust = 1.0f + 0.12f * sinf(time * 6.2831853f / 47.0f) + 0.08f * sinf(time * 6.2831853f / 83.0f + 1.3f);
-    return (1.0f + 0.6f * g_waterRainLevel) * gust;
+    return (1.0f + 0.6f * water_eff_rain()) * gust;
 }
 
 // FFT for this frame, on ctx. Saves and restores every CS binding it touches.
@@ -967,7 +981,7 @@ static void water_run_fft(ID3D11DeviceContext* ctx, float time, float dt)
     cb[20] = g_waterHeight; cb[21] = g_waterChop; cb[22] = g_waterFoamBias; cb[23] = g_waterFoamDecay;
     cb[24] = g_waterFoamPersist; cb[25] = g_waterFoam > 0.0f ? 1.0f : 0.0f;
     cb[26] = (float)g_waterFollowWind;
-    cb[27] = g_waterWeather ? 0.3f : 0.0f;   // cloud cover -> wind (GPU, from Fox's ocean material)
+    cb[27] = water_eff_cloud();   // cloud cover -> wind (GPU, from Fox's ocean material)
     cb[28] = g_waterSwellPeriod;
     cb[29] = g_waterSwellDir;
     ctx->UpdateSubresource(g_waterFftCb, 0, NULL, cb, 0, 0);
@@ -1104,7 +1118,7 @@ static void water_run_field(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, flo
     cb[7] = g_waterRipple;  // ripple slope scale
     cb[8] = (float)g_waterFieldRiverMode;   // marks from water_river_obstacle_cs (3D rivers)
     cb[9] = 0.15f;          // bow wave: current piling up against rocks / legs
-    cb[10] = g_waterWeather ? g_waterRainLevel * g_waterRainRipples : 0.0f;   // rain drops on the water
+    cb[10] = water_eff_rain() * g_waterRainRipples;   // rain drops on the water
     cb[11] = g_waterFrameIndex;
     cb[12] = 1000.0f; cb[13] = 37.0f; cb[14] = 5.5f;   // FFT cascades (water_run_fft)
     cb[15] = (g_waterFieldOceanImpact && g_waterFftValid) ? 1.0f : 0.0f;
@@ -1115,7 +1129,7 @@ static void water_run_field(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, flo
     cb[20] = cosf(g_waterWindDir * 3.14159265f / 180.0f);   // wave direction (as water_run_fft), for impacts
     cb[21] = sinf(g_waterWindDir * 3.14159265f / 180.0f);
     cb[22] = (float)g_waterFollowWind;   // then Fox's wind from its ocean material (b4)
-    cb[23] = g_waterWetDry * 0.01f * (1.0f - g_waterRainLevel);   // wet walls dry (m/s): not in rain
+    cb[23] = g_waterWetDry * 0.01f * (1.0f - water_eff_rain());   // wet walls dry (m/s): not in rain
     ctx->UpdateSubresource(g_waterFieldCb, 0, NULL, cb, 0, 0);
     ID3D11Buffer* oldCb4 = NULL;
     ID3D11Buffer* foxMat = NULL;
@@ -2902,6 +2916,7 @@ static void water_ini_line(const char* line, const char* val)
     else if (strstr(line, "body_physical")) g_waterPhysBody = atoi(val) != 0;
     else if (strstr(line, "body_brightness")) g_waterBodyBright = water_clampf(val, 0.2f, 5.0f);
     else if (strstr(line, "weather_waves")) g_waterWeather = atoi(val) != 0;
+    else if (strstr(line, "weather_test")) g_waterWeatherTest = atoi(val) < 0 ? 0 : (atoi(val) > 3 ? 3 : atoi(val));
     else if (strstr(line, "rain_ripples")) g_waterRainRipples = water_clampf(val, 0.0f, 3.0f);
     else if (strstr(line, "caustics_light")) g_waterCausticLight = atoi(val) != 0;
     else if (strstr(line, "caustics_under")) g_waterCausticUnder = water_clampf(val, 0.0f, 3.0f);
