@@ -7,13 +7,15 @@
 //   - the two scrolling normal layers: carried by the SOLVED flow instead of one uniform scroll (flow around rocks, faster
 //     in narrows, dead water behind obstacles),
 //   - a macro slope from the wave field + Bernoulli surface (bow waves, wakes, standing waves),
-//   - foam lace, lit as the rest of the water.
+//   - Fox's own authored whitewater (the second material, painted at some rocks by a mask) is replaced by river v3's impact foam:
+//     the same texture, lighting and transparency, at every obstacle and the player (r9.x; the lace below is only the fallback),
+//   - screen-space reflections of the lit scene (banks, rocks, Snake, lamps at night) over Fox's static cubemap (r9.w).
 //
 // Variants: MGSVCS_RIVER_RIPPLE 1 = reads Fox's screen-space ripple texture (t6): TlHnmRpl (ac5c) and TlRpl (b1c7).
 //
 // Bindings: Fox's own for this draw (b0 system, b2 scene, b3 light, b4 material, b5 object; t0 base, t1 normal, t2 cube,
 // t3 scene copy, t4 second base, t5 mask, t6 ripple, t12 fog, t13 depth, t14 shadow; samplers s9 s10 s11 s15), plus for v3:
-// b8 = cRiverSim, t16 flow (xy velocity, z Bernoulli, w Froude, 256^2 at 0.5 m), t20 surface map (xy surface tilt, z water fraction,
+// b8 = cRiverSim (r9: x whitewater from v3 foam, z its amount, w reflection amount), t16 flow (xy velocity, z Bernoulli, w Froude, 256^2 at 0.5 m), t20 surface map (xy surface tilt, z water fraction,
 // w foam; 512^2 at 0.25 m, river_surf_cs.hlsl). Both are read with ONE hardware-filtered fetch each (toroidal: uv = world xz / 128, wrap).
 #ifndef MGSVCS_RIVER_RIPPLE
 #define MGSVCS_RIVER_RIPPLE 1
@@ -81,7 +83,54 @@ float FxPow5(float x)   // (1 - x)^5 the way Fox writes it
 }
 
 #if MGSVCS_RIVER_V3
-// ---- river v3 helper
+// ---- river v3 helpers
+// Screen-space reflection against Fox's depth (rivers: a short march, the scene copy t3 is the lit frame before the water).
+// Returns the reflected colour (decoded like Fox's distortion) and a confidence that fades at the screen edges and with distance.
+float4 R3Ssr(float3 wp, float3 r, float jitter)
+{
+    const int kSteps = 16;
+    const float maxDist = 40.0;
+    float2 texScale = g_renderInfo.xy * g_renderBuffer.zw;   // viewport uv -> texture uv (the buffers can be larger than the view)
+    float tPrev = 0.0;
+    [loop]
+    for (int k = 1; k <= kSteps; ++k)
+    {
+        float f = (float(k) - jitter) / float(kSteps);
+        float t = maxDist * f * f + 0.1;
+        float2 uv;
+        float rz;
+        if (!WProjectToUv(wp + r * t, uv, rz) || any(uv < 0.0) || any(uv > 1.0))
+        {
+            break;
+        }
+        float d = g_fxDepth.SampleLevel(g_samplerPointClamp, uv * texScale, 0).x;
+        if (d > 0.0)
+        {
+            float sz = WViewZFromDepth(d);
+            if (rz > sz + 0.03 && rz - sz < max(0.5, t * 0.1))
+            {
+                float a = tPrev, b = t;
+                float2 uvh = uv;
+                [unroll]
+                for (int j = 0; j < 4; ++j)
+                {
+                    float m = 0.5 * (a + b);
+                    float2 uvm;
+                    float rzm;
+                    WProjectToUv(wp + r * m, uvm, rzm);
+                    float szm = WViewZFromDepth(max(g_fxDepth.SampleLevel(g_samplerPointClamp, uvm * texScale, 0).x, 1e-6));
+                    if (rzm > szm) { b = m; uvh = uvm; } else { a = m; }
+                }
+                float2 e = saturate(min(uvh, 1.0 - uvh) * 10.0);
+                float3 c = FxDecode(g_fxScene.SampleLevel(g_samplerLinearClamp, uvh * texScale, 0).rgb);
+                return float4(c, e.x * e.y * saturate(1.0 - f * f));
+            }
+        }
+        tPrev = t;
+    }
+    return float4(0.0, 0.0, 0.0, 0.0);
+}
+
 // Two-phase flow-mapped normal sample (see GLOSSARY): the pattern is dragged along by the flow for half a period and cross-faded
 // with a copy half a period apart, with the cross-fade weights normalised so the ripple strength does not pulse.
 float3 R3FlowNormal(float2 base, float scale, float2 uvDelta0, float2 uvDelta1, float w0, float w1, float2 shiftB)
@@ -175,6 +224,14 @@ float4 main(RiverIn i) : SV_Target0
     float s0 = g_fxSecond.Sample(g_samplerLinearWrap, g_mat[4].xy + g_mat[6].z * bUV).w;
     float s1 = g_fxSecond.Sample(g_samplerLinearWrap, g_mat[4].zw + g_mat[6].w * bUV).w;
     float maskTex = g_fxMask.Sample(g_samplerLinearWrap, pickUV).y;
+#if MGSVCS_RIVER_V3
+    if (r9.x > 0.5)
+    {
+        // Fox paints its whitewater at some rocks only (this mask); inside the v3 window it goes where the current really hits
+        // something: river v3's impact foam (rocks, logs, Snake's legs), with Fox's own whitewater texture, colour and transparency
+        maskTex = lerp(maskTex, smoothstep(0.03, 0.45, surf.w) * r9.z, winFade);
+    }
+#endif
     float mr = saturate(s0 + s1) * maskTex;
     float inv = 1.0 - mr;
     float transparency = inv * g_mat[1].x + mr * g_mat[3].x;
@@ -249,7 +306,19 @@ float4 main(RiverIn i) : SV_Target0
     float shadowFactor = saturate(1.0 - fresnel + shadow);
     float3 lit = (ambient + shadowFactor * diffuse) * tinted.rgb;
     float3 baseLight = lerp(lit, distortion, T);
+#if MGSVCS_RIVER_V3
+    float3 reflCol = shadowFactor * cube;
+    if (r9.w > 0.0 && reflectionRate * fresnel > 0.01 && viewZ < 120.0)
+    {
+        // the reflection of the lit scene (smoothed normal: a distant reflection is a blurred band), over Fox's cubemap
+        float3 Nr = normalize(lerp(N, normalize(i.tbn2), 0.6));
+        float4 ssr = R3Ssr(i.world, E - 2.0 * dot(E, Nr) * Nr, WIgn(pixel));
+        reflCol = lerp(reflCol, ssr.rgb, ssr.a * r9.w * saturate((120.0 - viewZ) / 40.0));
+    }
+    float3 specular = reflectionRate * (fresnel * reflCol) + sunSpec;
+#else
     float3 specular = reflectionRate * (shadowFactor * (fresnel * cube)) + sunSpec;
+#endif
     // colour fringes ("oil")
     float3 fr;
     fr.x = frac(abs(N.x * 31.0 + N.z * 7.0));
@@ -273,9 +342,9 @@ float4 main(RiverIn i) : SV_Target0
     float b0 = 1.0 - pow(1.0 - zb0, 3.0);
     float a0 = b0 * alpha;
 #if MGSVCS_RIVER_V3
-    if (r6.w > 0.0)
+    if (r6.w > 0.0 && r9.x < 0.5)
     {
-        // foam lace and streaks over the water, lit like the water; foam sits right at the contact line, so only a few cm of fade
+        // fallback when Fox's whitewater is not used: foam lace and streaks over the water, lit like the water; foam sits right at the contact line, so only a few cm of fade
         float Fa = surf.w * winFade;
         float fw = max(fwidth(xzw.x), fwidth(xzw.y));
         float foamMask = 0.0;

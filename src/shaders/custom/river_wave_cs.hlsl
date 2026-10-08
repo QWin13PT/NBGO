@@ -9,6 +9,10 @@
 // no source, so a rock makes no waves (its effect is the steady Bernoulli dip / bulge of the solved flow), and a wake dies about
 // a second after the body stops: the deformation follows the legs instead of leaving a trail.
 // Ping-pong: t7 = last frame (x height, y vertical velocity, z bg footprint, w activity 0..1 for the foam), u0 = this frame.
+// The same frame's contact also acts like a rock in the current, with no delay (human 2026-10-09: "the player should impact the
+// water the same way rocks do, right away"): u1 = a steady bow height (water piles up on the upstream side of a leg and dips on the
+// downstream side, from the flow component towards the contact), and the activity also carries how hard the current hits the
+// contact (impact), so the foam appears on the upstream side at once.
 #define RIVER_NO_TERRAIN
 #define RIVER_NO_MAP
 #include "river_common.hlsli"
@@ -21,6 +25,7 @@ Texture2D<float4> g_flowIn : register(t6);   // 256^2: xy velocity
 Texture2D<float4> g_wavePrev : register(t7); // 512^2
 Texture2D<uint> g_contactIn : register(t8);  // 512^2: 1 where the waterline contact map was marked this frame
 RWTexture2D<float4> g_waveOut : register(u0);
+RWTexture2D<float> g_bowOut : register(u1);       // 512^2: steady bow height around contact (m)
 
 static const float kFineCell = 0.25;
 
@@ -88,15 +93,49 @@ void main(uint3 id : SV_DispatchThreadID)
     float bump = cur - P.z;
     bump = sign(bump) * max(abs(bump) - 0.05, 0.0);
     float bg = lerp(P.z, cur, 1.0 - exp(-dt / 0.3));
-    float act = lerp(P.w, saturate(abs(bump) * 3.0), 0.35);
     float4 G = g_geomIn.Load(int3(TexelOf(cc), 0));
+    // contact as an obstacle in the current, this frame: bow height and impact
+    float2 u = g_flowIn.Load(int3(TexelOf(cc), 0)).xy;
+    float bow = 0.0;
+    float impact = 0.0;
+    if (r8.x > 0.0 && G.y == KIND_WATER && !fresh)
+    {
+        [unroll]
+        for (int j = -2; j <= 2; ++j)
+        {
+            [unroll]
+            for (int i = -2; i <= 2; ++i)
+            {
+                if (i == 0 && j == 0)
+                {
+                    continue;
+                }
+                float2 o = float2(i, j);
+                float k = ContactAt(c + int2(i, j), loF);
+                if (k > 0.0)
+                {
+                    float r2 = dot(o, o);
+                    float2 dir = o * rsqrt(r2);
+                    float push = dot(u, dir);                     // > 0: the current runs from here into the contact
+                    bow += k * push * exp(-r2 / 2.5);
+                    if (r2 < 1.5)
+                    {
+                        impact = max(impact, saturate(push / 1.0));
+                    }
+                }
+            }
+        }
+        bow = clamp(bow * 0.012, -0.05, 0.05);
+    }
+    g_bowOut[id.xy] = bow;
+    float act = max(lerp(P.w, saturate(abs(bump) * 3.0), 0.35), impact);
     if (fresh || !InWindow(cc, lo) || G.y != KIND_WATER)
     {
         g_waveOut[id.xy] = float4(0.0, 0.0, bg, fresh ? 0.0 : act);
         return;
     }
     // carried a little by the current (semi-Lagrangian, bilinear)
-    float2 vel = g_flowIn.Load(int3(TexelOf(cc), 0)).xy * r8.z;
+    float2 vel = u * r8.z;
     float sp = length(vel);
     vel = sp > 0.8 ? vel * (0.8 / sp) : vel;
     float2 p = float2(c) - vel * dt / kFineCell;

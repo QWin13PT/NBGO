@@ -1,6 +1,7 @@
 @echo off
 REM River v3 surface shader (ADR-0037) in the frame emulator, Fox's captured river draws (captures\emu\river_africa_walking_river):
-REM   1) port check: our port of Fox's river pixel shader (river3_surface_ps.hlsl, v3 off) must reproduce the frame Fox's own shader
+REM   1) port checks: our ports of Fox's river pixel shader (river3_surface_ps.hlsl, v3 off) and of its whitewater layer
+REM      (river3_whitewater_ps.hlsl) must reproduce the frame Fox's own shaders draw
 REM      draws (max channel difference 1). This is what makes "Fox's water + our changes" trustworthy.
 REM   2) v3 frame: flow-following ripples, deformation (slope gain 3) and foam on the real solver dump (run tests\run_river_test.bat first).
 REM Usage: tests\emu\run_river3_surface.bat   (from the repo root; needs MSVC + numpy + Pillow)
@@ -40,6 +41,16 @@ set EMU_TAG=_port
 "%OUT%\water_emu.exe" %CAP2% "%OUT%" >nul
 python tests\emu\port_check.py "%OUT%\emu_%CAP2%_ours_plain.bgra" "%OUT%\emu_%CAP2%_ours_port.bgra"
 if errorlevel 1 set ERR=1
+REM Fox's whitewater layer (e6fc, the waterfall sheets): our port river3_whitewater_ps.hlsl, kept for the waterfall step
+set EMU_PS_FILE=src/shaders/custom/river3_whitewater_ps.hlsl
+set EMU_PS_DEFS=MGSVCS_RIVER_V3=0
+set EMU_PS_HASH=e6fc5fe20701a7cc
+set EMU_TAG=_wwport
+"%OUT%\water_emu.exe" %CAP2% "%OUT%" >nul
+python tests\emu\port_check.py "%OUT%\emu_%CAP2%_ours_plain.bgra" "%OUT%\emu_%CAP2%_ours_wwport.bgra"
+if errorlevel 1 set ERR=1
+set EMU_PS_HASH=
+set EMU_PS_FILE=src/shaders/custom/river3_surface_ps.hlsl
 set EMU_PS_DEFS=MGSVCS_RIVER_RIPPLE=1;MGSVCS_RIVER_V3=1
 set EMU_TESS=0.12
 set EMU_RIVER3=%DUMP%

@@ -367,6 +367,7 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "river3_slope", &g_river3Slope, 0.0f },
     { "water", "river3_wave_source", &g_river3WaveSource, 0.0f },
     { "water", "river3_wave_damp", &g_river3WaveDamp, 0.0f },
+    { "water", "river3_reflections", &g_river3Reflect, 0.0f },
     { "water", "caustics", &g_waterCaustics, 0.0f },
     { "water", "sim_flowmap", &g_waterSweFlowMap, 0.0f },
     { "water", "sim_waves", &g_waterSweWaves, 0.0f },
@@ -396,6 +397,7 @@ static MenuIntSetting g_menuInts[] = {
     { "water", "river3_enable", &g_river3, 0 },
     { "water", "river3_debug", &g_river3Debug, 0 },
     { "water", "river3_surface", &g_river3Surface, 0 },
+    { "water", "river3_whitewater", &g_river3FoxWhitewater, 0 },
     { "water", "river3_iterations", &g_river3Iter, 0 },
     { "water", "river3_scroll", &g_river3Scroll, 0 },
     { "water", "river3_flow_layer", &g_river3Layer, 0 },
@@ -1034,6 +1036,12 @@ static void menu_draw_ui(void)
                         ImGui::SliderFloat("Surface deformation (rocks, waves)##water", &g_river3Slope, 0.0f, 12.0f, "%.1f");
                         ImGui::SliderFloat("Wake from bodies in the water##water", &g_river3WaveSource, 0.0f, 0.6f, "%.2f");
                         ImGui::SliderFloat("Wave damping##water", &g_river3WaveDamp, 0.3f, 4.0f, "%.2f");
+                        ImGui::SliderFloat("Reflections of the scene##water", &g_river3Reflect, 0.0f, 1.0f, "%.2f");
+                        bool ww = g_river3FoxWhitewater != 0;
+                        if (ImGui::Checkbox("Foam with Fox's whitewater, at every rock and at the legs##water", &ww))
+                        {
+                            g_river3FoxWhitewater = ww ? 1 : 0;
+                        }
                     }
                     ImGui::SliderFloat("Foam##water", &g_river3Foam, 0.0f, 1.0f, "%.2f");
                     ImGui::SliderFloat("Streaks in fast water##water", &g_river3Streaks, 0.0f, 1.0f, "%.2f");

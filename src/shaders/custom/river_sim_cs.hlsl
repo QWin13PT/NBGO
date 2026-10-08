@@ -11,7 +11,7 @@
 //                independent of the heightmap (legs, rock edges, logs) for the wave field.
 //   prep_main    per cell: terrain bed (u0), persistent obstacle state (u5), geometry (u2): x = depth H (0 if not
 //                fluid), y = kind, zw = authored flow (m/s) scaled by the reach slope. Resets cells the window just wrapped.
-//                A prop only becomes an OBSTACLE once it has been there for about two seconds (static coverage w > 0.7):
+//                A prop only becomes an OBSTACLE once it has been there for about five seconds (static coverage w > 0.7):
 //                a wading body passes through cells without ever becoming a wall, a rock is a wall at first sight.
 //   div_main     per cell: divergence of the authored discharge q* = H * u0 across open faces -> u4
 //   gs_main      one red-black Gauss-Seidel (SOR) half sweep on the pressure p (u3); the plugin runs K x 2 per frame,
@@ -159,12 +159,13 @@ void prep_main(uint3 id : SV_DispatchThreadID)
 
     // persistent obstacle state. A prop is remembered while the cell is out of sight and forgotten after three frames in which
     // the camera sees the ground there. w = how long the prop has been there (EMA over ~1.5 s of "prop seen" frames): a body
-    // walking through a cell never reaches 0.7, a rock does at first sight (a cell without history takes its first value).
+    // walking through a cell never reaches 0.7, a rock does at first sight (a cell without history takes its first value). A body that
+    // stands still becomes one after ~5 s; until then its waterline contact acts on the water directly (river_wave_cs: bow, impact).
     uint o = g_obsMax[id.xy];
     g_obsMax[id.xy] = 0u;
     uint si = id.y * RN + id.x;
     float4 os = wrapped ? float4(-1e9, 0.0, 0.0, -1.0) : g_obsState[si];
-    float ema = 1.0 - exp(-r5.y / 1.5);
+    float ema = 1.0 - exp(-r5.y / 4.0);
     if (o >= 2u)
     {
         os.x = DecodeH(o);

@@ -433,3 +433,11 @@ A number that follows another one slowly (here over about 0.3 s). Subtracting it
 ## Impact foam
 
 White water made where the current runs INTO something, in proportion to how head-on it hits (flow along a wall makes none), plus where a body moves through the water. It is carried a little downstream and fades in about a second. It is not made by speed alone: a fast, smooth river is not foamy.
+
+## Screen-space reflection (SSR)
+
+Finding what the water mirrors by following the reflected view ray through the depth buffer of the frame already drawn, and taking the colour there. It shows the real, lit surroundings (banks, rocks, Snake, a lamp at night) instead of a fixed picture of the sky; it cannot show what is off screen or hidden, so it fades out at the screen edges and falls back to the sky picture.
+
+## Second material (Fox's river shader)
+
+Fox's river shader can blend in a second look (here a whitewater texture with its own transparency and reflection) where a painted mask says. That mask is why only some rocks get splashes in Fox's game: someone painted them there. River v3 keeps the look and replaces the mask with its own impact foam.

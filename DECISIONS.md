@@ -121,6 +121,16 @@ Human: foam too high (only where water impacts something, and carried a bit furt
 - **Defaults:** slope gain 6, wake 0.25, wave damping 1.2, foam lasts 1.2 s, shore foam 0, streaks 0.
 - **Not decided:** what "the water shader can be improved" should mean (the exact port of Fox's shader is the safe base for changes; options: clarity / depth colour, reflections and sun glints, wave detail, region colours).
 
+### Amendment 2026-10-09 (5) — the player hits the water like a rock, Fox's splashes everywhere, caustics stay near the water, reflections
+
+Human (after round 3): reducing deformation and foam "looks way better", but: reflected caustics are too strong, badly formed and reach too high (rivers and sea); Fox shows splashes at only some rocks: remove those and splash procedurally at every obstacle; the player should impact the water like rocks do, at once; is the river different between locations; take lighting into account. Changes:
+
+- **Contact acts at once:** the same frame's waterline contact makes a steady bow height (water piles up on the upstream side of a leg, dips downstream: `river_wave_cs.hlsl` u1, summed into the surface map) and an impact activity (the current running into the contact) that feeds the foam. A body standing still becomes a solver obstacle only after ~5 s.
+- **Fox's splashes everywhere:** inside the v3 window the surface shader replaces the authored mask of Fox's second material (its whitewater) with river v3's impact foam (`river3_whitewater = 1`): Fox's own texture, colour, transparency and reflection, at every rock and at the legs; the lace is only the fallback. Waterfall sheets (`e6fc`) stay Fox's.
+- **Reflected caustics** (`CaReflected` in `water_caustics.hlsli`): capped focusing distance, contrast and intensity fading with height, gone at 3.5 m (river) / 10 m (sea), 0.7 x.
+- **Lighting:** screen-space reflections of the lit frame (banks, rocks, Snake, lamps) over Fox's cubemap, smoothed normal, faded at screen edges and beyond 80-120 m (`river3_reflections`, 0.8). Local lights on the water, GI on foam: with the lighting work (other session).
+- **Locations:** Fox's per-river materials already differ (Africa brown / slow, Afghanistan green-grey / fast); river v3 itself is the same everywhere. The log now prints Fox's terrain constants of the map (`river v3 terrain map`) to tell the maps apart; region profiles (colour, clarity, foam) wait for the human's choice of what the water look should change.
+
 ---
 
 ## ADR-0035 — Backlog from the first in-game test of soft shadows and shafts (human 2026-10-08), ordered

@@ -1,6 +1,6 @@
 // River v3 surface map (ADR-0037): everything the river pixel shader needs about the surface, prepared once per frame on the fine
 // grid (512 x 512 cells of 0.25 m) so the pixel shader does ONE hardware-filtered fetch instead of dozens of manual loads:
-//   x, y = tilt of the surface (slope of Bernoulli dip + wave height, dimensionless), z = water fraction (0 on banks / obstacles),
+//   x, y = tilt of the surface (slope of Bernoulli dip + wave height + bow at legs, dimensionless), z = water fraction (0 on banks / obstacles),
 //   w = foam amount.
 // Toroidal like everything else: texel = fine cell & 511, uv = world xz / 128 with a wrap sampler.
 #define RIVER_NO_TERRAIN
@@ -14,6 +14,7 @@ Texture2D<float4> g_geomIn : register(t2);   // 256^2: x depth, y kind
 Texture2D<float4> g_flowIn : register(t6);   // 256^2: xy velocity, z Bernoulli, w Froude
 Texture2D<float4> g_waveIn : register(t7);   // 512^2: x height
 Texture2D<float> g_foamIn : register(t8);    // 256^2
+Texture2D<float> g_bowIn : register(t9);     // 512^2: steady bow height around waterline contact (river_wave_cs)
 RWTexture2D<float4> g_surfOut : register(u0);
 
 static const float kFineCell = 0.25;
@@ -56,7 +57,7 @@ float HeightAt(float2 xz, int2 lo, int2 loF)
     int2 d = cf - loF;
     if (all(d >= 0) && all(d < FN))
     {
-        w = g_waveIn.Load(int3(uint2(cf & FMASK), 0)).x;
+        w = g_waveIn.Load(int3(uint2(cf & FMASK), 0)).x + g_bowIn.Load(int3(uint2(cf & FMASK), 0));
     }
     return bern + w;
 }

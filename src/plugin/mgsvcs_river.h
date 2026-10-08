@@ -31,17 +31,19 @@ static float g_river3Speed = 1.0f;          // multiplier on Fox's measured flow
 static int g_river3Layer = 0;               // flow from Fox's normal layer 0 / 1 / mean of both (2)
 static int g_river3Scroll = 1;              // 1 = Fox's measured scroll rate, 0 = v2 assumed axis
 static float g_river3Smooth = 1.0f;         // s, time constant of the filter on Fox's scroll rate (ticks make single frames useless)
+static int g_river3FoxWhitewater = 1;       // foam drawn with Fox's own whitewater material instead of Fox's painted patches (and not the lace)
+static float g_river3Reflect = 0.8f;        // screen-space reflections of the lit scene over Fox's cubemap (0 = Fox's cubemap only)
 static int g_river3Profile = 1;             // GPU timestamps around river v3's own work, in the log (river3_profile)
 static int g_river3Debug = 0;               // 0 = the look (foam, streaks), 1 depth, 2 speed, 3 Froude, 4 kind, 5 Bernoulli, 6 authored flow, 12 foam
-static float g_river3Foam = 1.0f;           // foam drawn (0 = none, 1 = as designed)
+static float g_river3Foam = 0.7f;           // foam / whitewater drawn (0 = none, 1 = strong)
 static float g_river3FoamDecay = 1.2f;      // s, how long foam lasts (the trail is also capped at about 3 m)
 static float g_river3FoamSource = 1.0f;     // multiplier on how fast rocks, rapids and shore make foam
 static float g_river3FoamShore = 0.0f;      // shore foam weight (0..1): off, banks stay clean; foam is for water that hits something
 static float g_river3Streaks = 0.0f;        // streaks along fast water (experimental: thin lines, 0 = none)
 static int g_river3Surface = 1;             // 1 = Fox's river pixel shader replaced by our exact port with the v3 changes (river3_surface_ps.hlsl)
 static float g_river3FlowFollow = 1.0f;     // ripples carried by the solved flow (0 = Fox's one uniform scroll)
-static float g_river3Slope = 6.0f;          // gain on the macro slope (Bernoulli dip, bow waves, wakes tilt the surface); 0 = flat as Fox
-static float g_river3WaveSource = 0.25f;    // m/s of water pushed up (down) where a body's waterline contact arrives (leaves)
+static float g_river3Slope = 3.5f;          // gain on the macro slope (Bernoulli dip, bow waves, wakes tilt the surface); 0 = flat as Fox
+static float g_river3WaveSource = 0.2f;    // m/s of water pushed up (down) where a body's waterline contact arrives (leaves)
 static float g_river3WaveDamp = 1.2f;       // 1/s, damping of the wave velocity
 
 // ---- terrain capture
@@ -51,6 +53,7 @@ static ID3D11ShaderResourceView* g_river3TileSrv = NULL;    // samplerTileMapTex
 static ID3D11ShaderResourceView* g_river3AtlasSrv = NULL;   // samplerHeightMapTexture (1024x2048 R16_UNORM)
 static ID3D11Buffer* g_river3ObjCb = NULL;                  // copy of Fox's cVSObject at a terrain draw (b6)
 static ID3D11Buffer* g_river3MatCb = NULL;                  // copy of Fox's cVSMaterial (b7)
+static ID3D11Buffer* g_r3ObjStage = NULL;                   // staging copy of g_river3ObjCb for the log (which map)
 static volatile LONG g_river3TerrainSeen = 0;
 static double g_river3TerrainT = -10.0;
 static LONG g_river3TerrainDraws = 0;
@@ -68,6 +71,7 @@ static int g_r3FoamCur = 0;                                 // index of the text
 static ID3D11ComputeShader* g_r3FoamCs = NULL;              // river_foam_cs.hlsl (optional)
 static River3Tex g_r3Wave[2] = {};                          // wave field, fine grid (512^2, 0.25 m): height, velocity, contact background, activity; ping-pong
 static River3Tex g_r3Contact = {};                          // fine waterline contact map (512^2 R32_UINT), cleared every frame
+static River3Tex g_r3Bow = {};                              // fine steady bow height around the contact (512^2 R16_FLOAT, river_wave_cs u1)
 static River3Tex g_r3Surf = {};                             // fine surface map (512^2): xy tilt, z water fraction, w foam (what the pixel shader reads)
 static ID3D11ComputeShader* g_r3SurfCs = NULL;              // river_surf_cs.hlsl
 static ID3D11ComputeShader* g_r3ScrollRecCs = NULL;         // river_scroll_rec_cs.hlsl: one thread per river draw records Fox's material state
@@ -91,7 +95,7 @@ static ID3D11ComputeShader* g_r3Cs[R3_CS_COUNT] = {};
 static ID3D11ComputeShader* g_r3ScrollCs = NULL;            // river_scroll_cs.hlsl: filtered scroll rate per river material
 static ID3D11Texture2D* g_r3FlowMapStage = NULL;            // river map copy for the world-flow statistics in the log
 #define R3_SCROLL_SLOT 28
-#define R3_CB_FLOATS 36
+#define R3_CB_FLOATS 40
 static ID3D11DomainShader* g_river3Ds = NULL;
 static ID3D11PixelShader* g_river3OverlayPs = NULL;         // per-pixel pass over Fox's surface (debug views today)
 static int g_river3Ready = 0;
@@ -384,7 +388,8 @@ static int river3_prepare_locked(ID3D11Device* dev)
     }
     if (!river3_make_tex(dev, &g_r3Wave[0], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, 1, NULL, 0, R3_F) ||
         !river3_make_tex(dev, &g_r3Wave[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, 1, NULL, 0, R3_F) ||
-        !river3_make_tex(dev, &g_r3Contact, DXGI_FORMAT_R32_UINT, 1, 1, NULL, 0, R3_F))
+        !river3_make_tex(dev, &g_r3Contact, DXGI_FORMAT_R32_UINT, 1, 1, NULL, 0, R3_F) ||
+        !river3_make_tex(dev, &g_r3Bow, DXGI_FORMAT_R16_FLOAT, 1, 1, NULL, 0, R3_F))
     {
         g_r3WaveCs = NULL;   // no waves: the rest of v3 still works
     }
@@ -525,6 +530,10 @@ static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
     c[33] = g_river3WaveDamp;
     c[34] = 0.3f;       // waves drift with 0.3 x the flow (a wake spreads round the body instead of streaming away)
     c[35] = 0.8f;       // height relaxation (1/s)
+    c[36] = (float)g_river3FoxWhitewater;
+    c[37] = 0.0f;
+    c[38] = g_river3Foam;
+    c[39] = g_river3Reflect;
 }
 
 // Constants for the flow-map pass and the domain shader (outside river3_frame): same layout, refreshed per river frame.
@@ -813,9 +822,9 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
     }
     auto clearAll = [&]()
     {
-        ID3D11ShaderResourceView* n9[9] = {};
+        ID3D11ShaderResourceView* n10[10] = {};
         ctx->CSSetUnorderedAccessViews(0, 8, nullUav, NULL);
-        ctx->CSSetShaderResources(0, 9, n9);
+        ctx->CSSetShaderResources(0, 10, n10);
     };
     // 1) obstacles: Fox's depth above the terrain heightmap, near the river surface (+ the waterline contact map for the waves)
     setSrv(g_waterRiverFlowSrv, depth, NULL, NULL, 1);
@@ -879,7 +888,8 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
         ID3D11ShaderResourceView* in[8] = { NULL, NULL, g_r3Geom.s, NULL, NULL, NULL, g_r3Flow.s, g_r3Wave[prev].s };   // t2 geom, t6 flow, t7 previous waves
         ctx->CSSetShaderResources(0, 8, in);
         ctx->CSSetShaderResources(8, 1, &g_r3Contact.s);                                                                  // t8 contact
-        ctx->CSSetUnorderedAccessViews(0, 1, &g_r3Wave[next].u, NULL);
+        ID3D11UnorderedAccessView* wu[2] = { g_r3Wave[next].u, g_r3Bow.u };   // u0 waves, u1 bow height at the contact
+        ctx->CSSetUnorderedAccessViews(0, 2, wu, NULL);
         ctx->CSSetShader(g_r3WaveCs, NULL, 0);
         ctx->Dispatch(R3_F / 8, R3_F / 8, 1);
         clearAll();
@@ -903,7 +913,8 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
     {
         ID3D11ShaderResourceView* in[8] = { NULL, NULL, g_r3Geom.s, NULL, NULL, NULL, g_r3Flow.s, g_r3Wave[g_r3WaveCur].s };   // t2 geom, t6 flow, t7 waves
         ctx->CSSetShaderResources(0, 8, in);
-        ctx->CSSetShaderResources(8, 1, &g_r3Foam[g_r3FoamCur].s);                                                        // t8 foam
+        ID3D11ShaderResourceView* in89[2] = { g_r3Foam[g_r3FoamCur].s, wavesOn ? g_r3Bow.s : NULL };                        // t8 foam, t9 bow height
+        ctx->CSSetShaderResources(8, 2, in89);
         ctx->CSSetUnorderedAccessViews(0, 1, &g_r3Surf.u, NULL);
         ctx->CSSetShader(g_r3SurfCs, NULL, 0);
         ctx->Dispatch(R3_F / 8, R3_F / 8, 1);
@@ -914,6 +925,18 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
     {
         ctx->CopyResource(g_r3CentreStage, g_r3Centre);
         ctx->CopyResource(g_r3ScrollStage, g_r3Scroll);
+        if (g_r3ObjStage == NULL && g_river3ObjCb != NULL)
+        {
+            D3D11_BUFFER_DESC sd = {};
+            sd.ByteWidth = 208;
+            sd.Usage = D3D11_USAGE_STAGING;
+            sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            dev->CreateBuffer(&sd, NULL, &g_r3ObjStage);
+        }
+        if (g_r3ObjStage != NULL && g_river3ObjCb != NULL)
+        {
+            ctx->CopyResource(g_r3ObjStage, g_river3ObjCb);
+        }
         if (g_r3FlowMapStage != NULL && g_waterRiverFlowTex != NULL)
         {
             ctx->CopyResource(g_r3FlowMapStage, g_waterRiverFlowTex);
@@ -1126,6 +1149,20 @@ static void river3_poll(ID3D11DeviceContext* ctx)
         g_river3Frames5s = 0;
         ctx->Unmap(g_r3CentreStage, 0);
     }
+    if (g_r3ObjStage != NULL && SUCCEEDED(ctx->Map(g_r3ObjStage, 0, D3D11_MAP_READ, 0, &m)))
+    {
+        // Fox's terrain constants of the map being played: localParam[1] = (map size x, height scale, map size z), [2] = offsets
+        const float* f = (const float*)m.pData;
+        static float lastScale = -1.0f;
+        if (f[10 * 4 + 1] != lastScale)
+        {
+            lastScale = f[10 * 4 + 1];
+            sprintf_s(line, sizeof(line), "mgsvcs_core: river v3 terrain map: size %.0f x %.0f m, height scale %.3f m, offset %.3f m (Africa capture: 8192, 266.263, -32.023)",
+                f[10 * 4 + 0], f[10 * 4 + 2], f[10 * 4 + 1], f[11 * 4 + 1]);
+            log_core(line);
+        }
+        ctx->Unmap(g_r3ObjStage, 0);
+    }
     if (SUCCEEDED(ctx->Map(g_r3ScrollStage, 0, D3D11_MAP_READ, 0, &m)))
     {
         const unsigned* u = (const unsigned*)m.pData;
@@ -1229,6 +1266,8 @@ static int river3_ini_line(const char* line, const char* val)
     else if (strstr(line, "river3_foam")) g_river3Foam = water_clampf(val, 0.0f, 1.0f);
     else if (strstr(line, "river3_streaks")) g_river3Streaks = water_clampf(val, 0.0f, 1.0f);
     else if (strstr(line, "river3_profile")) g_river3Profile = atoi(val) != 0;
+    else if (strstr(line, "river3_whitewater")) g_river3FoxWhitewater = atoi(val) != 0;
+    else if (strstr(line, "river3_reflections")) g_river3Reflect = water_clampf(val, 0.0f, 1.0f);
     else if (strstr(line, "river3_surface")) g_river3Surface = atoi(val) != 0;
     else if (strstr(line, "river3_flow_follow")) g_river3FlowFollow = water_clampf(val, 0.0f, 1.0f);
     else if (strstr(line, "river3_slope")) g_river3Slope = water_clampf(val, 0.0f, 12.0f);

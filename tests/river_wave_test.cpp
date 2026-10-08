@@ -127,8 +127,8 @@ int main(int argc, char** argv)
     memcpy(eye, sc.data() + 80 * 4, sizeof(eye));   // cVSScene m_eyepos (float4 index 20)
     ID3D11Buffer* cbScene = Cb(sc.data(), (UINT)sc.size());
     // r8: wave source 0.25 m/s, damping 1.2 /s, drift 0.3 x flow, relaxation 0.8 /s (the plugin defaults)
-    float rp[36] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
-        1.0f, 0.12f, 0, 0,  0, 1.0f / 60.0f, 1.0f, 1.0f,  1.0f, 1.2f, 1.0f, 1.0f,  0.0f, 0.0f, 1.0f, 3.0f,  0.25f, 1.2f, 0.3f, 0.8f };
+    float rp[40] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
+        1.0f, 0.12f, 0, 0,  0, 1.0f / 60.0f, 1.0f, 1.0f,  1.0f, 1.2f, 1.0f, 1.0f,  0.0f, 0.0f, 1.0f, 3.0f,  0.25f, 1.2f, 0.3f, 0.8f,  1.0f, 0.0f, 0.7f, 0.8f };
     ID3D11Buffer* cbRiver = Cb(rp, sizeof(rp));
 
     Inc inc;
