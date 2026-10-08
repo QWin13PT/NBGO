@@ -1,8 +1,10 @@
 # STATE
 
-Last updated: 2026-10-07
+Last updated: 2026-10-08
 
 ## Current phase
+
+**Phase 7 water, river v3 (ADR-0037, human 2026-10-08: a new, terrain-aware river system; tessellation vs shallow water: both, see the ADR).** R0 recon and R1 built and verified offline: Fox's terrain heightmap is readable (FINDINGS "River v3 recon": 82 % of depth pixels within 10 cm), `depth - terrain` isolates boulders and bodies, the river flow is projected around them (numpy reference == GPU on the real capture, `tests/run_river_test.bat`, 0.18 ms per frame), and the result is painted per pixel over Fox's surface (`river3_*` views). Vertex displacement turned out useless on Fox's huge flat polygons (amendment in the ADR). This build is additive: v2 keeps running, v3 adds the solver, the measured flow (Fox's scroll rate), log lines and the views. Awaiting the in-game test below.
 
 **Phase 5b/6 "light and air" (ADR-0033, human 2026-10-06: do soft sun shadows, light shafts and the sky first, ambient-source recon alongside; water and DLAA stay on hold).** Done and deployed 2026-10-07, awaiting the in-game test below: (1) soft sun shadows = our copy of Fox's sun pass (ADR-0032, fidelity gate passed offline), (2) light shafts (ADR-0034, half-res march through Fox's shadow atlas), (3) ambient source found (FINDINGS "Ambient source + sun shadow system"): Fox ambient = SH probe volumes + sky SH, half res, upsampled at EID 9221. Sky (Phase 6): scan ran on the night field capture, shader sources of the far-plane draws being identified (`tools/rdc_find_sky.py`).
 
@@ -118,7 +120,18 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] A4 menu redo (categories, what-it-does/what-you-get, Advanced groups), C1 ocean test weather + follow-game switch, C2 depth exaggeration (water depth_scale 2.0): built + deployed 2026-10-08, untested
 - [ ] A6 shadow resolution (needs a screenshot spot), B1..B4, C3..C5, D (ADR-0035)
 
+- [x] River v3 R0 recon (2026-10-08): terrain = R16 heightmap via tile table (`tools/rdc_find_terrain.py`, `tools/terrain_height.py`), both maps; river = huge flat polygons over a ~0.2 m deep bed; ripple texture; river PS/VS read
+- [x] River v3 R1 offline: bed / obstacles / geometry / projection / Froude / Bernoulli (`river_sim_cs.hlsl`) GPU == numpy on real data; terrain self-check pass; frame emulator `tests/emu/run_river3_emu.bat`
+- [x] River v3: vertex displacement cannot resolve Fox's polygons (7-12 m vertices on a 30 m channel) -> per-pixel overlay pass (`river3_overlay_ps.hlsl`), displacement opt-in
+- [x] River v3 plugin integration (`mgsvcs_river.h`): terrain capture at terrain draws, measured scroll rate in the flow-map PS, per-frame passes, log counters, menu "River v3", INI `river3_*`; builds clean (not yet deployed / in-game tested)
+- [ ] **River v3 in-game test (human)**: terrain check in the log, Fox's scroll rates, the views on an Africa and an Afghanistan river
+- [ ] River v3 R2 waves + interaction sources, R3 foam / shore / contact (per pixel), R4 waterfall, R5 gunfire taps (recon), R6 Afghanistan / Africa profiles, R7 cost + edge cases (ADR-0037)
+
 ## HUMAN ACTION REQUIRED
+
+**River v3 test (2026-10-08 build; start `mgsvtpp_offline.exe`, not the Steam launch).** Goal: check that the new river physics sees the real terrain and Fox's real flow. Nothing looks different with the view on "Off": the test is the log and the views.
+1) Go to an Africa river (the flat reach where Snake can wade, ideally the same place as `river_africa_walking`), stand in or beside it. 2) Open the menu (Insert) > Water > Rivers > "River v3: terrain-aware flow" and cycle "River v3 view": Depth, Flow speed and direction, Froude, Cell kinds, Bernoulli, "Fox's own measured flow"; take one screenshot of each from the same spot (walk through the water for one of them; the flow view should show dead water around and behind you). 3) Stand still for 20 s, then do the same in an Afghanistan river (waterfall pool area). 4) Tell me roughly what you saw; I read `mgsvcs_core.log` myself (lines `river v3 terrain captured`, `river v3 (5 s): ... terrain check ... within 10 cm`, `river v3 scroll slot ...`).
+Success: terrain check >= 80 % within 10 cm (>= 90 % within 50 cm); the flow view shows water moving along the channel (chevrons point the way Fox's ripples drift), faster in narrows, slow behind rocks and Snake; the kind view is green over water, red on rocks and Snake. Problems: if the log says `river v3 waiting for a terrain draw` the terrain capture never fired; if there is no `river v3 (5 s)` line the solver never ran; if the views look flat-coloured send me the screenshots plus the log lines.
 
 **Load problems (2026-10-08, log read):** no crash and no error in 6 sessions, but the combine rate fell from 300 draws / 5 s (60 FPS) in the first session to 150-165 (about 31 FPS, vsync halving) in the later ones, same build. Fixed a NaN risk (combine drawn with no GI texture bound -> black). To isolate: (1) End key = all effects off: does loading/black go away? (2) set `[dlaa] enable = 0` and retry (DLAA jitter + float velocity hung level loads before); (3) Menu > Performance > Measure and send the list. Tell me which screen it was (title, loading, in-game) when it went black.
 

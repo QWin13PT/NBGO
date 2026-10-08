@@ -362,10 +362,17 @@ int main(int argc, char** argv)
     ID3D11Buffer* waterCb = nullptr;
     ID3D11ShaderResourceView* flowSrv = nullptr;
     ID3D11SamplerState* flowSmp = nullptr;
+    const char* r3dir = nullptr;
+    ID3D11ShaderResourceView* r3Srv[3] = {};   // flow, bed, geom (river v3)
+    ID3D11Buffer* r3Cb = nullptr;
+    ID3D11PixelShader* r3Overlay = nullptr;   // EMU_R3_OVERLAY=1: river3_overlay_ps.hlsl drawn over Fox's surface (debug views)
     if (tessAmp >= 0.0f)
     {
+        // EMU_RIVER3=<dir with bed.f32 geom.f32 flow.f32 from tests\run_river_test.bat>: river v3 domain shader
+        // (ADR-0037) on the real solver output instead of the v2 one. EMU_R3_CHOP (m), EMU_R3_DEBUG (river3_debug view).
+        r3dir = getenv("EMU_RIVER3");
         ID3DBlob* hb = CompileOurs(L"src\\shaders\\custom\\water_river_tess_hs.hlsl", "hs_5_0");
-        ID3DBlob* db = CompileOurs(L"src\\shaders\\custom\\water_river_tess_ds.hlsl", "ds_5_0");
+        ID3DBlob* db = CompileOurs(r3dir ? L"src\\shaders\\custom\\river3_tess_ds.hlsl" : L"src\\shaders\\custom\\water_river_tess_ds.hlsl", "ds_5_0");
         if (!hb || !db) return 1;
         g_dev->CreateHullShader(hb->GetBufferPointer(), hb->GetBufferSize(), nullptr, &hs);
         g_dev->CreateDomainShader(db->GetBufferPointer(), db->GetBufferSize(), nullptr, &ds);
@@ -407,6 +414,52 @@ int main(int argc, char** argv)
         waterCb = MakeBuffer(v, D3D11_BIND_CONSTANT_BUFFER);
         printf("3D river: amplitude %.3f m, time %.2f s, target edge %.1f px, flow %.2f m/s, eye %.1f %.1f %.1f\n",
             tessAmp, tessTime, tessPx, flowSpeed, eye[0], eye[1], eye[2]);
+
+        if (r3dir)
+        {
+            auto loadF = [&](const char* name, size_t floats) {
+                std::vector<float> v(floats, 0.0f);
+                FILE* f = nullptr;
+                fopen_s(&f, (std::string(r3dir) + "\\" + name).c_str(), "rb");
+                if (!f) { printf("EMU_RIVER3: cannot read %s\n", name); return v; }
+                fread(v.data(), 4, floats, f);
+                fclose(f);
+                return v;
+            };
+            const DXGI_FORMAT fm[3] = { DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT };
+            const char* names[3] = { "flow.f32", "bed.f32", "geom.f32" };
+            const int ch[3] = { 4, 1, 4 };
+            for (int i = 0; i < 3; ++i)
+            {
+                std::vector<float> v = loadF(names[i], 256 * 256 * ch[i]);
+                {
+                    // texel under the capture camera (cell 5374, -3687 -> texel 254, 153): flow must read (-0.10, 0.99, 0.002, 0.667)
+                    const float* q = &v[((size_t)153 * 256 + 254) * ch[i]];
+                    printf("EMU_RIVER3 %s at camera texel: %.4f %.4f %.4f %.4f\n", names[i], q[0], ch[i] > 1 ? q[1] : 0.0f,
+                        ch[i] > 2 ? q[2] : 0.0f, ch[i] > 3 ? q[3] : 0.0f);
+                }
+                D3D11_TEXTURE2D_DESC td = {};
+                td.Width = td.Height = 256; td.MipLevels = td.ArraySize = 1; td.Format = fm[i]; td.SampleDesc.Count = 1;
+                td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                D3D11_SUBRESOURCE_DATA sd0 = { v.data(), (UINT)(256 * ch[i] * 4), 0 };
+                ID3D11Texture2D* t = nullptr;
+                g_dev->CreateTexture2D(&td, &sd0, &t);
+                g_dev->CreateShaderResourceView(t, nullptr, &r3Srv[i]);
+            }
+            float rc[24] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
+                1.0f, getenv("EMU_R3_CHOP") ? (float)atof(getenv("EMU_R3_CHOP")) : 0.12f,
+                getenv("EMU_R3_DEBUG") ? (float)atof(getenv("EMU_R3_DEBUG")) : 0.0f, tessTime,
+                0, 0.016f, getenv("EMU_R3_DISP") ? (float)atof(getenv("EMU_R3_DISP")) : 1.0f, 1.0f };   // r5.z displacement scale: 0 must equal Fox
+            std::vector<char> rcv((char*)rc, (char*)rc + sizeof(rc));
+            r3Cb = MakeBuffer(rcv, D3D11_BIND_CONSTANT_BUFFER);
+            printf("river v3: domain shader on the solver dump %s\n", r3dir);
+            if (getenv("EMU_R3_OVERLAY"))
+            {
+                ID3DBlob* ob = CompileOurs(L"src\\shaders\\custom\\river3_overlay_ps.hlsl", "ps_5_0");
+                if (!ob) return 1;
+                g_dev->CreatePixelShader(ob->GetBufferPointer(), ob->GetBufferSize(), nullptr, &r3Overlay);
+            }
+        }
 
         // flow map pre-pass (the plugin uses last frame's map; here all river meshes are known up front)
         D3D11_TEXTURE2D_DESC fd = {};
@@ -687,6 +740,9 @@ int main(int argc, char** argv)
         // combine changes), to see what the combine put on the riverbed
         if (getenv("EMU_SKIP_WATER") && (dr.vs == "92210d1703fadd70" || dr.vs == "7764cb7bf24c6b10"))
             continue;
+        // EMU_SKIP_PS=<pixel shader hash>: leave those draws out (e.g. to see which river variant covers which pixels)
+        if (getenv("EMU_SKIP_PS") && dr.ps == getenv("EMU_SKIP_PS"))
+            continue;
         std::vector<char> vsb = ReadFile("sh_" + dr.vs + ".dxbc"), psb = ReadFile("sh_" + dr.ps + ".dxbc");
         ID3D11VertexShader* vs = nullptr;
         ID3D11PixelShader* ps = nullptr;
@@ -742,6 +798,12 @@ int main(int argc, char** argv)
             g_ctx->DSSetConstantBuffers(12, 1, &waterCb);
             g_ctx->DSSetShaderResources(0, 1, &flowSrv);
             g_ctx->DSSetSamplers(0, 1, &flowSmp);
+            if (r3dir)
+            {
+                ID3D11ShaderResourceView* s4[4] = { flowSrv, r3Srv[0], r3Srv[1], r3Srv[2] };
+                g_ctx->DSSetShaderResources(0, 4, s4);
+                g_ctx->DSSetConstantBuffers(8, 1, &r3Cb);
+            }
         }
         for (auto& v : dr.srvs)
         {
@@ -825,6 +887,18 @@ int main(int argc, char** argv)
             g_ctx->DrawIndexedInstanced(dr.count, dr.inst, dr.start, dr.base, dr.startInst);
         else
             g_ctx->DrawInstanced(dr.count, dr.inst, dr.start, dr.startInst);
+        if (r3Overlay && tessThis && dr.vs == "92210d1703fadd70" && dr.indexed)
+        {
+            // the plugin's second pass: same mesh untessellated, our pixel shader, Fox's blend / depth state
+            ID3D11ShaderResourceView* ov[3] = { r3Srv[0], r3Srv[1], r3Srv[2] };
+            g_ctx->HSSetShader(nullptr, nullptr, 0);
+            g_ctx->DSSetShader(nullptr, nullptr, 0);
+            g_ctx->IASetPrimitiveTopology(Topo(dr.topo));
+            g_ctx->PSSetShader(r3Overlay, nullptr, 0);
+            g_ctx->PSSetShaderResources(16, 3, ov);
+            g_ctx->PSSetConstantBuffers(8, 1, &r3Cb);
+            g_ctx->DrawIndexedInstanced(dr.count, dr.inst, dr.start, dr.base, dr.startInst);
+        }
     }
     std::string tag = getenv("EMU_TAG") ? getenv("EMU_TAG") : "";
     SaveBgra(rt.tex, outDir + "\\emu_" + cap + "_ours" + tag + ".bgra");

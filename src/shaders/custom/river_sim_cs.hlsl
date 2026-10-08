@@ -13,6 +13,7 @@
 //   vel_main     per cell: q = q* - grad p on open faces -> velocity, bank taper, wake behind obstacles, Froude number,
 //                Bernoulli surface height -> u7 (xy = velocity, z = surface offset (m), w = Froude)
 //   centre_main  stores this frame's camera cell (wrap detection next frame)
+//   check_main   terrain-vs-depth self-check for the log (counters in g_centre[8..16], only when r3.w = 1)
 // Reference + test: tests/river_flow_ref.py, tests/river_gpu_test.cpp.
 #include "river_common.hlsli"
 
@@ -72,10 +73,53 @@ void obs_main(uint3 id : SV_DispatchThreadID)
     if (above > r2.x && wp.y < rm.w + r2.y)
     {
         InterlockedMax(g_obsMax[TexelOf(c)], EncodeH(wp.y));
+        if (r3.w > 0.5)
+        {
+            InterlockedAdd(g_centre[11], 1);
+        }
     }
     else if (abs(above) < 0.12)
     {
         InterlockedMax(g_obsMax[TexelOf(c)], 1u);   // the heightmap is what the camera sees here: no prop
+        if (r3.w > 0.5)
+        {
+            InterlockedAdd(g_centre[12], 1);
+        }
+    }
+}
+
+// Self-check of the terrain capture against Fox's depth buffer (plugin log every 5 s): how many of the depth pixels in
+// view lie on the heightmap. Needs no river. g_centre[8] tested, [9] within 10 cm, [10] within 50 cm.
+[numthreads(8, 8, 1)]
+void check_main(uint3 id : SV_DispatchThreadID)
+{
+    uint2 dim;
+    g_depth.GetDimensions(dim.x, dim.y);
+    uint2 px = id.xy * 4u + 2u;
+    if (any(px >= dim) || !TerrainValid())
+    {
+        return;
+    }
+    float d = g_depth.Load(int3(px, 0));
+    if (d <= 0.0 || d >= 1.0)
+    {
+        return;
+    }
+    float viewZ = g_projParam.z / (d - g_projParam.w);
+    if (viewZ < 1.0 || viewZ > 150.0)
+    {
+        return;
+    }
+    float3 wp = WorldFromDepth(float2(px) + 0.5, float2(dim), d, FoxEye());
+    float above = abs(wp.y - TerrainHeight(wp.xz));
+    InterlockedAdd(g_centre[8], 1);
+    if (above < 0.1)
+    {
+        InterlockedAdd(g_centre[9], 1);
+    }
+    if (above < 0.5)
+    {
+        InterlockedAdd(g_centre[10], 1);
     }
 }
 
@@ -166,6 +210,11 @@ void prep_main(uint3 id : SV_DispatchThreadID)
         }
     }
     g_geom[id.xy] = float4(H, kind, u0);
+    if (r3.w > 0.5 && kind != KIND_NONE)
+    {
+        InterlockedAdd(g_centre[16], 1);
+        InterlockedAdd(g_centre[kind == KIND_WATER ? 13 : (kind == KIND_OBSTACLE ? 14 : 15)], 1);
+    }
 }
 
 [numthreads(1, 1, 1)]

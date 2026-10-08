@@ -351,6 +351,13 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "caustics_under", &g_waterCausticUnder, 0.0f },
     { "water", "caustics_reflect", &g_waterCausticReflect, 0.0f },
     { "water", "river_interact_height", &g_waterRiverInteractHeight, 0.0f },
+    { "water", "river3_bernoulli", &g_river3Bern, 0.0f },
+    { "water", "river3_chop", &g_river3Chop, 0.0f },
+    { "water", "river3_flow_speed", &g_river3Speed, 0.0f },
+    { "water", "river3_wake", &g_river3Wake, 0.0f },
+    { "water", "river3_bank_taper", &g_river3Bank, 0.0f },
+    { "water", "river3_speed_cap", &g_river3Cap, 0.0f },
+    { "water", "river3_displacement", &g_river3Disp, 0.0f },
     { "water", "caustics", &g_waterCaustics, 0.0f },
     { "water", "sim_flowmap", &g_waterSweFlowMap, 0.0f },
     { "water", "sim_waves", &g_waterSweWaves, 0.0f },
@@ -377,6 +384,11 @@ static MenuIntSetting g_menuInts[] = {
     { "water", "river", &g_waterRiver, 0 },
     { "water", "river_3d", &g_waterRiver3d, 0 },
     { "water", "river_interact", &g_waterRiverInteract, 0 },
+    { "water", "river3_enable", &g_river3, 0 },
+    { "water", "river3_debug", &g_river3Debug, 0 },
+    { "water", "river3_iterations", &g_river3Iter, 0 },
+    { "water", "river3_scroll", &g_river3Scroll, 0 },
+    { "water", "river3_flow_layer", &g_river3Layer, 0 },
     { "water", "caustics_light", &g_waterCausticLight, 0 },
     { "water", "weather_waves", &g_waterWeather, 0 },
     { "water", "weather_test", &g_waterWeatherTest, 0 },
@@ -1042,6 +1054,28 @@ static void menu_draw_ui(void)
                 menu_help("Shallow-water simulation in 128 m around you: water piles up against rocks, speeds "
                     "up beside them and leaves a wake; ripples and foam follow the simulated flow. Rocks and banks "
                     "are learned from what is on screen.");
+                ImGui::Separator();
+                bool v3 = g_river3 != 0;
+                if (ImGui::Checkbox("River v3: terrain-aware flow##water", &v3))
+                {
+                    g_river3 = v3 ? 1 : 0;
+                }
+                if (g_river3)
+                {
+                    ImGui::Combo("River v3 view##water", &g_river3Debug,
+                        "Off Depth Flow speed and direction (solved) Froude number (rapids) Cell kinds (water, obstacle, bank) Bernoulli surface Fox's own measured flow ");
+                    ImGui::SliderInt("Solver iterations per frame##water", &g_river3Iter, 1, 32);
+                    ImGui::SliderFloat("Flow speed x##water", &g_river3Speed, 0.0f, 4.0f, "%.2f");
+                    ImGui::SliderFloat("Dead water behind rocks##water", &g_river3Wake, 0.0f, 1.0f, "%.2f");
+                    ImGui::SliderFloat("Bank friction##water", &g_river3Bank, 0.0f, 1.0f, "%.2f");
+                    ImGui::SliderFloat("Speed limit (m/s)##water", &g_river3Cap, 0.5f, 10.0f, "%.1f");
+                    ImGui::Combo("Flow follows Fox's normal map##water", &g_river3Layer, "First layer Second layer Mean of both ");
+                    ImGui::SliderFloat("Vertex displacement (experimental)##water", &g_river3Disp, 0.0f, 3.0f, "%.2f");
+                }
+                menu_help("River v3: Fox's own terrain heightmap gives the river its exact bed and shore, boulders and bodies "
+                    "come from the depth buffer above it, and Fox's measured flow is projected around them (faster through "
+                    "narrows, dead water behind rocks). The view selector paints the result over the water to check it; "
+                    "the log lines 'river v3' show the terrain check and Fox's scroll rates.");
                 ImGui::TreePop();
             }
         }

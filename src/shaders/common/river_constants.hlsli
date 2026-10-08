@@ -1,0 +1,19 @@
+#ifndef MGSVCS_RIVER_CONSTANTS_HLSLI
+#define MGSVCS_RIVER_CONSTANTS_HLSLI
+
+// GAME_BUILD: 1.0.15.4
+// River v3 (ADR-0037): our constants, one buffer shared by the river compute passes, the flow-map pixel shader and
+// the tessellated surface (b8). The old water buffer (b12) has no room left.
+cbuffer cRiverSim : register(b8)
+{
+    float4 r0;   // x cell size (m), y gravity, z minimum depth used for speeds (m), w red-black colour (0 / 1)
+    float4 r1;   // x SOR omega, y leak kappa, z flow layer (0 first normal map, 1 second, 2 mean), w 1 = flow from Fox's
+                 // measured scroll rate, 0 = assumed axis (v2 behaviour)
+    float4 r2;   // x obstacle minimum height above the terrain (m), y obstacle top at most this far above the surface (m),
+                 // z Bernoulli exaggeration, w bank taper strength (0..1)
+    float4 r3;   // x wake strength (0..1), y speed cap (m/s), z obstacle persistence (frames), w 1 = count cells for the log
+    float4 r4;   // x v3 flow textures valid (surface), y chop amplitude (m), z debug view, w time (s)
+    float4 r5;   // x frame index, y dt (s), z displacement scale, w authored speed multiplier
+};
+
+#endif

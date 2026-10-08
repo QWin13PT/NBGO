@@ -183,9 +183,9 @@ int main(int argc, char** argv)
     printf("R32_FLOAT typed UAV load: %s\n", (sup2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD) ? "yes" : "NO");
     (void)sup; (void)o2;
 
-    const char* names[] = { "obs_main", "prep_main", "centre_main", "div_main", "gs_main", "vel_main" };
-    ID3D11ComputeShader* cs[6];
-    for (int i = 0; i < 6; ++i) { cs[i] = Cs(names[i]); if (!cs[i]) return 1; }
+    const char* names[] = { "obs_main", "prep_main", "centre_main", "div_main", "gs_main", "vel_main", "check_main" };
+    ID3D11ComputeShader* cs[7];
+    for (int i = 0; i < 7; ++i) { cs[i] = Cs(names[i]); if (!cs[i]) return 1; }
 
     // ---- inputs
     std::vector<char> rmapB = ReadFile(real + "river_map.f32");
@@ -216,17 +216,17 @@ int main(int argc, char** argv)
     D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
     ud.Format = DXGI_FORMAT_UNKNOWN; ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER; ud.Buffer.NumElements = RN * RN;
     ID3D11UnorderedAccessView* obsStateU = nullptr; g_dev->CreateUnorderedAccessView(obsStateB, &ud, &obsStateU);
-    int init[2] = { 0x7fffffff, 0x7fffffff };
-    D3D11_BUFFER_DESC bd = {}; bd.ByteWidth = 8; bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    int init[32] = { 0x7fffffff, 0x7fffffff };
+    D3D11_BUFFER_DESC bd = {}; bd.ByteWidth = 128; bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
     D3D11_SUBRESOURCE_DATA isd = { init, 0, 0 };
     ID3D11Buffer* centreB = nullptr; g_dev->CreateBuffer(&bd, &isd, &centreB);
-    D3D11_UNORDERED_ACCESS_VIEW_DESC cud = {}; cud.Format = DXGI_FORMAT_R32_SINT; cud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER; cud.Buffer.NumElements = 2;
+    D3D11_UNORDERED_ACCESS_VIEW_DESC cud = {}; cud.Format = DXGI_FORMAT_R32_SINT; cud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER; cud.Buffer.NumElements = 32;
     ID3D11UnorderedAccessView* centreU = nullptr; g_dev->CreateUnorderedAccessView(centreB, &cud, &centreU);
 
     ID3D11Buffer* cbScene = Cb(sceneB.data(), (UINT)sceneB.size());
     ID3D11Buffer* cbObj = Cb(objB.data(), (UINT)objB.size());
     ID3D11Buffer* cbMat = Cb(matB.data(), (UINT)matB.size());
-    float rp[16] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 0,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0 };
+    float rp[24] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 0,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 1.0f,  1, 0.15f, 0, 0,  0, 0.016f, 1.0f, 1.0f };
     ID3D11Buffer* cbRiver = Cb(rp, sizeof(rp));
     D3D11_SAMPLER_DESC smd = {};
     smd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; smd.AddressU = smd.AddressV = smd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP; smd.MaxLOD = D3D11_FLOAT32_MAX;
@@ -268,7 +268,7 @@ int main(int argc, char** argv)
     // obs_main: one thread per 2x2 depth pixels
     {
         ID3D11ShaderResourceView* srv[6] = { rmap.s, depth.s, nullptr, nullptr, tile.s, atlas.s };
-        ID3D11UnorderedAccessView* uav[8] = { nullptr, obsMax.u, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
+        ID3D11UnorderedAccessView* uav[8] = { nullptr, obsMax.u, nullptr, nullptr, nullptr, nullptr, centreU, nullptr };
         g_ctx->CSSetShaderResources(0, 6, srv);
         g_ctx->CSSetUnorderedAccessViews(0, 8, uav, nullptr);
         g_ctx->CSSetShader(cs[0], nullptr, 0);
@@ -291,6 +291,16 @@ int main(int argc, char** argv)
         Unbind();
     }
     Stamp(2);
+    // check_main: terrain vs depth self-check (every 4th pixel)
+    {
+        ID3D11ShaderResourceView* srv[6] = { rmap.s, depth.s, nullptr, nullptr, tile.s, atlas.s };
+        ID3D11UnorderedAccessView* uav[8] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, centreU, nullptr };
+        g_ctx->CSSetShaderResources(0, 6, srv);
+        g_ctx->CSSetUnorderedAccessViews(0, 8, uav, nullptr);
+        g_ctx->CSSetShader(cs[6], nullptr, 0);
+        Run(6, (DW / 4 + 7) / 8, (DH / 4 + 7) / 8);
+        Unbind();
+    }
     // div_main
     {
         ID3D11ShaderResourceView* srv[6] = { nullptr, nullptr, geom.s, nullptr, nullptr, nullptr };
@@ -335,6 +345,18 @@ int main(int argc, char** argv)
     };
     RunAll();   // warm-up (shader JIT, clocks) and the run that is dumped
 
+    {
+        D3D11_BUFFER_DESC sd2 = {}; sd2.ByteWidth = 128; sd2.Usage = D3D11_USAGE_STAGING; sd2.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ID3D11Buffer* st = nullptr; g_dev->CreateBuffer(&sd2, nullptr, &st);
+        g_ctx->CopyResource(st, centreB);
+        D3D11_MAPPED_SUBRESOURCE m = {};
+        g_ctx->Map(st, 0, D3D11_MAP_READ, 0, &m);
+        const int* c = (const int*)m.pData;
+        printf("terrain check vs depth: %d pixels, within 10 cm %.1f %%, within 50 cm %.1f %%\n", c[8], c[8] ? 100.0 * c[9] / c[8] : 0.0, c[8] ? 100.0 * c[10] / c[8] : 0.0);
+        printf("cells: river %d, water %d, obstacle %d, bank %d; depth pixels: props %d, terrain seen %d\n", c[16], c[13], c[14], c[15], c[11], c[12]);
+        g_ctx->Unmap(st, 0);
+        st->Release();
+    }
     // ---- dumps (texel order)
     Dump(outDir, "bed.f32", Readback(bed, DXGI_FORMAT_R32_FLOAT, 1));
     Dump(outDir, "geom.f32", Readback(geom, DXGI_FORMAT_R16G16B16A16_FLOAT, 4));
@@ -345,6 +367,64 @@ int main(int argc, char** argv)
     int bad = 0;
     for (float v : fv) if (!(v == v) || fabsf(v) > 1e4f) ++bad;
     printf("NaN / huge values in flow: %d\n", bad);
+
+    // ---- domain-shader addressing probe: river_tess3.hlsli's lookups from a compute shader at known world positions
+    {
+        static CommonInclude inc;
+        ID3DBlob* b = nullptr; ID3DBlob* e = nullptr;
+        if (FAILED(D3DCompileFromFile(L"tests\\river_ds_probe_cs.hlsl", nullptr, &inc, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &e)))
+        {
+            printf("probe compile failed\n%s\n", e ? (const char*)e->GetBufferPointer() : "");
+            return 1;
+        }
+        ID3D11ComputeShader* probe = nullptr;
+        g_dev->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &probe);
+        const float ex = 2687.3767f, ez = -1843.257f;
+        std::vector<float> pos;
+        for (int j = -13; j <= 13; ++j)
+            for (int i = -13; i <= 13; ++i) { pos.push_back(ex + i * 3.0f + 0.37f); pos.push_back(ez + j * 3.0f + 0.61f); }
+        UINT n = (UINT)(pos.size() / 2), nPad = (n + 63) / 64 * 64;
+        pos.resize(nPad * 2, 0.0f);
+        D3D11_BUFFER_DESC pb = {}; pb.ByteWidth = nPad * 8; pb.StructureByteStride = 8; pb.BindFlags = D3D11_BIND_SHADER_RESOURCE; pb.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        D3D11_SUBRESOURCE_DATA psd = { pos.data(), 0, 0 };
+        ID3D11Buffer* posB = nullptr; g_dev->CreateBuffer(&pb, &psd, &posB);
+        ID3D11ShaderResourceView* posS = nullptr; g_dev->CreateShaderResourceView(posB, nullptr, &posS);
+        D3D11_BUFFER_DESC ob = {}; ob.ByteWidth = nPad * 16; ob.StructureByteStride = 16; ob.BindFlags = D3D11_BIND_UNORDERED_ACCESS; ob.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        ID3D11Buffer* outB = nullptr; g_dev->CreateBuffer(&ob, nullptr, &outB);
+        D3D11_UNORDERED_ACCESS_VIEW_DESC pu = {}; pu.Format = DXGI_FORMAT_UNKNOWN; pu.ViewDimension = D3D11_UAV_DIMENSION_BUFFER; pu.Buffer.NumElements = nPad;
+        ID3D11UnorderedAccessView* outU = nullptr; g_dev->CreateUnorderedAccessView(outB, &pu, &outU);
+        ID3D11ShaderResourceView* ps[9] = { nullptr, flow.s, bed.s, geom.s, nullptr, nullptr, nullptr, nullptr, posS };
+        g_ctx->CSSetShaderResources(0, 9, ps);
+        g_ctx->CSSetUnorderedAccessViews(0, 1, &outU, nullptr);
+        g_ctx->CSSetShader(probe, nullptr, 0);
+        g_ctx->Dispatch(nPad / 64, 1, 1);
+        Unbind();
+        D3D11_BUFFER_DESC sb2 = ob; sb2.Usage = D3D11_USAGE_STAGING; sb2.BindFlags = 0; sb2.MiscFlags = 0; sb2.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ID3D11Buffer* stg = nullptr; g_dev->CreateBuffer(&sb2, nullptr, &stg);
+        g_ctx->CopyResource(stg, outB);
+        D3D11_MAPPED_SUBRESOURCE mm = {}; g_ctx->Map(stg, 0, D3D11_MAP_READ, 0, &mm);
+        const float* o = (const float*)mm.pData;
+        std::vector<float> gcpu = Readback(geom, DXGI_FORMAT_R16G16B16A16_FLOAT, 4), fcpu = Readback(flow, DXGI_FORMAT_R16G16B16A16_FLOAT, 4);
+        auto texel = [&](const std::vector<float>& t, int cx, int cz, int ch) { return t[(((size_t)(cz & 255)) * 256 + (cx & 255)) * 4 + ch]; };
+        int inw = 0, badNearest = 0, badBilin = 0, badFr = 0; float mxB = 0, mxF = 0, mxN = 0;
+        for (UINT k = 0; k < n; ++k)
+        {
+            float x = pos[k * 2], z = pos[k * 2 + 1];
+            int cx = (int)floorf(x / 0.5f), cz = (int)floorf(z / 0.5f);
+            if (o[k * 4] > 0.5f) ++inw;
+            float en = texel(gcpu, cx, cz, 0);
+            float px = x / 0.5f - 0.5f, pz = z / 0.5f - 0.5f;
+            int ix = (int)floorf(px), iz = (int)floorf(pz); float fx = px - ix, fz = pz - iz;
+            auto bl = [&](const std::vector<float>& t, int ch) {
+                return (texel(t, ix, iz, ch) * (1 - fx) + texel(t, ix + 1, iz, ch) * fx) * (1 - fz) + (texel(t, ix, iz + 1, ch) * (1 - fx) + texel(t, ix + 1, iz + 1, ch) * fx) * fz; };
+            float eb = bl(gcpu, 0), ef = bl(fcpu, 3);
+            mxN = fmaxf(mxN, fabsf(o[k * 4 + 1] - en)); mxB = fmaxf(mxB, fabsf(o[k * 4 + 2] - eb)); mxF = fmaxf(mxF, fabsf(o[k * 4 + 3] - ef));
+            badNearest += fabsf(o[k * 4 + 1] - en) > 0.01f; badBilin += fabsf(o[k * 4 + 2] - eb) > 0.01f; badFr += fabsf(o[k * 4 + 3] - ef) > 0.01f;
+        }
+        printf("domain-shader lookups (%u points, %d in window): nearest depth max err %.4f (%d bad), bilinear depth %.4f (%d bad), bilinear Froude %.4f (%d bad)\n",
+            n, inw, mxN, badNearest, mxB, badBilin, mxF, badFr);
+        g_ctx->Unmap(stg, 0);
+    }
 
     // timing run: same passes again on the warm GPU (the state persists, as it does frame to frame in the plugin)
     timedNow = true;

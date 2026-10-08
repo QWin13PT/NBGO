@@ -366,3 +366,30 @@ A way for a shader to write to arbitrary places in a texture (not just its own p
 
 A tiny physics simulation on a grid: each cell's height is pulled toward its neighbours', so a disturbance spreads out as rings. Obstacles act as walls (waves bounce), moving bodies push water up (wakes).
 
+## Heightmap (terrain)
+
+A picture where brightness is the ground height. Fox's terrain is one: a flat grid of vertices whose height is read from a 16-bit texture, so the ground is the same function of position everywhere. We read that same texture to know exactly where the riverbed, banks and shore are, instead of guessing from what the camera sees.
+
+## Tile table / atlas
+
+How big heightmaps are stored: the world is cut into 64 m tiles; a small table says which piece of one big texture (the atlas) holds each tile's heights and at what detail level. Looking up a height means "table first, atlas second".
+
+## Hull / domain shader (tessellation)
+
+Two optional GPU stages that cut each triangle into many smaller ones on the fly. The hull shader says how many pieces, the domain shader places each new vertex. Limit: at most 64 pieces per edge, so a 400 m wide triangle can never get finer than about 7 m, which is why river detail has to be done per pixel instead.
+
+## Froude number
+
+Flow speed divided by the speed a wave can travel in that depth (sqrt of gravity times depth). Below 1 the water is calm and glassy; around and above 1 it breaks into standing waves, chop and white water. We use it to decide where a river is rough.
+
+## Bernoulli surface
+
+Fast water has lower pressure, so the surface dips where the flow speeds up (beside a rock) and bulges where it stalls (in front of it). The height difference is (speed squared before minus after) divided by twice gravity; real values are centimetres, so we exaggerate them.
+
+## Pressure projection (Poisson solve)
+
+The trick that makes simulated water go around obstacles instead of through them: take the flow you wanted, measure how much water would pile up or vanish in each cell (the divergence), and compute the smooth push (pressure) that removes exactly that. Solving for the pressure means repeatedly averaging each cell with its neighbours (Gauss-Seidel); starting from last frame's answer, a few rounds per frame keep it up to date.
+
+## Red-black Gauss-Seidel (SOR)
+
+A way to do those averaging rounds on a GPU: colour the cells like a chessboard and update all red cells at once, then all black cells, so no two cells that depend on each other change in the same step. "SOR" over-shoots each update slightly (factor 1.6) to converge faster.

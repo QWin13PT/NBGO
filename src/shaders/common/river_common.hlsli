@@ -10,6 +10,7 @@
 // texel outside it holds data from 256 cells away and must never be read as neighbour data.
 
 #include "river_terrain.hlsli"
+#include "river_constants.hlsli"
 
 #define RN 256
 #define RMASK 255
@@ -25,16 +26,6 @@ cbuffer cVSScene : register(b2)
     float4 g_eyepos;
     float4 g_projParam;
     float4 g_viewportSize;
-};
-
-// Our river constants.
-cbuffer cRiverSim : register(b8)
-{
-    float4 r0;   // x cell size (m), y gravity, z minimum depth used for speeds (m), w red-black colour (0 / 1)
-    float4 r1;   // x SOR omega, y leak kappa, z-w unused
-    float4 r2;   // x obstacle minimum height above the terrain (m), y obstacle top at most this far above the surface (m),
-                 // z Bernoulli exaggeration, w bank taper strength (0..1)
-    float4 r3;   // x wake strength (0..1), y speed cap (m/s), z obstacle persistence (frames), w unused
 };
 
 // Camera from the (rigid) view matrix: eye = -R^T t. (m_eyepos did not match the river's world in-game.)

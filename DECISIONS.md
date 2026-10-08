@@ -81,6 +81,15 @@ Rivers only cost when a river is in view. Targets at 1440p: bed 0.02 ms, obstacl
 
 Full nonlinear SWE (above); a second top-down terrain render (not needed: the heightmap is a texture); Fox PS copy as step one (large, and the additive pass gets the visible interaction sooner).
 
+### Amendment 2026-10-08 (after the frame-emulator check) — the surface is shown per pixel, not by vertex displacement
+
+The R1 pieces (terrain bed, obstacles, projected flow, Froude / Bernoulli) are verified against an independent numpy reference on the real capture (`tests/run_river_test.bat`) and the domain shader's own lookups are exact (compute probe, 0 errors). But the frame emulator showed that **vertex displacement of Fox's river polygons cannot display any of it**: the flat reach is one 441 x 771 m polygon, tessellation tops out at 32-64 segments per edge, so near-camera vertices are 7-12 m apart on a 30 m channel (FINDINGS "River v3 recon"). Changes to the decision:
+
+- *Display* = a **per-pixel pass with our own pixel shader over Fox's own mesh** (`river3_overlay_ps.hlsl`: same VS, premultiplied blend and depth state as Fox's draw, our PS reads the solution per pixel). Today it carries the debug views (depth, solved flow with moving chevrons, Froude, cell kinds, Bernoulli, Fox's measured flow); foam, the shore line, contact rings and flow-following ripples go in the same pass (R3), and a Fox-exact PS copy stays the route if Fox's own scrolling normal maps have to follow the solved flow.
+- The v3 domain shader stays but is **opt-in** (`river3_displacement`, default 0). Real geometric displacement would need adaptive pre-subdivision of Fox's triangles (a compute pass splitting triangles near the camera, then Fox's VS + hull/domain on the small pieces): not built, only worth it if the shaded result lacks silhouette changes.
+- v3 is **additive in this first build**: the v2 depth-band field keeps running; v3 changes only what the flow-map pass writes (Fox's measured scroll instead of the guessed axis) and adds the solver + views.
+- Verification chain used (keep for later steps): numpy reference -> HLSL on the GPU with the real capture inputs -> domain/pixel shader probes -> frame emulator on Fox's captured draws -> in-game log counters (`river v3` lines: terrain check, cell counts, scroll rates).
+
 ---
 
 ## ADR-0035 — Backlog from the first in-game test of soft shadows and shafts (human 2026-10-08), ordered
