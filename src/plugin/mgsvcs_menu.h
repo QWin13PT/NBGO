@@ -620,6 +620,31 @@ static void menu_draw_ui(void)
     }
     ImGui::Separator();
 
+    if (ImGui::CollapsingHeader("Performance (GPU time per pass)"))
+    {
+        bool on = g_profOn != 0;
+        if (ImGui::Checkbox("Measure##prof", &on))
+        {
+            g_profOn = on ? 1 : 0;
+        }
+        menu_help("Times our own passes on the GPU (milliseconds per frame, smoothed). Turn an effect off and "
+            "watch its line go to zero. Fox's own passes and the water are not in this list yet; at 60 FPS the "
+            "whole frame has 16.7 ms.");
+        if (on)
+        {
+            float total = 0.0f;
+            for (int i = 0; i < PROF_COUNT; ++i)
+            {
+                int fresh = g_profLastSample[i] != 0 && GetTickCount() - g_profLastSample[i] < 1500;
+                float ms = fresh ? g_profMs[i] : 0.0f;
+                total += ms;
+                ImGui::Text("%-38s %6.2f ms", kProfNames[i], (double)ms);
+            }
+            ImGui::Separator();
+            ImGui::Text("%-38s %6.2f ms", "Sum of the above", (double)total);
+        }
+    }
+
     if (ImGui::CollapsingHeader("Ambient occlusion (GTAO)", ImGuiTreeNodeFlags_DefaultOpen))
     {
         menu_reset_button("ao");
@@ -716,11 +741,11 @@ static void menu_draw_ui(void)
             ImGui::SliderFloat("Reach (m)##shafts", &g_shaftDist, 20.0f, 200.0f, "%.0f");
             ImGui::SliderFloat("Scene dimming##shafts", &g_shaftExtinction, 0.0f, 1.0f, "%.2f");
             ImGui::SliderInt("Steps##shafts", &g_shaftSteps, 4, 48);
-            menu_help("Density: 0.0025 = clear day, 0.006+ = dusty. Forward scattering: higher = beams only toward the sun. Scene dimming: how much of the haze's own extinction also darkens distant objects. Needs Indirect light (GI) and the tonemap copy on (it lives in the lighting combine).");
+            menu_help("Density: 0.0025 = clear day, 0.006+ = dusty. Forward scattering: higher = beams only toward the sun. Scene dimming: how much of the haze's own extinction also darkens distant objects. Independent of GI; needs [tonemap] probe = 1 (it is drawn inside our lighting-combine copy).");
         }
         else
         {
-            menu_off_note("[shafts] enable = 1 (and [gi] on)");
+            menu_off_note("[shafts] enable = 1 (and [tonemap] probe = 1)");
         }
     }
 
@@ -729,7 +754,7 @@ static void menu_draw_ui(void)
         menu_reset_button("gi");
         menu_help("One bounce of sunlight and lamp light from nearby on-screen surfaces onto shaded "
             "ones (visibility-bitmask screen-space GI, from SSRT3). Strongest in shade next to sunlit "
-            "ground or walls. Needs Tonemap on Ours. All sliders apply live. F3 = same switch.");
+            "ground or walls. Independent of the other effects. All sliders apply live. F3 = same switch.");
         if (gi_armed())
         {
             int mode = g_giLive;
@@ -990,7 +1015,7 @@ static void menu_draw_ui(void)
     {
         menu_reset_button("tonemap");
         menu_help("Turns the HDR lighting into screen colours. Ours is an exact copy of Fox's curve "
-            "plus an optional hue fix for bright saturated colours. F11 = same switch.");
+            "plus an optional hue fix for bright saturated colours. Fox only switches the curve back to Fox's; GI, shafts and water caustics keep working. F11 = same switch.");
         if (g_toneProbe)
         {
             int mode = g_toneLive;
@@ -1140,6 +1165,16 @@ static void menu_after_blit(ID3D11DeviceContext* ctx)
     if (!g_menuEnable || !g_menuVisible || g_menuFailed || !menu_target_size(ctx, &w, &h))
     {
         return;
+    }
+    if (g_profOn)
+    {
+        ID3D11Device* pd = NULL;
+        ctx->GetDevice(&pd);
+        prof_poll(pd);
+        if (pd != NULL)
+        {
+            pd->Release();
+        }
     }
     menu_lock_init();
     EnterCriticalSection(&g_menuLock);

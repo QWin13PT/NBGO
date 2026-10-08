@@ -113,9 +113,12 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [ ] Next after the test: half-res soft shadow term (cost), far-field shadows, ambient takeover (ADR-0033 steps 5-6)
 
 - [x] 2026-10-08 human test: sun shadows and shafts work. Feedback sorted into **ADR-0035** (waves A/B/C/D). Next: A1 toggle independence, A2 master hotkey, A3 GPU profiler, then A4-A9
-- [ ] A1..A9, B1..B4, C1..C5, D (ADR-0035)
+- [x] A1 toggle independence, A2 master hotkey (End), A3 GPU profiler (menu > Performance): built + deployed 2026-10-08, untested in game (code: combine copy bound for any of GI / shafts / caustics; GI-off feeds neutral params and a zeroed t14; Tonemap 'Fox' = curve only)
+- [ ] A4..A9, B1..B4, C1..C5, D (ADR-0035)
 
 ## HUMAN ACTION REQUIRED
+
+**Test of the 2026-10-08 build (A1-A3):** (1) turn GI off in the menu: light shafts and water caustics must stay; turn shafts off: GI stays; Tonemap 'Fox': GI/shafts stay with Fox's curve. (2) press End: everything off / back on (beep). (3) Menu > Performance > Measure: send me the ms list with everything on, then each effect off.
 
 **Test of 2026-10-07 build (soft sun shadows + light shafts), deployed.** Free roam, day, somewhere with trees or rocks and the sun in front of you; open the menu (Sun shadows / Light shafts sections): (1) Sun shadows: flip Soft / Fox / Copy of Fox, screenshot each from the same spot (Copy of Fox must look identical to Fox; Soft should soften shadow edges of tall things, keep contact edges sharp); try Softness 0 and 0.5. (2) Light shafts: face the sun with trees/rocks between you and it; On vs off, then Haze density 0.006. (3) Tell me the frame cost (F-key HUD or the menu) with both on vs both off. I read `mgsvcs_core.log` myself (expect lines `sun soft shadows compiled`, `light shafts compiled`, `light shafts ran`).
 

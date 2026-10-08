@@ -204,6 +204,7 @@ static int g_tintSimplePs = 0;
 static int g_statusHud = 0;
 static int g_menuEnable = 1;  // ADR-0028 in-game ImGui menu
 static int g_menuHotkey = VK_INSERT;
+static int g_allOffHotkey = VK_END;      // [core] all_effects_hotkey: every effect off / back on (0 = none)
 static int g_blitCapturedLogged = 0;
 static int g_blitPsBindLogged = 0;
 static int g_blitBindsLogged = 0;
@@ -469,6 +470,21 @@ static int gi_armed(void)
     return g_giEnable && tone_armed();   // GI lives in our copy of the lighting combine
 }
 
+static int water_armed(void);   // mgsvcs_water.h
+static int water_combine_wanted(void);   // mgsvcs_water.h: caustics / waterline weathering in the combine
+
+// Our combine copy carries several independent effects (GI, light shafts, water caustics + waterline weathering).
+// It is compiled and bound for any of them; each one runs on its own switch (ADR-0035 A1).
+static int combine_ext_armed(void)
+{
+    return tone_armed() && (g_giEnable || g_shaftEnable || water_armed());
+}
+
+static int combine_extras_live(void)
+{
+    return (g_giLive && !g_giFailed) || (g_shaftLive && !g_shaftFailed) || water_combine_wanted();
+}
+
 static int hud_armed(void)
 {
     return g_statusHud;
@@ -479,7 +495,6 @@ static int dlaa_armed(void)
     return g_dlaaObserve || g_dlaaDebugView || g_dlaaCamera || g_dlaaEnable;
 }
 
-static int water_armed(void);   // mgsvcs_water.h
 static void water_on_create_ps(const void* bytecode, SIZE_T length, ID3D11PixelShader* ps);
 static void water_on_create_vs(const void* bytecode, SIZE_T length, ID3D11VertexShader* vs);
 
@@ -2104,7 +2119,7 @@ static ID3D11PixelShader* tone_ps_for_device(ID3D11Device* device)
     }
     g_toneAltPs = tone_compile(device, src, 0, 0);
     g_toneDebugPs = tone_compile(device, src, 1, 0);
-    if (gi_armed())
+    if (combine_ext_armed())
     {
         g_toneGiPs = tone_compile(device, src, 0, 1);
         gi_prepare(device);
@@ -2195,7 +2210,7 @@ static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
                 sun_on_created(self, *out_shader, sun_hash);
             }
         }
-        if (!g_inCreateMagenta && gi_armed() && bytecode != NULL && length != 0 && out_shader != NULL &&
+        if (!g_inCreateMagenta && combine_ext_armed() && bytecode != NULL && length != 0 && out_shader != NULL &&
             *out_shader != NULL)
         {
             uint64_t sun_hash = fnv1a64(bytecode, (size_t)length);
@@ -2498,9 +2513,9 @@ static void STDMETHODCALLTYPE HookPSSetShader(
             (shader == g_toneGiPs && shader != NULL)))
     {
         bind = g_toneLive == 2 && g_toneDebugPs != NULL ? g_toneDebugPs : (g_toneLive ? g_toneAltPs : g_toneOrigPs);
-        if (g_toneLive == 1 && g_giLive && g_toneGiPs != NULL && !g_giFailed)
+        if (g_toneLive != 2 && g_toneGiPs != NULL && combine_extras_live())
         {
-            bind = g_toneGiPs;
+            bind = g_toneGiPs;   // GI / shafts / caustics each on its own switch; the Tonemap switch only picks the curve
         }
         if (!g_toneBindLogged)
         {
@@ -5091,6 +5106,170 @@ static int smaa_draw(ID3D11DeviceContext* ctx, DrawFn draw, UINT count, UINT sta
 }
 
 // ---------------------------------------------------------------------------
+// GPU profiler (ADR-0035 A3): timestamp queries around our own passes, read back a few frames later and shown in the
+// menu (Performance). Fox records on deferred contexts; queries recorded there resolve once the command list ran.
+enum { PROF_SUN, PROF_BEND, PROF_GI, PROF_SHAFTS, PROF_COMBINE, PROF_COUNT };
+static const char* const kProfNames[PROF_COUNT] = { "Sun pass (Fox's or ours)", "Contact-shadow mask (Bend)",
+    "Indirect light (GI)", "Light shafts", "Lighting combine (tonemap + extras)" };
+struct ProfQuery
+{
+    ID3D11Query* dj;
+    ID3D11Query* t0;
+    ID3D11Query* t1;
+    int slot;
+    DWORD born;
+};
+static volatile int g_profOn = 0;
+static SRWLOCK g_profLock = SRWLOCK_INIT;
+static ProfQuery g_profFree[48];
+static int g_profFreeN = 0;
+static ProfQuery g_profPending[48];
+static int g_profPendingN = 0;
+static int g_profCreated = 0;
+static float g_profMs[PROF_COUNT];
+static DWORD g_profLastSample[PROF_COUNT];
+
+static void prof_destroy(ProfQuery* q)
+{
+    if (q->dj != NULL)
+    {
+        q->dj->Release();
+    }
+    if (q->t0 != NULL)
+    {
+        q->t0->Release();
+    }
+    if (q->t1 != NULL)
+    {
+        q->t1->Release();
+    }
+    q->dj = q->t0 = q->t1 = NULL;
+    --g_profCreated;
+}
+
+static int prof_begin(ID3D11DeviceContext* ctx, int slot, ProfQuery* out)
+{
+    ProfQuery q = {};
+    ID3D11Device* dev = NULL;
+    int create = 0;
+    if (!g_profOn || ctx == NULL)
+    {
+        return 0;
+    }
+    AcquireSRWLockExclusive(&g_profLock);
+    if (g_profFreeN > 0)
+    {
+        q = g_profFree[--g_profFreeN];
+    }
+    else if (g_profCreated < 48)
+    {
+        ++g_profCreated;
+        create = 1;
+    }
+    ReleaseSRWLockExclusive(&g_profLock);
+    if (create)
+    {
+        D3D11_QUERY_DESC qd = {};
+        ctx->GetDevice(&dev);
+        if (dev != NULL)
+        {
+            qd.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+            dev->CreateQuery(&qd, &q.dj);
+            qd.Query = D3D11_QUERY_TIMESTAMP;
+            dev->CreateQuery(&qd, &q.t0);
+            dev->CreateQuery(&qd, &q.t1);
+            dev->Release();
+        }
+        if (q.dj == NULL || q.t0 == NULL || q.t1 == NULL)
+        {
+            AcquireSRWLockExclusive(&g_profLock);
+            prof_destroy(&q);
+            ReleaseSRWLockExclusive(&g_profLock);
+            return 0;
+        }
+    }
+    if (q.dj == NULL)
+    {
+        return 0;
+    }
+    q.slot = slot;
+    q.born = GetTickCount();
+    ctx->Begin(q.dj);
+    ctx->End(q.t0);
+    *out = q;
+    return 1;
+}
+
+static void prof_end(ID3D11DeviceContext* ctx, const ProfQuery* q)
+{
+    ctx->End(q->t1);
+    ctx->End(q->dj);
+    AcquireSRWLockExclusive(&g_profLock);
+    g_profPending[g_profPendingN++] = *q;
+    ReleaseSRWLockExclusive(&g_profLock);
+}
+
+// Immediate context only (the menu's draw): collect finished timings, smooth them, recycle the queries.
+static void prof_poll(ID3D11Device* dev)
+{
+    ID3D11DeviceContext* ic = NULL;
+    DWORD now = GetTickCount();
+    if (dev == NULL)
+    {
+        return;
+    }
+    dev->GetImmediateContext(&ic);
+    if (ic == NULL)
+    {
+        return;
+    }
+    AcquireSRWLockExclusive(&g_profLock);
+    for (int i = 0; i < g_profPendingN;)
+    {
+        ProfQuery q = g_profPending[i];
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dd = {};
+        UINT64 a = 0;
+        UINT64 b = 0;
+        int done = 0;
+        int drop = 0;
+        if (ic->GetData(q.dj, &dd, sizeof(dd), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK &&
+            ic->GetData(q.t0, &a, sizeof(a), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK &&
+            ic->GetData(q.t1, &b, sizeof(b), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK)
+        {
+            done = 1;
+            if (!dd.Disjoint && dd.Frequency != 0 && b >= a)
+            {
+                float ms = (float)((double)(b - a) / (double)dd.Frequency * 1000.0);
+                g_profMs[q.slot] = g_profLastSample[q.slot] == 0 ? ms : g_profMs[q.slot] * 0.9f + ms * 0.1f;
+                g_profLastSample[q.slot] = now;
+            }
+        }
+        else if (now - q.born > 4000)
+        {
+            drop = 1;   // never resolved (its command list was dropped)
+        }
+        if (done)
+        {
+            g_profFree[g_profFreeN++] = q;
+        }
+        if (drop)
+        {
+            prof_destroy(&q);
+        }
+        if (done || drop)
+        {
+            g_profPending[i] = g_profPending[--g_profPendingN];
+        }
+        else
+        {
+            ++i;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_profLock);
+    ic->Release();
+}
+
+// ---------------------------------------------------------------------------
 // Contact shadows (ADR-0027: sun-pass redirect + Bend Studio screen-space shadows, Apache-2.0).
 // At Fox's sun draw (SunLight_DL_CS_ES_ps 94ebfbaef8847e35 / SunLight_DL_CS_ps 88bb7688e2536007):
 //   1) bend_setup_cs (1 thread) builds Bend's dispatch list on the GPU from Fox's cPSScene/cPSLight;
@@ -5784,7 +5963,13 @@ static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
                 ctx->PSGetConstantBuffers(12, 1, &old12);
                 if (sun_bind(ctx, ours))
                 {
+                    ProfQuery pq;
+                    int pr = prof_begin(ctx, PROF_SUN, &pq);
                     issue(ctx, fn, a, b, c);
+                    if (pr)
+                    {
+                        prof_end(ctx, &pq);
+                    }
                     g_origPSSet(ctx, fox, NULL, 0);
                     ctx->PSSetConstantBuffers(12, 1, &old12);
                     cs_release((IUnknown**)&old12);
@@ -5858,7 +6043,15 @@ static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         }
 
         // 1+2) Bend screen-space shadow mask.
-        cs_run_bend(ctx, foxCb, depth);
+        {
+            ProfQuery pq;
+            int pr = prof_begin(ctx, PROF_BEND, &pq);
+            cs_run_bend(ctx, foxCb, depth);
+            if (pr)
+            {
+                prof_end(ctx, &pq);
+            }
+        }
 
         ctx->PSGetShaderResources(kCsSrvSlot, 3, oldSrv);
 
@@ -5880,7 +6073,15 @@ static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
                 ctx->PSGetConstantBuffers(12, 1, &old12);
                 swapped = sun_bind(ctx, ours);
             }
-            issue(ctx, fn, a, b, c);
+            {
+                ProfQuery pq;
+                int pr = prof_begin(ctx, PROF_SUN, &pq);
+                issue(ctx, fn, a, b, c);
+                if (pr)
+                {
+                    prof_end(ctx, &pq);
+                }
+            }
             if (swapped)
             {
                 ctx->PSSetConstantBuffers(12, 1, &old12);
@@ -5973,6 +6174,7 @@ static const UINT kShaftPsSlot = 22;                         // unused by Fox's 
 static UINT g_giW = 0;
 static UINT g_giH = 0;
 static int g_giRanLogged = 0;
+static int g_giOffCleared = 0;       // GI targets hold zeros while GI is off
 static const UINT kGiPsSlot = 14;   // unused by Fox's combine (t8..t13, VERIFIED bindings)
 
 static void gi_release(IUnknown** p)
@@ -5987,7 +6189,7 @@ static void gi_release(IUnknown** p)
 static void gi_on_sun_created(ID3D11PixelShader* ps, uint64_t hash)
 {
     int slot = hash == kGiSunEsPsHash ? 0 : 1;
-    if (!gi_armed() || ps == NULL || g_giSunPs[slot] != NULL)
+    if (!combine_ext_armed() || ps == NULL || g_giSunPs[slot] != NULL)
     {
         return;
     }
@@ -6047,23 +6249,37 @@ static ID3D11ComputeShader* gi_compile_cs(ID3D11Device* device, const char* file
 static void gi_prepare(ID3D11Device* device)
 {
     D3D_SHADER_MACRO macros[2];
-    if (!gi_armed() || device == NULL || g_giCs != NULL || g_giFailed)
+    static int prepared = 0;
+    if (!combine_ext_armed() || device == NULL || prepared)
     {
         return;
     }
+    prepared = 1;
     // All tuning values arrive every frame in constant buffer b12, so nothing here needs a restart.
     macros[0].Name = NULL;
     macros[0].Definition = NULL;
-    g_giCs = gi_compile_cs(device, "ssilvb_cs.hlsl", macros);
-    // Normal-check variant for the F3 diagnostic view (live 3).
-    macros[0].Name = "MGSVCS_GI_DEBUG_NORMALS";
-    macros[0].Definition = "1";
     macros[1].Name = NULL;
     macros[1].Definition = NULL;
-    g_giCsNormals = gi_compile_cs(device, "ssilvb_cs.hlsl", macros);
-    macros[0].Name = NULL;
-    macros[0].Definition = NULL;
-    g_giBlurCs = gi_compile_cs(device, "ssilvb_blur_cs.hlsl", macros);
+    if (gi_armed())
+    {
+        g_giCs = gi_compile_cs(device, "ssilvb_cs.hlsl", macros);
+        // Normal-check variant for the F3 diagnostic view (live 3).
+        macros[0].Name = "MGSVCS_GI_DEBUG_NORMALS";
+        macros[0].Definition = "1";
+        g_giCsNormals = gi_compile_cs(device, "ssilvb_cs.hlsl", macros);
+        macros[0].Name = NULL;
+        macros[0].Definition = NULL;
+        g_giBlurCs = gi_compile_cs(device, "ssilvb_blur_cs.hlsl", macros);
+        if (g_giCs == NULL || g_giBlurCs == NULL)
+        {
+            g_giFailed = 1;
+            log_core("mgsvcs_core: gi disabled (shader build failed)");
+        }
+        else
+        {
+            log_core("mgsvcs_core: gi compiled (SSILVB + blur)");
+        }
+    }
     if (g_shaftEnable)
     {
         g_shaftCs = gi_compile_cs(device, "sun_shafts_cs.hlsl", macros);
@@ -6077,22 +6293,13 @@ static void gi_prepare(ID3D11Device* device)
             log_core("mgsvcs_core: light shafts compiled");
         }
     }
-    if (g_giCs == NULL || g_giBlurCs == NULL)
-    {
-        g_giFailed = 1;
-        log_core("mgsvcs_core: gi disabled (shader build failed)");
-    }
-    else
-    {
-        log_core("mgsvcs_core: gi compiled (SSILVB + blur)");
-    }
 }
 
 // Sun draw: remember this frame's G-buffer normal view (sun PS t0 g_NormalTexture, VERIFIED).
 static void gi_note_sun_draw(ID3D11DeviceContext* ctx)
 {
     ID3D11ShaderResourceView* n = NULL;
-    if (!g_giLive || t_lastPsCtx != ctx || t_lastPs == NULL || (t_lastPs != g_giSunPs[0] && t_lastPs != g_giSunPs[1]))
+    if (!combine_ext_armed() || t_lastPsCtx != ctx || t_lastPs == NULL || (t_lastPs != g_giSunPs[0] && t_lastPs != g_giSunPs[1]))
     {
         return;
     }
@@ -6433,7 +6640,7 @@ static void combine_tone_params(float* params)
     params[20] = g_gtBlack;
     params[21] = g_gtPedestal;
     params[22] = 0.0f;
-    params[23] = (float)g_toneCurve;
+    params[23] = g_toneLive == 1 ? (float)g_toneCurve : 0.0f;   // Tonemap "Fox" = Fox's curve, the copy stays for the extras
 }
 
 // At the combine draw with GI off: still feed our combine copy its live tonemap settings (b12).
@@ -6444,7 +6651,8 @@ static int tone_params_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, 
     ID3D11Device* dev = NULL;
     float params[32] = {};
     int ok = 0;
-    if (g_toneLive == 0 || fn == NULL || t_lastPsCtx != ctx || t_lastPs == NULL || t_lastPs != g_toneOrigPs)
+    if ((g_toneLive == 0 && !combine_extras_live()) || fn == NULL || t_lastPsCtx != ctx || t_lastPs == NULL ||
+        t_lastPs != g_toneOrigPs)
     {
         return 0;
     }
@@ -6469,7 +6677,15 @@ static int tone_params_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, 
         ctx->UpdateSubresource(g_giParamsCb, 0, NULL, params, 0, 0);
         ctx->PSGetConstantBuffers(12, 1, &oldCb);
         ctx->PSSetConstantBuffers(12, 1, &g_giParamsCb);
-        issue(ctx, fn, a, b, c);
+        {
+            ProfQuery pq;
+            int pr = prof_begin(ctx, PROF_COMBINE, &pq);
+            issue(ctx, fn, a, b, c);
+            if (pr)
+            {
+                prof_end(ctx, &pq);
+            }
+        }
         ctx->PSSetConstantBuffers(12, 1, &oldCb);
         ok = 1;
     }
@@ -6501,8 +6717,8 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
     D3D11_TEXTURE2D_DESC td = {};
     int ok;
 
-    if (!g_giLive || g_giFailed || g_giCs == NULL || g_toneLive != 1 || g_toneGiPs == NULL || fn == NULL ||
-        t_lastPsCtx != ctx || t_lastPs == NULL || t_lastPs != g_toneOrigPs)
+    if (!combine_extras_live() || g_toneLive == 2 || g_toneGiPs == NULL || fn == NULL || t_lastPsCtx != ctx ||
+        t_lastPs == NULL || t_lastPs != g_toneOrigPs)
     {
         return 0;
     }
@@ -6523,46 +6739,74 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
     }
     ctx->GetDevice(&dev);
     AcquireSRWLockExclusive(&g_giLock);
-    ok = combine[0] != NULL && combine[1] != NULL && combine[3] != NULL && sceneCb != NULL && g_giNormalSrv != NULL &&
-        td.Width != 0 && dev != NULL && gi_ensure_locked(dev, td.Width, td.Height);
+    ok = combine[0] != NULL && combine[1] != NULL && combine[3] != NULL && sceneCb != NULL && td.Width != 0 &&
+        dev != NULL && gi_ensure_locked(dev, td.Width, td.Height);
     if (ok)
     {
-        params[0] = g_giIntensity;
-        params[1] = g_giRadius;
-        params[2] = g_giThickness;
-        params[3] = g_giExp;
-        params[4] = g_giBackface;
-        params[5] = (float)g_giSteps;
-        params[6] = (float)g_giRotations;
-        params[7] = g_giAoIndirect ? 1.0f : 0.0f;
-        params[8] = g_giLive == 2 ? 1.0f : (g_giLive == 3 ? 2.0f : (g_giLive == 5 ? 3.0f : 0.0f));   // views
-        params[9] = g_giSaturation;
-        params[10] = g_giAoStrength;
-        params[11] = (float)g_giAoSource;
-        params[12] = g_giMultiBounce;
-        params[13] = g_giAmbient;
+        // GI on its own switch: off = neutral GI settings (no bounce, Fox's AO, no sun split, ambient x1)
+        int giRun = g_giLive && !g_giFailed && g_giCs != NULL && g_giBlurCs != NULL && g_giNormalSrv != NULL;
+        if (giRun)
+        {
+            params[0] = g_giIntensity;
+            params[1] = g_giRadius;
+            params[2] = g_giThickness;
+            params[3] = g_giExp;
+            params[4] = g_giBackface;
+            params[5] = (float)g_giSteps;
+            params[6] = (float)g_giRotations;
+            params[7] = g_giAoIndirect ? 1.0f : 0.0f;
+            params[8] = g_giLive == 2 ? 1.0f : (g_giLive == 3 ? 2.0f : (g_giLive == 5 ? 3.0f : 0.0f));   // views
+            params[9] = g_giSaturation;
+            params[10] = g_giAoStrength;
+            params[11] = (float)g_giAoSource;
+            params[12] = g_giMultiBounce;
+            params[13] = g_giAmbient;
+        }
+        else
+        {
+            params[9] = 1.0f;
+            params[10] = 1.0f;
+            params[13] = 1.0f;
+        }
         params[14] = 0.0f;
         params[15] = 0.0f;
         combine_tone_params(params);
         int shaftRun = g_shaftLive && !g_shaftFailed && g_shaftCs != NULL && g_shaftSrv != NULL && g_sunLightCopied &&
             g_sunShadowSrv != NULL && g_sunShadowSmp != NULL && g_sunLightCopy != NULL;
         combine_shaft_params(params, shaftRun);
-        if (g_giNeedClear)
+        if (g_giNeedClear || (!giRun && !g_giOffCleared))
         {
+            // the combine reads t14 whenever it is our copy: with GI off it must read zeros
             const FLOAT zero4[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
             ctx->ClearUnorderedAccessViewFloat(g_giUav[0], zero4);
             ctx->ClearUnorderedAccessViewFloat(g_giUav[1], zero4);
             g_giNeedClear = 0;
         }
+        g_giOffCleared = giRun ? 0 : 1;
         ctx->UpdateSubresource(g_giParamsCb, 0, NULL, params, 0, 0);
         in4[0] = combine[3];       // depth
         in4[1] = g_giNormalSrv;    // normal
         in4[2] = combine[1];       // diffuse light
         in4[3] = combine[0];       // albedo
-        gi_run_cs(ctx, in4, sceneCb);
+        if (giRun)
+        {
+            ProfQuery pq;
+            int pr = prof_begin(ctx, PROF_GI, &pq);
+            gi_run_cs(ctx, in4, sceneCb);
+            if (pr)
+            {
+                prof_end(ctx, &pq);
+            }
+        }
         if (shaftRun)
         {
+            ProfQuery pq;
+            int pr = prof_begin(ctx, PROF_SHAFTS, &pq);
             shaftRun = shafts_run_cs(ctx, combine[3], sceneCb);
+            if (pr)
+            {
+                prof_end(ctx, &pq);
+            }
             if (!shaftRun)
             {
                 params[24] = 0.0f;   // the combine must not read an unwritten term
@@ -6617,7 +6861,15 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
             ctx->PSSetConstantBuffers(5, 1, &seaCb);
             ctx->PSSetConstantBuffers(13, 1, &g_sunLightCopy);
         }
-        issue(ctx, fn, a, b, c);
+        {
+            ProfQuery pq;
+            int pr = prof_begin(ctx, PROF_COMBINE, &pq);
+            issue(ctx, fn, a, b, c);
+            if (pr)
+            {
+                prof_end(ctx, &pq);
+            }
+        }
         if (caustics)
         {
             ctx->PSSetShaderResources(17, 5, oldCa);
@@ -7351,6 +7603,18 @@ static DWORD WINAPI ao_toggle_thread(LPVOID param)
             }
             prev_menu = down ? 1 : 0;
         }
+        if (g_allOffHotkey != 0)
+        {
+            static int prev_all = 0;
+            down = (GetAsyncKeyState(g_allOffHotkey) & 0x8000) != 0;
+            if (down && !prev_all)
+            {
+                menu_set_all_off(g_menuAllOff ? 0 : 1);
+                log_core(g_menuAllOff ? "mgsvcs_core: all effects off (hotkey)" : "mgsvcs_core: all effects back on (hotkey)");
+                MessageBeep(g_menuAllOff ? MB_OK : MB_ICONASTERISK);
+            }
+            prev_all = down ? 1 : 0;
+        }
         if (ao_armed())
         {
             down = (GetAsyncKeyState(g_aoHotkey) & 0x8000) != 0;
@@ -7980,6 +8244,10 @@ static void read_ini(void)
                 g_csFoliage = (float)atof(eq + 1);
                 g_csFoliage = g_csFoliage < 0.0f ? 0.0f : (g_csFoliage > 1.0f ? 1.0f : g_csFoliage);
             }
+            else if (_stricmp(section, "core") == 0 && strstr(line, "all_effects_hotkey"))
+            {
+                g_allOffHotkey = parse_hotkey(eq + 1);
+            }
             else if (_stricmp(section, "sun_shadow") == 0 && strstr(line, "enable"))
             {
                 g_sunEnable = atoi(eq + 1) != 0;
@@ -8101,7 +8369,7 @@ static void read_ini(void)
     g_csLive = cs_armed();
     g_giLive = gi_armed();
     g_sunLive = sun_armed() ? 1 : 0;
-    g_shaftLive = (g_shaftEnable && gi_armed()) ? 1 : 0;
+    g_shaftLive = (g_shaftEnable && tone_armed()) ? 1 : 0;
 }
 
 static HWND create_dummy_window(HINSTANCE inst)

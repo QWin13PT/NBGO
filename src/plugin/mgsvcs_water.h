@@ -311,6 +311,12 @@ static int water_armed(void)
     return g_waterEnable;
 }
 
+// Caustics and waterline weathering are drawn by our lighting-combine copy: wanted while water is on and either is set.
+static int water_combine_wanted(void)
+{
+    return g_waterEnable && g_waterLive != 0 && !g_waterFailed && (g_waterCausticLight || g_waterWeathering > 0.0f);
+}
+
 static double water_now(void)
 {
     LARGE_INTEGER t;
