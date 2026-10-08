@@ -204,6 +204,7 @@ static int g_tintSimplePs = 0;
 static int g_statusHud = 0;
 static int g_menuEnable = 1;  // ADR-0028 in-game ImGui menu
 static int g_menuHotkey = VK_INSERT;
+static int g_requireOfflineExe = 1;      // [core] require_offline_exe: stay idle in the Steam exe (online-capable, no hook-check patch)
 static int g_disableInRenderdoc = 1;     // [core] disable_in_renderdoc: no hooks while RenderDoc is injected (captures show Fox's frame)
 static int g_llLog = 0;                  // [local_lights] log_budget (ADR-0035 B1)
 static int g_llStatic = 0;               // [local_lights] static_max (0 = leave the game's value)
@@ -8272,6 +8273,10 @@ static void read_ini(void)
             {
                 g_llLog = atoi(eq + 1) != 0;
             }
+            else if (_stricmp(section, "core") == 0 && strstr(line, "require_offline_exe"))
+            {
+                g_requireOfflineExe = atoi(eq + 1) != 0;
+            }
             else if (_stricmp(section, "core") == 0 && strstr(line, "disable_in_renderdoc"))
             {
                 g_disableInRenderdoc = atoi(eq + 1) != 0;
@@ -8629,6 +8634,21 @@ static DWORD WINAPI init_hooks_thread(LPVOID param)
     (void)param;
 
     read_ini();
+    if (g_requireOfflineExe)
+    {
+        wchar_t path[MAX_PATH] = L"";
+        const wchar_t* name;
+        GetModuleFileNameW(NULL, path, MAX_PATH);
+        name = wcsrchr(path, L'\\');
+        name = name != NULL ? name + 1 : path;
+        if (_wcsicmp(name, L"mgsvtpp.exe") == 0)
+        {
+            // The Steam exe is the online-capable, unpatched one: hooks there make the game hang on load / go black
+            // (2026-10-08) and must never touch online play. Start mgsvtpp_offline.exe.
+            log_core("mgsvcs_core: running in mgsvtpp.exe (the Steam exe): plugin idle. Start mgsvtpp_offline.exe, or set [core] require_offline_exe = 0");
+            return 0;
+        }
+    }
     if (g_disableInRenderdoc && GetModuleHandleW(L"renderdoc.dll") != NULL)
     {
         // Hooks on RenderDoc's wrapped device, runtime shader compiles and our extra passes make captures slow, black
