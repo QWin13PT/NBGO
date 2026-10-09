@@ -367,6 +367,7 @@ int main(int argc, char** argv)
     ID3D11Buffer* r3Cb = nullptr;
     ID3D11ShaderResourceView* r3SurfSrv = nullptr;   // river surface map (river_surf_cs.hlsl run on the dump, no waves)
     ID3D11ShaderResourceView* r3FoamSrv = nullptr;   // EMU_R3_FOAM: foam field of river_foam_cs.hlsl run to steady state on the dump
+    ID3D11ShaderResourceView* r3RipSrv = nullptr;    // EMU_R3_RIP=<512 x 512 float32 heights from tests/run_ripple_test.bat>: fine ripples (t21)
     ID3D11PixelShader* r3Overlay = nullptr;   // EMU_R3_OVERLAY=1: river3_overlay_ps.hlsl drawn over Fox's surface (debug views)
     if (tessAmp >= 0.0f)
     {
@@ -461,7 +462,26 @@ int main(int argc, char** argv)
                 getenv("EMU_R3_SKY") ? (float)atof(getenv("EMU_R3_SKY")) : 0.35f, foamAmt,
                 getenv("EMU_R3_SSR") ? (float)atof(getenv("EMU_R3_SSR")) : 0.8f,   // r9: Fox whitewater, sky share of the reflection, amount, reflections
                 1.0f, getenv("EMU_R3_RIPPLES") ? (float)atof(getenv("EMU_R3_RIPPLES")) : 1.0f, 0.0f, 0.0f,   // r10: spray, ripples
-                0.0f, 0.4f, 0.5f, 0.006f };   // r11: fine ripples off (no ripple state in the emulator)
+                getenv("EMU_R3_RIP") ? (getenv("EMU_R3_RIPGAIN") ? (float)atof(getenv("EMU_R3_RIPGAIN")) : 6.0f) : 0.0f,
+                0.35f, 0.35f, 0.012f };   // r11: fine ripples (normal gain only matters here: the field is loaded, not simulated)
+            if (getenv("EMU_R3_RIP"))
+            {
+                std::ifstream rf(getenv("EMU_R3_RIP"), std::ios::binary);
+                std::vector<float> hr(512 * 512, 0.0f), q(512 * 512 * 4, 0.0f);
+                rf.read((char*)hr.data(), hr.size() * 4);
+                for (size_t k = 0; k < hr.size(); ++k) q[k * 4] = hr[k];
+                D3D11_TEXTURE2D_DESC rd = {};
+                rd.Width = rd.Height = 512;
+                rd.MipLevels = rd.ArraySize = 1;
+                rd.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+                rd.SampleDesc.Count = 1;
+                rd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                D3D11_SUBRESOURCE_DATA rs = { q.data(), 512 * 16, 0 };
+                ID3D11Texture2D* rt3 = nullptr;
+                g_dev->CreateTexture2D(&rd, &rs, &rt3);
+                g_dev->CreateShaderResourceView(rt3, nullptr, &r3RipSrv);
+                printf("EMU_R3_RIP: fine ripples from %s (%s)\n", getenv("EMU_R3_RIP"), rf ? "ok" : "short read");
+            }
             std::vector<char> rcv((char*)rc, (char*)rc + sizeof(rc));
             r3Cb = MakeBuffer(rcv, D3D11_BIND_CONSTANT_BUFFER);
             printf("river v3: domain shader on the solver dump %s\n", r3dir);
@@ -976,8 +996,8 @@ int main(int argc, char** argv)
             g_ctx->PSSetShader(swapPs, nullptr, 0);
             if (r3Cb)
             {
-                ID3D11ShaderResourceView* ovs[5] = { r3Srv[0], r3Srv[1], r3Srv[2], r3FoamSrv, r3SurfSrv };
-                g_ctx->PSSetShaderResources(16, 5, ovs);
+                ID3D11ShaderResourceView* ovs[6] = { r3Srv[0], r3Srv[1], r3Srv[2], r3FoamSrv, r3SurfSrv, r3RipSrv };   // t21 fine ripples (EMU_R3_RIP)
+                g_ctx->PSSetShaderResources(16, 6, ovs);
                 g_ctx->PSSetConstantBuffers(8, 1, &r3Cb);
             }
         }

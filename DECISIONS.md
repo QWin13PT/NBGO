@@ -146,6 +146,14 @@ Human (after round 4): with deformation 0.2, wake 0.2, foam 0.8 it is "much more
 
 Human: "follow the next step for ripples". `river_ripple_cs.hlsl` (new), three passes a frame after the coarse flow: `mask_main` (this frame's 4 cm waterline contact from `obs_main` u4, 3 x 3 smoothed), `advect_main` (the ripples carried by the solved current at full speed: semi-Lagrangian with a Catmull-Rom read clamped to the four nearest values, since a bilinear read erases ripples a few cells long within frames), `wave_main` (wave equation, 9-point Laplacian so rings stay round; the source moves the water level by the contact's change against its 0.15 s background plus the current running into the contact; dry cells hold still water). 512 x 512 x 4 cm, toroidal, every texel stamped with its 20.48 m world tile. Drawn by `river3_surface_ps.hlsl` (t21) as normal detail, faded beyond 9 m and where a pixel covers more than ~4 cm. `river3_fine_ripples` (normal gain 1.5, 0 = off), `river3_fine_source` (1). Rain already ripples through Fox's own screen-space ripple texture; bullet hits need recon of Fox's hit effects first.
 
+### Amendment 2026-10-09 (8) — rings that spread and show, our spray drawn with Fox's own look
+
+Human (after round 6): "rings do not spread"; "the spray vfx effect does not match the Fox one". Changes:
+
+- **Ripples, two layers** (`river_ripple_cs.hlsl`): a short slow layer (0.35 m/s) and a longer fast one (0.7 m/s, 60 % of the source): real ripples are dispersive and a wader outruns the slow ones; the source acts in the frame the legs' outline changes (12 mm of level per full change). State (hA, vA, hB, vB) + meta (last mask, stamp).
+- **Ripples, visible** (`river3_surface_ps.hlsl`): tilt x `river3_fine_ripples` (6) with a soft cap at 0.4, a little extra refraction and the rings' light on the bed (curvature x sun): on Fox's transparent, weakly reflecting river a physical tilt of a few per cent did not show.
+- **Spray with Fox's look:** at one of Fox's own `Liquid2Final` draws (still hidden) river v3 keeps Fox's atlas and cubemap and copies its PS / VS material and object constants; our drops are then drawn with Fox's own pixel shader (`8b4c`) through `water_spray_fox_vs.hlsl` (Fox's VS outputs from our particles: flipbook frame by age, a quaternion facing the camera at a random roll, Fox's grey and alpha, exposure-driven cubemap scales); our mist stays ours. Until Fox has drawn one of its own, our drops keep our look. `river3_spray_fox_look` (1).
+
 ---
 
 ## ADR-0035 — Backlog from the first in-game test of soft shadows and shafts (human 2026-10-08), ordered

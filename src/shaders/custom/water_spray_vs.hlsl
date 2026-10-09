@@ -4,6 +4,10 @@
 //                      sees of fast drops in 1/30 s), small and opaque-ish
 //   mist (kind 1):     a camera-facing puff that grows as it spreads, faint
 // b2 = Fox cVSScene (VS: rows 8..10 = view, world -> camera), t0 = particles.
+// MGSVCS_SPRAY_SKIP_RIVER_DROPS = 1: river drops are left out (they are drawn with Fox's own liquid shader, water_spray_fox_vs).
+#ifndef MGSVCS_SPRAY_SKIP_RIVER_DROPS
+#define MGSVCS_SPRAY_SKIP_RIVER_DROPS 0
+#endif
 #include "water_spray.hlsli"
 
 cbuffer cVSScene : register(b2)
@@ -38,6 +42,12 @@ SprayVsOut main(uint vid : SV_VertexID)
     float maxLife = max(p.velMax.w, 0.01);
     float age = saturate(1.0 - life / maxLife);
     float kind = p.info.x;
+#if MGSVCS_SPRAY_SKIP_RIVER_DROPS
+    if (kind < 0.5 && p.info.w != 0.0)
+    {
+        life = 0.0;
+    }
+#endif
     float scale = max(p.info.y, 1.0);
     float rnd = frac(float(i) * 0.618034);
     // camera axes in world: rows of the view rotation (VS cVSScene holds the view)

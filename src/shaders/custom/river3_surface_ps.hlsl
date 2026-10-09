@@ -42,7 +42,7 @@ Texture2D g_fxShadow : register(t14);
 #if MGSVCS_RIVER_V3
 Texture2D<float4> g_r3Flow : register(t16);
 Texture2D<float4> g_r3Surf : register(t20);
-Texture2D<float4> g_r3Rip : register(t21);    // fine ripples (river_ripple_cs): x height (m), 4 cm texels, 20.48 m toroidal
+Texture2D<float4> g_r3Rip : register(t21);    // fine ripples (river_ripple_cs): x + z heights of its two layers (m), 4 cm texels, 20.48 m toroidal
 #endif
 
 struct RiverIn
@@ -253,6 +253,8 @@ float4 main(RiverIn i) : SV_Target0
         N.xz -= surf.xy * waterFrac;
         N = normalize(N);
     }
+    float2 ripTilt = 0.0;   // fine ripples: tilt drawn (also bends the refraction below) and light of their curvature
+    float ripLight = 0.0;
     if (r11.x > 0.0 && waterFrac > 0.0)
     {
         // fine ripples round the legs, the rings when wading, the V of small waves behind a leg in a current (20 m round the
@@ -264,12 +266,30 @@ float4 main(RiverIn i) : SV_Target0
         {
             float2 ruv = xzw / (512.0 * 0.04);
             const float e = 1.0 / 512.0;
-            float hL = g_r3Rip.SampleLevel(g_samplerLinearWrap, ruv - float2(e, 0.0), 0).x;
-            float hR = g_r3Rip.SampleLevel(g_samplerLinearWrap, ruv + float2(e, 0.0), 0).x;
-            float hD = g_r3Rip.SampleLevel(g_samplerLinearWrap, ruv - float2(0.0, e), 0).x;
-            float hU = g_r3Rip.SampleLevel(g_samplerLinearWrap, ruv + float2(0.0, e), 0).x;
-            N.xz -= float2(hR - hL, hU - hD) * (r11.x * detail / (2.0 * 0.04));
+            float4 qC = g_r3Rip.SampleLevel(g_samplerLinearWrap, ruv, 0);
+            float4 qL = g_r3Rip.SampleLevel(g_samplerLinearWrap, ruv - float2(e, 0.0), 0);
+            float4 qR = g_r3Rip.SampleLevel(g_samplerLinearWrap, ruv + float2(e, 0.0), 0);
+            float4 qD = g_r3Rip.SampleLevel(g_samplerLinearWrap, ruv - float2(0.0, e), 0);
+            float4 qU = g_r3Rip.SampleLevel(g_samplerLinearWrap, ruv + float2(0.0, e), 0);
+            float hC = qC.x + qC.z, hL = qL.x + qL.z, hR = qR.x + qR.z, hD = qD.x + qD.z, hU = qU.x + qU.z;
+            // Rings a few mm high on a 4 cm grid tilt the water by only a few per cent; real ripples are steeper (their finest
+            // waves are below the grid), so the tilt is scaled up (r11.x) and then softly capped at ~0.4: rings 1 m out read
+            // clearly while the water right at a leg does not fold over.
+            float2 tilt = float2(hR - hL, hU - hD) * (r11.x / (2.0 * 0.04));
+            tilt *= 0.4 / (0.4 + length(tilt));
+            ripTilt = tilt * detail;
+            N.xz -= ripTilt;
             N = normalize(N);
+            // Seen from above, shallow clear water shows ripples mostly by what they do to the light under them: a crest is a
+            // small lens (brighter band), a trough spreads the light (darker band) - the moving rings on the bed. Fox's river
+            // reflects little at these angles and bends the view of the bed by only a pixel or two, so without this the rings
+            // were there but invisible (emulator, Africa capture: 0.8 % of the pixels changed at 4 x the tilt).
+            float lapR = (hL + hR + hD + hU - 4.0 * hC) / (0.04 * 0.04);
+            ripLight = clamp(-lapR * 0.06 * r11.x, -0.45, 0.45) * detail;
+#if MGSVCS_R3_RIP_DEBUG
+            // debug: r = ripple slope, g = ripple height (|h| x 300), b = how much of it is drawn here
+            return float4(saturate(length(float2(hR - hL, hU - hD)) / (2.0 * 0.04) * 10.0), saturate(abs(hL) * 300.0), detail, 1.0);
+#endif
         }
     }
 #endif
@@ -310,6 +330,9 @@ float4 main(RiverIn i) : SV_Target0
 
     // ---- distortion: the scene copy, shifted by the normal, folded back into the valid screen area
     float2 shifted = suvRaw + N.xz * distortionPower;
+#if MGSVCS_RIVER_V3
+    shifted -= ripTilt * 0.035;   // the bed seen through the rings wobbles (Fox's distortion rate alone moves it by a pixel or two)
+#endif
     float2 repeatStart = (g_renderInfo.xy / g_renderBuffer.xy) * 0.995;
     if (shifted.x >= repeatStart.x)
     {
@@ -362,6 +385,9 @@ float4 main(RiverIn i) : SV_Target0
     float shadowFactor = saturate(1.0 - fresnel + shadow);
     float3 lit = (ambient + shadowFactor * diffuse) * tinted.rgb;
     float3 baseLight = lerp(lit, distortion, T);
+#if MGSVCS_RIVER_V3
+    baseLight *= 1.0 + ripLight * shadow;   // the rings' light bands on the bed need the sun (Fox's shadow term)
+#endif
     float3 specular = reflectionRate * (shadowFactor * (fresnel * cube)) + sunSpec;
     // colour fringes ("oil")
     float3 fr;

@@ -461,3 +461,11 @@ A way to read a value between grid points that bends smoothly, with no corners a
 ## Ripple V (wake behind a leg in a current)
 
 When water runs past a leg or a stick faster than small ripples can travel (about 0.4 m/s for ripples 10-15 cm long), the ripples cannot get upstream: they are swept back into a V that opens downstream. The faster the current, the narrower the V. Boats and ducks make the same shape on still water.
+
+## Dispersion (waves)
+
+Water waves of different lengths travel at different speeds: half-metre waves run at about 0.7-1 m/s, ripples of 10-15 cm at about 0.35 m/s. So a splash sends out fast long rings first and slow short ones behind them. A simulation with only one speed cannot do this; river v3's fine ripples use two layers for it.
+
+## Flipbook (texture atlas animation)
+
+One texture holding many frames of an animation in a grid (Fox's water splash: 8 x 8 frames, from a dense blob to scattered drops). A particle shows one frame after the other as it ages, blending neighbouring frames, like the pages of a flipbook.

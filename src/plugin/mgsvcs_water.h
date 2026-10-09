@@ -39,6 +39,7 @@ static void river3_record_scroll(ID3D11DeviceContext* ctx);
 static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c);
 static int river3_hides_fox_spray(double now);
 static void river3_spray_after_piece(ID3D11DeviceContext* ctx);
+static void river3_capture_fox_spray(ID3D11DeviceContext* ctx);
 
 // ---- settings (INI [water], menu)
 static int g_waterEnable = 1;
@@ -1657,9 +1658,9 @@ static void water_spray_emit(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, ID
     gi_release((IUnknown**)&oSmp);
 }
 
-static void water_spray_draw_ps(ID3D11DeviceContext* ctx, DrawFn drawFn, ID3D11PixelShader* sprayPs)
+static void water_spray_draw_vsps(ID3D11DeviceContext* ctx, DrawFn drawFn, ID3D11VertexShader* sprayVs, ID3D11PixelShader* sprayPs)
 {
-    if (!g_waterSprayReady || drawFn == NULL || sprayPs == NULL)
+    if (!g_waterSprayReady || drawFn == NULL || sprayVs == NULL || sprayPs == NULL)
     {
         return;
     }
@@ -1685,7 +1686,7 @@ static void water_spray_draw_ps(ID3D11DeviceContext* ctx, DrawFn drawFn, ID3D11P
     ctx->OMGetBlendState(&oBs, oBf, &oMask);
     ctx->RSGetState(&oRs);
     float bf[4] = { 0, 0, 0, 0 };
-    ctx->VSSetShader(g_waterSprayVs, NULL, 0);
+    ctx->VSSetShader(sprayVs, NULL, 0);
     g_origPSSet(ctx, sprayPs, NULL, 0);
     ctx->IASetInputLayout(NULL);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -1714,6 +1715,11 @@ static void water_spray_draw_ps(ID3D11DeviceContext* ctx, DrawFn drawFn, ID3D11P
     gi_release((IUnknown**)&oDss);
     gi_release((IUnknown**)&oBs);
     gi_release((IUnknown**)&oRs);
+}
+
+static void water_spray_draw_ps(ID3D11DeviceContext* ctx, DrawFn drawFn, ID3D11PixelShader* sprayPs)
+{
+    water_spray_draw_vsps(ctx, drawFn, g_waterSprayVs, sprayPs);
 }
 
 // the ocean's spray, in Fox's ocean draw state
@@ -2719,6 +2725,10 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
     {
         // at sea (our ocean drawn this second, no river recently): our wave impacts replace Fox's leg splashes
         double now = water_now();
+        if (t_lastPs == g_waterFoxSplashPs[0])
+        {
+            river3_capture_fox_spray(ctx);   // Fox's liquid texture / constants, so river spray can be drawn with Fox's own look
+        }
         if (g_waterHideFoxSplash && g_waterLastOceanMain >= 0.0 && (now - g_waterLastOceanMain) < 1.0 &&
             (g_waterLastRiver3d < 0.0 || (now - g_waterLastRiver3d) > 2.0))
         {

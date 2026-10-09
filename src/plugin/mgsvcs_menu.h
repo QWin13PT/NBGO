@@ -404,6 +404,7 @@ static MenuIntSetting g_menuInts[] = {
     { "water", "river3_surface", &g_river3Surface, 0 },
     { "water", "river3_whitewater", &g_river3FoxWhitewater, 0 },
     { "water", "river3_hide_fox_spray", &g_river3HideFoxSpray, 0 },
+    { "water", "river3_spray_fox_look", &g_river3SprayFoxLook, 0 },
     { "water", "river3_iterations", &g_river3Iter, 0 },
     { "water", "river3_scroll", &g_river3Scroll, 0 },
     { "water", "river3_flow_layer", &g_river3Layer, 0 },
@@ -1041,13 +1042,18 @@ static void menu_draw_ui(void)
                         ImGui::SliderFloat("Ripples follow the current##water", &g_river3FlowFollow, 0.0f, 1.0f, "%.2f");
                         ImGui::SliderFloat("Surface deformation (rocks, legs)##water", &g_river3Slope, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Ripples (waves from bodies)##water", &g_river3Ripples, 0.0f, 4.0f, "%.2f");
-                        ImGui::SliderFloat("Fine ripples (rings round the legs, 4 cm)##water", &g_river3FineRipples, 0.0f, 4.0f, "%.2f");
+                        ImGui::SliderFloat("Fine ripples (rings round the legs, 4 cm)##water", &g_river3FineRipples, 0.0f, 16.0f, "%.1f");
                         ImGui::SliderFloat("Fine ripples: how strongly legs make them##water", &g_river3FineSource, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Wake from bodies in the water##water", &g_river3WaveSource, 0.0f, 0.6f, "%.2f");
                         ImGui::SliderFloat("Wave damping##water", &g_river3WaveDamp, 0.3f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Reflections of the scene##water", &g_river3Reflect, 0.0f, 1.0f, "%.2f");
                         ImGui::SliderFloat("Sky in the reflections##water", &g_river3SkyRefl, 0.0f, 1.0f, "%.2f");
                         ImGui::SliderFloat("Spray at rocks and legs##water", &g_river3Spray, 0.0f, 3.0f, "%.2f");
+                        bool sfl = g_river3SprayFoxLook != 0;
+                        if (ImGui::Checkbox("Spray drawn with Fox's own liquid look##water", &sfl))
+                        {
+                            g_river3SprayFoxLook = sfl ? 1 : 0;
+                        }
                         bool hfs = g_river3HideFoxSpray != 0;
                         if (ImGui::Checkbox("Hide Fox's spray (painted at a few rocks; also its waterfall mist)##water", &hfs))
                         {
