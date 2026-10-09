@@ -91,10 +91,11 @@ static ID3D11Buffer* g_r3FoxSprayCb[4] = { NULL, NULL, NULL, NULL };    // copie
 static double g_r3FoxSprayT = -100.0;                       // when they were last taken
 static River3Tex g_r3RipContact = {};                       // fine ripple contact (512^2 R32_UINT, 4 cm), cleared every frame (obs_main u4)
 static River3Tex g_r3RipMask = {};                          // smoothed contact (R16_FLOAT)
-static River3Tex g_r3RipState = {};                         // ripples, two layers: height A, velocity A, height B, velocity B (R32G32B32A32_FLOAT)
-static River3Tex g_r3RipTemp = {};                          // the same after the current carried it (advect_main -> wave_main)
+static River3Tex g_r3RipState = {};                         // ripples (Airy waves): height, surface velocity potential (R32G32B32A32_FLOAT)
+static River3Tex g_r3RipZ[2] = {};                          // complex h + i phi for the FFT, ping-pong (R32G32_FLOAT)
 static River3Tex g_r3RipMeta = {};                          // last frame's contact mask + tile stamp (R32G32_FLOAT)
-static ID3D11ComputeShader* g_r3RipCs[3] = {};              // river_ripple_cs.hlsl: mask_main, advect_main, wave_main (optional)
+static ID3D11ComputeShader* g_r3RipCs[4] = {};              // river_ripple_cs.hlsl: mask_main, advect_main, spectrum_main, finalize_main (optional)
+static ID3D11ComputeShader* g_r3RipFftCs[4] = {};           // river_ripple_fft_cs.hlsl: rows / columns, forward / inverse
 static int g_r3SprayPieces = 0;                             // main-view river surface pieces drawn this frame / last frame: the spray
 static int g_r3SprayPiecesLast = 0;                         // is drawn after the last one (later pieces would cover it)
 static double g_r3SprayT = -10.0;                           // when river spray was last thrown (hides Fox's particles while recent)
@@ -385,12 +386,22 @@ static int river3_prepare_locked(ID3D11Device* dev)
     ok = ok && g_r3ScrollRecCs != NULL;
     g_r3SprayCs = water_cs_entry(dev, "river_spray_cs.hlsl", NULL, "main");   // optional: no river spray without it
     {
-        const char* ripEntry[3] = { "mask_main", "advect_main", "wave_main" };
-        for (int i = 0; i < 3; ++i)
+        const char* ripEntry[4] = { "mask_main", "advect_main", "spectrum_main", "finalize_main" };
+        for (int i = 0; i < 4; ++i)
         {
             g_r3RipCs[i] = water_cs_entry(dev, "river_ripple_cs.hlsl", NULL, ripEntry[i]);   // optional: no fine ripples without it
         }
-        if (g_r3RipCs[0] == NULL || g_r3RipCs[1] == NULL || g_r3RipCs[2] == NULL)
+        for (int i = 0; i < 4; ++i)
+        {
+            const D3D_SHADER_MACRO fm[] = { { "MGSVCS_FFT_VERTICAL", (i & 1) ? "1" : "0" }, { "MGSVCS_FFT_INVERSE", (i & 2) ? "1" : "0" },
+                { NULL, NULL } };
+            g_r3RipFftCs[i] = water_cs_entry(dev, "river_ripple_fft_cs.hlsl", fm, "main");   // 0 rows fwd, 1 cols fwd, 2 rows inv, 3 cols inv
+            if (g_r3RipFftCs[i] == NULL)
+            {
+                g_r3RipCs[0] = NULL;
+            }
+        }
+        if (g_r3RipCs[0] == NULL || g_r3RipCs[1] == NULL || g_r3RipCs[2] == NULL || g_r3RipCs[3] == NULL)
         {
             log_core("mgsvcs_core: river v3 ripple shaders missing (no fine ripples)");
         }
@@ -482,7 +493,8 @@ static int river3_prepare_locked(ID3D11Device* dev)
     if (!river3_make_tex(dev, &g_r3RipContact, DXGI_FORMAT_R32_UINT, 1, 1, NULL, 0, R3_F) ||
         !river3_make_tex(dev, &g_r3RipMask, DXGI_FORMAT_R16_FLOAT, 1, 1, NULL, 0, R3_F) ||
         !river3_make_tex(dev, &g_r3RipState, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 1, NULL, 0, R3_F) ||
-        !river3_make_tex(dev, &g_r3RipTemp, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 1, NULL, 0, R3_F) ||
+        !river3_make_tex(dev, &g_r3RipZ[0], DXGI_FORMAT_R32G32_FLOAT, 1, 1, NULL, 0, R3_F) ||
+        !river3_make_tex(dev, &g_r3RipZ[1], DXGI_FORMAT_R32G32_FLOAT, 1, 1, NULL, 0, R3_F) ||
         !river3_make_tex(dev, &g_r3RipMeta, DXGI_FORMAT_R32G32_FLOAT, 1, 1, NULL, 0, R3_F))
     {
         g_r3RipCs[0] = NULL;   // no ripple textures: the rest of v3 still works
@@ -628,18 +640,18 @@ static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
     c[39] = g_river3Reflect;
     c[40] = g_river3Spray;
     c[41] = g_river3Ripples;
-    c[42] = 0.7f;                       // fine ripples, layer B: the longer waves (~0.4 m) that outrun a wader and spread as rings
-    c[43] = 0.6f;                       // share of the legs' push that goes to layer B
+    c[42] = 1.5e-4f;                    // fine ripples: extra damping of short waves (m^2/s, like a viscosity): x k^2
+    c[43] = 0.0f;
     c[44] = river3_ripples_on() ? g_river3FineRipples : 0.0f;   // 0: obs_main marks no ripple contact, the surface shader reads none
-    c[45] = 0.35f;                      // layer A speed (m/s): short ripples of 10-15 cm, the wake at the legs, the V in a current
-    c[46] = 0.35f;                      // damping (1/s; layer B 0.7 x): rings last a few seconds in calm water
+    c[45] = 0.3f;                       // water depth for the dispersion (m): ripples are deep-water waves at river depths anyway
+    c[46] = 0.2f;                       // damping (1/s): rings last a few seconds in calm water
     c[47] = 0.012f * g_river3FineSource;   // water level moved per full change of contact (m)
 }
 
 // Fine ripples (river_ripple_cs): need their shaders and textures and the surface shader (they are drawn as its normal detail)
 static int river3_ripples_on(void)
 {
-    return g_river3FineRipples > 0.0f && g_r3RipCs[0] != NULL && g_r3RipCs[1] != NULL && g_r3RipCs[2] != NULL &&
+    return g_river3FineRipples > 0.0f && g_r3RipCs[0] != NULL && g_r3RipCs[1] != NULL && g_r3RipCs[2] != NULL && g_r3RipCs[3] != NULL &&
         g_river3Surface && g_river3SurfacePs != NULL;
 }
 
@@ -955,9 +967,9 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
     }
     auto clearAll = [&]()
     {
-        ID3D11ShaderResourceView* n12[12] = {};
+        ID3D11ShaderResourceView* n13[13] = {};
         ctx->CSSetUnorderedAccessViews(0, 8, nullUav, NULL);
-        ctx->CSSetShaderResources(0, 12, n12);
+        ctx->CSSetShaderResources(0, 13, n13);
     };
     // 1) obstacles: Fox's depth above the terrain heightmap, near the river surface (+ the waterline contact map for the waves)
     setSrv(g_waterRiverFlowSrv, depth, NULL, NULL, 1);
@@ -1037,20 +1049,41 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
         ctx->CSSetShader(g_r3RipCs[0], NULL, 0);
         ctx->Dispatch(gR, gR, 1);
         clearAll();
-        ID3D11ShaderResourceView* in[12] = { NULL, NULL, g_r3Geom.s, NULL, NULL, NULL, g_r3Flow.s, NULL, NULL, NULL, g_r3RipState.s,
-            g_r3RipMeta.s };
-        ctx->CSSetShaderResources(0, 12, in);                                                                              // t2 geom, t6 flow, t10 state, t11 meta
-        ctx->CSSetUnorderedAccessViews(0, 1, &g_r3RipTemp.u, NULL);
+        // carried by the current + the legs' sources -> z = h + i phi (u2)
+        ID3D11ShaderResourceView* in[13] = { NULL, NULL, g_r3Geom.s, NULL, NULL, NULL, g_r3Flow.s, NULL, NULL, g_r3RipMask.s, g_r3RipState.s,
+            g_r3RipMeta.s, NULL };
+        ctx->CSSetShaderResources(0, 13, in);                                                                              // t2 geom, t6 flow, t9 mask, t10 state, t11 meta
+        ID3D11UnorderedAccessView* zu[3] = { NULL, NULL, g_r3RipZ[0].u };
+        ctx->CSSetUnorderedAccessViews(0, 3, zu, NULL);
         ctx->CSSetShader(g_r3RipCs[1], NULL, 0);
         ctx->Dispatch(gR, gR, 1);
         clearAll();
-        in[9] = g_r3RipMask.s;
-        in[10] = g_r3RipTemp.s;
-        in[11] = NULL;                                                                                                     // meta is the UAV now
-        ctx->CSSetShaderResources(0, 12, in);                                                                              // + t9 mask, t10 carried state
+        // forward FFT (rows, columns), the Airy step per wave number, inverse FFT: Z0 -> Z1 -> Z0 -> Z1 -> Z0 -> Z1
+        auto fft = [&](int which, int from)
+        {
+            ctx->CSSetShaderResources(0, 1, &g_r3RipZ[from].s);
+            ctx->CSSetUnorderedAccessViews(0, 1, &g_r3RipZ[1 - from].u, NULL);
+            ctx->CSSetShader(g_r3RipFftCs[which], NULL, 0);
+            ctx->Dispatch(1, R3_F, 1);
+            clearAll();
+        };
+        fft(0, 0);
+        fft(1, 1);
+        ctx->CSSetShaderResources(12, 1, &g_r3RipZ[0].s);
+        ID3D11UnorderedAccessView* su[3] = { NULL, NULL, g_r3RipZ[1].u };
+        ctx->CSSetUnorderedAccessViews(0, 3, su, NULL);
+        ctx->CSSetShader(g_r3RipCs[2], NULL, 0);
+        ctx->Dispatch(gR, gR, 1);
+        clearAll();
+        fft(2, 1);
+        fft(3, 0);
+        // back on the grid: / 512^2, dry cells, the edge sponge, stamps, this frame's mask
+        ID3D11ShaderResourceView* fin[13] = { NULL, NULL, g_r3Geom.s, NULL, NULL, NULL, g_r3Flow.s, NULL, NULL, g_r3RipMask.s, NULL, NULL,
+            g_r3RipZ[1].s };
+        ctx->CSSetShaderResources(0, 13, fin);
         ID3D11UnorderedAccessView* ru[2] = { g_r3RipState.u, g_r3RipMeta.u };
         ctx->CSSetUnorderedAccessViews(0, 2, ru, NULL);
-        ctx->CSSetShader(g_r3RipCs[2], NULL, 0);
+        ctx->CSSetShader(g_r3RipCs[3], NULL, 0);
         ctx->Dispatch(gR, gR, 1);
         clearAll();
     }

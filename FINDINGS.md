@@ -663,3 +663,9 @@ Constant-buffer sizes cb0/cb2/cb5 match the Nexus 2615 source exactly. Render si
 - The two exported draws were ~360 m away (y 140: a waterfall's spray), quads 4 x 5 m, colour (227, 227, 227, 216).
 
 **HYPOTHESIS:** Fox's other liquid emitters (leg splashes, rock spray) use the same shader with other atlases / materials; river v3 keeps whichever it saw last (refreshed every 2 s).
+
+### River v3 round 7 (2026-10-09): Airy ripples (Jeschke & Wojtan 2023)
+
+**VERIFIED (paper, full text read):** "Generalizing Shallow Water Simulations with Dispersive Surface Waves" (Jeschke, Wojtan, SIGGRAPH 2023) splits the water each step into bulk flow (shallow water equations) and surface waves (Airy theory, solved with eWave's exponential integrator over an FFT of the whole domain, 4 depth samples), transports the surface waves through the bulk velocity by Semi-Lagrangian advection with cubic interpolation clamped to the four neighbours (what river v3's ripples already did), and recombines. 512^2 at 1 m, RTX 2080 Max-Q ~100 fps; 87 % of the time is the bulk / surface decomposition (128 diffusion sub-steps). Limits: no breaking, waves can pass through thin boundaries (FFT), linear surface waves only. River v3 needs no decomposition (its steady flow and its waves are separate already): only the surface-wave half is taken.
+
+**VERIFIED (tests/run_ripple_test.bat, new dispersion check):** standing waves of 0.16 / 0.32 / 0.64 / 1.28 m keep the period of real water at 0.3 m depth (0.318 / 0.452 / 0.642 / 0.954 s) to 0.0 % (spectral step, no numerical dispersion). Walking leaves a dispersive train of crests; a leg in a 1 m/s current sheds nested V crests (1.1 -> 4.5 mm on the arms 1 m downstream vs the two-speed version); bounded, settles.

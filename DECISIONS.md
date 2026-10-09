@@ -154,6 +154,10 @@ Human (after round 6): "rings do not spread"; "the spray vfx effect does not mat
 - **Ripples, visible** (`river3_surface_ps.hlsl`): tilt x `river3_fine_ripples` (6) with a soft cap at 0.4, a little extra refraction and the rings' light on the bed (curvature x sun): on Fox's transparent, weakly reflecting river a physical tilt of a few per cent did not show.
 - **Spray with Fox's look:** at one of Fox's own `Liquid2Final` draws (still hidden) river v3 keeps Fox's atlas and cubemap and copies its PS / VS material and object constants; our drops are then drawn with Fox's own pixel shader (`8b4c`) through `water_spray_fox_vs.hlsl` (Fox's VS outputs from our particles: flipbook frame by age, a quaternion facing the camera at a random roll, Fox's grey and alpha, exposure-driven cubemap scales); our mist stays ours. Until Fox has drawn one of its own, our drops keep our look. `river3_spray_fox_look` (1).
 
+### Amendment 2026-10-09 (9) — the fine ripples become Airy waves (after Jeschke & Wojtan 2023)
+
+Human: asked whether the paper applies, then "go ahead". `river_ripple_cs.hlsl` now holds the surface height and its velocity potential, carried by the current and given the legs' sources as before, then FFT (`river_ripple_fft_cs.hlsl`, 512-point, rows / columns, forward / inverse), a rotation by omega dt per wave number with the full dispersion relation (gravity, surface tension, tanh of a 0.3 m depth), damping 0.2 /s + 1.5e-4 k^2, inverse FFT, dry cells still, a 1.3 m sponge at the window's edge (the FFT is periodic like the toroidal window). The two-speed layers of amendment 8 are gone. Not taken from the paper: its bulk shallow-water solver and the decomposition (our current is Fox's flow solved around obstacles; a live solver in a moving window of an open river is a separate project), and its depth sampling (ripples are deep-water waves at river depths).
+
 ---
 
 ## ADR-0039 — RT-style lighting on the voxel world: nested levels + distance field first, then surface data, RTGI, reflections

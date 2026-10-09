@@ -469,3 +469,7 @@ Water waves of different lengths travel at different speeds: half-metre waves ru
 ## Flipbook (texture atlas animation)
 
 One texture holding many frames of an animation in a grid (Fox's water splash: 8 x 8 frames, from a dense blob to scattered drops). A particle shows one frame after the other as it ages, blending neighbouring frames, like the pages of a flipbook.
+
+## Airy waves (surface waves in Fourier space)
+
+Linear water-wave theory: a small wave of any length k travels at its own speed, set by omega^2 = (g k + surface tension x k^3) tanh(k x depth). Splitting the water surface into its wavelengths (an FFT), each one can be advanced exactly by its own frequency and the result put back together. River v3's fine ripples do this (after Jeschke & Wojtan 2023), so rings and wakes disperse as in real water.

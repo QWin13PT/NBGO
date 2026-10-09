@@ -42,7 +42,7 @@ Texture2D g_fxShadow : register(t14);
 #if MGSVCS_RIVER_V3
 Texture2D<float4> g_r3Flow : register(t16);
 Texture2D<float4> g_r3Surf : register(t20);
-Texture2D<float4> g_r3Rip : register(t21);    // fine ripples (river_ripple_cs): x + z heights of its two layers (m), 4 cm texels, 20.48 m toroidal
+Texture2D<float4> g_r3Rip : register(t21);    // fine ripples (river_ripple_cs): x height (m; z 0), 4 cm texels, 20.48 m toroidal
 #endif
 
 struct RiverIn
