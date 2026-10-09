@@ -119,8 +119,9 @@ void main(uint3 id : SV_DispatchThreadID)
     sp.velMax = float4(vel, life);
     sp.info = float4(0.0, size, r1, level);   // drops; w = the water level they fall back into
     g_spray[idx] = sp;
-    // a mist puff only for hard hits (or every other one): it hangs and drifts with the air the hit pushed up
-    float mlife = (fromRock && hit > 1.8) || r3 < 0.35 ? 0.9 + 0.9 * r1 : 0.0;
+    // no mist puff from river hits (the slot is written dead): at every rock and leg the faint puffs piled up into white glows
+    // over the water (human 2026-10-09 screenshots), and Fox's own river spray has none - its drops carry the look
+    float mlife = 0.0;
     sp.posLife = float4(at + float3(0.0, 0.15, 0.0), mlife);
     sp.velMax = float4(vel * float3(0.4, 0.45, 0.4), mlife);
     sp.info = float4(1.0, size, r2, level);
