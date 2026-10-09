@@ -134,7 +134,7 @@ Exe 1.0.15.4. IHHook on. **Never FOB.** GPU: **RTX 4060 Laptop** (human 2026-10-
 - [x] River v3 round 5 (2026-10-09): caustics from narrow-band waves (bed + walls), reflections that hit (Fresnel), our spray at every rock and leg (Fox's hidden), smooth contours, ripples on their own slider, defaults = human's; deployed
 - [ ] **River v3 in-game test, round 5 (human)**: spray at rocks / legs, caustics on the bed and under the bridge, reflections of banks / cliffs, smoother water at rocks, ripples
 - [x] River v3 round 6 (2026-10-09): fine ripples (4 cm grid round the camera: rings when wading, V behind a leg in a current); ripple test PASS; deployed
-- [x] River v3 round 6b (2026-10-09): rings that spread (two wave speeds) and show (stronger tilt, refraction, light bands); our spray drawn with Fox's own Liquid2Final shader and atlas; tests PASS; built (deploys when the game closes)
+- [x] River v3 round 6b (2026-10-09): rings that spread (two wave speeds) and show (stronger tilt, refraction, light bands); our spray drawn with Fox's own Liquid2Final shader and atlas; tests PASS; deployed
 - [ ] Ripples from bullet hits on water (recon of Fox's hit effects first); rain already ripples through Fox's ripple texture
 - [ ] River v3 R2 waves + interaction sources, R3 rest (per-pixel shore line, contact rings), R4 waterfall, R5 gunfire taps (recon), R6 Afghanistan / Africa profiles, R7 cost + edge cases (ADR-0037)
 
