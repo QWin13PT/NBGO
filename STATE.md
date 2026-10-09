@@ -166,3 +166,5 @@ Test (already deployed 2026-10-06): (1) river: Water > Rivers > 3D river debug "
 Phase 6 step 1: logging launch to find the sky draw (draws after the combine on far-depth pixels, Sky_* precompute already known), its inputs (transmittance/inscatter LUTs, sun), and why it clips white near the sun.
 
 **Parked (Phase 4.4):** DLAA (ADR-0024 amendment 2026-10-04). **Parked (Phase 4):** quality bloom (ADR-0021). **Parked (Phase 5):** screen-space sun shadows (ADR-0015). **Menu:** pulled forward (ADR-0028).
+- [ ] River spray OFF by default (human 2026-10-09: still white glows with Fox's liquid shader on our drops, likely its inputs / lighting); Fox's own spray is back while ours is off. To debug in the emulator with a capture of our drops.
+

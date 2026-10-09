@@ -34,7 +34,7 @@ static float g_river3Smooth = 1.0f;         // s, time constant of the filter on
 static int g_river3FoxWhitewater = 1;       // foam drawn with Fox's own whitewater material instead of Fox's painted patches (and not the lace)
 static float g_river3Reflect = 0.8f;        // reflections of the surroundings by Fresnel's law, over Fox's own weak reflection (0 = Fox's only)
 static float g_river3SkyRefl = 0.35f;       // share of Fox's sky picture in that reflection where the screen-space ray finds nothing
-static float g_river3Spray = 1.0f;          // spray thrown up where the current hits a rock, a log or a leg (0 = none)
+static float g_river3Spray = 0.0f;          // spray thrown up where the current hits a rock, a log or a leg (0 = none; off: glows in game 2026-10-09)
 static int g_river3HideFoxSpray = 1;        // hide Fox's own liquid particles (painted at a few rocks) while river v3 throws its spray
 static int g_river3SprayFoxLook = 1;        // river drops drawn with Fox's own liquid shader and texture (once Fox has drawn one of its own)
 static float g_river3Ripples = 1.0f;        // tilt of the waves from bodies and wakes, its own strength (the deformation gain is for rocks / legs)
