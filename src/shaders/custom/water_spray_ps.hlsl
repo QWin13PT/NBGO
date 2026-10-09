@@ -5,6 +5,12 @@
 //   mist (kind 1):     a soft, broken-up puff
 // Light: the sun only where Fox's shadow map sees it (spray under the platform is lit by the sky alone), scattered
 // mostly forward (Henyey-Greenstein: backlit spray glows), plus skylight. Soft fade against the scene depth.
+// MGSVCS_SPRAY_RIVER = 1: river spray (river_spray_cs), drawn inside Fox's RIVER draw state after the last river piece: the
+// river's sun (cPSObject [0] direction, [1] colour x exposure) and sky (cPSLight, as Fox's river shader), and no tonemap
+// (Fox's river output is not tonemapped either).
+#ifndef MGSVCS_SPRAY_RIVER
+#define MGSVCS_SPRAY_RIVER 0
+#endif
 #include "water_common.hlsli"
 
 Texture2D g_sprayFog : register(t12);     // Fox VolFog atlas (as the ocean PS)
@@ -95,6 +101,11 @@ float4 main(SprayVsOut i) : SV_Target
     // even: white-grey from any side), fine mist mostly forward (g 0.7: glows when backlit, faint otherwise).
     float3 L = normalize(g_objLocal[0].xyz);
     float3 V = normalize(g_eyepos.xyz - i.world.xyz);
+#if MGSVCS_SPRAY_RIVER
+    float3 sunColor = g_exposure.z * g_objLocal[1].xyz;
+    float dayNight = 1.0;
+    float3 skyLight = g_exposure.z * (g_light[1].xyz + 0.6 * g_light[0].xyz);   // Fox's river ambient for a cloud lit from all sides
+#else
     float3 sunColor = g_exposure.z * g_mat[7].xyz;
     float3 sunDirAtm = g_mat[3].xyz;
     float dayNight = saturate((sunDirAtm.y - 0.04) * 14.0 + 1.0) + saturate(1.0 - (sunDirAtm.y + 0.24) * 14.0) * 0.5;
@@ -103,6 +114,7 @@ float4 main(SprayVsOut i) : SV_Target
     float3 sunNorm = normalize(max(sunColor, 1e-6));
     float3 skyLight = (float3(0.06, 0.105, 0.195) * 3.5 + float3(0.135, 0.22, 0.28) * 4.2) * 0.5 * exposureAdapt *
         lerp(0.35, sunNorm, 0.5) * dayNight;
+#endif
     float sunVis = WFoxSunShadow(g_sprayShadow, WShadowPosOfWorld(i.world.xyz), i.seed.y) * dayNight;
     float cosT = dot(-V, L);
     float3 col;
@@ -124,7 +136,9 @@ float4 main(SprayVsOut i) : SV_Target
     // Fox's fog + tonemap + gamma, premultiplied
     float4 fog = WFoxFog(g_sprayFog, pixel, i.seed.y);
     col = fog.rgb + col * fog.a;
+#if !MGSVCS_SPRAY_RIVER
     col = WTppTonemap(col, g_mat[4].xyz);
+#endif
     col = WFoxGammaEncode(saturate(col));
     return float4(col * alpha, alpha);
 }

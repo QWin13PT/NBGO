@@ -1,7 +1,12 @@
 // River v3 surface map (ADR-0037): everything the river pixel shader needs about the surface, prepared once per frame on the fine
 // grid (512 x 512 cells of 0.25 m) so the pixel shader does ONE hardware-filtered fetch instead of dozens of manual loads:
-//   x, y = tilt of the surface (slope of Bernoulli dip + wave height + bow at legs, dimensionless), z = water fraction (0 on banks / obstacles),
-//   w = foam amount.
+//   x, y = tilt of the surface, already scaled (dimensionless): the macro shape (Bernoulli dip / bulge at rocks, the bow at the legs)
+//          x r7.w "surface deformation", plus the waves (ripples from bodies, wakes) x r10.y "ripples", their own strength;
+//   z = water fraction (0 on banks / obstacles), w = foam amount.
+// Smooth contours (human 2026-10-09: "when they contour a rock it could be smoother and more natural"): the Bernoulli field lives on
+// 0.5 m cells, and its slope from bilinear values steps from cell to cell, which drew the faceted outline of the grid around rocks.
+// Its gradient now comes from a cubic B-spline over 4 x 4 cells (continuous slope and curvature), and the fine wave / bow fields are
+// differentiated with a 3 x 3 Sobel kernel (smoothed across the 0.25 m cells) instead of a bare central difference.
 // Toroidal like everything else: texel = fine cell & 511, uv = world xz / 128 with a wrap sampler.
 #define RIVER_NO_TERRAIN
 #define RIVER_NO_MAP
@@ -44,22 +49,45 @@ float FoamAt(int2 c, int2 lo)
     return InWindow(c, lo) ? g_foamIn.Load(int3(TexelOf(c), 0)) : 0.0;
 }
 
-// macro height at a world position: the Bernoulli dip / bulge of the solved flow (where there is water) + the wave field
-float HeightAt(float2 xz, int2 lo, int2 loF)
+// 1D cubic B-spline weights (w) and their derivatives (d) at fraction f
+void BSpline(float f, out float4 w, out float4 d)
+{
+    float g = 1.0 - f;
+    float f2 = f * f;
+    w = float4(g * g * g, 3.0 * f2 * f - 6.0 * f2 + 4.0, -3.0 * f2 * f + 3.0 * f2 + 3.0 * f + 1.0, f2 * f) / 6.0;
+    d = float4(-0.5 * g * g, 1.5 * f2 - 2.0 * f, -1.5 * f2 + f + 0.5, 0.5 * f2);
+}
+
+// gradient (per metre) of the solved flow's Bernoulli height at a world position: cubic B-spline over 4 x 4 coarse cells
+float2 BernoulliGrad(float2 xz, int2 lo)
 {
     float2 p = xz / r0.x - 0.5;
     int2 i = int2(floor(p));
     float2 f = p - float2(i);
-    float bern = lerp(lerp(CoarseAt(g_flowIn, i, lo).z, CoarseAt(g_flowIn, i + int2(1, 0), lo).z, f.x),
-                      lerp(CoarseAt(g_flowIn, i + int2(0, 1), lo).z, CoarseAt(g_flowIn, i + int2(1, 1), lo).z, f.x), f.y);
-    int2 cf = int2(floor(xz / kFineCell));
-    float w = 0.0;
-    int2 d = cf - loF;
-    if (all(d >= 0) && all(d < FN))
+    float4 wx, dx, wz, dz;
+    BSpline(f.x, wx, dx);
+    BSpline(f.y, wz, dz);
+    float2 g = 0.0;
+    [unroll]
+    for (int b = 0; b < 4; ++b)
     {
-        w = g_waveIn.Load(int3(uint2(cf & FMASK), 0)).x + g_bowIn.Load(int3(uint2(cf & FMASK), 0));
+        float4 row = float4(CoarseAt(g_flowIn, i + int2(-1, b - 1), lo).z, CoarseAt(g_flowIn, i + int2(0, b - 1), lo).z,
+                            CoarseAt(g_flowIn, i + int2(1, b - 1), lo).z, CoarseAt(g_flowIn, i + int2(2, b - 1), lo).z);
+        g += float2(dot(dx, row) * wz[b], dot(wx, row) * dz[b]);
     }
-    return bern + w;
+    return g / r0.x;
+}
+
+// fine fields (0.25 m): the waves and the steady bow at the contact, x = waves, y = bow
+float2 FineAt(int2 cf, int2 loF)
+{
+    int2 d = cf - loF;
+    if (any(d < 0) || any(d >= FN))
+    {
+        return 0.0;
+    }
+    uint2 tx = uint2(cf & FMASK);
+    return float2(g_waveIn.Load(int3(tx, 0)).x, g_bowIn.Load(int3(tx, 0)));
 }
 
 [numthreads(8, 8, 1)]
@@ -77,9 +105,14 @@ void main(uint3 id : SV_DispatchThreadID)
     float2 slope = float2(0.0, 0.0);
     if (wf > 0.0)
     {
-        const float e = kFineCell;
-        slope = float2(HeightAt(xz + float2(e, 0.0), lo, loF) - HeightAt(xz - float2(e, 0.0), lo, loF),
-                       HeightAt(xz + float2(0.0, e), lo, loF) - HeightAt(xz - float2(0.0, e), lo, loF)) / (2.0 * e);
+        // Sobel over the 3 x 3 fine cells: x = waves, y = bow (each sample carries both)
+        float2 s00 = FineAt(c + int2(-1, -1), loF), s10 = FineAt(c + int2(0, -1), loF), s20 = FineAt(c + int2(1, -1), loF);
+        float2 s01 = FineAt(c + int2(-1, 0), loF), s21 = FineAt(c + int2(1, 0), loF);
+        float2 s02 = FineAt(c + int2(-1, 1), loF), s12 = FineAt(c + int2(0, 1), loF), s22 = FineAt(c + int2(1, 1), loF);
+        float2 gx = ((s20 + 2.0 * s21 + s22) - (s00 + 2.0 * s01 + s02)) / (8.0 * kFineCell);
+        float2 gz = ((s02 + 2.0 * s12 + s22) - (s00 + 2.0 * s10 + s20)) / (8.0 * kFineCell);
+        float2 macro = BernoulliGrad(xz, lo) + float2(gx.y, gz.y);
+        slope = macro * r7.w + float2(gx.x, gz.x) * r10.y;
     }
     float foam = lerp(lerp(FoamAt(iw, lo), FoamAt(iw + int2(1, 0), lo), fw.x), lerp(FoamAt(iw + int2(0, 1), lo), FoamAt(iw + int2(1, 1), lo), fw.x), fw.y);
     g_surfOut[id.xy] = float4(slope, wf, foam);

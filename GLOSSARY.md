@@ -441,3 +441,19 @@ Finding what the water mirrors by following the reflected view ray through the d
 ## Second material (Fox's river shader)
 
 Fox's river shader can blend in a second look (here a whitewater texture with its own transparency and reflection) where a painted mask says. That mask is why only some rocks get splashes in Fox's game: someone painted them there. River v3 keeps the look and replaces the mask with its own impact foam.
+
+## Fresnel reflectance
+
+How much light a surface mirrors, depending on the angle you look at it. Water mirrors about 2 % looking straight down and 30-60 % at the low angles you usually see a river or lake from; at the horizon it is almost a perfect mirror. That is why distant water shows the banks and the sky, and the water at your feet shows the bed.
+
+## Narrow-band waves (caustics)
+
+A set of gentle waves that all have about the same length, running in several directions. Their curved surfaces focus sunlight into the net of bright lines you see on a sunny riverbed or on a wall above water. Random noise of all sizes focuses at every distance at once and only gives speckle; waves of one size form a clean net.
+
+## Spray particles
+
+Small camera-facing pictures (droplet clumps, mist puffs) thrown up, moved by gravity and air drag and drawn over the scene. Ours are thrown wherever the current hits a rock or a leg; Fox's are thrown only where an artist placed an emitter.
+
+## B-spline (smooth interpolation)
+
+A way to read a value between grid points that bends smoothly, with no corners at the grid lines. Straight-line (bilinear) reading makes slopes jump at every cell edge, which drew the grid's outline into the water around rocks.

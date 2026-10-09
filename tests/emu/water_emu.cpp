@@ -448,17 +448,19 @@ int main(int argc, char** argv)
                 g_dev->CreateTexture2D(&td, &sd0, &t);
                 g_dev->CreateShaderResourceView(t, nullptr, &r3Srv[i]);
             }
-            float foamAmt = getenv("EMU_R3_FOAM_AMT") ? (float)atof(getenv("EMU_R3_FOAM_AMT")) : 0.7f;
-            float rc[40] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
+            float foamAmt = getenv("EMU_R3_FOAM_AMT") ? (float)atof(getenv("EMU_R3_FOAM_AMT")) : 0.8f;
+            float rc[44] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
                 1.0f, getenv("EMU_R3_CHOP") ? (float)atof(getenv("EMU_R3_CHOP")) : 0.12f,
                 getenv("EMU_R3_DEBUG") ? (float)atof(getenv("EMU_R3_DEBUG")) : 0.0f, tessTime,
                 0, 1.0f / 60.0f, getenv("EMU_R3_DISP") ? (float)atof(getenv("EMU_R3_DISP")) : 1.0f, 1.0f,   // r5.z displacement scale: 0 must equal Fox
                 1.0f, 1.2f, 1.0f, foamAmt,    // r6: scroll smoothing, foam decay (s), foam source scale, foam drawn
                 getenv("EMU_R3_SHORE") ? (float)atof(getenv("EMU_R3_SHORE")) : 0.0f, getenv("EMU_R3_STREAK") ? (float)atof(getenv("EMU_R3_STREAK")) : 0.0f,
-                getenv("EMU_R3_FOLLOW") ? (float)atof(getenv("EMU_R3_FOLLOW")) : 1.0f, getenv("EMU_R3_SLOPE") ? (float)atof(getenv("EMU_R3_SLOPE")) : 3.5f,   // r7: shore weight, streaks, flow follow, slope gain
+                getenv("EMU_R3_FOLLOW") ? (float)atof(getenv("EMU_R3_FOLLOW")) : 1.0f, getenv("EMU_R3_SLOPE") ? (float)atof(getenv("EMU_R3_SLOPE")) : 0.2f,   // r7: shore weight, streaks, flow follow, slope gain
                 0.2f, 1.2f, 0.3f, 0.8f,   // r8: wave source, damping, drift, relaxation
-                getenv("EMU_R3_WW") ? (float)atof(getenv("EMU_R3_WW")) : 1.0f, 0.0f, foamAmt,
-                getenv("EMU_R3_SSR") ? (float)atof(getenv("EMU_R3_SSR")) : 0.8f };   // r9: Fox whitewater, -, amount, reflections
+                getenv("EMU_R3_WW") ? (float)atof(getenv("EMU_R3_WW")) : 1.0f,
+                getenv("EMU_R3_SKY") ? (float)atof(getenv("EMU_R3_SKY")) : 0.35f, foamAmt,
+                getenv("EMU_R3_SSR") ? (float)atof(getenv("EMU_R3_SSR")) : 0.8f,   // r9: Fox whitewater, sky share of the reflection, amount, reflections
+                1.0f, getenv("EMU_R3_RIPPLES") ? (float)atof(getenv("EMU_R3_RIPPLES")) : 1.0f, 0.0f, 0.0f };   // r10: spray, ripples
             std::vector<char> rcv((char*)rc, (char*)rc + sizeof(rc));
             r3Cb = MakeBuffer(rcv, D3D11_BIND_CONSTANT_BUFFER);
             printf("river v3: domain shader on the solver dump %s\n", r3dir);

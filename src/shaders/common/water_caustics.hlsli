@@ -14,10 +14,17 @@
 //     point W that sends sun light to P; it arrives with Fresnel reflectance F(sun angle) x the focusing of
 //     the reflected ray map, 1 / |det(I - 2 t H)| (t = height of P above W), x max(0, N . incoming), and
 //     only if W itself is in sunlight (Fox's shadow map). This is the light play under bridges, on rocks
-//     and ship hulls. It stays close to the water (CaReflected): every ripple focuses within centimetres to tens of
-//     centimetres, past that the rays cross and the 0.53 deg sun disc blurs the net away, so the network is formed
-//     at a capped distance, loses its contrast with height and the whole term is gone a few metres up (human
-//     2026-10-09: "too strong, not well formed, reaching much higher than it should").
+//     and ship hulls. It stays close to the water (CaReflected): past the focal distance of the waves the rays
+//     cross and the net washes out, so it loses its contrast with height and the term is gone a few metres up
+//     (human 2026-10-09: "too strong, not well formed, reaching much higher than it should"; then, at 0.3 x that
+//     and capped: "caustics do not work now").
+//   The bright net itself (rivers, CaWaveNet): a NARROW band of gentle waves in seven directions. Broadband noise
+//     has focal lines at every distance at once and only speckles; a narrow band forms the cells of bright lines
+//     real caustics show (a band of 0.7-1.4 x, on bent coordinates: a perfectly narrow band reads as a regular fishnet).
+//     Its curvature is set from where the net should form: in the first ~0.3 m of water on a bed, from ~0.4 m up on
+//     walls for the reflected net (0.6 m waves: the long, low undulations make the light play on walls; the 5-20 cm
+//     ripples focus within centimetres). Past that the map is held just short of focus (sSat (1 - e^(-s / sSat)))
+//     and the contrast fades instead, so it stays a net.
 // Needs (bound by the plugin around the combine draw):
 //   t17 water surface map (water_surface_cs: x wave height, y rest height or -1e9, zw river flow, z=1e6 ocean),
 //       toroidal 64 m / 512 cells: the broad waves + interaction field. The ripples that actually make bright
@@ -242,17 +249,62 @@ float CaFocus(float3 H, float s)
     return clamp(1.0 / max(abs(a * d - b * b), 0.12), 0.0, 6.0);
 }
 
-// Reflected sunlight on something tDrop metres above the water (tRay along the ray), as a fraction of the sun's light:
-//   the caustic network is evaluated at a capped propagation distance (tCap) so it keeps a clean, net-like shape,
-//   its contrast fades with height (hContrast), the whole term fades out (hFade, gone at hMax),
-//   and the even part of the reflected light is kept low (Fox's own ambient already carries most of it).
-float CaReflected(float3 H, float tRay, float tDrop, float F, float facing, float vis, float hFade, float hMax, float hContrast, float tCap)
+// Narrow-band caustic waves (see the header): nine directions (golden angle), wavelengths lambda x 0.7-1.4 (amplitude in
+// proportion: the same steepness), on coordinates bent by two slow long waves so the cells are irregular, carried by the
+// current like the flow-mapped normals (two phases 1.6 s apart, cross-faded). Hessian (hxx, hzz, hxz) of the height, scaled
+// so its curvature is ~1 / sF: the net is sharpest sF metres of ray map from the surface.
+float3 CaWaveNet(float2 xz, float t, float2 flow, float lambda, float sF)
 {
-    float focus = CaFocus(H, -2.0 * min(tRay, tCap));
-    float pattern = clamp(focus - 1.0, -0.8, 2.0);
+    const float P = 1.6;
+    float ph0 = frac(t / P);
+    float ph1 = frac(t / P + 0.5);
+    float wA = 1.0 - abs(1.0 - 2.0 * ph0);
+    float wB = 1.0 - wA;
+    float2 warp = lambda * 0.45 * float2(sin(dot(xz, float2(0.83, 0.56)) * (1.3 / lambda) + t * 0.37),
+                                         sin(dot(xz, float2(-0.47, 0.88)) * (1.1 / lambda) - t * 0.29));
+    float2 qa = xz + warp - flow * (ph0 * P);
+    float2 qb = xz + warp - flow * (ph1 * P);
+    float3 h = 0.0;
+    [unroll]
+    for (int i = 0; i < 9; ++i)
+    {
+        float fi = (float)i;
+        float ang = fi * 2.39996 + 0.6;
+        float2 d = float2(cos(ang), sin(ang));
+        float lf = exp2(-0.5 + frac(fi * 0.618 + 0.13));   // 0.7 .. 1.4
+        float k = 6.2831853 / (lambda * lf);
+        float om = sqrt(9.81 * k + 7.3e-5 * k * k * k) * 0.6;   // capillary-gravity waves, slowed to a calm shimmer
+        float ph = fi * 1.71 + 0.3;
+        float sa = sin(k * dot(d, qa) - om * t + ph);
+        float sb = sin(k * dot(d, qb) - om * t + ph + 2.1 + fi);
+        h += (k * k * lf * (sa * wA + sb * wB)) * float3(d.x * d.x, d.y * d.y, d.x * d.y);
+    }
+    float k0 = 6.2831853 / lambda;
+    return -h * (rsqrt(wA * wA + wB * wB) / (sF * k0 * k0 * 2.12));   // 2.12 = sqrt(9 / 2): the sum's typical curvature
+}
+
+// Pixel footprint vs the net's line width (~lambda / 8): finer than the camera resolves, the net averages out.
+float CaNetDetail(float footprint, float lambda)
+{
+    return saturate(2.0 - footprint * 8.0 / lambda);
+}
+
+// Reflected sunlight on something tDrop metres above the water (tRay along the ray), as a fraction of the sun's light:
+//   Fresnel F of the sun on the water x (the even reflected light + the net, whose contrast fades with height, hContrast)
+//   x a fade to nothing at hMax. The ray map of Hnet saturates at sF (1.15 x its focal distance: the net stays sharp instead of
+//   folding into speckle), Hbroad (the surface map's waves) is not held.
+float CaReflected(float3 Hnet, float3 Hbroad, float tRay, float tDrop, float F, float facing, float vis, float hMax, float hContrast, float sF,
+                  float gain)
+{
+    float sr = 2.0 * tRay;
+    float sEff = sF * (1.0 - exp(-sr / sF));
+    float focus = CaFocus(-(Hbroad * sr + Hnet * sEff), 1.0);
+    float pattern = focus - 1.0;
     float contrast = exp(-tDrop / hContrast);
-    float fade = exp(-tDrop / hFade) * saturate(1.0 - tDrop / hMax);
-    return F * facing * vis * fade * max(0.3 + contrast * pattern, 0.0);
+    float fade = 1.0 - smoothstep(0.0, hMax, tDrop);
+    // gain on the net only (rivers 3): at a high sun F is ~0.02 and the physical lines (6 F) vanish; the even part stays physical.
+    // Reflected light arrives from below at the sun's elevation, so only walls and undersides facing the water get it (facing).
+    return F * facing * vis * fade * max(1.0 + gain * contrast * pattern, 0.0);
 }
 
 // Fox's sun shadow (4 cascades in one map), as Fox's water / sun shaders (water_common.hlsli WFoxSunShadow).
@@ -318,7 +370,7 @@ float3 CaOcean(float3 P, float3 eye, float3 L, float3 sunColor, float3 sunLight,
         float fade = saturate(depth * 4.0) * exp(-depth * 0.06);
         return sunLight * (focus - 1.0) * fade * g_cw[13].z * fadeD;
     }
-    if (P.y > sea + 0.05 && P.y - sea < 10.0 && g_cw[13].w > 0.0)
+    if (P.y > sea + 0.05 && P.y - sea < 8.0 && g_cw[13].w > 0.0)
     {
         float3 N = CaWorldNormal(px);
         float3 r = float3(-L.x, L.y, -L.z);
@@ -334,9 +386,9 @@ float3 CaOcean(float3 P, float3 eye, float3 L, float3 sunColor, float3 sunLight,
         float blur = max(footprint, tRay * 0.037);   // 0.53 deg sun disc x 4
         float3 Wp = float3(W.x, sea, W.y);
         float vis = CaSunShadow(Wp, length(Wp - eye));
-        // sea: longer waves, so the net reaches further up than on a river (gone at 10 m)
-        float refl = CaReflected(CaFineHessian(W, oc, time, blur), tRay, tDrop, F, facing, vis, 3.0, 10.0, 2.0, 0.8);
-        return sunColor * (refl * 0.7 * g_cw[13].w * fadeD);
+        // sea: longer waves, so the net reaches further up than on a river (gone at 8 m)
+        float refl = CaReflected(CaFineHessian(W, oc, time, blur), 0.0, tRay, tDrop, F, facing, vis, 8.0, 3.0, 1.0, 1.5);
+        return sunColor * (refl * g_cw[13].w * fadeD);
     }
     return 0.0;
 }
@@ -617,12 +669,17 @@ float3 WaterCausticLight(float2 uv, int2 px, float viewZ, float3 sunLight)
             float4 sq = CaSurf(Qxz);
             return (CaRipple(Qxz, time, sq.zw, float2(1.0, 1.0)) * 100.0 + 0.5).xxx * float3(1.0, 1.0, 0.0) + float3(0, 0, saturate(length(sq.zw)));
         }
-        float3 Hmap = CaHessian(Qxz);
-        float3 Hfine = CaFineHessian(Qxz, CaSurf(Qxz), time, footprint);
-        // debug 5 / 6: broad waves only / fine ripples only
-        float3 H = abs(g_cw[10].x - 5.0) < 0.5 ? Hmap : (abs(g_cw[10].x - 6.0) < 0.5 ? Hfine : Hmap + Hfine);
-        float focus = CaFocus(H, depth * (1.0 - 1.0 / 1.333));
-        float fade = saturate(depth * 8.0) * exp(-depth * 0.25);
+        // ray map distance s = depth (1 - 1 / 1.333): the net forms in the first ~0.3 m of water and is held there (s saturates
+        // at 0.75 x its focal distance of 0.06 m: bright lines over cells that keep some light, not a black fishnet), the broad
+        // waves are not held
+        float sU = depth * (1.0 - 1.0 / 1.333);
+        float sEff = 0.045 * (1.0 - exp(-sU / 0.045));
+        float3 Hmap = CaHessian(Qxz) * sU;
+        float3 Hnet = CaWaveNet(Qxz, time, CaSurf(Qxz).zw, 0.18, 0.06) * (sEff * CaNetDetail(footprint, 0.18));
+        // debug 5 / 6: broad waves only / the net only
+        float3 H = abs(g_cw[10].x - 5.0) < 0.5 ? Hmap : (abs(g_cw[10].x - 6.0) < 0.5 ? Hnet : Hmap + Hnet);
+        float focus = CaFocus(H, 1.0);
+        float fade = saturate(depth * 8.0) * exp(-depth * 0.35);
         extra += sunLight * (focus - 1.0) * fade * g_cw[13].z;
     }
     else if (g_cw[13].w > 0.0)
@@ -631,6 +688,10 @@ float3 WaterCausticLight(float2 uv, int2 px, float viewZ, float3 sunLight)
         float3 N = CaWorldNormal(px);
         float3 r = float3(-L.x, L.y, -L.z);
         float facing = saturate(dot(N, -r));
+        if (abs(g_cw[10].x - 16.0) < 0.5)
+        {
+            return (N * 0.5 + 0.5) * 2.0;   // debug 16 (above water): world normal
+        }
         if (facing > 0.0)
         {
             bool havePrev = false;
@@ -639,7 +700,7 @@ float3 WaterCausticLight(float2 uv, int2 px, float viewZ, float3 sunLight)
             [loop]
             for (int i = 1; i <= 10; ++i)
             {
-                float drop = i * i * 0.035;   // 0.035 .. 3.5 m below P: nothing is reflected higher (CaReflected)
+                float drop = i * i * 0.05;   // 0.05 .. 5 m below P: nothing is reflected higher (CaReflected)
                 float2 Wxz = P.xz + L.xz / L.y * drop;
                 float4 w = CaSurf(Wxz);
                 if (w.y < -1e8)
@@ -657,12 +718,21 @@ float3 WaterCausticLight(float2 uv, int2 px, float viewZ, float3 sunLight)
                     float tRay = tDrop / L.y;                                  // distance W -> P
                     float c = L.y;                                             // cos of the sun angle on water
                     float F = 0.02 + 0.98 * pow(1.0 - c, 5.0);                 // Schlick, water
-                    // the sun is a 0.53 deg disc: ripples finer than ~ tRay * 0.0093 * 4 blur out with distance
-                    float3 H = CaHessian(W) + CaFineHessian(W, w, time, footprint) * saturate(1.0 - tRay / 2.0);
+                    // the net of the long, low undulations (0.6 m): sharp from ~0.4 m up, softer with height (half its contrast at
+                    // ~1.4 m: a bridge or an overhang 3-4 m up still gets a faint play of light), all of it gone at 5 m
+                    float3 Hnet = CaWaveNet(W, time, w.zw, 0.6, 0.4) * CaNetDetail(footprint, 0.6);
                     float vis = CaSunShadow(Wp, length(Wp - eye));
-                    // river ripples are 5-20 cm long: the net forms within ~30 cm and is gone ~3.5 m up
-                    float refl = CaReflected(H, tRay, tDrop, F, facing, vis, 1.2, 3.5, 0.8, 0.3);
-                    extra += sunColor * (refl * 0.7 * g_cw[13].w);
+                    float refl = CaReflected(Hnet, CaHessian(W), tRay, tDrop, F, facing, vis, 5.0, 2.0, 0.457, 3.0);
+                    if (abs(g_cw[10].x - 14.0) < 0.5)
+                    {
+                        return float3(F * 20.0, facing, vis) * 2.0;   // debug 14 (above water): Fresnel x 20, facing, sun at W
+                    }
+                    if (abs(g_cw[10].x - 15.0) < 0.5)
+                    {
+                        float fc = CaFocus(-(CaHessian(W) * 2.0 * tRay + Hnet * 0.457 * (1.0 - exp(-2.0 * tRay / 0.457))), 1.0);
+                        return float3(1.0 - smoothstep(0.0, 5.0, tDrop), exp(-tDrop / 2.0), fc * 0.25) * 2.0;   // debug 15 (above water): fade, contrast, net / 4
+                    }
+                    extra += sunColor * (refl * g_cw[13].w);
                     break;
                 }
                 havePrev = true;

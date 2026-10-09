@@ -131,6 +131,17 @@ Human (after round 3): reducing deformation and foam "looks way better", but: re
 - **Lighting:** screen-space reflections of the lit frame (banks, rocks, Snake, lamps) over Fox's cubemap, smoothed normal, faded at screen edges and beyond 80-120 m (`river3_reflections`, 0.8). Local lights on the water, GI on foam: with the lighting work (other session).
 - **Locations:** Fox's per-river materials already differ (Africa brown / slow, Afghanistan green-grey / fast); river v3 itself is the same everywhere. The log now prints Fox's terrain constants of the map (`river v3 terrain map`) to tell the maps apart; region profiles (colour, clarity, foam) wait for the human's choice of what the water look should change.
 
+### Amendment 2026-10-09 (6) — caustics and reflections that show, our spray at every rock, smooth contours, ripples on their own
+
+Human (after round 4): with deformation 0.2, wake 0.2, foam 0.8 it is "much more natural"; caustics and reflections don't work; the splashes meant were Fox's spray droplets, placed at a few rocks only: remove them and throw spray procedurally at every obstacle; the waves contouring a rock could be smoother; how about ripples. Changes:
+
+- **Defaults:** deformation 0.2, foam 0.8 (the human's settings).
+- **Caustics** (`water_caustics.hlsli`): narrow-band waves (`CaWaveNet`) instead of broadband ripple noise for rivers, held just short of focus so they stay a net; under water sharp from ~0.3 m of water, above water from ~0.4 m up, softer with height, gone at 5 m (sea: 8 m, the FFT waves, net x 1.5); the reflected net x 3 over physics (at a high sun the physical lines vanish on a lit rock).
+- **Reflections** (`river3_surface_ps.hlsl`): march to 80 m in 24 steps with bisection and a "gap closes" hit test; added reflection weight = Fresnel (F0 0.02) minus Fox's own (rate x Fox's Fresnel), x `river3_reflections`; on a miss Fox's sky picture x `river3_reflect_sky` (0.35); none on foam or steep sheets.
+- **Spray** (`river_spray_cs.hlsl`, new): one thread per coarse cell; a water cell beside an obstacle throws drops (and mist for hard hits) in proportion to the free stream into that face above 0.6 m/s; bodies by the wave field's activity; into the ocean's spray particles (the two never run at the same place), moved by `water_spray_cs` (dies on falling back to the river level it carries in `info.w`), drawn with `water_spray_ps` `MGSVCS_SPRAY_RIVER` (Fox's river sun / sky / fog / shadow, no tonemap) after the last main-view river piece. Fox's liquid particles are hidden while ours runs (`river3_hide_fox_spray`, default 1): that also hides Fox's waterfall-foot mist (same shaders) until our waterfall step.
+- **Contours** (`river_surf_cs.hlsl`, `river3_surface_ps.hlsl`): the Bernoulli field's gradient from a cubic B-spline over 4 x 4 coarse cells, Sobel gradients of the fine wave / bow fields, the surface map read through a B-spline in the pixel shader: no grid facets around rocks and legs.
+- **Ripples:** the waves' tilt has its own strength (`river3_ripples`, 1), apart from the macro deformation (rocks, legs). The wave grid is 0.25 m: rings of 0.5 m and longer; centimetre ripples (around a leg standing still, rain, bullets) need a finer grid around the player: proposed next.
+
 ---
 
 ## ADR-0035 — Backlog from the first in-game test of soft shadows and shafts (human 2026-10-08), ordered

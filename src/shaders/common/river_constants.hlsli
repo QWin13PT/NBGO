@@ -19,8 +19,9 @@ cbuffer cRiverSim : register(b8)
     float4 r7;   // x shore foam weight (0..1), y streak amount (fast water), z flow-following ripples (0 = Fox's scroll, 1 = solved
                  // flow), w macro slope gain (bow waves, wakes, Bernoulli dip tilt the surface)
     float4 r8;   // x wave source per changed obstacle cell (m), y wave damping (1/s), z wave speed scale, w height relaxation (1/s)
-    float4 r9;   // x 1 = Fox's authored flat whitewater replaced by ours (whitewater textures captured), y whitewater tile (m),
-                 // z whitewater amount, w screen-space reflection amount
+    float4 r9;   // x 1 = Fox's authored whitewater mask replaced by our impact foam, y share of Fox's sky picture in the added
+                 // reflection where the screen-space ray finds nothing, z whitewater amount, w reflection amount
+    float4 r10;  // x spray amount (droplets / mist thrown up at impacts), y ripples (wave-field tilt gain), z, w unused
 };
 
 #endif

@@ -37,6 +37,8 @@ static void river3_prof_begin(ID3D11DeviceContext* ctx, int slot);
 static void river3_prof_end(ID3D11DeviceContext* ctx);
 static void river3_record_scroll(ID3D11DeviceContext* ctx);
 static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c);
+static int river3_hides_fox_spray(double now);
+static void river3_spray_after_piece(ID3D11DeviceContext* ctx);
 
 // ---- settings (INI [water], menu)
 static int g_waterEnable = 1;
@@ -1655,9 +1657,9 @@ static void water_spray_emit(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, ID
     gi_release((IUnknown**)&oSmp);
 }
 
-static void water_spray_draw(ID3D11DeviceContext* ctx, DrawFn drawFn)
+static void water_spray_draw_ps(ID3D11DeviceContext* ctx, DrawFn drawFn, ID3D11PixelShader* sprayPs)
 {
-    if (!g_waterSprayReady || g_waterSpray <= 0.0f || drawFn == NULL)
+    if (!g_waterSprayReady || drawFn == NULL || sprayPs == NULL)
     {
         return;
     }
@@ -1684,7 +1686,7 @@ static void water_spray_draw(ID3D11DeviceContext* ctx, DrawFn drawFn)
     ctx->RSGetState(&oRs);
     float bf[4] = { 0, 0, 0, 0 };
     ctx->VSSetShader(g_waterSprayVs, NULL, 0);
-    g_origPSSet(ctx, g_waterSprayPs, NULL, 0);
+    g_origPSSet(ctx, sprayPs, NULL, 0);
     ctx->IASetInputLayout(NULL);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ctx->VSSetShaderResources(0, 1, &g_waterSpraySrv);
@@ -1712,6 +1714,15 @@ static void water_spray_draw(ID3D11DeviceContext* ctx, DrawFn drawFn)
     gi_release((IUnknown**)&oDss);
     gi_release((IUnknown**)&oBs);
     gi_release((IUnknown**)&oRs);
+}
+
+// the ocean's spray, in Fox's ocean draw state
+static void water_spray_draw(ID3D11DeviceContext* ctx, DrawFn drawFn)
+{
+    if (g_waterSpray > 0.0f)
+    {
+        water_spray_draw_ps(ctx, drawFn, g_waterSprayPs);
+    }
 }
 
 static void water_draw_grid(ID3D11DeviceContext* ctx, int nearPs, DrawFn drawFn)
@@ -2463,6 +2474,7 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
             if (surface && mainPass)
             {
                 river3_overlay_draw(ctx, issue, fn, a, b, c);
+                river3_spray_after_piece(ctx);
             }
             handled = 1;
             if (!g_waterLoggedRiver3d)
@@ -2703,14 +2715,19 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
         water_note_main_depth(ctx);
         return 0;
     }
-    if (g_waterHideFoxSplash && (t_lastPs == g_waterFoxSplashPs[0] || t_lastPs == g_waterFoxSplashPs[1] || t_lastPs == g_waterFoxSplashPs[2]))
+    if (t_lastPs != NULL && (t_lastPs == g_waterFoxSplashPs[0] || t_lastPs == g_waterFoxSplashPs[1] || t_lastPs == g_waterFoxSplashPs[2]))
     {
         // at sea (our ocean drawn this second, no river recently): our wave impacts replace Fox's leg splashes
         double now = water_now();
-        if (g_waterLastOceanMain >= 0.0 && (now - g_waterLastOceanMain) < 1.0 &&
+        if (g_waterHideFoxSplash && g_waterLastOceanMain >= 0.0 && (now - g_waterLastOceanMain) < 1.0 &&
             (g_waterLastRiver3d < 0.0 || (now - g_waterLastRiver3d) > 2.0))
         {
             return 1;   // handled = not drawn
+        }
+        // at a river: river v3 throws spray at every rock and leg, so Fox's (placed at a few rocks only) goes
+        if (river3_hides_fox_spray(now))
+        {
+            return 1;
         }
         return 0;
     }

@@ -368,6 +368,9 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "river3_wave_source", &g_river3WaveSource, 0.0f },
     { "water", "river3_wave_damp", &g_river3WaveDamp, 0.0f },
     { "water", "river3_reflections", &g_river3Reflect, 0.0f },
+    { "water", "river3_reflect_sky", &g_river3SkyRefl, 0.0f },
+    { "water", "river3_spray", &g_river3Spray, 0.0f },
+    { "water", "river3_ripples", &g_river3Ripples, 0.0f },
     { "water", "caustics", &g_waterCaustics, 0.0f },
     { "water", "sim_flowmap", &g_waterSweFlowMap, 0.0f },
     { "water", "sim_waves", &g_waterSweWaves, 0.0f },
@@ -398,6 +401,7 @@ static MenuIntSetting g_menuInts[] = {
     { "water", "river3_debug", &g_river3Debug, 0 },
     { "water", "river3_surface", &g_river3Surface, 0 },
     { "water", "river3_whitewater", &g_river3FoxWhitewater, 0 },
+    { "water", "river3_hide_fox_spray", &g_river3HideFoxSpray, 0 },
     { "water", "river3_iterations", &g_river3Iter, 0 },
     { "water", "river3_scroll", &g_river3Scroll, 0 },
     { "water", "river3_flow_layer", &g_river3Layer, 0 },
@@ -1033,10 +1037,18 @@ static void menu_draw_ui(void)
                     if (g_river3Surface)
                     {
                         ImGui::SliderFloat("Ripples follow the current##water", &g_river3FlowFollow, 0.0f, 1.0f, "%.2f");
-                        ImGui::SliderFloat("Surface deformation (rocks, waves)##water", &g_river3Slope, 0.0f, 12.0f, "%.1f");
+                        ImGui::SliderFloat("Surface deformation (rocks, legs)##water", &g_river3Slope, 0.0f, 4.0f, "%.2f");
+                        ImGui::SliderFloat("Ripples (waves from bodies)##water", &g_river3Ripples, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Wake from bodies in the water##water", &g_river3WaveSource, 0.0f, 0.6f, "%.2f");
                         ImGui::SliderFloat("Wave damping##water", &g_river3WaveDamp, 0.3f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Reflections of the scene##water", &g_river3Reflect, 0.0f, 1.0f, "%.2f");
+                        ImGui::SliderFloat("Sky in the reflections##water", &g_river3SkyRefl, 0.0f, 1.0f, "%.2f");
+                        ImGui::SliderFloat("Spray at rocks and legs##water", &g_river3Spray, 0.0f, 3.0f, "%.2f");
+                        bool hfs = g_river3HideFoxSpray != 0;
+                        if (ImGui::Checkbox("Hide Fox's spray (painted at a few rocks; also its waterfall mist)##water", &hfs))
+                        {
+                            g_river3HideFoxSpray = hfs ? 1 : 0;
+                        }
                         bool ww = g_river3FoxWhitewater != 0;
                         if (ImGui::Checkbox("Foam with Fox's whitewater, at every rock and at the legs##water", &ww))
                         {

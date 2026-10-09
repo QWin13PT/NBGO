@@ -1,6 +1,7 @@
 // Spray particles, simulation (ADR-0031): ballistic droplet clumps with air drag (a 1-3 mm droplet has a drag
 // time constant of ~0.5-1 s) and mist that the burst's air carries (strong drag, weak net fall). They die when
-// their life ends or when they fall back below the sea surface.
+// their life ends or when they fall back below the sea surface - or, for river spray (river_spray_cs: info.w = the
+// level of the river water they were thrown from), below that level.
 // b13 = field constants (g_f0.w = dt), b5 = copy of Fox's ocean cVSObject (sea level), u0 = particles.
 #include "water_spray.hlsli"
 
@@ -62,10 +63,11 @@ void main(uint3 id : SV_DispatchThreadID)
     v *= exp(-dt / (mist ? 0.35 : 0.7));
     float3 pos = p.posLife.xyz + v * dt;
     float life = p.posLife.w - dt;
-    float sea = g_seaObj[5].w;
-    if (pos.y < sea - 0.3 && v.y < 0.0)
+    bool river = p.info.w != 0.0;
+    float sea = river ? p.info.w : g_seaObj[5].w;
+    if (pos.y < sea - (river ? 0.02 : 0.3) && v.y < 0.0)
     {
-        life = 0.0;                      // back in the sea
+        life = 0.0;                      // back in the sea / the river
     }
     p.posLife = float4(pos, life);
     p.velMax.xyz = v;

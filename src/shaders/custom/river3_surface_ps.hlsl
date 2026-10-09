@@ -84,14 +84,17 @@ float FxPow5(float x)   // (1 - x)^5 the way Fox writes it
 
 #if MGSVCS_RIVER_V3
 // ---- river v3 helpers
-// Screen-space reflection against Fox's depth (rivers: a short march, the scene copy t3 is the lit frame before the water).
-// Returns the reflected colour (decoded like Fox's distortion) and a confidence that fades at the screen edges and with distance.
+// Screen-space reflection against Fox's depth (the scene copy t3 is the lit frame before the water). The ray steps grow
+// quadratically to 80 m; when it passes behind the depth surface the crossing is bisected, and it counts as a hit only if
+// the crossing closes up (a real surface: banks, rocks, cliffs, Snake). A large gap left after the bisection means the ray
+// went behind a thin object in front, and the march goes on. Returns the reflected colour (decoded like Fox's distortion)
+// and a confidence that fades at the screen edges and at the end of the march.
 float4 R3Ssr(float3 wp, float3 r, float jitter)
 {
-    const int kSteps = 16;
-    const float maxDist = 40.0;
+    const int kSteps = 24;
+    const float maxDist = 80.0;
     float2 texScale = g_renderInfo.xy * g_renderBuffer.zw;   // viewport uv -> texture uv (the buffers can be larger than the view)
-    float tPrev = 0.0;
+    float tPrev = 0.05;
     [loop]
     for (int k = 1; k <= kSteps; ++k)
     {
@@ -104,31 +107,63 @@ float4 R3Ssr(float3 wp, float3 r, float jitter)
             break;
         }
         float d = g_fxDepth.SampleLevel(g_samplerPointClamp, uv * texScale, 0).x;
-        if (d > 0.0)
+        float gap = d > 0.0 ? rz - WViewZFromDepth(d) : -1.0;   // d = 0: sky, nothing to hit
+        if (gap > 0.02)
         {
-            float sz = WViewZFromDepth(d);
-            if (rz > sz + 0.03 && rz - sz < max(0.5, t * 0.1))
+            float a = tPrev, b = t;
+            float2 uvh = uv;
+            [unroll]
+            for (int j = 0; j < 5; ++j)
             {
-                float a = tPrev, b = t;
-                float2 uvh = uv;
-                [unroll]
-                for (int j = 0; j < 4; ++j)
+                float m = 0.5 * (a + b);
+                float2 uvm;
+                float rzm;
+                WProjectToUv(wp + r * m, uvm, rzm);
+                float szm = WViewZFromDepth(max(g_fxDepth.SampleLevel(g_samplerPointClamp, uvm * texScale, 0).x, 1e-6));
+                if (rzm > szm)
                 {
-                    float m = 0.5 * (a + b);
-                    float2 uvm;
-                    float rzm;
-                    WProjectToUv(wp + r * m, uvm, rzm);
-                    float szm = WViewZFromDepth(max(g_fxDepth.SampleLevel(g_samplerPointClamp, uvm * texScale, 0).x, 1e-6));
-                    if (rzm > szm) { b = m; uvh = uvm; } else { a = m; }
+                    b = m;
+                    uvh = uvm;
+                    gap = rzm - szm;
                 }
+                else
+                {
+                    a = m;
+                }
+            }
+            if (gap < max(0.15, b * 0.03) + (b - a) * 2.0)
+            {
                 float2 e = saturate(min(uvh, 1.0 - uvh) * 10.0);
                 float3 c = FxDecode(g_fxScene.SampleLevel(g_samplerLinearClamp, uvh * texScale, 0).rgb);
-                return float4(c, e.x * e.y * saturate(1.0 - f * f));
+                return float4(c, e.x * e.y * saturate((1.0 - f) * 4.0));
             }
         }
         tPrev = t;
     }
     return float4(0.0, 0.0, 0.0, 0.0);
+}
+
+// The fine surface map (0.25 m texels) through a cubic B-spline (four bilinear fetches): the tilt changes smoothly across texels
+// instead of in bilinear facets, so the outline of the water around a rock or a leg is round, not drawn by the grid.
+float4 R3SurfSmooth(float2 xz)
+{
+    float2 p = xz / 0.25 - 0.5;
+    float2 i = floor(p);
+    float2 f = p - i;
+    float2 g = 1.0 - f;
+    float2 w0 = g * g * g / 6.0;
+    float2 w1 = (3.0 * f * f * f - 6.0 * f * f + 4.0) / 6.0;
+    float2 w3 = f * f * f / 6.0;
+    float2 w2 = 1.0 - w0 - w1 - w3;
+    float2 s0 = w0 + w1;
+    float2 s1 = w2 + w3;
+    float2 o0 = i - 1.0 + w1 / s0 + 0.5;   // texel centres (+0.5) of the two bilinear taps per axis
+    float2 o1 = i + 1.0 + w3 / s1 + 0.5;
+    const float inv = 1.0 / 512.0;
+    return (g_r3Surf.SampleLevel(g_samplerLinearWrap, float2(o0.x, o0.y) * inv, 0) * s0.x +
+            g_r3Surf.SampleLevel(g_samplerLinearWrap, float2(o1.x, o0.y) * inv, 0) * s1.x) * s0.y +
+           (g_r3Surf.SampleLevel(g_samplerLinearWrap, float2(o0.x, o1.y) * inv, 0) * s0.x +
+            g_r3Surf.SampleLevel(g_samplerLinearWrap, float2(o1.x, o1.y) * inv, 0) * s1.x) * s1.y;
 }
 
 // Two-phase flow-mapped normal sample (see GLOSSARY): the pattern is dragged along by the flow for half a period and cross-faded
@@ -167,7 +202,7 @@ float4 main(RiverIn i) : SV_Target0
     float winFade = saturate((60.0 - max(abs(xzw.x - eyeW.x), abs(xzw.y - eyeW.z))) / 8.0);
     float2 wuv = xzw / (RN * r0.x);                                          // toroidal world uv (128 m)
     float4 solved = g_r3Flow.SampleLevel(g_samplerLinearWrap, wuv, 0);       // xy velocity (m/s), z Bernoulli, w Froude
-    float4 surf = g_r3Surf.SampleLevel(g_samplerLinearWrap, wuv, 0);         // xy tilt, z water fraction, w foam
+    float4 surf = R3SurfSmooth(xzw);                                       // xy tilt (scaled), z water fraction, w foam
     float waterFrac = surf.z * winFade;
     float flowFollow = saturate(r7.z * waterFrac * 1.5);
     float det = dPdx.x * dPdy.z - dPdy.x * dPdx.z;
@@ -210,10 +245,11 @@ float4 main(RiverIn i) : SV_Target0
     }
 #endif
 #if MGSVCS_RIVER_V3
-    if (r7.w > 0.0 && waterFrac > 0.0)
+    if ((r7.w > 0.0 || r10.y > 0.0) && waterFrac > 0.0)
     {
-        // bow waves, wakes and the Bernoulli dip beside rocks tilt the surface (the tilt map is prepared on the fine grid)
-        N.xz -= surf.xy * (r7.w * waterFrac);
+        // the Bernoulli dip / bulge beside rocks, the bow at the legs (x r7.w) and the waves (x r10.y) tilt the surface; the tilt map
+        // is prepared on the fine grid with both strengths applied
+        N.xz -= surf.xy * waterFrac;
         N = normalize(N);
     }
 #endif
@@ -306,19 +342,7 @@ float4 main(RiverIn i) : SV_Target0
     float shadowFactor = saturate(1.0 - fresnel + shadow);
     float3 lit = (ambient + shadowFactor * diffuse) * tinted.rgb;
     float3 baseLight = lerp(lit, distortion, T);
-#if MGSVCS_RIVER_V3
-    float3 reflCol = shadowFactor * cube;
-    if (r9.w > 0.0 && reflectionRate * fresnel > 0.01 && viewZ < 120.0)
-    {
-        // the reflection of the lit scene (smoothed normal: a distant reflection is a blurred band), over Fox's cubemap
-        float3 Nr = normalize(lerp(N, normalize(i.tbn2), 0.6));
-        float4 ssr = R3Ssr(i.world, E - 2.0 * dot(E, Nr) * Nr, WIgn(pixel));
-        reflCol = lerp(reflCol, ssr.rgb, ssr.a * r9.w * saturate((120.0 - viewZ) / 40.0));
-    }
-    float3 specular = reflectionRate * (fresnel * reflCol) + sunSpec;
-#else
     float3 specular = reflectionRate * (shadowFactor * (fresnel * cube)) + sunSpec;
-#endif
     // colour fringes ("oil")
     float3 fr;
     fr.x = frac(abs(N.x * 31.0 + N.z * 7.0));
@@ -327,6 +351,32 @@ float4 main(RiverIn i) : SV_Target0
     baseLight += baseLight * fr * oil * 0.2;
     specular += specular * fr * oil;
     float3 col = baseLight + specular;
+#if MGSVCS_RIVER_V3
+#if MGSVCS_R3_SSR_DEBUG
+    float3 ssrDbg = float3(0.0, 0.0, saturate(reflectionRate));
+#endif
+    float3 Ng = normalize(i.tbn2);
+    if (r9.w > 0.0 && viewZ < 150.0 && Ng.y > 0.85)
+    {
+        // Water mirrors its surroundings by Fresnel's law (F0 = 0.02: 2 % looking straight down, 30-60 % at the low angles a
+        // river is seen at). Fox's river reflects only (reflection rate ~0.1) x that, so the banks never showed in it. Added
+        // here: what Fox's reflection lacks, from the lit scene (screen-space) where the ray finds something, else from Fox's
+        // sky picture (r9.y of it); foam (Fox's whitewater) mirrors nothing. Smoothed normal: a reflection is a band blurred by the ripples, not the ripples' noise.
+        float3 Nr = normalize(lerp(N, Ng, 0.5));
+        float Fp = 0.02 + 0.98 * FxPow5(saturate(dot(-E, Nr)));
+        float wRef = saturate(Fp - reflectionRate * fresnel) * saturate(1.0 - mr * 2.5) * r9.w * saturate((150.0 - viewZ) / 50.0) * saturate((Ng.y - 0.85) * 10.0);
+        if (wRef > 0.01)
+        {
+            float4 ssr = R3Ssr(i.world, E - 2.0 * dot(E, Nr) * Nr, 0.5 + 0.35 * (WIgn(pixel) - 0.5));
+            float w = wRef * (ssr.a + (1.0 - ssr.a) * r9.y);
+            float3 refl = lerp(shadowFactor * cube, ssr.rgb, ssr.a);
+            col = lerp(col, refl, w) + sunSpec * w;   // the sun's glint stays whole
+#if MGSVCS_R3_SSR_DEBUG
+            ssrDbg.xy = float2(ssr.a, wRef);
+#endif
+        }
+    }
+#endif
 
     // ---- fog, gamma, soft depth blend
     float4 fog = WFoxFog(g_fxFog, pixel, viewZ);
@@ -369,6 +419,9 @@ float4 main(RiverIn i) : SV_Target0
             return float4(foamEnc * fa + o.rgb * (1.0 - fa), fa + o.a * (1.0 - fa));
         }
     }
+#endif
+#if MGSVCS_R3_SSR_DEBUG
+    return float4(ssrDbg, 1.0);   // r: screen-space reflection found something, g: weight of the added reflection, b: Fox's reflection rate
 #endif
     return float4(fogged * a0, a0);
 }
