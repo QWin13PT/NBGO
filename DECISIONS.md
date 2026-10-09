@@ -156,6 +156,168 @@ Human (after round 6): "rings do not spread"; "the spray vfx effect does not mat
 
 ---
 
+## ADR-0039 — RT-style lighting on the voxel world: nested levels + distance field first, then surface data, RTGI, reflections
+
+**Status:** accepted as a roadmap; step 2 in progress (human 2026-10-09: "start thinking on implementing RTAO, RTGI and RT world-space reflections"; after ADR-0038 step 3 worked: "tons of improvements to make (draw distance, light leaks) but it works")
+**Date:** 2026-10-09
+**Phase:** 5c
+
+### Constraints (human)
+
+No temporal smear: lighting is never accumulated over frames; only static *surface data* (colour, normal) may persist, and only for surfaces once seen. Every step on its own toggle with a debug view checked in game.
+
+### Steps
+
+| # | Work | Gate |
+|---|---|---|
+| 1 | ADR-0038 ambient AO confirmed running | done 2026-10-09 |
+| 2 | **Nested levels + single-pass voxelization + distance field**: levels 0.25 / 0.5 / 1 / 2 m (128 x 64 x 128 each: 32 m .. 256 m across). Each static draw re-issued ONCE (not 3x): our VS-side matrix makes Fox's VS output world position (relative to the eye), our geometry shader picks the dominant axis per triangle and emits it to every level (viewport array index = level x 3 + axis), the PS writes the voxel. Thin triangles are widened in the GS (conservative raster is not available). Distance field per level by jump flooding; tracing steps by the distance, finest level that contains the point | AO reaches 128 m, fewer leaks indoors, cost <= today's |
+| 3 | Albedo + normal from the screen into a persistent world-locked volume (surface data only) | debug view: coloured voxel world, stable while walking |
+| 4 | Direct light into the voxels each frame: sun (traced / Fox cascades), lamps (constants captured at each lamp draw), sky visibility | debug view of lit voxels matches the scene |
+| 5 | RTGI: cosine rays per half-res pixel through the distance field, hit = lit voxel colour; spatial denoise only | lantern light bounces off walls indoors |
+| 6 | Reflections: screen-space first, voxel trace on miss, Fox cubemaps last | puddles / water show off-screen objects |
+
+Budget: 4-7 ms at 1440p for all of it, measured per step.
+
+
+### Step 2 built (2026-10-09), human test pending
+
+Occupancy = bits, 4 levels x 128x64x128 (0.25 / 0.5 / 1 / 2 m). Voxelizer: one re-issue per draw; private cVSScene makes Fox's VS output (world - E, 1); `voxel_vox_gs.hlsl` (input struct generated per Fox VS from its output signature: register order, types, widths; compiled the first time that VS is seen) picks the dominant axis and emits to every touched level, viewport = level x 3 + axis, triangles widened ~0.75 cell; `voxel_occ_ps.hlsl` sets the bit. Tessellated draws (hull shader bound) keep the orthographic path, 12 re-issues, DS cb2 swapped too. Density volume 128x64x512 (levels stacked); tracing (`voxel_trace.hlsli`) uses the finest level that contains the sample and whose cell >= 0.12 x distance (cone-like), step 0.8 cell, open sky outside 256 m. AO reach default 12 m (max 60). Distance field deferred: level-stepping keeps rays short enough for AO; revisit for reflections. Menu counters: voxelized / instanced / tessellated / no camera copy / no GS. **Risk:** a generated GS input that does not match a VS's packing makes that draw silently produce nothing (shows as holes in the debug view).
+
+### Step 5 (RTGI v1) and lamp shadow fixes built (2026-10-09), human test pending
+
+Human asked for RTGI before testing step 2, and better lamps (screenshot: right shapes, halftone dither at edges, hard edges). **Bug found:** the lamp voxel-shadow amount was written to b12 float 6 (`g_llP1.z`) but read from `.w` (always 0): voxel lamp shadows had never been active. Fixed; `.w` now = flame radius (`light_size`, default 0.15 m) for a **deterministic cone trace** (`VgConeTransmittance`: ever coarser levels as the cone to the light widens; no jitter, so no dither); screen-space lamp march default reach cut from 6 m to 1 m (contact detail only; the game INI was set too). RTGI v1: at the combine, lit screen (diffuse x albedo) -> radiance grid (4 levels x 64x32x64, 2x the voxel cell, atomic average, per frame); 8 cosine rays per half-res pixel through the density, first hit (density > 0.35) reads the radiance cell; mean x intensity; edge-aware 5x5 blur; added to the GI target (works with screen-space GI on or off). Limits: only surfaces visible this frame carry light (off-screen ones block but add nothing until step 4 lights the voxels). INI parser: the voxel / lamp / cache keys moved to `parse_voxel_keys` (MSVC C1061 nesting limit).
+
+### Draw distance (2026-10-09): six levels
+
+Human: "It works very well! I believe the main issue is the draw distance." The coarsest level ended at 128 m (64 m vertically). Now six levels, 0.25 / 0.5 / 1 / 2 / 4 / 8 m (out to 512 m, 512 m up and down at the coarsest); E snapped to 8 m. D3D11 allows only 16 viewports, so the GS now uses viewport = axis (3) and passes the level as a `nointerpolation` attribute (`VXLEVEL`); any level count works. Density 128x64x768, occupancy 6 x 1M bits, radiance grid 6 levels. The tessellated 3-axis path is 18 re-issues per draw. Test pending.
+
+### Steps 3-4 built (2026-10-09): lit voxels, test pending
+
+Human: "start lighting the voxels, we deal with fps after". Radiance grid (6 levels x 64x32x64, 2x voxel cell, `voxel_rad.hlsli`). (1) `voxel_rad_inject_cs.hlsl`: visible pixels add lit radiance, albedo and world normal (fixed point x256, radiance clamped at 8 against overflow in coarse cells). (2) `voxel_light_cs.hlsl`, one thread per cell: cells seen this frame write colour + octahedral normal into a **persistent world-locked surface grid** (toroidal slots, world-lap tag, valid flag; surface data only) and keep Fox's exact light; other cells with a remembered surface are lit now by the sun (direction/colour from the copied sun cPSLight, shadow traced through the voxel density over 150 m), the sky (Fox's sky tint `cPSLight[3]` x upward visibility) and every lamp drawn this frame (`lamp_capture`: at draws of `ba4c81e1f2d4e250` / `226e94c143753ba4` the first 144 bytes of b3 are copied into a 32-slot list, cleared at the ambient upsample draw; spot lamps are not captured yet, their cPSLight layout is unknown). (3) RTGI gather reads this lit grid. Scales per source in the menu. **HYPOTHESES:** CopySubresourceRegion from Fox's constant buffer works (menu counter "Lamps captured"); the lamp list reset at the ambient draw comes before the lamp draws in record order; sky tint units.
+
+### Step 6 built (2026-10-09): reflections, test pending
+
+Human chose reflections over spot lamps / lamp memory / multi-bounce ("visual improvements and features only, performance later"). `voxel_refl_cs.hlsl` (half res, in `vg_run` after the voxel light pass): Fox's own sky-reflection maths from the ES sun pass (material table t10, fresnel LUT t9, G-buffer specular t1, sky map t15, all captured at the sun draw) gives the material factor `specColor x specularMap x fresnel x (1 - roughness)/2` and Fox's sky term (sun-shadow factor envRate estimated by a voxel ray to the sun). A cone along the mirror direction (half-angle lerp(0.02, 0.6, roughness^2) x blur) is traced through the density volume with front-to-back compositing of the lit grid (unseen surfaces: 0.25 x sky); output = signed change `factor x (L_hit - blocked x sky)` + blocked fraction. The combine copy (shared file, small edit: t23 + `refl_upsample`, `g_giP3.w` flag) adds it to the specular light, clamped at 0. Also fixed: the voxel sky term used exposure x sky tint; Fox uses the tint without exposure.
+
+### Spot lamps in the voxel lighting (2026-10-09), test pending
+
+Decoded from the disassembly (`analysis/raw/mgsvcs_asm_fd5e07cb10796392.txt` Lighting_Spot_NA, `9cc3e1a202c8a662` SSLighting2_Spot): cPSLight (176 bytes) [3] position (view), [4] colour (w size), [5] spot direction (view), [6] attenuation, [7] cone = (umbra cos, 1 / penumbra range, exponent), cone = pow(saturate((dot(spotDir, -toLight) - umbra) * invPenumbra), e), [8] rates. Attenuation: SSLighting2 spot `1/len^2 - len^2 x [6].w`; Lighting_*_NA `(1 - (len^2)^8 x [6].z) / len^2`; SSLighting2 point `1/d^2 - d^2 x [6].w`, d = len + [6].x. Lamp shaders are now classified at creation (`lamp_classify`: reflection finds the 176-byte cPSLight, the disassembly's source file name gives the family), so variants never captured (e.g. the spot without shadow map the flashlight may use) are included; three lamp lists of 32. The log names every lamp shader found. Not done: screen-space / voxel shadows on Fox's direct light of spot lamps without a shadow map (needs a port of that shader, its hash will now appear in the log).
+
+### Lamp memory + multi-bounce (2026-10-09), test pending
+
+**Lamp memory** (`voxel_lamps_cs.hlsl`, one thread per frame, before the voxel light pass): this frame's lamp lists (view space) are merged into a 128-entry world-space table (position, type, colour, rate, spot direction, attenuation, cone, last-seen time). Matching: same type, within 2 m, colour within 25 % (a moving flashlight updates one entry, no trail). Entries not drawn this frame are dropped at once when their position is on screen (Fox would have drawn them: switched off / destroyed), otherwise after `lamp_memory` seconds (default 8). Light sources only, never light on surfaces. The voxel light pass now reads this table. **Multi-bounce** (`voxel_bounce_cs.hlsl`, same frame, no history): each remembered surface cell traces 6 cosine rays through the density; the lit-grid light they hit x albedo x `multi_bounce` (default 0.6) is added -> lit2, which RTGI and reflections read.
+
+### RTGI v2: cone tracing (2026-10-09), test pending
+
+Human screenshot: a dark room lit by a small sun patch came out blown-out orange and blotchy ("do we need a better denoiser?"). Causes: 8 random rays per pixel cannot sample a small very bright source (variance far beyond what a 5x5 blur hides), and three bounce sources stacked (Fox ambient + screen-space GI at intensity 6 + voxel RTGI + second bounce). Fix: the gather is now **voxel cone tracing** (6 cones of 60 degrees, VXGI weights, front-to-back compositing, coarser level as the cone widens, light read with `VrLitSmooth`: trilinear over the 8 nearest cells that hold a surface): deterministic, no grain, no history. Reflections and the second bounce read the same smooth lookup. While RTGI runs the screen-space bounce is scaled by `rt_gi_ss_share` (default 0.35) instead of added in full.
+
+---
+
+## ADR-0038 — Voxel GI from Fox's own geometry draws (feasibility step first)
+
+**Status:** proposed; feasibility step in progress (human 2026-10-08: "I want to still have that ray tracing AO / shadows / GI look, so the illumination is accurate everywhere, including interiors. What's the best approach?" then "start the feasibility step")
+**Date:** 2026-10-08
+**Phase:** 5c
+
+### Context
+
+Everything built so far (SSILVB, local-light shadows, the ADR-0036 cache) reads the depth buffer, so it cannot see off-screen geometry, the rest of a room, or what hides behind a character. No hardware RT exists in D3D11, and the per-frame screen cache (ADR-0036) was judged not worth it. What is missing is **geometry**, not tracing maths.
+
+### Decision
+
+Build a persistent, world-anchored voxel volume of the **static** world from Fox's own G-buffer draws, light it every frame, and trace it for AO, bounce, sky visibility and lamp shadows (cone tracing: no noise, no history on the *lighting*).
+
+1. **Voxelize:** at each static G-buffer DrawIndexed (main depth bound, VS without `VSBones`), re-issue the draw with Fox's own VS and a private copy of `cVSScene` whose projection rows are replaced by `Ortho_axis x InverseView` (so `clip = Ortho x world`, see `jitter_shadow`: private per-draw copies from the CPU copy of each 480-byte scene upload already exist), our PS (no colour output) writing occupancy (later albedo/normal) into a 3D UAV by `SV_Position`. 3 axes per draw (or conservative raster). Skinned/moving draws are skipped.
+2. **Light:** inject the sun (Fox cascades), lanterns/lamps/fires into the volume each frame.
+3. **Read back:** cone/ray tracing from every pixel; replaces SSILVB's blind spots, shadows lamps correctly through the volume.
+
+### Feasibility gate (this step, occupancy only)
+
+Re-issue static draws into a 3D occupancy volume and paint it into the GI target (like the ADR-0036 debug view) so the human can SEE the voxelized world: walls and floors solid, no holes or sliding, cost per frame logged. If the projection override or draw re-issue does not work (VS variants using other matrices, instancing, deferred-context recording) the step stops here and the result is recorded. No lighting change in this step.
+
+### Feasibility run 1 (human 2026-10-08, outdoor camp, screenshots)
+
+**VERIFIED:** the world-anchored orthographic override works: terrain/ground is mostly green (visible surface inside a filled voxel) at every distance, matching the depth buffer, so the matrices, the draw re-issue on deferred contexts and the UAV-only output are right. No crash, no load problem. Defects found: (1) props (tent, watchtower, sandbags, cliff, poles) were red above a thin band of ground neighbours = not voxelized: I had excluded every VS with a `VSBones` buffer, but Fox uses it for static props; (2) 8.4M draws voxelized vs 2.7M skipped and flickering ground: my per-upload matrix cache ran out of slots; (3) triangular yellow patterns on terrain = coverage holes of single-voxel rasterization (needs a dilated read or conservative raster); (4) instanced draws are not hooked at all. Fixed in run 2: every VS with `cVSScene` is voxelized (characters too, the grid is rebuilt every frame), matrices cached by camera content, scene-upload lookup falls back across contexts, `DrawIndexedInstanced` hooked.
+
+### Feasibility run 2 (human 2026-10-08, night camp, 5 screenshots): PASSED
+
+**VERIFIED:** with every static VS voxelized, the instanced hook and camera-keyed matrices, the debug view is almost entirely green: terrain, rocks, trees, grass, fences, Snake. The remaining red is geometry thinner than a 0.5 m cell (telephone pole, fence post tops, barbed wire): single-sample rasterization misses it. Yellow triangles on slopes: the surface crosses several voxels per column, only the centre one is written; the other axes and a one-voxel dilation on read cover it. Built: hardware conservative rasterization (D3D11.3) with fallback. Not yet measured: GPU cost of the extra draws (human to report FPS on/off). Next if the cost is acceptable: albedo/normal capture into the volume, direct lighting injection, tracing.
+
+### Step 2 built (2026-10-08): ray-traced AO / sky shadowing against the voxel world
+
+`voxel_ao_cs.hlsl`: half-res, 12 cosine rays per pixel around the world-space normal, 16 steps each (packed near the surface) through the occupancy grid, hit weight 1 - t/reach; per-pixel ray rotation (IGN), the existing depth-aware GI blur/upsample smooths it, no history. Raises the occluded fraction (alpha) of the GI target, which the combine already applies to ambient (sun split by `ao_indirect_only`); works with GI off (same alpha-only path as ADR-0036's sky shadowing). Unlike ADR-0036 it sees off-screen roofs and walls because the occupancy comes from Fox's draws, not the depth buffer. Settings `[voxel_gi] rt_ao, rt_ao_strength, rt_ao_radius`, menu live. Limits: 0.5 m cells (no fine contact detail, SSILVB keeps that), lamps are scaled too (non-sun diffuse), thin geometry relies on conservative raster. Human test pending.
+
+### Step 3 built (2026-10-09): AO quality pass, applied to the ambient light only
+
+Human feedback on step 2 ("doesn't look bad, can be vastly improved"; blocky, noisy, wrong places darkened, too weak; priority: AO quality first). Changes: (1) occupancy -> smooth density volume (`voxel_dens_cs.hlsl`, R8 3D, self + 0.25 per face neighbour) traced with trilinear sampling and transmittance `exp(-k * sum(density * dt * (1 - t/reach)))` instead of binary hits; (2) 16 rays, edge-aware 5x5 blur by depth and normal at half res (`voxel_ao_blur_cs.hlsl`) and an edge-aware 4-tap upsample (still no history); (3) **applied at Fox's ambient upsample draw** (`BilateralUpscale2x2` `21753ba508632260`, FINDINGS "Ambient source"), which writes the whole ambient into both full-res light buffers before any lamp or the sun: a multiply-blend fullscreen pass (`voxel_ao_apply_ps.hlsl`) darkens ambient diffuse and 70 % of that on ambient specular, so lamps and sun are never dimmed and GI on/off is irrelevant; the step-2 combine-stage path was removed; (4) contrast power (default 1.5) and strength/reach sliders. Scene constants come from the upsample pass's own cPSScene when it holds the inverse view (else a CPU-inverted copy); logged which path. **HYPOTHESES to verify in game:** the upsample pass binds a 480-byte cPSScene at b2 and a full-res depth SRV (both found at run time; counters "Ambient passes run / skipped" in the menu). Human test pending.
+
+### Step 3 VERIFIED (human 2026-10-09): ambient AO runs
+
+After the depth fix (Fox binds its depth as R32G8X24 twice, depth view `R32_FLOAT_X8X24_TYPELESS` + stencil view; pick by view format), the log shows `voxel AO uses the upsample pass's own scene constants (inverse view)` and `voxel AO compiled`. Human: "It's working. Tons of improvements to make (like draw distance, some light leaks, etc) but it works." **Finding:** no `conservative rasterization` log line: `CreateRasterizerState2` with conservative raster is not available on the game's device (likely its feature level), so thin geometry relies on plain rasterization. Next: ADR-0039.
+
+### Honest limits
+
+Voxel size 25 cm to 2 m (nested levels) leaks light through thin walls; rooms never seen are empty; extra draws cost GPU time (estimate 1-3 ms for voxelization, spread: static chunks could be cached once voxelized, later); about 3-5 ms total for the full pipeline.
+
+---
+
+## ADR-0036 — "Pseudo-Lumen": a world-space radiance cache for off-screen and far-field indirect light
+
+**Status:** proposed (human 2026-10-08: "continue with the pseudo Lumen"); milestone 1 not started
+**Date:** 2026-10-08
+**Phase:** 5b/6 (ADR-0033 step 5 "ambient takeover", backlog B4)
+
+### Context
+
+What we have: SSILVB (screen-space bounce + AO, ADR-0029) on top of Fox's ambient (SH probe volumes + sky SH, half res, FINDINGS "Ambient source"). Its limits are the ones every screen-space method has: nothing off screen or behind the camera contributes, light that left the screen vanishes with a camera turn, and Fox's probe ambient is baked/coarse and ignores sun, lanterns and weather. The two blockers named when this was first discussed are now answered: (1) the ambient source is known; (2) a *world-space* cache needs **no motion vectors** (the grid does not move with the camera, only its window does), and the deferred passes hold the inverse view with the eye position (FINDINGS "cPSScene [8..11]"), so world positions are available per pixel.
+
+### Decision (what "pseudo-Lumen" means here)
+
+A camera-centred, toroidally addressed 3D radiance clipmap (not triangle tracing: this is D3D11 with no scene geometry):
+
+1. **Inject** (compute, every frame, ~1/4 of the pixels): world position from depth + inverse view, voxel index; accumulate this frame's *lit* surface radiance (Fox diffuse light x albedo, plus our shadowed sun and lamps) and a surface-presence/opacity weight in a uint fixed-point buffer (InterlockedAdd, D3D11 has no float atomics).
+2. **Resolve** (compute): blend the accumulation into a persistent RGBA16F volume (RGB radiance, A opacity) with an exponential history (rate by distance), clear slices that scroll out of the window, build 3-4 mips (clipmap levels: 1 m / 2 m / 4 m / 8 m voxels, ~64 voxels per side each).
+3. **Gather** (compute, half res, replaces/extends the SSILVB far term): per pixel 6 cones over the normal hemisphere marched through the mip chain (opacity-weighted, sky fallback = Fox's sky SH where a cone leaves the volume or finds no opacity). Result is added where SSILVB has no hit, and as the fallback for ambient takeover (scale Fox's probe term down by how well the cache covers the pixel).
+4. **Lights:** lanterns, lamps and fires already add into Fox's light buffer, so they feed the cache for free: that is the bounce from every light the human asked for. The local-light shadows (ADR-0035 B1) keep them from lighting through walls.
+
+### Milestones and gates
+
+| # | Work | Gate |
+|---|---|---|
+| M1 | Inject + resolve + a debug slice view (menu), world-position check | The slice shows the lit world where you stand and does not swim when the camera moves/turns (static world = static voxels) |
+| M2 | Gather (cones) added as a separate buffer, indirect-only view | Light from behind the camera / off screen visibly bounces onto shade; no flicker on camera turns |
+| M3 | Combine integration, ambient takeover scale, sky fallback | A/B vs Fox + SSILVB only; shade no longer flat; no light leaks through thin walls at gate distance |
+| M4 | Tuning, cost, per-area (Afghanistan / Africa / MB, day / night / rain) | cost <= 1.5 ms at 1440p; settings in menu with reset |
+
+### Risks (honest)
+
+- Light leaking through thin walls and foliage (voxel size 1 m): mitigated by opacity from depth, larger leak near coarse mips; will never be perfect.
+- Surfaces seen only from one side are cached from that side only: backfaces/inside rooms fill in over a few seconds of play, not instantly.
+- Cost: inject + resolve + 6-cone gather is the budget item. Fallback levers: half the cones, fewer clip levels, quarter-res gather.
+- Moving objects (Snake, enemies) smear into the cache: they are excluded by the object-velocity mask if available, else tolerated (low history rate near the camera).
+- Not hardware ray tracing and not Unreal's Lumen: no screen-independent specular reflections, no emissive meshes that never appear on screen.
+
+### Amendment 2026-10-08 — no temporal effects by default (human: "I'm trying to avoid smear/temporal effects")
+
+The cache is **per-frame by default**: the volume is rebuilt from this frame only (no history blend, no ghosting, nothing to smear). Gain: a far-field, noise-free bounce much wider than SSILVB's 5 m. Cost: no light from off screen or behind the camera. **Persistence is an opt-in menu toggle (default off)**: history only for static surfaces (objects excluded from injection), fast rate, and stored voxels are dropped where the new frame disagrees strongly (lamps, time of day, doors). M1 and M2 are built per-frame first; persistence is added at M3 only if the human judges the off-screen light worth any lag.
+
+### Amendment 2026-10-08 (2) — the human's reference is Skylighting (Community Shaders, Nexus SSE 139352)
+
+Human: "I meant something like this". Skylighting = **large-scale sky occlusion** (world-space ambient occlusion from the sky): a camera-centred grid of sky-visibility SH, baked progressively over frames by rasterizing static geometry from many sky directions, read by every lit surface, so ground under roofs, canopies and dense woods gets darker ambient; also used for wetness (no puddles under cover) and sky reflections. Dynamic objects only receive it. It is meant to be combined with SSGI (what we have: SSILVB). Fox's own ambient (baked SH probes) does not follow trees/roofs dynamically, which is why shade looks flat.
+Mapping to our plan: the grid built in M1 also stores a surface-presence (opacity) count per voxel; **M2 becomes "sky visibility"**: from each voxel march a set of upward directions through the grid (opacity-weighted) and store the visible fraction (+ dominant direction), then scale Fox's sky/probe ambient by it (M3 = ambient takeover, wetness/reflection occlusion later). Radiance bounce (M2b) is secondary.
+Limit of the per-frame mode (no history): only surfaces on screen fill the grid, so a canopy above the top of the screen is unknown when you look down at the ground under it. Skylighting avoids this with temporal accumulation (static geometry only). Honest recommendation: per-frame by default; for sky visibility the opt-in **persistence of static-only occupancy** (no radiance history, so nothing glows or smears, only "a surface was here") is the part worth enabling; to be judged by the human at M2.
+
+### Result 2026-10-08 — M1 passed, M2 not worth it, cache off by default
+
+M1 (human in game): grid lines stay glued to the world, the only magenta is the far background beyond the 9 m level window. M2 sky shadowing (built, per-frame): human judgement "the gains do not make up for the issues" (it fades when the roof is off screen, and it darkens lamp light too). **Decision:** `[radiance_cache] enable = 0` and `sky_occlusion = 0` by default; code stays in the tree (radiance_cache_cs.hlsl, sky_vis_cs.hlsl, radiance_cache.hlsli) for a possible persistent version later. Wide-range bounce from the cache (old M2b/M3) is not pursued: per-frame it sees the same screen as SSILVB, so the gain over SSILVB's 5 m is small for the cost.
+
+### First step proposed
+
+M1 only, with a debug view, so we can SEE whether world positions and the clipmap scroll are right before any lighting changes. No gameplay-visible change until M3.
+
+---
+
 ## ADR-0035 — Backlog from the first in-game test of soft shadows and shafts (human 2026-10-08), ordered
 
 **Status:** accepted as an ordering; each item gets its own ADR/gate when its turn comes

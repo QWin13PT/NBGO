@@ -285,6 +285,31 @@ static MenuFloatSetting g_menuFloats[] = {
     { "sun_shadow", "max_penumbra", &g_sunMaxPen, 0.5f },
     { "sun_shadow", "edge_contrast", &g_sunContrast, 2.0f },
     { "sun_shadow", "bias", &g_sunBias, 0.01f },
+    { "local_light_shadows", "strength", &g_llsStrength, 1.0f },
+    { "local_light_shadows", "voxel_shadows", &g_llsVoxel, 1.0f },
+    { "voxel_gi", "rt_ao_strength", &g_vxAoStrength, 1.0f },
+    { "voxel_gi", "rt_ao_radius", &g_vxAoRadius, 12.0f },
+    { "voxel_gi", "rt_ao_power", &g_vxAoPower, 1.5f },
+    { "voxel_gi", "rt_gi_intensity", &g_vxGiIntensity, 1.0f },
+    { "voxel_gi", "rt_gi_reach", &g_vxGiReach, 20.0f },
+    { "voxel_gi", "rt_sun_scale", &g_vxSunScale, 1.0f },
+    { "voxel_gi", "lamp_memory", &g_lampMemSec, 8.0f },
+    { "exposure", "strength", &g_expStrength, 0.6f },
+    { "exposure", "adapt_seconds", &g_expSeconds, 45.0f },
+    { "exposure", "max_darken", &g_expMinK, 0.15f },
+    { "voxel_gi", "rt_gi_ss_share", &g_vxSsShare, 0.35f },
+    { "voxel_gi", "multi_bounce", &g_vxMultiBounce, 0.6f },
+    { "voxel_gi", "rt_refl_strength", &g_vxReflStrength, 1.0f },
+    { "voxel_gi", "rt_refl_max_rough", &g_vxReflMaxRough, 0.7f },
+    { "voxel_gi", "rt_refl_cone", &g_vxReflCone, 1.0f },
+    { "voxel_gi", "rt_sky_scale", &g_vxSkyScale, 1.0f },
+    { "voxel_gi", "rt_lamp_scale", &g_vxLampScale, 1.0f },
+    { "local_light_shadows", "light_size", &g_llsLightSize, 0.15f },
+    { "radiance_cache", "sky_strength", &g_svStrength, 1.0f },
+    { "local_light_shadows", "max_ray", &g_llsRay, 1.0f },
+    { "local_light_shadows", "thickness", &g_llsThickness, 0.35f },
+    { "local_light_shadows", "light_body", &g_llsBody, 0.3f },
+    { "local_light_shadows", "bias", &g_llsBias, 0.03f },
     { "shafts", "intensity", &g_shaftIntensity, 2.0f },
     { "shafts", "density", &g_shaftDensity, 0.0008f },
     { "shafts", "fog_scale", &g_shaftFogScale, 1.5f },
@@ -384,6 +409,7 @@ static MenuIntSetting g_menuInts[] = {
     { "sun_shadow", "blocker_taps", &g_sunBlockerTaps, 12 },
     { "sun_shadow", "filter_taps", &g_sunFilterTaps, 16 },
     { "shafts", "steps", &g_shaftSteps, 16 },
+    { "local_light_shadows", "steps", &g_llsSteps, 24 },
     { "gi", "steps", &g_giSteps, 0 },
     { "gi", "rotations", &g_giRotations, 0 },
     { "gi", "ao_indirect_only", &g_giAoIndirect, 0 },
@@ -558,7 +584,7 @@ static void menu_reset_button(const char* section)
 
 // Master switch: every effect off (the game as Fox renders it) and back to how it was.
 static volatile int* const g_menuLiveSwitches[] = { &g_aoLive, &g_csLive, &g_giLive, &g_waterLive, &g_toneLive,
-    &g_gradeLive, &g_smaaLive, &g_dlaaLive, &g_bloomLive, &g_sunLive, &g_shaftLive };
+    &g_gradeLive, &g_smaaLive, &g_dlaaLive, &g_bloomLive, &g_sunLive, &g_shaftLive, &g_llsLive, &g_rcLive, &g_svLive, &g_vxLive, &g_vxAoLive, &g_vxGiLive, &g_vxLightLive, &g_vxReflLive };
 static int g_menuAllOff = 0;
 static int g_menuSavedLive[sizeof(g_menuLiveSwitches) / sizeof(g_menuLiveSwitches[0])];
 
@@ -775,6 +801,124 @@ static void menu_draw_ui(void)
         else
         {
             menu_off_note("[sun_shadow] enable = 1");
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Lantern and lamp shadows", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        menu_reset_button("local_light_shadows");
+        menu_about("Lanterns, lamps and fires that Fox draws without a shadow map get shadows from what is on screen: a short march through the depth buffer toward each light.",
+            "A lantern on a table darkens the ground under the table and throws shadows of the chair, boxes and Snake, instead of lighting everything through solid objects.");
+        if (g_llsEnable && !g_llsFailed && g_llsOurPs != NULL)
+        {
+            menu_live_toggle("On##lls", &g_llsLive);
+            ImGui::SliderFloat("Darkness##lls", &g_llsStrength, 0.0f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Voxel shadows (needs Voxel world probe)##lls", &g_llsVoxel, 0.0f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Flame size (m)##lls", &g_llsLightSize, 0.0f, 1.0f, "%.2f");
+            menu_help("Also traces each lamp's shadow through the voxelized world, so things off screen and characters walking past the light cast shadows too (resolution 0.5 m: thin objects become soft blobs, the screen-space part keeps fine detail). 0 = screen-space only.");
+            if (ImGui::TreeNode("Advanced##lls"))
+            {
+                ImGui::SliderFloat("Longest shadow (m)##lls", &g_llsRay, 0.5f, 20.0f, "%.1f");
+                ImGui::SliderFloat("Thickest blocker (m)##lls", &g_llsThickness, 0.05f, 3.0f, "%.2f");
+                ImGui::SliderFloat("Light body (m)##lls", &g_llsBody, 0.0f, 2.0f, "%.2f");
+                ImGui::SliderFloat("Bias (m)##lls", &g_llsBias, 0.005f, 0.3f, "%.3f");
+                ImGui::SliderInt("Steps##lls", &g_llsSteps, 4, 48);
+                menu_help("Longest shadow: how far from a surface toward the light the search goes. Thickest blocker: things thicker than this are treated as too big to be in front (walls far behind). Light body: the lantern housing around the flame never shadows. Raise Bias if surfaces shadow themselves.");
+                ImGui::TreePop();
+            }
+        }
+        else
+        {
+            menu_off_note("[local_light_shadows] enable = 1");
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Eye adaptation (slower, darker interiors)"))
+    {
+        menu_about("Fox brightens dark places at once (auto exposure), so interiors and night never look dark. This keeps a slow average of Fox's exposure, like your eyes' long-term adaptation, and darkens the image by how far the exposure jumped above it. Stay in the dark and your eyes slowly adapt.",
+            "Dark rooms, caves and shade read as dark when you enter them; light shafts and lamps stand out. Fox's own exposure meter is left untouched, so it does not fight back.");
+        bool expOn = g_expEnable != 0;
+        if (ImGui::Checkbox("On##exp", &expOn))
+        {
+            g_expEnable = expOn ? 1 : 0;
+        }
+        ImGui::SliderFloat("Strength##exp", &g_expStrength, 0.0f, 1.0f, "%.2f");
+        ImGui::SliderFloat("Adaptation time (s)##exp", &g_expSeconds, 1.0f, 600.0f, "%.0f");
+        ImGui::SliderFloat("Darkest factor##exp", &g_expMinK, 0.02f, 1.0f, "%.2f");
+        ImGui::Text("Fox exposure %.3f, darkening x%.2f", g_expFox, g_expK > 0.0f ? g_expK : 1.0f);
+        menu_help("Strength 0 = Fox's behaviour, 1 = no instant adaptation at all. Adaptation time = how long the eyes take to settle. Darkest factor = the most it may darken (0.15 = down to 15 %).");
+    }
+
+    if (ImGui::CollapsingHeader("Voxel world probe (experimental, ADR-0038)"))
+    {
+        menu_about("Feasibility test for ray-traced-style lighting: re-draws the static world (walls, floors, terrain, props) into a 3D grid so light can later be traced against geometry that is off screen or behind other things. Nothing is lit with it yet.",
+            "Not visible by itself. The debug view shows how complete the voxelized world is.");
+        if (g_vxEnable && !g_vxFailed && g_vxDebugCs != NULL)
+        {
+            menu_live_toggle("On##vx", &g_vxLive);
+            menu_live_toggle("Ray-traced shadowing of ambient light (AO + sky)##vxao", &g_vxAoLive);
+            ImGui::SliderFloat("Shadowing strength##vxao", &g_vxAoStrength, 0.0f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Reach (m)##vxao", &g_vxAoRadius, 1.0f, 60.0f, "%.1f");
+            ImGui::SliderFloat("Contrast##vxao", &g_vxAoPower, 0.5f, 4.0f, "%.2f");
+            ImGui::Text("Ambient passes run: %ld, skipped: %ld", (long)g_ambRuns, (long)g_ambMiss);
+            menu_live_toggle("Ray-traced bounce light (RTGI)##vxgi", &g_vxGiLive);
+            ImGui::SliderFloat("Bounce intensity##vxgi", &g_vxGiIntensity, 0.0f, 8.0f, "%.2f");
+            ImGui::SliderFloat("Bounce reach (m)##vxgi", &g_vxGiReach, 2.0f, 60.0f, "%.1f");
+            ImGui::SliderFloat("Screen-space bounce kept##vxgi", &g_vxSsShare, 0.0f, 1.0f, "%.2f");
+            menu_live_toggle("Light the voxel world (off-screen bounce)##vxl", &g_vxLightLive);
+            ImGui::SliderFloat("Sun on voxels##vxl", &g_vxSunScale, 0.0f, 4.0f, "%.2f");
+            ImGui::SliderFloat("Sky on voxels##vxl", &g_vxSkyScale, 0.0f, 4.0f, "%.2f");
+            ImGui::SliderFloat("Lamps on voxels##vxl", &g_vxLampScale, 0.0f, 4.0f, "%.2f");
+            ImGui::Text("Lamps captured: %ld (spot lights %ld)", (long)g_lampSeen, (long)g_lampSeenSpot);
+            ImGui::SliderFloat("Lamp memory (s)##vxl", &g_lampMemSec, 0.0f, 60.0f, "%.0f");
+            ImGui::SliderFloat("Second bounce##vxl", &g_vxMultiBounce, 0.0f, 1.0f, "%.2f");
+            menu_help("Lamp memory: a lamp keeps lighting the voxel world this many seconds after it leaves the view (Fox stops drawing it). A remembered lamp that is on screen but not drawn is dropped at once (switched off). Second bounce: light that bounced once bounces again in the same frame (no history), so rooms lit only indirectly get brighter and more colourful.");
+            menu_live_toggle("Ray-traced reflections (needs RTGI)##vxr", &g_vxReflLive);
+            ImGui::SliderFloat("Reflection strength##vxr", &g_vxReflStrength, 0.0f, 2.0f, "%.2f");
+            ImGui::SliderFloat("Roughest reflecting surface##vxr", &g_vxReflMaxRough, 0.05f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Reflection blur##vxr", &g_vxReflCone, 0.25f, 3.0f, "%.2f");
+            menu_help("Reflections traced through the lit voxel world: shiny and wet surfaces reflect walls, buildings and props that are off screen or hidden, and stop reflecting open sky under roofs and cover. Uses Fox's own material response (gloss, fresnel), so rougher surfaces get blurrier reflections. Voxels are coarse: sharp mirrors stay as Fox draws them.");
+            menu_help("The voxel world remembers the colour and direction of every surface you have seen (surface data only, never light) and lights it every frame with the sun (shadows traced through the voxels), the sky and every lamp Fox draws this frame. Bounce light then also comes from surfaces behind you or off screen. Surfaces on screen keep Fox's exact light.");
+            menu_help("Bounce rays are traced through the voxelized world: lantern and sun light bounce off walls, floors and props onto nearby surfaces, and walls or roofs block it even when they are off screen. Cone-traced (6 wide cones through the pre-averaged voxel light): smooth, no grain, no history. Screen-space bounce kept = how much of the screen-space GI bounce stays on top (it sees the same light; 1 = both in full, too bright). GI hotkey bounce-only view shows it.");
+            menu_help("Rays are traced from every pixel against the voxelized world, so ground under roofs, overhangs, canopy and walls that are off screen or hidden still get darker ambient light (Fox's baked ambient does not know about them). No history: nothing smears. Reach = how far a blocker still counts. It darkens only Fox's ambient light (lamps and the sun are not touched) and works with GI on or off. Contrast sharpens the shadowing. Resolution is 0.5 m, so fine contact shadows still come from the screen-space AO.");
+            bool vdbg = g_vxDebug != 0;
+            if (ImGui::Checkbox("Show the voxels (debug)##vx", &vdbg))
+            {
+                g_vxDebug = vdbg ? 1 : 0;
+            }
+            ImGui::Text("Draws voxelized: %ld (instanced %ld, tessellated %ld), no camera copy: %ld, no GS: %ld", (long)g_vxDraws,
+                (long)g_vxInstanced, (long)g_vxTess, (long)g_vxMissNoUpload, (long)g_vxNoGs);
+            menu_help("Needs Indirect light (GI) on. Press the GI hotkey (F3) until the view shows only the bounce light. Green = the visible surface sits in a filled voxel (good), yellow = a neighbouring voxel is filled (off by one), red = hole (the voxelizer missed it), black = sky or beyond 512 m. Brighter = finer level (0.25 m near you), darker = coarser (out to 8 m cells). Characters are not voxelized, so they show red. Walk around and turn: the colours must stay glued to the world.");
+        }
+        else
+        {
+            menu_off_note("[voxel_gi] enable = 1 (and [gi] enable = 1)");
+        }
+    }
+
+    if (ImGui::CollapsingHeader("World light cache (experimental)"))
+    {
+        menu_about("A 3D map of the lit world around you that stays glued to the world (no history, no smear). This first step only fills it; later steps use it for sky shadowing under roofs and trees and for light bouncing from off screen.",
+            "Not visible yet. Turn on the debug view to check it.");
+        if (g_rcEnable && !g_rcFailed && g_rcInjectCs != NULL)
+        {
+            menu_live_toggle("On##rc", &g_rcLive);
+            if (g_svEnable && !g_svFailed && g_svBuildCs != NULL)
+            {
+                menu_live_toggle("Sky shadowing under roofs and trees##sv", &g_svLive);
+                ImGui::SliderFloat("Sky shadowing strength##sv", &g_svStrength, 0.0f, 1.0f, "%.2f");
+                menu_help("Ground and walls under roofs, overhangs and tree canopy get darker ambient light because less sky reaches them (Fox's baked ambient does not follow them). Only surfaces visible on screen count (nothing is remembered), so a roof above the top of the screen is not seen. Use the GI hotkey AO-only view to see it.");
+            }
+            bool dbg = g_rcDebug != 0;
+            if (ImGui::Checkbox("Show the cache (debug)##rc", &dbg))
+            {
+                g_rcDebug = dbg ? 1 : 0;
+            }
+            menu_help("Needs Indirect light (GI) on. Press the GI hotkey (F3) until the view shows only the bounce light: you see the cache painted on the world with 1 m grid lines. The lines must stay stuck to the ground and walls when you walk and turn. Magenta = a surface the cache has no voxel for; green/blue tint = coarser 3 m / 9 m levels farther away.");
+        }
+        else
+        {
+            menu_off_note("[radiance_cache] enable = 1 (and [gi] enable = 1)");
         }
     }
 

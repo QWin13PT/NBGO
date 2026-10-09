@@ -8,6 +8,9 @@
 #include <d3d11_4.h>
 #include <d3d11shader.h>
 #include <d3dcompiler.h>
+#include <algorithm>
+#include <string>
+#include <vector>
 #include <dxgi.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -270,6 +273,76 @@ static int g_sunBlockerTaps = 12;
 static int g_sunFilterTaps = 16;
 static float g_sunBias = 0.01f;        // receiver bias (m)
 // Light shafts (ADR-0034): [shafts]. Runs next to GI at the lighting combine (needs [gi] and [tonemap] on).
+// Local-light shadows (screen space) for the lights Fox draws without a shadow map: [local_light_shadows].
+static int g_llsEnable = 0;
+static volatile int g_llsLive = 0;
+static volatile int g_llsFailed = 0;
+static float g_llsStrength = 1.0f;     // 0..1 how dark the shadow is
+static float g_llsRay = 1.0f;          // longest shadow ray (m)
+static float g_llsThickness = 0.35f;   // occluders thicker than this (m) are ignored
+static int g_llsSteps = 24;
+static float g_llsBody = 0.3f;         // radius (m) around the light centre that never shadows (its lantern)
+static float g_llsBias = 0.03f;        // m
+// World radiance cache (ADR-0036 M1, per-frame): [radiance_cache]. Rides on the GI pass (needs [gi] on).
+// Voxel world probe (ADR-0038 feasibility): [voxel_gi]. Needs [gi] on for its debug view and per-frame clear.
+static int g_vxEnable = 0;
+static volatile int g_vxLive = 0;
+static volatile int g_vxDebug = 0;
+static volatile int g_vxFailed = 0;
+static volatile LONG g_ambRuns = 0;         // voxel AO passes run on the ambient light
+static volatile LONG g_ambMiss = 0;         // skipped (no depth / scene constants / normal yet)
+static ID3D11ShaderResourceView* g_densSrv = NULL;   // density volume (voxel_dens_cs.hlsl), rebuilt each frame at the ambient draw
+static ID3D11SamplerState* g_aoSmp = NULL;
+static volatile DWORD g_densTick = 0;                  // GetTickCount() of the last build
+static float g_llsVoxel = 1.0f;                       // 0..1 how much voxel-traced shadows count for lamps ([local_light_shadows] voxel_shadows)
+static float g_vxAoPower = 1.5f;
+static volatile int g_vxGiLive = 0;         // RTGI through the voxel world (ADR-0039 step 5): [voxel_gi] rt_gi
+static float g_vxGiIntensity = 1.0f;
+static float g_vxGiReach = 20.0f;           // metres
+static float g_llsLightSize = 0.15f;        // lamp source radius (m) for the soft voxel penumbra
+static volatile int g_vxLightLive = 0;      // light the voxels: sun + sky + lamps (ADR-0039 steps 3-4): [voxel_gi] rt_light
+static volatile int g_vxReflLive = 0;       // voxel reflections (ADR-0039 step 6): [voxel_gi] rt_refl
+static float g_vxReflStrength = 1.0f;
+static float g_vxReflMaxRough = 0.7f;
+static float g_vxReflCone = 1.0f;
+static ID3D11ShaderResourceView* g_sunMatSrv[4] = { NULL, NULL, NULL, NULL };   // sun PS t1 specular G-buffer, t9 fresnel LUT, t10 material table, t15 sky reflection map
+static int g_vrfRanThisFrame = 0;
+// Slower eye adaptation ([exposure]): the combine darkens by (slow exposure / Fox exposure)^strength.
+static int g_expEnable = 1;
+static float g_expStrength = 0.6f;
+static float g_expSeconds = 45.0f;
+static float g_expMinK = 0.15f;
+static float g_expK = 0.0f;            // factor sent to the combine (0 = off)
+static double g_expLogSlow = 0.0;
+static LARGE_INTEGER g_expLast = {};
+static float g_expFox = 0.0f;   // last Fox exposure (menu)
+static float g_vxSsShare = 0.35f;           // share of the screen-space GI bounce kept while RTGI runs
+static float g_lampMemSec = 8.0f;           // lamp memory: seconds a lamp keeps lighting the voxels after Fox stops drawing it
+static float g_vxMultiBounce = 0.6f;        // second bounce in the voxel lighting (0 = off)
+static float g_vxSunScale = 1.0f;
+static float g_vxSkyScale = 1.0f;
+static float g_vxLampScale = 1.0f;
+static ID3D11Buffer* g_lampBuf = NULL;           // 32 x 144 bytes: cPSLight of each lamp drawn this frame
+static ID3D11UnorderedAccessView* g_lampUav = NULL;
+static ID3D11ShaderResourceView* g_lampSrv = NULL;
+static volatile LONG g_lampNext[3] = { 0, 0, 0 };   // per list: 0 points, 1 SSLighting2 spots, 2 Lighting_*_NA spots
+static volatile LONG g_lampSeen = 0;          // lamps captured (menu)
+static volatile LONG g_lampSeenSpot = 0;
+static std::unordered_map<void*, int>* g_lampTypes = NULL;   // Fox light PS -> list, classified at creation by its source name
+static SRWLOCK g_lampLock = SRWLOCK_INIT;
+static int g_lampLogged = 0;
+           // contrast of the darkening
+static volatile int g_vxAoLive = 0;         // ray-traced AO against the voxel world (ADR-0038 step 2): [voxel_gi] rt_ao
+static float g_vxAoStrength = 1.0f;         // 0..1
+static float g_vxAoRadius = 12.0f;           // metres
+static int g_rcEnable = 0;
+static int g_svEnable = 0;               // sky shadowing from the cache: [radiance_cache] sky_occlusion
+static volatile int g_svLive = 0;
+static volatile int g_svFailed = 0;
+static float g_svStrength = 1.0f;       // 0..1 how much the sky visibility darkens ambient
+static volatile int g_rcLive = 0;
+static volatile int g_rcDebug = 0;   // paint the cache into the GI target (F3 "bounce only" view)
+static volatile int g_rcFailed = 0;
 static int g_shaftEnable = 0;
 static volatile int g_shaftLive = 0;
 static volatile int g_shaftFailed = 0;
@@ -467,6 +540,16 @@ static int sun_armed(void)
     return g_sunEnable;
 }
 
+static int lls_armed(void)
+{
+    return g_llsEnable;
+}
+
+static int vx_armed(void)
+{
+    return g_vxEnable;
+}
+
 static int tone_armed(void)
 {
     return g_toneProbe;
@@ -489,7 +572,8 @@ static int combine_ext_armed(void)
 
 static int combine_extras_live(void)
 {
-    return (g_giLive && !g_giFailed) || (g_shaftLive && !g_shaftFailed) || water_combine_wanted();
+    return (g_giLive && !g_giFailed) || (g_shaftLive && !g_shaftFailed) || (g_svLive && !g_svFailed) || (g_vxLive && g_vxGiLive) ||
+        water_combine_wanted();
 }
 
 static int hud_armed(void)
@@ -508,7 +592,7 @@ static void water_on_create_vs(const void* bytecode, SIZE_T length, ID3D11Vertex
 static int replacements_armed(void)
 {
     return ao_armed() || bloom_armed() || grade_armed() || tone_armed() || smaa_armed() || cs_armed() || gi_armed() || hud_armed() ||
-        dlaa_armed() || water_armed() || g_menuEnable || sun_armed();
+        dlaa_armed() || water_armed() || g_menuEnable || sun_armed() || lls_armed() || vx_armed();
 }
 
 static void log_core(const char* line);
@@ -1792,6 +1876,79 @@ static void dump_ps_asm(const void* bytecode, SIZE_T length, uint64_t hash, cons
     text->Release();
 }
 
+// Voxel lighting (ADR-0039): which Fox pixel shaders draw lamps, and which attenuation they use. Reflection finds shaders with the
+// 176-byte cPSLight; the disassembly's source file name tells the family (all variants, including ones never captured, such as
+// the spot without shadow map the flashlight may use).
+static void lamp_classify(const void* bytes, SIZE_T size, void* ps)
+{
+    ID3D11ShaderReflection* refl = NULL;
+    ID3D11ShaderReflectionConstantBuffer* cb;
+    D3D11_SHADER_BUFFER_DESC bd = {};
+    ID3DBlob* text = NULL;
+    char src[96] = "";
+    int type = -1;
+    if (bytes == NULL || size == 0 || ps == NULL ||
+        FAILED(D3DReflect(bytes, size, __uuidof(ID3D11ShaderReflection), (void**)&refl)) || refl == NULL)
+    {
+        return;
+    }
+    cb = refl->GetConstantBufferByName("cPSLight");
+    int isLight = cb != NULL && SUCCEEDED(cb->GetDesc(&bd)) && bd.Size == 176;
+    refl->Release();
+    if (!isLight || FAILED(D3DDisassemble(bytes, size, 0, NULL, &text)) || text == NULL)
+    {
+        return;
+    }
+    asm_source_name((const char*)text->GetBufferPointer(), text->GetBufferSize(), src, sizeof(src));
+    text->Release();
+    if (strstr(src, "Stencil") != NULL || strstr(src, "_SH") != NULL || strstr(src, "Sky") != NULL)
+    {
+        return;
+    }
+    if (strstr(src, "Spot") != NULL)
+    {
+        type = strstr(src, "SSLighting2") != NULL ? 1 : 2;
+    }
+    else if (strstr(src, "Point") != NULL)
+    {
+        type = 0;
+    }
+    if (type < 0)
+    {
+        return;
+    }
+    AcquireSRWLockExclusive(&g_lampLock);
+    if (g_lampTypes == NULL)
+    {
+        g_lampTypes = new std::unordered_map<void*, int>();
+    }
+    (*g_lampTypes)[ps] = type;
+    ReleaseSRWLockExclusive(&g_lampLock);
+    if (g_lampLogged < 24)
+    {
+        char line[200];
+        ++g_lampLogged;
+        sprintf_s(line, sizeof(line), "mgsvcs_core: voxel lighting lamp shader %s -> list %d", src, type);
+        log_core(line);
+    }
+}
+
+static int lamp_type(void* ps)
+{
+    int t = -1;
+    AcquireSRWLockShared(&g_lampLock);
+    if (g_lampTypes != NULL)
+    {
+        std::unordered_map<void*, int>::const_iterator it = g_lampTypes->find(ps);
+        if (it != g_lampTypes->end())
+        {
+            t = it->second;
+        }
+    }
+    ReleaseSRWLockShared(&g_lampLock);
+    return t;
+}
+
 static void maybe_dump_ps_asm(const void* bytecode, SIZE_T length)
 {
     uint64_t hash;
@@ -2021,6 +2178,7 @@ static unsigned char shader_class(void* shader)
 typedef HRESULT(STDMETHODCALLTYPE* CreateVertexShaderFn)(ID3D11Device* self, const void* bytecode, SIZE_T length,
     ID3D11ClassLinkage* linkage, ID3D11VertexShader** out);
 static CreateVertexShaderFn g_origCreateVs = NULL;
+static void vx_classify_vs(void* shader, const void* bytes, SIZE_T size);
 
 static HRESULT STDMETHODCALLTYPE HookCreateVertexShader(ID3D11Device* self, const void* bytecode, SIZE_T length,
     ID3D11ClassLinkage* linkage, ID3D11VertexShader** out)
@@ -2029,6 +2187,7 @@ static HRESULT STDMETHODCALLTYPE HookCreateVertexShader(ID3D11Device* self, cons
     if (SUCCEEDED(hr) && out != NULL && *out != NULL)
     {
         classify_shader(*out, bytecode, length, 1);
+        vx_classify_vs(*out, bytecode, length);
         water_on_create_vs(bytecode, length, *out);
     }
     return hr;
@@ -2147,6 +2306,9 @@ static ID3D11ShaderResourceView* cs_mask_view_srv(void);
 static ID3D11ShaderResourceView* gi_view_srv(void);
 static void cs_on_sun_created(ID3D11Device* device, ID3D11PixelShader* ps, uint64_t hash);
 static void sun_on_created(ID3D11Device* device, ID3D11PixelShader* ps, uint64_t hash);
+static void amb_on_created(ID3D11PixelShader* ps);
+static void amb_after_draw(ID3D11DeviceContext* ctx);
+static void lls_on_created(ID3D11Device* device, ID3D11PixelShader* ps);
 
 static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
     ID3D11Device* self,
@@ -2207,6 +2369,20 @@ static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
             {
                 cs_on_sun_created(self, *out_shader, sun_hash);
             }
+        }
+        if (!g_inCreateMagenta && vx_armed() && bytecode != NULL && length != 0 && out_shader != NULL && *out_shader != NULL)
+        {
+            lamp_classify(bytecode, length, *out_shader);
+        }
+        if (!g_inCreateMagenta && vx_armed() && bytecode != NULL && length != 0 && out_shader != NULL &&
+            *out_shader != NULL && fnv1a64(bytecode, (size_t)length) == 0x21753ba508632260ull)
+        {
+            amb_on_created(*out_shader);
+        }
+        if (!g_inCreateMagenta && lls_armed() && bytecode != NULL && length != 0 && out_shader != NULL &&
+            *out_shader != NULL && fnv1a64(bytecode, (size_t)length) == 0xba4c81e1f2d4e250ull)
+        {
+            lls_on_created(self, *out_shader);
         }
         if (!g_inCreateMagenta && sun_armed() && bytecode != NULL && length != 0 && out_shader != NULL &&
             *out_shader != NULL)
@@ -3594,6 +3770,11 @@ static const int kMaxDlaaCamLines = 600;
 static int g_dlaaCamFullLogged = 0;
 static int g_dlaaCamMissLogged = 0;
 
+static int scene_capture_armed(void)
+{
+    return g_dlaaCamera || g_dlaaEnable || g_vxEnable || g_expEnable;
+}
+
 static int is_scene_cb(ID3D11Resource* res)
 {
     D3D11_RESOURCE_DIMENSION kind = D3D11_RESOURCE_DIMENSION_UNKNOWN;
@@ -3659,6 +3840,25 @@ static int load_scene_upload(ID3D11DeviceContext* ctx, ID3D11Resource* res, floa
     return found;
 }
 
+// Same buffer uploaded on another context: newest copy (the scene constants are the same for the whole G-buffer pass).
+static int load_scene_upload_any(ID3D11Resource* res, float* out)
+{
+    LONG best = -1;
+    int found = 0;
+    AcquireSRWLockShared(&g_sceneLock);
+    for (size_t i = 0; i < kMaxSceneUploads; ++i)
+    {
+        if (g_sceneUploads[i].buffer == res && g_sceneUploads[i].serial > best)
+        {
+            best = g_sceneUploads[i].serial;
+            memcpy(out, g_sceneUploads[i].bytes, kSceneCbBytes);
+            found = 1;
+        }
+    }
+    ReleaseSRWLockShared(&g_sceneLock);
+    return found;
+}
+
 static float halton(LONG index, LONG base)
 {
     float f = 1.0f;
@@ -3685,7 +3885,7 @@ static HRESULT STDMETHODCALLTYPE HookMap(ID3D11DeviceContext* self, ID3D11Resour
 {
     MapFn orig = reinterpret_cast<MapFn>(find_vtable_orig(g_mapOrig, self));
     HRESULT hr = orig != NULL ? orig(self, res, sub, type, flags, mapped) : E_FAIL;
-    if (SUCCEEDED(hr) && (g_dlaaCamera || g_dlaaEnable) && type != D3D11_MAP_READ && mapped != NULL && mapped->pData != NULL &&
+    if (SUCCEEDED(hr) && scene_capture_armed() && type != D3D11_MAP_READ && mapped != NULL && mapped->pData != NULL &&
         is_scene_cb(res))
     {
         t_mapCtx = self;
@@ -3716,7 +3916,7 @@ static void STDMETHODCALLTYPE HookUpdateSubresource(ID3D11DeviceContext* self, I
     const D3D11_BOX* box, const void* data, UINT row, UINT depth)
 {
     UpdateSubresourceFn orig = reinterpret_cast<UpdateSubresourceFn>(find_vtable_orig(g_updateOrig, self));
-    if ((g_dlaaCamera || g_dlaaEnable) && box == NULL && data != NULL && is_scene_cb(res))
+    if (scene_capture_armed() && box == NULL && data != NULL && is_scene_cb(res))
     {
         store_scene_upload(self, res, data);
     }
@@ -5115,9 +5315,9 @@ static int smaa_draw(ID3D11DeviceContext* ctx, DrawFn draw, UINT count, UINT sta
 // ---------------------------------------------------------------------------
 // GPU profiler (ADR-0035 A3): timestamp queries around our own passes, read back a few frames later and shown in the
 // menu (Performance). Fox records on deferred contexts; queries recorded there resolve once the command list ran.
-enum { PROF_SUN, PROF_BEND, PROF_GI, PROF_SHAFTS, PROF_COMBINE, PROF_COUNT };
+enum { PROF_SUN, PROF_BEND, PROF_GI, PROF_SHAFTS, PROF_RC, PROF_VXAO, PROF_COMBINE, PROF_COUNT };
 static const char* const kProfNames[PROF_COUNT] = { "Sun pass (Fox's or ours)", "Contact-shadow mask (Bend)",
-    "Indirect light (GI)", "Light shafts", "Lighting combine (tonemap + extras)" };
+    "Indirect light (GI)", "Light shafts", "Voxel RTGI (inject + light voxels + bounce rays)", "Voxel AO (density + rays + apply)", "Lighting combine (tonemap + extras)" };
 struct ProfQuery
 {
     ID3D11Query* dj;
@@ -5932,6 +6132,152 @@ static int sun_bind(ID3D11DeviceContext* ctx, ID3D11PixelShader* ours)
     return 1;
 }
 
+// ---------------------------------------------------------------------------
+// Local-light shadows without a shadow map (ADR-0035 B1 route 2). Fox draws most lanterns, lamps and fires with
+// SSLighting2_Point_NoShadow (ba4c81e1f2d4e250): no shadow at all. local_light_ps.hlsl is that shader (Fox-exact at
+// strength 0, tests/emu/light_emu.cpp) plus a short march through the depth buffer toward the light centre. At those
+// draws we bind our PS and its settings (b12) in place of Fox's.
+static ID3D11PixelShader* g_llsFoxPs = NULL;
+static ID3D11PixelShader* g_llsOurPs = NULL;
+static ID3D11Buffer* g_llsCb = NULL;
+static float g_llsCbVals[8] = { -1.0f, 0, 0, 0, 0, 0, 0, 0 };
+static SRWLOCK g_llsLock = SRWLOCK_INIT;
+static int g_llsLoggedDraw = 0;
+
+static void lls_on_created(ID3D11Device* device, ID3D11PixelShader* ps)
+{
+    ID3DBlob* blob = NULL;
+    if (!lls_armed() || device == NULL || ps == NULL || g_llsFoxPs != NULL)
+    {
+        return;
+    }
+    g_llsFoxPs = ps;
+    g_llsFoxPs->AddRef();
+    g_inCreateMagenta = 1;
+    if (!cs_compile(device, "local_light_ps.hlsl", "ps_5_0", NULL, &blob) ||
+        FAILED(g_origCreatePs(device, blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &g_llsOurPs)))
+    {
+        g_llsOurPs = NULL;
+        g_llsFailed = 1;
+        log_core("mgsvcs_core: local light shadows disabled (shader build failed, Fox's lights stay)");
+    }
+    else
+    {
+        log_core("mgsvcs_core: local light shadows compiled (point light, no shadow map variant)");
+    }
+    if (blob != NULL)
+    {
+        blob->Release();
+    }
+    g_inCreateMagenta = 0;
+}
+
+static ID3D11Buffer* lls_settings_cb(ID3D11Device* dev)
+{
+    float v[8];
+    ID3D11Buffer* out;
+    v[0] = g_llsStrength;
+    v[1] = g_llsRay;
+    v[2] = g_llsThickness;
+    v[3] = (float)g_llsSteps;
+    v[4] = g_llsBody;
+    v[5] = g_llsBias;
+    v[6] = (g_llsVoxel > 0.0f && g_densSrv != NULL && GetTickCount() - g_densTick < 500) ? g_llsVoxel : 0.0f;
+    v[7] = g_llsLightSize;
+    AcquireSRWLockExclusive(&g_llsLock);
+    if (g_llsCb == NULL || memcmp(v, g_llsCbVals, sizeof(v)) != 0)
+    {
+        D3D11_BUFFER_DESC bd = {};
+        D3D11_SUBRESOURCE_DATA init = {};
+        ID3D11Buffer* nb = NULL;
+        bd.ByteWidth = sizeof(v);
+        bd.Usage = D3D11_USAGE_IMMUTABLE;
+        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        init.pSysMem = v;
+        if (SUCCEEDED(dev->CreateBuffer(&bd, &init, &nb)))
+        {
+            if (g_llsCb != NULL)
+            {
+                g_llsCb->Release();
+            }
+            g_llsCb = nb;
+            memcpy(g_llsCbVals, v, sizeof(v));
+        }
+    }
+    out = g_llsCb;
+    if (out != NULL)
+    {
+        out->AddRef();
+    }
+    ReleaseSRWLockExclusive(&g_llsLock);
+    return out;
+}
+
+// Returns 1 when it drew this light with our shader.
+static int lls_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c)
+{
+    ID3D11Device* dev = NULL;
+    ID3D11Buffer* cb = NULL;
+    ID3D11Buffer* old12 = NULL;
+    ID3D11PixelShader* fox;
+    if (!g_llsEnable || g_llsLive <= 0 || g_llsFailed || g_llsOurPs == NULL || fn == NULL || g_origPSSet == NULL ||
+        t_lastPsCtx != ctx || t_lastPs == NULL || t_lastPs != g_llsFoxPs)
+    {
+        return 0;
+    }
+    fox = t_lastPs;
+    ctx->GetDevice(&dev);
+    if (dev != NULL)
+    {
+        cb = lls_settings_cb(dev);
+        dev->Release();
+    }
+    if (cb == NULL)
+    {
+        return 0;
+    }
+    ID3D11ShaderResourceView* oldDens = NULL;
+    ID3D11SamplerState* oldSmp = NULL;
+    int voxel = g_llsVoxel > 0.0f && g_densSrv != NULL && g_aoSmp != NULL && GetTickCount() - g_densTick < 500;
+    ctx->PSGetConstantBuffers(12, 1, &old12);
+    ctx->PSSetConstantBuffers(12, 1, &cb);
+    if (voxel)
+    {
+        ctx->PSGetShaderResources(20, 1, &oldDens);
+        ctx->PSGetSamplers(13, 1, &oldSmp);
+        ctx->PSSetShaderResources(20, 1, &g_densSrv);
+        ctx->PSSetSamplers(13, 1, &g_aoSmp);
+    }
+    g_origPSSet(ctx, g_llsOurPs, NULL, 0);
+    issue(ctx, fn, a, b, c);
+    g_origPSSet(ctx, fox, NULL, 0);
+    if (voxel)
+    {
+        ctx->PSSetShaderResources(20, 1, &oldDens);
+        ctx->PSSetSamplers(13, 1, &oldSmp);
+        if (oldDens != NULL)
+        {
+            oldDens->Release();
+        }
+        if (oldSmp != NULL)
+        {
+            oldSmp->Release();
+        }
+    }
+    ctx->PSSetConstantBuffers(12, 1, &old12);
+    cb->Release();
+    if (old12 != NULL)
+    {
+        old12->Release();
+    }
+    if (!g_llsLoggedDraw)
+    {
+        g_llsLoggedDraw = 1;
+        log_core("mgsvcs_core: local light shadows drew a light (first)");
+    }
+    return 1;
+}
+
 // Returns 1 when the sun draw was redirected through contact shadows.
 static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c, int indexed)
 {
@@ -6177,6 +6523,18 @@ static ID3D11Texture2D* g_shaftTex = NULL;                   // half res RGBA16F
 static ID3D11UnorderedAccessView* g_shaftUav = NULL;
 static ID3D11ShaderResourceView* g_shaftSrv = NULL;
 static int g_shaftRanLogged = 0;
+static ID3D11ComputeShader* g_vxDebugCs = NULL;    // voxel_debug_cs.hlsl
+static ID3D11ComputeShader* g_vgInjectCs = NULL;   // voxel_rad_inject_cs.hlsl
+static ID3D11ComputeShader* g_vgGatherCs = NULL;   // voxel_gi_cs.hlsl
+static ID3D11ComputeShader* g_vgBlurCs = NULL;     // voxel_gi_blur_cs.hlsl
+static ID3D11ComputeShader* g_vlCs = NULL;         // voxel_light_cs.hlsl
+static ID3D11ComputeShader* g_vrfCs = NULL;        // voxel_refl_cs.hlsl
+static ID3D11ComputeShader* g_vlampCs = NULL;      // voxel_lamps_cs.hlsl
+static ID3D11ComputeShader* g_vbCs = NULL;         // voxel_bounce_cs.hlsl
+static ID3D11ComputeShader* g_rcInjectCs = NULL;   // radiance_cache_cs.hlsl
+static ID3D11ComputeShader* g_rcDebugCs = NULL;
+static ID3D11ComputeShader* g_svBuildCs = NULL;    // sky_vis_cs.hlsl
+static ID3D11ComputeShader* g_svApplyCs = NULL;
 static const UINT kShaftPsSlot = 22;                         // unused by Fox's combine and by our caustics (t17..t21)
 static UINT g_giW = 0;
 static UINT g_giH = 0;
@@ -6287,6 +6645,72 @@ static void gi_prepare(ID3D11Device* device)
             log_core("mgsvcs_core: gi compiled (SSILVB + blur)");
         }
     }
+    if (g_rcEnable && gi_armed())
+    {
+        g_rcInjectCs = gi_compile_cs(device, "radiance_cache_cs.hlsl", macros);
+        macros[0].Name = "RC_DEBUG";
+        macros[0].Definition = "1";
+        g_rcDebugCs = gi_compile_cs(device, "radiance_cache_cs.hlsl", macros);
+        macros[0].Name = NULL;
+        macros[0].Definition = NULL;
+        if (g_svEnable)
+        {
+            macros[0].Name = "SV_BUILD";
+            macros[0].Definition = "1";
+            g_svBuildCs = gi_compile_cs(device, "sky_vis_cs.hlsl", macros);
+            macros[0].Name = "SV_APPLY";
+            g_svApplyCs = gi_compile_cs(device, "sky_vis_cs.hlsl", macros);
+            macros[0].Name = NULL;
+            macros[0].Definition = NULL;
+            if (g_svBuildCs == NULL || g_svApplyCs == NULL)
+            {
+                g_svFailed = 1;
+                log_core("mgsvcs_core: sky shadowing disabled (shader build failed)");
+            }
+            else
+            {
+                log_core("mgsvcs_core: sky shadowing compiled");
+            }
+        }
+        if (g_rcInjectCs == NULL || g_rcDebugCs == NULL)
+        {
+            g_rcFailed = 1;
+            log_core("mgsvcs_core: radiance cache disabled (shader build failed)");
+        }
+        else
+        {
+            log_core("mgsvcs_core: radiance cache compiled");
+        }
+    }
+    if (g_vxEnable && gi_armed())
+    {
+        g_vxDebugCs = gi_compile_cs(device, "voxel_debug_cs.hlsl", macros);
+        g_vgInjectCs = gi_compile_cs(device, "voxel_rad_inject_cs.hlsl", macros);
+        g_vgGatherCs = gi_compile_cs(device, "voxel_gi_cs.hlsl", macros);
+        g_vgBlurCs = gi_compile_cs(device, "voxel_gi_blur_cs.hlsl", macros);
+        g_vlCs = gi_compile_cs(device, "voxel_light_cs.hlsl", macros);
+        g_vrfCs = gi_compile_cs(device, "voxel_refl_cs.hlsl", macros);
+        g_vlampCs = gi_compile_cs(device, "voxel_lamps_cs.hlsl", macros);
+        g_vbCs = gi_compile_cs(device, "voxel_bounce_cs.hlsl", macros);
+        if (g_vlampCs == NULL || g_vbCs == NULL)
+        {
+            log_core("mgsvcs_core: lamp memory / multi-bounce disabled (shader build failed)");
+        }
+        if (g_vrfCs == NULL)
+        {
+            log_core("mgsvcs_core: voxel reflections disabled (shader build failed)");
+        }
+        if (g_vgInjectCs == NULL || g_vgGatherCs == NULL || g_vgBlurCs == NULL || g_vlCs == NULL)
+        {
+            g_vgGatherCs = NULL;
+            log_core("mgsvcs_core: RTGI disabled (shader build failed)");
+        }
+        if (g_vxDebugCs == NULL)
+        {
+            g_vxFailed = 1;
+            log_core("mgsvcs_core: voxel probe disabled (debug shader build failed)");
+        }
+    }
     if (g_shaftEnable)
     {
         g_shaftCs = gi_compile_cs(device, "sun_shafts_cs.hlsl", macros);
@@ -6316,6 +6740,11 @@ static void gi_note_sun_draw(ID3D11DeviceContext* ctx)
     ID3D11Buffer* light = NULL;
     ctx->PSGetShaderResources(3, 1, &sh);
     ctx->PSGetSamplers(15, 1, &smp);
+    ID3D11ShaderResourceView* mats[4] = { NULL, NULL, NULL, NULL };
+    ctx->PSGetShaderResources(1, 1, &mats[0]);
+    ctx->PSGetShaderResources(9, 1, &mats[1]);
+    ctx->PSGetShaderResources(10, 1, &mats[2]);
+    ctx->PSGetShaderResources(15, 1, &mats[3]);
     ctx->PSGetConstantBuffers(3, 1, &light);
     AcquireSRWLockExclusive(&g_giLock);
     gi_release((IUnknown**)&g_giNormalSrv);
@@ -6324,6 +6753,11 @@ static void gi_note_sun_draw(ID3D11DeviceContext* ctx)
     g_sunShadowSrv = sh;
     gi_release((IUnknown**)&g_sunShadowSmp);
     g_sunShadowSmp = smp;
+    for (int i = 0; i < 4; ++i)
+    {
+        gi_release((IUnknown**)&g_sunMatSrv[i]);
+        g_sunMatSrv[i] = mats[i];   // keeps the reference from PSGetShaderResources
+    }
     if (light != NULL)
     {
         D3D11_BUFFER_DESC ld = {};
@@ -6545,6 +6979,734 @@ static void gi_run_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* const 
     gi_release((IUnknown**)&oldUav);
 }
 
+// ---------------------------------------------------------------------------
+// World radiance cache, milestone 1 (ADR-0036), per-frame: a camera-centred, world-anchored 3D grid (3 levels) filled
+// every frame from the lit screen (radiance_cache_cs.hlsl). The debug pass paints what the cache holds at each
+// visible surface (1 m grid lines) into the GI target so the F3 "bounce only" view shows whether it is right.
+static const UINT kRcVoxels = 64 * 32 * 64 * 3;   // 3 levels x 64 x 32 x 64, 16 bytes each
+static ID3D11Buffer* g_rcBuf = NULL;
+static ID3D11UnorderedAccessView* g_rcUav = NULL;
+static ID3D11ShaderResourceView* g_rcSrv = NULL;
+static int g_rcRanLogged = 0;
+
+static int rc_ensure(ID3D11Device* dev)
+{
+    D3D11_BUFFER_DESC bd = {};
+    D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+    if (g_rcBuf != NULL)
+    {
+        return 1;
+    }
+    bd.ByteWidth = kRcVoxels * 16;
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+    ud.Format = DXGI_FORMAT_R32_TYPELESS;
+    ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    ud.Buffer.NumElements = kRcVoxels * 4;
+    ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+    sd.Format = DXGI_FORMAT_R32_TYPELESS;
+    sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
+    sd.BufferEx.NumElements = kRcVoxels * 4;
+    sd.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
+    if (FAILED(dev->CreateBuffer(&bd, NULL, &g_rcBuf)) || FAILED(dev->CreateUnorderedAccessView(g_rcBuf, &ud, &g_rcUav)) ||
+        FAILED(dev->CreateShaderResourceView(g_rcBuf, &sd, &g_rcSrv)))
+    {
+        gi_release((IUnknown**)&g_rcSrv);
+        gi_release((IUnknown**)&g_rcUav);
+        gi_release((IUnknown**)&g_rcBuf);
+        g_rcFailed = 1;
+        log_core("mgsvcs_core: radiance cache disabled (buffer creation failed)");
+        return 0;
+    }
+    return 1;
+}
+
+// in4 = depth, normal, diffuse light, albedo (as for the GI gather). Saves/restores what it touches.
+static void rc_run_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* const in4[4], ID3D11Buffer* sceneCb, int debug)
+{
+    ID3D11ComputeShader* oldCs = NULL;
+    ID3D11ClassInstance* oldInst[16];
+    UINT oldInstCount = 16;
+    ID3D11Buffer* oldCb2 = NULL;
+    ID3D11Buffer* oldCb13 = NULL;
+    ID3D11ShaderResourceView* oldSrv[5] = { NULL, NULL, NULL, NULL, NULL };
+    ID3D11UnorderedAccessView* oldUav = NULL;
+    ID3D11ShaderResourceView* nullSrv[5] = { NULL, NULL, NULL, NULL, NULL };
+    ID3D11ShaderResourceView* srv[5];
+    ID3D11UnorderedAccessView* nullUav = NULL;
+    const UINT zero4[4] = { 0, 0, 0, 0 };
+    UINT gx;
+    UINT gy;
+
+    ctx->CSGetShader(&oldCs, oldInst, &oldInstCount);
+    ctx->CSGetConstantBuffers(2, 1, &oldCb2);
+    ctx->CSGetConstantBuffers(13, 1, &oldCb13);
+    ctx->CSGetShaderResources(0, 5, oldSrv);
+    ctx->CSGetUnorderedAccessViews(0, 1, &oldUav);
+    ctx->CSSetConstantBuffers(2, 1, &sceneCb);
+    ctx->CSSetConstantBuffers(13, 1, &g_giCb);
+    srv[0] = in4[0];
+    srv[1] = NULL;
+    srv[2] = in4[2];
+    srv[3] = in4[3];
+    srv[4] = debug ? g_rcSrv : NULL;
+    ctx->CSSetShaderResources(0, 5, srv);
+    if (!debug)
+    {
+        gx = ((g_giW * 2 + 3) / 4 + 7) / 8;
+        gy = ((g_giH * 2 + 3) / 4 + 7) / 8;
+        ctx->ClearUnorderedAccessViewUint(g_rcUav, zero4);
+        ctx->CSSetShader(g_rcInjectCs, NULL, 0);
+        ctx->CSSetUnorderedAccessViews(0, 1, &g_rcUav, NULL);
+    }
+    else
+    {
+        gx = (g_giW + 7) / 8;
+        gy = (g_giH + 7) / 8;
+        ctx->CSSetShader(g_rcDebugCs, NULL, 0);
+        ctx->CSSetUnorderedAccessViews(0, 1, &g_giUav[1], NULL);
+    }
+    ctx->Dispatch(gx, gy, 1);
+    ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
+    ctx->CSSetShaderResources(0, 5, nullSrv);
+    ctx->CSSetShader(oldCs, oldInst, oldInstCount);
+    ctx->CSSetConstantBuffers(2, 1, &oldCb2);
+    ctx->CSSetConstantBuffers(13, 1, &oldCb13);
+    ctx->CSSetShaderResources(0, 5, oldSrv);
+    ctx->CSSetUnorderedAccessViews(0, 1, &oldUav, NULL);
+    if (oldCs != NULL)
+    {
+        oldCs->Release();
+    }
+    for (UINT i = 0; i < oldInstCount && i < 16; ++i)
+    {
+        if (oldInst[i] != NULL)
+        {
+            oldInst[i]->Release();
+        }
+    }
+    gi_release((IUnknown**)&oldCb2);
+    gi_release((IUnknown**)&oldCb13);
+    for (int i = 0; i < 5; ++i)
+    {
+        gi_release((IUnknown**)&oldSrv[i]);
+    }
+    gi_release((IUnknown**)&oldUav);
+}
+
+// Sky visibility (ADR-0036 M2): build (per voxel, 16 upward rays through the cache) + apply (per half-res pixel: raises
+// the occluded fraction in the GI target). Reads this frame's cache only: no history.
+static ID3D11Texture3D* g_svTex = NULL;
+static ID3D11UnorderedAccessView* g_svUav = NULL;
+static ID3D11ShaderResourceView* g_svSrv = NULL;
+static ID3D11SamplerState* g_svSmp = NULL;
+static int g_svRanLogged = 0;
+
+static int sv_ensure(ID3D11Device* dev)
+{
+    D3D11_TEXTURE3D_DESC td = {};
+    D3D11_SAMPLER_DESC sd = {};
+    if (g_svTex != NULL)
+    {
+        return 1;
+    }
+    td.Width = 64;
+    td.Height = 32;
+    td.Depth = 128;
+    td.MipLevels = 1;
+    td.Format = DXGI_FORMAT_R16_FLOAT;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.MaxLOD = D3D11_FLOAT32_MAX;
+    if (FAILED(dev->CreateTexture3D(&td, NULL, &g_svTex)) || FAILED(dev->CreateUnorderedAccessView(g_svTex, NULL, &g_svUav)) ||
+        FAILED(dev->CreateShaderResourceView(g_svTex, NULL, &g_svSrv)) || FAILED(dev->CreateSamplerState(&sd, &g_svSmp)))
+    {
+        gi_release((IUnknown**)&g_svSmp);
+        gi_release((IUnknown**)&g_svSrv);
+        gi_release((IUnknown**)&g_svUav);
+        gi_release((IUnknown**)&g_svTex);
+        g_svFailed = 1;
+        log_core("mgsvcs_core: sky shadowing disabled (volume creation failed)");
+        return 0;
+    }
+    return 1;
+}
+
+static void sv_run_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* const in4[4], ID3D11Buffer* sceneCb)
+{
+    ID3D11ComputeShader* oldCs = NULL;
+    ID3D11ClassInstance* oldInst[16];
+    UINT oldInstCount = 16;
+    ID3D11Buffer* oldCb2 = NULL;
+    ID3D11Buffer* oldCb12 = NULL;
+    ID3D11Buffer* oldCb13 = NULL;
+    ID3D11ShaderResourceView* oldSrv[5] = { NULL, NULL, NULL, NULL, NULL };
+    ID3D11SamplerState* oldSmp = NULL;
+    ID3D11UnorderedAccessView* oldUav = NULL;
+    ID3D11ShaderResourceView* nullSrv[5] = { NULL, NULL, NULL, NULL, NULL };
+    ID3D11ShaderResourceView* srv[5];
+    ID3D11UnorderedAccessView* nullUav = NULL;
+
+    ctx->CSGetShader(&oldCs, oldInst, &oldInstCount);
+    ctx->CSGetConstantBuffers(2, 1, &oldCb2);
+    ctx->CSGetConstantBuffers(12, 1, &oldCb12);
+    ctx->CSGetConstantBuffers(13, 1, &oldCb13);
+    ctx->CSGetShaderResources(0, 5, oldSrv);
+    ctx->CSGetSamplers(0, 1, &oldSmp);
+    ctx->CSGetUnorderedAccessViews(0, 1, &oldUav);
+    ctx->CSSetConstantBuffers(2, 1, &sceneCb);
+    ctx->CSSetConstantBuffers(12, 1, &g_giParamsCb);
+    ctx->CSSetConstantBuffers(13, 1, &g_giCb);
+
+    // 1) build: 64 x 32 x (64 x 2 levels) voxels
+    srv[0] = NULL;
+    srv[1] = NULL;
+    srv[2] = NULL;
+    srv[3] = NULL;
+    srv[4] = g_rcSrv;
+    ctx->CSSetShaderResources(0, 5, srv);
+    ctx->CSSetShader(g_svBuildCs, NULL, 0);
+    ctx->CSSetUnorderedAccessViews(0, 1, &g_svUav, NULL);
+    ctx->Dispatch(64 / 4, 32 / 4, 128 / 4);
+
+    // 2) apply: depth, normal, blurred GI, visibility -> raw GI target
+    ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
+    ctx->CSSetShaderResources(0, 5, nullSrv);
+    srv[0] = in4[0];
+    srv[1] = in4[1];
+    srv[2] = g_giSrv[1];
+    srv[3] = g_svSrv;
+    srv[4] = NULL;
+    ctx->CSSetShaderResources(0, 5, srv);
+    ctx->CSSetSamplers(0, 1, &g_svSmp);
+    ctx->CSSetShader(g_svApplyCs, NULL, 0);
+    ctx->CSSetUnorderedAccessViews(0, 1, &g_giUav[0], NULL);
+    ctx->Dispatch((g_giW + 7) / 8, (g_giH + 7) / 8, 1);
+
+    ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
+    ctx->CSSetShaderResources(0, 5, nullSrv);
+    ctx->CSSetShader(oldCs, oldInst, oldInstCount);
+    ctx->CSSetConstantBuffers(2, 1, &oldCb2);
+    ctx->CSSetConstantBuffers(12, 1, &oldCb12);
+    ctx->CSSetConstantBuffers(13, 1, &oldCb13);
+    ctx->CSSetShaderResources(0, 5, oldSrv);
+    ctx->CSSetSamplers(0, 1, &oldSmp);
+    ctx->CSSetUnorderedAccessViews(0, 1, &oldUav, NULL);
+    if (oldCs != NULL)
+    {
+        oldCs->Release();
+    }
+    for (UINT i = 0; i < oldInstCount && i < 16; ++i)
+    {
+        if (oldInst[i] != NULL)
+        {
+            oldInst[i]->Release();
+        }
+    }
+    gi_release((IUnknown**)&oldCb2);
+    gi_release((IUnknown**)&oldCb12);
+    gi_release((IUnknown**)&oldCb13);
+    for (int i = 0; i < 5; ++i)
+    {
+        gi_release((IUnknown**)&oldSrv[i]);
+    }
+    gi_release((IUnknown**)&oldSmp);
+    gi_release((IUnknown**)&oldUav);
+}
+
+// ---------------------------------------------------------------------------
+// Voxel world probe (ADR-0038 feasibility): occupancy buffer + its debug view. The static G-buffer draws are re-issued into it
+// by vx_after_draw (further down); this part owns the buffer and paints/clears it at the lighting combine.
+static const UINT kVxVoxels = 128 * 64 * 128 * 6 / 32;   // occupancy words: 6 levels, one bit per voxel
+static ID3D11Buffer* g_vxBuf = NULL;
+static ID3D11UnorderedAccessView* g_vxUav = NULL;
+static ID3D11ShaderResourceView* g_vxSrv = NULL;
+static volatile LONG g_vxDraws = 0;     // static draws re-issued since start
+static volatile LONG g_vxMissNoUpload = 0;   // no CPU copy of the scene constants found for the bound buffer
+static volatile LONG g_vxInstanced = 0;      // instanced static draws voxelized
+static volatile LONG g_vxTess = 0;     // tessellated draws voxelized by the 3-axis path
+static volatile LONG g_vxNoGs = 0;     // draws skipped: no matching GS
+static volatile LONG g_vxMiss = 0;      // static draws skipped (no CPU copy of the scene upload / no free slot)
+static int g_vxRanLogged = 0;
+
+static int vx_ensure(ID3D11Device* dev)
+{
+    D3D11_BUFFER_DESC bd = {};
+    D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+    if (g_vxBuf != NULL)
+    {
+        return 1;
+    }
+    bd.ByteWidth = kVxVoxels * 4;
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+    ud.Format = DXGI_FORMAT_R32_TYPELESS;
+    ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    ud.Buffer.NumElements = kVxVoxels;
+    ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+    sd.Format = DXGI_FORMAT_R32_TYPELESS;
+    sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
+    sd.BufferEx.NumElements = kVxVoxels;
+    sd.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
+    if (FAILED(dev->CreateBuffer(&bd, NULL, &g_vxBuf)) || FAILED(dev->CreateUnorderedAccessView(g_vxBuf, &ud, &g_vxUav)) ||
+        FAILED(dev->CreateShaderResourceView(g_vxBuf, &sd, &g_vxSrv)))
+    {
+        gi_release((IUnknown**)&g_vxSrv);
+        gi_release((IUnknown**)&g_vxUav);
+        gi_release((IUnknown**)&g_vxBuf);
+        g_vxFailed = 1;
+        log_core("mgsvcs_core: voxel probe disabled (buffer creation failed)");
+        return 0;
+    }
+    return 1;
+}
+
+// Debug view: paints "is the visible surface inside an occupied voxel" into the blurred GI target.
+static void vx_debug_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* const in4[4], ID3D11Buffer* sceneCb)
+{
+    ID3D11ComputeShader* oldCs = NULL;
+    ID3D11ClassInstance* oldInst[16];
+    UINT oldInstCount = 16;
+    ID3D11Buffer* oldCb2 = NULL;
+    ID3D11Buffer* oldCb13 = NULL;
+    ID3D11ShaderResourceView* oldSrv[5] = { NULL, NULL, NULL, NULL, NULL };
+    ID3D11UnorderedAccessView* oldUav = NULL;
+    ID3D11ShaderResourceView* nullSrv[5] = { NULL, NULL, NULL, NULL, NULL };
+    ID3D11ShaderResourceView* srv[5];
+    ID3D11UnorderedAccessView* nullUav = NULL;
+
+    ctx->CSGetShader(&oldCs, oldInst, &oldInstCount);
+    ctx->CSGetConstantBuffers(2, 1, &oldCb2);
+    ctx->CSGetConstantBuffers(13, 1, &oldCb13);
+    ctx->CSGetShaderResources(0, 5, oldSrv);
+    ctx->CSGetUnorderedAccessViews(0, 1, &oldUav);
+    ctx->CSSetConstantBuffers(2, 1, &sceneCb);
+    ctx->CSSetConstantBuffers(13, 1, &g_giCb);
+    srv[0] = in4[0];
+    srv[1] = NULL;
+    srv[2] = NULL;
+    srv[3] = NULL;
+    srv[4] = g_vxSrv;
+    ctx->CSSetShaderResources(0, 5, srv);
+    ctx->CSSetShader(g_vxDebugCs, NULL, 0);
+    ctx->CSSetUnorderedAccessViews(0, 1, &g_giUav[1], NULL);
+    ctx->Dispatch((g_giW + 7) / 8, (g_giH + 7) / 8, 1);
+    ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
+    ctx->CSSetShaderResources(0, 5, nullSrv);
+    ctx->CSSetShader(oldCs, oldInst, oldInstCount);
+    ctx->CSSetConstantBuffers(2, 1, &oldCb2);
+    ctx->CSSetConstantBuffers(13, 1, &oldCb13);
+    ctx->CSSetShaderResources(0, 5, oldSrv);
+    ctx->CSSetUnorderedAccessViews(0, 1, &oldUav, NULL);
+    if (oldCs != NULL)
+    {
+        oldCs->Release();
+    }
+    for (UINT i = 0; i < oldInstCount && i < 16; ++i)
+    {
+        if (oldInst[i] != NULL)
+        {
+            oldInst[i]->Release();
+        }
+    }
+    gi_release((IUnknown**)&oldCb2);
+    gi_release((IUnknown**)&oldCb13);
+    for (int i = 0; i < 5; ++i)
+    {
+        gi_release((IUnknown**)&oldSrv[i]);
+    }
+    gi_release((IUnknown**)&oldUav);
+}
+
+// ---------------------------------------------------------------------------
+// RTGI, first version (ADR-0039 step 5): at the lighting combine, this frame's lit screen is injected into a coarse radiance grid
+// (voxel_rad_inject_cs.hlsl), bounce rays per half-res pixel are traced through the voxel density volume (voxel_gi_cs.hlsl), then
+// blurred edge-aware and added to the GI target (voxel_gi_blur_cs.hlsl). Per frame, no history.
+static const UINT kVgCells = 6 * 64 * 32 * 64;          // radiance grid: 6 levels x 64x32x64
+static const UINT kVgRadBytes = kVgCells * 40;            // per-frame accumulation (voxel_rad.hlsli VR_ACC_STRIDE)
+static ID3D11Buffer* g_vsBuf = NULL;                       // persistent surface grid, 16 bytes per slot
+static ID3D11UnorderedAccessView* g_vsUav = NULL;
+static ID3D11Buffer* g_vlBuf = NULL;                       // lit grid, 8 bytes per cell
+static ID3D11UnorderedAccessView* g_vlUav = NULL;
+static ID3D11ShaderResourceView* g_vlSrv = NULL;
+static ID3D11Buffer* g_vlParamCb = NULL;
+static int g_vsNeedClear = 0;
+static ID3D11ShaderResourceView* g_vsSrv = NULL;          // surface grid, read by the multi-bounce pass
+static ID3D11Buffer* g_ltBuf = NULL;                       // lamp memory: 128 x 96 bytes, world space
+static ID3D11UnorderedAccessView* g_ltUav = NULL;
+static ID3D11ShaderResourceView* g_ltSrv = NULL;
+static ID3D11Buffer* g_vl2Buf = NULL;                      // lit grid after the second bounce (gather + reflections read it)
+static ID3D11UnorderedAccessView* g_vl2Uav = NULL;
+static ID3D11ShaderResourceView* g_vl2Srv = NULL;
+static ID3D11Buffer* g_lmParamCb = NULL;
+static ID3D11Buffer* g_vbParamCb = NULL;
+static DWORD g_vxStartTick = 0;
+static ID3D11Buffer* g_vrBuf = NULL;
+static ID3D11UnorderedAccessView* g_vrUav = NULL;
+static ID3D11ShaderResourceView* g_vrSrv = NULL;
+static ID3D11Texture2D* g_vgTex = NULL;
+static ID3D11UnorderedAccessView* g_vgUav = NULL;
+static ID3D11ShaderResourceView* g_vgSrv = NULL;
+static UINT g_vgW = 0;
+static UINT g_vgH = 0;
+static ID3D11Buffer* g_vgParamCb = NULL;
+static int g_vgRanLogged = 0;
+static ID3D11Texture2D* g_vrfTex = NULL;           // half res RGBA16F: reflection change to the specular light
+static ID3D11UnorderedAccessView* g_vrfUav = NULL;
+static ID3D11ShaderResourceView* g_vrfSrv = NULL;
+static ID3D11Buffer* g_vrfParamCb = NULL;
+
+static int vg_ensure(ID3D11Device* dev)
+{
+    if (g_vrBuf == NULL)
+    {
+        D3D11_BUFFER_DESC bd = {};
+        D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+        D3D11_BUFFER_DESC cb = {};
+        bd.ByteWidth = kVgRadBytes;
+        bd.Usage = D3D11_USAGE_DEFAULT;
+        bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+        ud.Format = DXGI_FORMAT_R32_TYPELESS;
+        ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+        ud.Buffer.NumElements = kVgRadBytes / 4;
+        ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+        sd.Format = DXGI_FORMAT_R32_TYPELESS;
+        sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
+        sd.BufferEx.NumElements = kVgRadBytes / 4;
+        sd.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
+        cb.ByteWidth = 16;
+        cb.Usage = D3D11_USAGE_DEFAULT;
+        cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        int okb = SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_vrBuf)) && SUCCEEDED(dev->CreateUnorderedAccessView(g_vrBuf, &ud, &g_vrUav)) &&
+            SUCCEEDED(dev->CreateShaderResourceView(g_vrBuf, &sd, &g_vrSrv)) && SUCCEEDED(dev->CreateBuffer(&cb, NULL, &g_vgParamCb)) &&
+            SUCCEEDED(dev->CreateBuffer(&cb, NULL, &g_vlParamCb));
+        // persistent surface grid (zeroed once: valid flag 0), lit grid, lamp list
+        bd.ByteWidth = kVgCells * 16;
+        ud.Buffer.NumElements = kVgCells * 4;
+        sd.BufferEx.NumElements = kVgCells * 4;
+        okb = okb && SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_vsBuf)) && SUCCEEDED(dev->CreateUnorderedAccessView(g_vsBuf, &ud, &g_vsUav)) &&
+            SUCCEEDED(dev->CreateShaderResourceView(g_vsBuf, &sd, &g_vsSrv));
+        bd.ByteWidth = kVgCells * 8;
+        ud.Buffer.NumElements = kVgCells * 2;
+        sd.BufferEx.NumElements = kVgCells * 2;
+        okb = okb && SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_vlBuf)) && SUCCEEDED(dev->CreateUnorderedAccessView(g_vlBuf, &ud, &g_vlUav)) &&
+            SUCCEEDED(dev->CreateShaderResourceView(g_vlBuf, &sd, &g_vlSrv));
+        okb = okb && SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_vl2Buf)) && SUCCEEDED(dev->CreateUnorderedAccessView(g_vl2Buf, &ud, &g_vl2Uav)) &&
+            SUCCEEDED(dev->CreateShaderResourceView(g_vl2Buf, &sd, &g_vl2Srv));
+        bd.ByteWidth = 128 * 96;   // lamp memory
+        ud.Buffer.NumElements = 128 * 24;
+        sd.BufferEx.NumElements = 128 * 24;
+        okb = okb && SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_ltBuf)) && SUCCEEDED(dev->CreateUnorderedAccessView(g_ltBuf, &ud, &g_ltUav)) &&
+            SUCCEEDED(dev->CreateShaderResourceView(g_ltBuf, &sd, &g_ltSrv)) && SUCCEEDED(dev->CreateBuffer(&cb, NULL, &g_lmParamCb)) &&
+            SUCCEEDED(dev->CreateBuffer(&cb, NULL, &g_vbParamCb));
+        g_vxStartTick = GetTickCount();
+        bd.ByteWidth = 3 * 32 * 176;   // three lamp lists
+        ud.Buffer.NumElements = 3 * 32 * 44;
+        sd.BufferEx.NumElements = 3 * 32 * 44;
+        okb = okb && SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_lampBuf)) && SUCCEEDED(dev->CreateUnorderedAccessView(g_lampBuf, &ud, &g_lampUav)) &&
+            SUCCEEDED(dev->CreateShaderResourceView(g_lampBuf, &sd, &g_lampSrv));
+        g_vsNeedClear = okb;   // zeroed on the drawing context at the next run (the immediate context is not thread-safe)
+        if (!okb)
+        {
+            g_vxGiLive = 0;
+            log_core("mgsvcs_core: RTGI disabled (buffer creation failed)");
+            return 0;
+        }
+    }
+    if (g_vgW != g_giW || g_vgH != g_giH || g_vgTex == NULL)
+    {
+        D3D11_TEXTURE2D_DESC td = {};
+        gi_release((IUnknown**)&g_vgSrv);
+        gi_release((IUnknown**)&g_vgUav);
+        gi_release((IUnknown**)&g_vgTex);
+        td.Width = g_giW;
+        td.Height = g_giH;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(dev->CreateTexture2D(&td, NULL, &g_vgTex)) || FAILED(dev->CreateUnorderedAccessView(g_vgTex, NULL, &g_vgUav)) ||
+            FAILED(dev->CreateShaderResourceView(g_vgTex, NULL, &g_vgSrv)))
+        {
+            g_vxGiLive = 0;
+            log_core("mgsvcs_core: RTGI disabled (target creation failed)");
+            return 0;
+        }
+        gi_release((IUnknown**)&g_vrfSrv);
+        gi_release((IUnknown**)&g_vrfUav);
+        gi_release((IUnknown**)&g_vrfTex);
+        if (SUCCEEDED(dev->CreateTexture2D(&td, NULL, &g_vrfTex)))
+        {
+            dev->CreateUnorderedAccessView(g_vrfTex, NULL, &g_vrfUav);
+            dev->CreateShaderResourceView(g_vrfTex, NULL, &g_vrfSrv);
+        }
+        if (g_vrfParamCb == NULL)
+        {
+            D3D11_BUFFER_DESC cb = {};
+            cb.ByteWidth = 16;
+            cb.Usage = D3D11_USAGE_DEFAULT;
+            cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            dev->CreateBuffer(&cb, NULL, &g_vrfParamCb);
+        }
+        g_vgW = g_giW;
+        g_vgH = g_giH;
+    }
+    return 1;
+}
+
+// in4 = depth, normal, diffuse light, albedo. Writes base GI + voxel bounce into the raw GI slot (g_giUav[0]).
+static void vg_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* const in4[4], ID3D11Buffer* sceneCb)
+{
+    ID3D11ComputeShader* oldCs = NULL;
+    ID3D11ClassInstance* oldInst[16];
+    UINT oldInstCount = 16;
+    ID3D11Buffer* oldCb[3] = { NULL, NULL, NULL };   // b2, b12, b13
+    ID3D11ShaderResourceView* oldSrv[10] = {};
+    ID3D11SamplerState* oldSmp = NULL;
+    ID3D11UnorderedAccessView* oldUav[2] = { NULL, NULL };
+    ID3D11Buffer* oldCb11 = NULL;
+    ID3D11ShaderResourceView* nullSrv[10] = {};
+    ID3D11UnorderedAccessView* nullUav[2] = { NULL, NULL };
+    ID3D11ShaderResourceView* srv[10] = {};
+    const UINT zero4[4] = { 0, 0, 0, 0 };
+    float p[4] = { g_vxGiIntensity, g_vxGiReach, 0.35f, g_vxSsShare };
+    float lp[4] = { g_vxLightLive ? g_vxSkyScale : 0.0f, g_vxLightLive ? g_vxLampScale : 0.0f, g_vxLightLive ? g_vxSunScale : 0.0f, 0.0f };
+    UINT fw = g_giW * 2;
+    UINT fh = g_giH * 2;
+
+    ctx->UpdateSubresource(g_vgParamCb, 0, NULL, p, 0, 0);
+    ctx->UpdateSubresource(g_vlParamCb, 0, NULL, lp, 0, 0);
+    if (g_vsNeedClear)
+    {
+        ctx->ClearUnorderedAccessViewUint(g_vsUav, zero4);
+        ctx->ClearUnorderedAccessViewUint(g_lampUav, zero4);
+        ctx->ClearUnorderedAccessViewUint(g_ltUav, zero4);
+        g_vsNeedClear = 0;
+    }
+    ctx->CSGetShader(&oldCs, oldInst, &oldInstCount);
+    ctx->CSGetConstantBuffers(2, 1, &oldCb[0]);
+    ctx->CSGetConstantBuffers(11, 1, &oldCb11);
+    ctx->CSGetConstantBuffers(12, 1, &oldCb[1]);
+    ctx->CSGetConstantBuffers(13, 1, &oldCb[2]);
+    ctx->CSGetShaderResources(0, 10, oldSrv);
+    ctx->CSGetSamplers(0, 1, &oldSmp);
+    ctx->CSGetUnorderedAccessViews(0, 2, oldUav);
+    ctx->CSSetConstantBuffers(2, 1, &sceneCb);
+    ctx->CSSetConstantBuffers(12, 1, &g_vgParamCb);
+    ctx->CSSetConstantBuffers(13, 1, &g_giCb);
+    ctx->CSSetSamplers(0, 1, &g_aoSmp);
+    // 1) inject
+    ctx->ClearUnorderedAccessViewUint(g_vrUav, zero4);
+    for (int i = 0; i < 8; ++i)
+    {
+        srv[i] = NULL;
+    }
+    srv[0] = in4[0];
+    srv[1] = in4[1];
+    srv[2] = in4[2];
+    srv[3] = in4[3];
+    ctx->CSSetShaderResources(0, 8, srv);
+    ctx->CSSetShader(g_vgInjectCs, NULL, 0);
+    ctx->CSSetUnorderedAccessViews(0, 1, &g_vrUav, NULL);
+    ctx->Dispatch((fw / 2 + 7) / 8, (fh / 2 + 7) / 8, 1);
+    ctx->CSSetUnorderedAccessViews(0, 1, nullUav, NULL);
+    ctx->CSSetShaderResources(0, 8, nullSrv);
+    // 1b) lamp memory: merge this frame's lamps into the world-space table (voxel_lamps_cs.hlsl, one thread)
+    if (g_vlampCs != NULL && g_ltUav != NULL)
+    {
+        float lm[4] = { (float)(GetTickCount() - g_vxStartTick) * 0.001f, g_lampMemSec, 0.0f, 0.0f };
+        ctx->UpdateSubresource(g_lmParamCb, 0, NULL, lm, 0, 0);
+        for (int i = 0; i < 10; ++i)
+        {
+            srv[i] = NULL;
+        }
+        srv[7] = g_lampSrv;
+        ctx->CSSetShaderResources(0, 10, srv);
+        ctx->CSSetConstantBuffers(12, 1, &g_lmParamCb);
+        ctx->CSSetShader(g_vlampCs, NULL, 0);
+        ctx->CSSetUnorderedAccessViews(0, 1, &g_ltUav, NULL);
+        ctx->Dispatch(1, 1, 1);
+        ctx->CSSetUnorderedAccessViews(0, 1, nullUav, NULL);
+        ctx->CSSetShaderResources(0, 10, nullSrv);
+    }
+    // 2) light the voxel world: surface memory + sun / sky / lamps (voxel_light_cs.hlsl)
+    {
+        ID3D11UnorderedAccessView* uav2[2] = { g_vsUav, g_vlUav };
+        for (int i = 0; i < 8; ++i)
+        {
+            srv[i] = NULL;
+        }
+        srv[5] = g_densSrv;
+        srv[6] = g_vrSrv;
+        srv[7] = g_ltSrv;
+        ctx->CSSetShaderResources(0, 8, srv);
+        ctx->CSSetConstantBuffers(11, 1, &g_sunLightCopy);
+        ctx->CSSetConstantBuffers(12, 1, &g_vlParamCb);
+        ctx->CSSetShader(g_vlCs, NULL, 0);
+        ctx->CSSetUnorderedAccessViews(0, 2, uav2, NULL);
+        ctx->Dispatch(64 / 4, 32 / 4, 64 * 6 / 4);
+        ctx->CSSetUnorderedAccessViews(0, 2, nullUav, NULL);
+        ctx->CSSetShaderResources(0, 8, nullSrv);
+        ctx->CSSetConstantBuffers(12, 1, &g_vgParamCb);
+    }
+    // 2a) second bounce inside the voxel lighting (voxel_bounce_cs.hlsl): lit -> lit2
+    ID3D11ShaderResourceView* litFinal = g_vlSrv;
+    if (g_vbCs != NULL && g_vl2Uav != NULL && g_vsSrv != NULL)
+    {
+        float mb[4] = { g_vxLightLive ? g_vxMultiBounce : 0.0f, g_vxGiReach, 0.0f, 0.0f };
+        ctx->UpdateSubresource(g_vbParamCb, 0, NULL, mb, 0, 0);
+        for (int i = 0; i < 10; ++i)
+        {
+            srv[i] = NULL;
+        }
+        srv[5] = g_densSrv;
+        srv[6] = g_vlSrv;
+        srv[9] = g_vsSrv;
+        ctx->CSSetShaderResources(0, 10, srv);
+        ctx->CSSetConstantBuffers(12, 1, &g_vbParamCb);
+        ctx->CSSetShader(g_vbCs, NULL, 0);
+        ctx->CSSetUnorderedAccessViews(0, 1, &g_vl2Uav, NULL);
+        ctx->Dispatch(64 / 4, 32 / 4, 64 * 6 / 4);
+        ctx->CSSetUnorderedAccessViews(0, 1, nullUav, NULL);
+        ctx->CSSetShaderResources(0, 10, nullSrv);
+        ctx->CSSetConstantBuffers(12, 1, &g_vgParamCb);
+        litFinal = g_vl2Srv;
+    }
+    // 2b) reflections through the lit voxel world (voxel_refl_cs.hlsl)
+    g_vrfRanThisFrame = 0;
+    if (g_vxReflLive && g_vrfCs != NULL && g_vrfUav != NULL && g_vrfParamCb != NULL && g_sunMatSrv[0] != NULL &&
+        g_sunMatSrv[1] != NULL && g_sunMatSrv[2] != NULL && g_sunMatSrv[3] != NULL && g_sunLightCopy != NULL)
+    {
+        float rp[4] = { g_vxReflStrength, g_vxReflMaxRough, g_vxReflCone, 0.0f };
+        ctx->UpdateSubresource(g_vrfParamCb, 0, NULL, rp, 0, 0);
+        srv[0] = in4[0];
+        srv[1] = in4[1];
+        srv[2] = g_sunMatSrv[0];
+        srv[3] = g_sunMatSrv[2];
+        srv[4] = g_sunMatSrv[1];
+        srv[5] = g_densSrv;
+        srv[6] = litFinal;
+        srv[7] = NULL;
+        srv[8] = g_sunMatSrv[3];
+        ctx->CSSetShaderResources(0, 9, srv);
+        ctx->CSSetConstantBuffers(11, 1, &g_sunLightCopy);
+        ctx->CSSetConstantBuffers(12, 1, &g_vrfParamCb);
+        ctx->CSSetShader(g_vrfCs, NULL, 0);
+        ctx->CSSetUnorderedAccessViews(0, 1, &g_vrfUav, NULL);
+        ctx->Dispatch((g_giW + 7) / 8, (g_giH + 7) / 8, 1);
+        ctx->CSSetUnorderedAccessViews(0, 1, nullUav, NULL);
+        ctx->CSSetShaderResources(0, 9, nullSrv);
+        ctx->CSSetConstantBuffers(12, 1, &g_vgParamCb);
+        g_vrfRanThisFrame = 1;
+    }
+    srv[8] = NULL;
+    // 3) gather
+    for (int i = 0; i < 8; ++i)
+    {
+        srv[i] = NULL;
+    }
+    srv[0] = in4[0];
+    srv[1] = in4[1];
+    srv[5] = g_densSrv;
+    srv[6] = litFinal;
+    ctx->CSSetShaderResources(0, 8, srv);
+    ctx->CSSetShader(g_vgGatherCs, NULL, 0);
+    ctx->CSSetUnorderedAccessViews(0, 1, &g_vgUav, NULL);
+    ctx->Dispatch((g_giW + 7) / 8, (g_giH + 7) / 8, 1);
+    ctx->CSSetUnorderedAccessViews(0, 1, nullUav, NULL);
+    ctx->CSSetShaderResources(0, 8, nullSrv);
+    // 3) blur + add onto the blurred GI target, into the raw slot
+    srv[0] = in4[0];
+    srv[1] = in4[1];
+    srv[2] = g_vgSrv;
+    srv[3] = g_giSrv[1];
+    srv[5] = NULL;
+    srv[6] = NULL;
+    ctx->CSSetShaderResources(0, 8, srv);
+    ctx->CSSetShader(g_vgBlurCs, NULL, 0);
+    ctx->CSSetUnorderedAccessViews(0, 1, &g_giUav[0], NULL);
+    ctx->Dispatch((g_giW + 7) / 8, (g_giH + 7) / 8, 1);
+    ctx->CSSetUnorderedAccessViews(0, 1, nullUav, NULL);
+    ctx->CSSetShaderResources(0, 8, nullSrv);
+    // restore
+    ctx->CSSetShader(oldCs, oldInst, oldInstCount);
+    ctx->CSSetConstantBuffers(2, 1, &oldCb[0]);
+    ctx->CSSetConstantBuffers(11, 1, &oldCb11);
+    ctx->CSSetConstantBuffers(12, 1, &oldCb[1]);
+    ctx->CSSetConstantBuffers(13, 1, &oldCb[2]);
+    ctx->CSSetShaderResources(0, 10, oldSrv);
+    ctx->CSSetSamplers(0, 1, &oldSmp);
+    ctx->CSSetUnorderedAccessViews(0, 2, oldUav, NULL);
+    if (oldCs != NULL)
+    {
+        oldCs->Release();
+    }
+    for (UINT i = 0; i < oldInstCount && i < 16; ++i)
+    {
+        if (oldInst[i] != NULL)
+        {
+            oldInst[i]->Release();
+        }
+    }
+    for (int i = 0; i < 3; ++i)
+    {
+        gi_release((IUnknown**)&oldCb[i]);
+    }
+    for (int i = 0; i < 10; ++i)
+    {
+        gi_release((IUnknown**)&oldSrv[i]);
+    }
+    gi_release((IUnknown**)&oldSmp);
+    gi_release((IUnknown**)&oldUav[0]);
+    gi_release((IUnknown**)&oldUav[1]);
+    gi_release((IUnknown**)&oldCb11);
+}
+
+// Lamp capture for voxel lighting: at each lamp draw, copy its cPSLight (b3, 176 bytes) into the next slot of its list for this frame.
+static void lamp_capture(ID3D11DeviceContext* ctx)
+{
+    ID3D11Buffer* cb = NULL;
+    D3D11_BUFFER_DESC bd = {};
+    int type;
+    if (!g_vxLive || !g_vxGiLive || !g_vxLightLive || g_lampBuf == NULL || t_lastPsCtx != ctx || t_lastPs == NULL)
+    {
+        return;
+    }
+    type = lamp_type(t_lastPs);
+    if (type < 0)
+    {
+        return;
+    }
+    ctx->PSGetConstantBuffers(3, 1, &cb);
+    if (cb == NULL)
+    {
+        return;
+    }
+    cb->GetDesc(&bd);
+    LONG slot = InterlockedIncrement(&g_lampNext[type]) - 1;
+    if (bd.ByteWidth >= 176 && slot >= 0 && slot < 32)
+    {
+        D3D11_BOX box = { 0, 0, 0, 176, 1, 1 };
+        ctx->CopySubresourceRegion(g_lampBuf, 0, (UINT)(type * 32 + slot) * 176, 0, 0, cb, 0, &box);
+        InterlockedIncrement(&g_lampSeen);
+        if (type > 0)
+        {
+            InterlockedIncrement(&g_lampSeenSpot);
+        }
+    }
+    cb->Release();
+}
+
 // Light shafts: one half-res compute pass (sun_shafts_cs.hlsl) on this context. Saves/restores what it touches.
 // Needs this frame's sun shadow atlas and cPSLight copy (captured at the sun draw). Returns 1 when it ran.
 static int shafts_run_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth, ID3D11Buffer* sceneCb,
@@ -6644,6 +7806,38 @@ static void combine_shaft_params(float* params, int run)
     params[31] = g_shaftNight;
 }
 
+// Slower eye adaptation: update the slow average of Fox's exposure (cPSScene[23].z, CPU copy of this frame's upload) and the
+// darkening factor. Called once per frame at the combine draw.
+static void exposure_update(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb)
+{
+    float r[120];
+    LARGE_INTEGER now;
+    LARGE_INTEGER freq;
+    if (!g_expEnable || sceneCb == NULL || (!load_scene_upload(ctx, sceneCb, r) && !load_scene_upload_any(sceneCb, r)) || !(r[94] > 0.0f))
+    {
+        g_expK = 0.0f;
+        return;
+    }
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&freq);
+    double dt = g_expLast.QuadPart != 0 ? (double)(now.QuadPart - g_expLast.QuadPart) / (double)freq.QuadPart : 1e9;
+    g_expLast = now;
+    double le = log((double)r[94]);
+    g_expFox = r[94];
+    if (dt > 3.0)
+    {
+        g_expLogSlow = le;   // first frame, or back from a pause / load: start adapted
+    }
+    else
+    {
+        double a = 1.0 - exp(-dt / (g_expSeconds > 0.5f ? g_expSeconds : 0.5f));
+        g_expLogSlow += (le - g_expLogSlow) * a;
+    }
+    double k = exp((double)g_expStrength * (g_expLogSlow - le));
+    k = k < g_expMinK ? g_expMinK : (k > 1.5 ? 1.5 : k);
+    g_expK = (float)k;
+}
+
 // Tonemap settings (shared b12 buffer, floats 16..23).
 static void combine_tone_params(float* params)
 {
@@ -6653,7 +7847,7 @@ static void combine_tone_params(float* params)
     params[19] = g_gtLinLength;
     params[20] = g_gtBlack;
     params[21] = g_gtPedestal;
-    params[22] = 0.0f;
+    params[22] = g_expK;   // eye adaptation (0 = off)
     params[23] = g_toneLive == 1 ? (float)g_toneCurve : 0.0f;   // Tonemap "Fox" = Fox's curve, the copy stays for the extras
 }
 
@@ -6669,6 +7863,15 @@ static int tone_params_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, 
         t_lastPs != g_toneOrigPs)
     {
         return 0;
+    }
+    {
+        ID3D11Buffer* sc = NULL;
+        ctx->PSGetConstantBuffers(2, 1, &sc);
+        exposure_update(ctx, sc);
+        if (sc != NULL)
+        {
+            sc->Release();
+        }
     }
     ctx->GetDevice(&dev);
     AcquireSRWLockExclusive(&g_giLock);
@@ -6753,6 +7956,7 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
             res->Release();
         }
     }
+    exposure_update(ctx, sceneCb);
     ctx->GetDevice(&dev);
     AcquireSRWLockExclusive(&g_giLock);
     ok = combine[0] != NULL && combine[1] != NULL && combine[3] != NULL && sceneCb != NULL && td.Width != 0 &&
@@ -6761,6 +7965,10 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
     {
         // GI on its own switch: off = neutral GI settings (no bounce, Fox's AO, no sun split, ambient x1)
         int giRun = g_giLive && !g_giFailed && g_giCs != NULL && g_giBlurCs != NULL && g_giNormalSrv != NULL;
+        int svRun = g_svLive && !g_svFailed && g_svBuildCs != NULL && g_svApplyCs != NULL && g_rcLive && !g_rcFailed &&
+            g_rcInjectCs != NULL && g_giNormalSrv != NULL;
+        int svApplied = 0;
+        int reflBound = 0;
         if (giRun)
         {
             params[0] = g_giIntensity;
@@ -6783,8 +7991,13 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
             params[9] = 1.0f;
             params[10] = 1.0f;
             params[13] = 1.0f;
+            if (svRun)
+            {
+                params[7] = 1.0f;    // GI off but sky shadowing on: the combine takes its occlusion from the GI target alpha only
+                params[11] = 1.0f;
+            }
         }
-        params[14] = 0.0f;
+        params[14] = svRun ? g_svStrength : 0.0f;
         params[15] = 0.0f;
         combine_tone_params(params);
         int shaftRun = g_shaftLive && !g_shaftFailed && g_shaftCs != NULL && g_shaftSrv != NULL && g_sunLightCopied &&
@@ -6812,6 +8025,72 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
             if (pr)
             {
                 prof_end(ctx, &pq);
+            }
+        }
+        if (g_rcLive && !g_rcFailed && g_rcInjectCs != NULL && g_rcDebugCs != NULL && rc_ensure(dev))
+        {
+            ProfQuery pq;
+            int pr = prof_begin(ctx, PROF_RC, &pq);
+            rc_run_cs(ctx, in4, sceneCb, 0);
+            if (svRun && sv_ensure(dev))
+            {
+                sv_run_cs(ctx, in4, sceneCb);
+                svApplied = 1;
+                if (!g_svRanLogged)
+                {
+                    g_svRanLogged = 1;
+                    log_core("mgsvcs_core: sky shadowing ran at the lighting combine (first frame)");
+                }
+            }
+            if (g_rcDebug && giRun)
+            {
+                rc_run_cs(ctx, in4, sceneCb, 1);
+            }
+            if (pr)
+            {
+                prof_end(ctx, &pq);
+            }
+            if (!g_rcRanLogged)
+            {
+                g_rcRanLogged = 1;
+                log_core("mgsvcs_core: radiance cache ran at the lighting combine (first frame)");
+            }
+        }
+        if (g_vxLive && g_vxGiLive && !svApplied && !g_vxDebug && g_vgGatherCs != NULL && g_densSrv != NULL && g_aoSmp != NULL &&
+            GetTickCount() - g_densTick < 500 && g_giNormalSrv != NULL && vg_ensure(dev))
+        {
+            ProfQuery pq;
+            int pr = prof_begin(ctx, PROF_RC, &pq);
+            vg_run(ctx, in4, sceneCb);
+            svApplied = 1;   // result is in the raw GI slot
+            if (g_vrfRanThisFrame)
+            {
+                params[15] = 1.0f;   // combine: add the voxel reflections (t23)
+                ctx->UpdateSubresource(g_giParamsCb, 0, NULL, params, 0, 0);
+                reflBound = 1;
+            }
+            if (pr)
+            {
+                prof_end(ctx, &pq);
+            }
+            if (!g_vgRanLogged)
+            {
+                g_vgRanLogged = 1;
+                log_core("mgsvcs_core: RTGI ran at the lighting combine (first frame)");
+            }
+        }
+        if (g_vxLive && !g_vxFailed && g_vxDebugCs != NULL && vx_ensure(dev))
+        {
+            const UINT z4[4] = { 0, 0, 0, 0 };
+            if (g_vxDebug && giRun)
+            {
+                vx_debug_cs(ctx, in4, sceneCb);
+            }
+            ctx->ClearUnorderedAccessViewUint(g_vxUav, z4);   // next frame's voxelization starts empty
+            if (!g_vxRanLogged)
+            {
+                g_vxRanLogged = 1;
+                log_core("mgsvcs_core: voxel probe ran at the lighting combine (first frame)");
             }
         }
         if (shaftRun)
@@ -6843,7 +8122,7 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         // redirect (left unbound when it did not run: the combine then keeps Fox's AO maths).
         int sunFresh = g_csSunFresh;
         g_csSunFresh = 0;
-        psIn[0] = g_giSrv[1];
+        psIn[0] = svApplied ? g_giSrv[0] : g_giSrv[1];   // sky shadowing wrote its result into the raw target
         psIn[1] = sunFresh ? g_csSrv[0] : NULL;
         psIn[2] = sunFresh ? g_csDarkSrv : NULL;
         ctx->PSGetShaderResources(kGiPsSlot, 3, oldPs);
@@ -6852,6 +8131,10 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         ID3D11ShaderResourceView* oldShaft = NULL;
         ctx->PSGetShaderResources(kShaftPsSlot, 1, &oldShaft);
         ctx->PSSetShaderResources(kShaftPsSlot, 1, &g_shaftSrv);
+        ID3D11ShaderResourceView* oldRefl = NULL;
+        ID3D11ShaderResourceView* reflSrv = reflBound ? g_vrfSrv : NULL;
+        ctx->PSGetShaderResources(23, 1, &oldRefl);
+        ctx->PSSetShaderResources(23, 1, &reflSrv);
         ctx->PSSetConstantBuffers(12, 1, &g_giParamsCb);
         // Caustics near water (water_caustics.hlsli): t17 surface map, t18 normal, t19 shadow map, s12, b11, b13.
         ID3D11ShaderResourceView* surf = NULL;
@@ -6906,6 +8189,8 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         ctx->PSSetShaderResources(kGiPsSlot, 3, oldPs);
         ctx->PSSetShaderResources(kShaftPsSlot, 1, &oldShaft);
         gi_release((IUnknown**)&oldShaft);
+        ctx->PSSetShaderResources(23, 1, &oldRefl);
+        gi_release((IUnknown**)&oldRefl);
         ctx->PSSetConstantBuffers(12, 1, &oldPsCb12);
     }
     ReleaseSRWLockExclusive(&g_giLock);
@@ -6951,6 +8236,7 @@ static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UI
     {
         return;
     }
+    lamp_capture(self);
     if (cs_draw(self, cs_issue_draw, reinterpret_cast<void*>(orig), count, start, 0, 0))
     {
         return;
@@ -6976,6 +8262,7 @@ static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UI
         JitterScope jitter(self);
         orig(self, count, start);
     }
+    amb_after_draw(self);
     if (g_menuVisible && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
     {
         menu_after_blit(self);
@@ -6988,6 +8275,1297 @@ static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UI
 #endif
 }
 
+// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Voxelizer (ADR-0038, ADR-0039 step 2: four nested levels). After every static G-buffer DrawIndexed, Fox's draw is re-issued
+// ONCE with a private cVSScene that makes Fox's own VS output (world - E, 1) (E = eye snapped to 2 m: rows 0..3 = translate(-E),
+// rows 4..7 = translate(-E) x inverse view, because Fox's VS computes m_projection x (m_viewWorld x pos) or m_projectionView x world),
+// our geometry shader (voxel_vox_gs.hlsl, built per Fox VS so its input matches that VS's outputs) sends each triangle to every
+// level along its dominant axis (12 viewports), and our PS sets the occupancy bits. Tessellated draws (a GS cannot follow Fox's
+// domain shaders) keep the older path: one re-issue per level and axis with an orthographic matrix (12 draws).
+static ID3D11PixelShader* g_vxPsGs = NULL;     // voxel_occ_ps.hlsl, VXPS_GS
+static ID3D11PixelShader* g_vxPsAxis = NULL;   // voxel_occ_ps.hlsl, 3-axis path
+static ID3D11RasterizerState* g_vxRs = NULL;
+static ID3D11DepthStencilState* g_vxDss = NULL;
+static ID3D11Buffer* g_vxAxisSettings[18] = {};   // 3-axis path: (axis, level)
+static int g_vxPrepared = 0;
+static SRWLOCK g_vxLock = SRWLOCK_INIT;
+struct VxVsInfo
+{
+    std::string fields;   // GS input struct body matching the VS output signature
+    std::string pos;      // the SV_Position field
+    ID3D11GeometryShader* gs;
+    int failed;
+};
+static std::unordered_map<void*, VxVsInfo>* g_vxVsMap = NULL;
+static const int kVxLevels = 6;
+static const float kVxCell[6] = { 0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 8.0f };
+static const float kVxDim[3] = { 128.0f, 64.0f, 128.0f };
+
+static void vx_classify_vs(void* shader, const void* bytes, SIZE_T size)
+{
+    ID3D11ShaderReflection* refl = NULL;
+    D3D11_SHADER_DESC sd = {};
+    int scene = 0;
+    if (!g_vxEnable || shader == NULL || bytes == NULL || size == 0)
+    {
+        return;
+    }
+    if (FAILED(D3DReflect(bytes, size, __uuidof(ID3D11ShaderReflection), (void**)&refl)) || refl == NULL)
+    {
+        return;
+    }
+    VxVsInfo info;
+    info.gs = NULL;
+    info.failed = 0;
+    if (SUCCEEDED(refl->GetDesc(&sd)))
+    {
+        for (UINT i = 0; i < sd.ConstantBuffers; ++i)
+        {
+            D3D11_SHADER_BUFFER_DESC bd = {};
+            ID3D11ShaderReflectionConstantBuffer* cb = refl->GetConstantBufferByIndex(i);
+            if (cb != NULL && SUCCEEDED(cb->GetDesc(&bd)) && bd.Name != NULL)
+            {
+                scene |= strcmp(bd.Name, "cVSScene") == 0;
+            }
+        }
+        // GS input struct = the VS outputs in register order, same types and widths (so the compiler packs them the same way)
+        std::vector<D3D11_SIGNATURE_PARAMETER_DESC> outs;
+        for (UINT i = 0; i < sd.OutputParameters; ++i)
+        {
+            D3D11_SIGNATURE_PARAMETER_DESC pd = {};
+            if (SUCCEEDED(refl->GetOutputParameterDesc(i, &pd)))
+            {
+                outs.push_back(pd);
+            }
+        }
+        std::sort(outs.begin(), outs.end(), [](const D3D11_SIGNATURE_PARAMETER_DESC& x, const D3D11_SIGNATURE_PARAMETER_DESC& y) {
+            if (x.Register != y.Register)
+            {
+                return x.Register < y.Register;
+            }
+            return (x.Mask & -x.Mask) < (y.Mask & -y.Mask);
+        });
+        for (size_t i = 0; i < outs.size(); ++i)
+        {
+            char f[160];
+            int width = 0;
+            for (int bit = 0; bit < 4; ++bit)
+            {
+                width += (outs[i].Mask >> bit) & 1;
+            }
+            const char* type = outs[i].ComponentType == D3D_REGISTER_COMPONENT_UINT32 ? "uint" :
+                (outs[i].ComponentType == D3D_REGISTER_COMPONENT_SINT32 ? "int" : "float");
+            char sem[96];
+            if (outs[i].SystemValueType == D3D_NAME_POSITION)
+            {
+                strcpy_s(sem, sizeof(sem), "SV_Position");
+                char pn[16];
+                sprintf_s(pn, sizeof(pn), "f%u", (unsigned)i);
+                info.pos = pn;
+            }
+            else
+            {
+                sprintf_s(sem, sizeof(sem), "%s%u", outs[i].SemanticName != NULL ? outs[i].SemanticName : "TEXCOORD", outs[i].SemanticIndex);
+            }
+            if (width <= 1)
+            {
+                sprintf_s(f, sizeof(f), "%s f%u : %s; ", type, (unsigned)i, sem);
+            }
+            else
+            {
+                sprintf_s(f, sizeof(f), "%s%d f%u : %s; ", type, width, (unsigned)i, sem);
+            }
+            info.fields += f;
+        }
+    }
+    refl->Release();
+    if (scene && !info.pos.empty())
+    {
+        AcquireSRWLockExclusive(&g_vxLock);
+        if (g_vxVsMap == NULL)
+        {
+            g_vxVsMap = new std::unordered_map<void*, VxVsInfo>();
+        }
+        (*g_vxVsMap)[shader] = info;
+        ReleaseSRWLockExclusive(&g_vxLock);
+    }
+}
+
+static int vx_is_static_vs(void* shader)
+{
+    int r = 0;
+    AcquireSRWLockShared(&g_vxLock);
+    if (g_vxVsMap != NULL)
+    {
+        r = g_vxVsMap->find(shader) != g_vxVsMap->end();
+    }
+    ReleaseSRWLockShared(&g_vxLock);
+    return r;
+}
+
+// The GS for one Fox VS, compiled the first time that VS is voxelized. NULL when it cannot be built.
+static ID3D11GeometryShader* vx_get_gs(ID3D11Device* dev, void* vs)
+{
+    ID3D11GeometryShader* gs = NULL;
+    std::string fields;
+    std::string pos;
+    AcquireSRWLockShared(&g_vxLock);
+    if (g_vxVsMap != NULL)
+    {
+        std::unordered_map<void*, VxVsInfo>::iterator it = g_vxVsMap->find(vs);
+        if (it != g_vxVsMap->end())
+        {
+            if (it->second.gs != NULL || it->second.failed)
+            {
+                gs = it->second.gs;
+                ReleaseSRWLockShared(&g_vxLock);
+                return gs;
+            }
+            fields = it->second.fields;
+            pos = it->second.pos;
+        }
+    }
+    ReleaseSRWLockShared(&g_vxLock);
+    if (fields.empty())
+    {
+        return NULL;
+    }
+    {
+        D3D_SHADER_MACRO m[3];
+        ID3DBlob* blob = NULL;
+        m[0].Name = "VSOUT_FIELDS";
+        m[0].Definition = fields.c_str();
+        m[1].Name = "VSOUT_POS";
+        m[1].Definition = pos.c_str();
+        m[2].Name = NULL;
+        m[2].Definition = NULL;
+        if (!cs_compile(dev, "voxel_vox_gs.hlsl", "gs_5_0", m, &blob) ||
+            FAILED(dev->CreateGeometryShader(blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &gs)))
+        {
+            gs = NULL;
+        }
+        if (blob != NULL)
+        {
+            blob->Release();
+        }
+    }
+    AcquireSRWLockExclusive(&g_vxLock);
+    std::unordered_map<void*, VxVsInfo>::iterator it = g_vxVsMap->find(vs);
+    if (it != g_vxVsMap->end())
+    {
+        if (it->second.gs == NULL)
+        {
+            it->second.gs = gs;
+            it->second.failed = gs == NULL;
+        }
+        else if (gs != NULL)
+        {
+            gs->Release();   // another thread built it first
+            gs = it->second.gs;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_vxLock);
+    return gs;
+}
+
+static int vx_inverse4(const double* m, double* inv)
+{
+    double t[16];
+    double det;
+    t[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
+    t[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
+    t[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
+    t[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
+    t[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
+    t[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
+    t[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
+    t[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
+    t[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
+    t[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
+    t[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
+    t[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
+    t[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
+    t[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
+    t[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
+    t[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
+    det = m[0] * t[0] + m[1] * t[4] + m[2] * t[8] + m[3] * t[12];
+    if (fabs(det) < 1e-12)
+    {
+        return 0;
+    }
+    for (int i = 0; i < 16; ++i)
+    {
+        inv[i] = t[i] / det;
+    }
+    return 1;
+}
+
+// Per camera (view matrix + eye): the private cVSScene for the GS path, the GS level table, and the 12 orthographic cVSScene copies
+// of the 3-axis path. One entry serves every draw of a frame.
+struct VxCam
+{
+    float key[20];
+    DWORD tick;
+    ID3D11Buffer* scene;
+    ID3D11Buffer* gsCb;
+    ID3D11Buffer* axis[18];
+};
+static const size_t kVxCamSlots = 8;
+static VxCam g_vxCam[kVxCamSlots];
+static SRWLOCK g_vxCamLock = SRWLOCK_INIT;
+
+static void vx_cam_release(VxCam& c)
+{
+    gi_release((IUnknown**)&c.scene);
+    gi_release((IUnknown**)&c.gsCb);
+    for (int i = 0; i < 18; ++i)
+    {
+        gi_release((IUnknown**)&c.axis[i]);
+    }
+}
+
+static ID3D11Buffer* vx_make_cb(ID3D11Device* dev, const void* data, UINT bytes)
+{
+    D3D11_BUFFER_DESC bd = {};
+    D3D11_SUBRESOURCE_DATA init = {};
+    ID3D11Buffer* b = NULL;
+    bd.ByteWidth = bytes;
+    bd.Usage = D3D11_USAGE_IMMUTABLE;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    init.pSysMem = data;
+    if (FAILED(dev->CreateBuffer(&bd, &init, &b)))
+    {
+        b = NULL;
+    }
+    return b;
+}
+
+static void vx_mul4(const double* a, const double* b, double* out)
+{
+    for (int i = 0; i < 4; ++i)
+    {
+        for (int j = 0; j < 4; ++j)
+        {
+            double s = 0.0;
+            for (int k = 0; k < 4; ++k)
+            {
+                s += a[i * 4 + k] * b[k * 4 + j];
+            }
+            out[i * 4 + j] = s;
+        }
+    }
+}
+
+// Returns the slot (under no lock: entries are only replaced after 1 s unused) or NULL.
+static VxCam* vx_cam(ID3D11DeviceContext* ctx, ID3D11Buffer* source)
+{
+    float r[120];
+    float key[20];
+    VxCam* hit = NULL;
+    if (source == NULL || (!load_scene_upload(ctx, source, r) && !load_scene_upload_any(source, r)))
+    {
+        InterlockedIncrement(&g_vxMissNoUpload);
+        return NULL;
+    }
+    memcpy(key, r + 32, 16 * sizeof(float));
+    memcpy(key + 16, r + 80, 4 * sizeof(float));
+    AcquireSRWLockExclusive(&g_vxCamLock);
+    for (size_t i = 0; i < kVxCamSlots && hit == NULL; ++i)
+    {
+        if (g_vxCam[i].scene != NULL && memcmp(g_vxCam[i].key, key, sizeof(key)) == 0)
+        {
+            hit = &g_vxCam[i];
+            hit->tick = GetTickCount();
+        }
+    }
+    if (hit == NULL)
+    {
+        DWORD now = GetTickCount();
+        size_t oldest = 0;
+        for (size_t i = 0; i < kVxCamSlots; ++i)
+        {
+            if (g_vxCam[i].scene == NULL)
+            {
+                oldest = i;
+                break;
+            }
+            if (now - g_vxCam[i].tick > now - g_vxCam[oldest].tick)
+            {
+                oldest = i;
+            }
+        }
+        ID3D11Device* dev = NULL;
+        double v[16];
+        double vi[16];
+        ctx->GetDevice(&dev);
+        for (int i = 0; i < 16; ++i)
+        {
+            v[i] = r[32 + i];   // m_view (cVSScene rows 8..11): world -> camera
+        }
+        if (dev != NULL && vx_inverse4(v, vi))
+        {
+            VxCam c = {};
+            float E[3];
+            float gsData[24];
+            float w[120];
+            double T[16] = {};
+            double P[16];
+            for (int k = 0; k < 3; ++k)
+            {
+                E[k] = floorf(r[80 + k] / 8.0f) * 8.0f;   // m_eyepos snapped to the coarsest cell
+            }
+            T[0] = T[5] = T[10] = T[15] = 1.0;
+            T[3] = -E[0];
+            T[7] = -E[1];
+            T[11] = -E[2];
+            vx_mul4(T, vi, P);
+            memcpy(w, r, sizeof(w));
+            for (int i = 0; i < 16; ++i)
+            {
+                w[i] = (float)T[i];        // m_projectionView: world -> world - E
+                w[16 + i] = (float)P[i];   // m_projection: camera -> world - E
+            }
+            c.scene = vx_make_cb(dev, w, kSceneCbBytes);
+            for (int l = 0; l < kVxLevels; ++l)
+            {
+                float cell = kVxCell[l];
+                for (int k = 0; k < 3; ++k)
+                {
+                    float o = floorf(r[80 + k] / cell) * cell - kVxDim[k] * cell * 0.5f;
+                    gsData[l * 4 + k] = o - E[k];
+                }
+                gsData[l * 4 + 3] = cell;
+            }
+            c.gsCb = vx_make_cb(dev, gsData, sizeof(gsData));
+            for (int l = 0; l < kVxLevels; ++l)
+            {
+                float cell = kVxCell[l];
+                float S[3];
+                float o[3];
+                for (int k = 0; k < 3; ++k)
+                {
+                    S[k] = kVxDim[k] * cell;
+                    o[k] = floorf(r[80 + k] / cell) * cell - S[k] * 0.5f;
+                }
+                for (int axis = 0; axis < 3; ++axis)
+                {
+                    double M[16] = {};
+                    double PP[16];
+                    if (axis == 2)
+                    {
+                        M[0] = 2.0 / S[0]; M[3] = -2.0 * o[0] / S[0] - 1.0;
+                        M[5] = 2.0 / S[1]; M[7] = -2.0 * o[1] / S[1] - 1.0;
+                        M[10] = 1.0 / S[2]; M[11] = -o[2] / S[2];
+                    }
+                    else if (axis == 0)
+                    {
+                        M[2] = 2.0 / S[2]; M[3] = -2.0 * o[2] / S[2] - 1.0;
+                        M[5] = 2.0 / S[1]; M[7] = -2.0 * o[1] / S[1] - 1.0;
+                        M[8] = 1.0 / S[0]; M[11] = -o[0] / S[0];
+                    }
+                    else
+                    {
+                        M[0] = 2.0 / S[0]; M[3] = -2.0 * o[0] / S[0] - 1.0;
+                        M[6] = 2.0 / S[2]; M[7] = -2.0 * o[2] / S[2] - 1.0;
+                        M[9] = 1.0 / S[1]; M[11] = -o[1] / S[1];
+                    }
+                    M[15] = 1.0;
+                    vx_mul4(M, vi, PP);
+                    memcpy(w, r, sizeof(w));
+                    for (int i = 0; i < 16; ++i)
+                    {
+                        w[i] = (float)M[i];
+                        w[16 + i] = (float)PP[i];
+                    }
+                    c.axis[l * 3 + axis] = vx_make_cb(dev, w, kSceneCbBytes);
+                }
+            }
+            int good = c.scene != NULL && c.gsCb != NULL;
+            for (int i = 0; i < 18; ++i)
+            {
+                good = good && c.axis[i] != NULL;
+            }
+            if (good)
+            {
+                vx_cam_release(g_vxCam[oldest]);
+                g_vxCam[oldest] = c;
+                memcpy(g_vxCam[oldest].key, key, sizeof(key));
+                g_vxCam[oldest].tick = now;
+                hit = &g_vxCam[oldest];
+            }
+            else
+            {
+                vx_cam_release(c);
+            }
+        }
+        if (dev != NULL)
+        {
+            dev->Release();
+        }
+    }
+    ReleaseSRWLockExclusive(&g_vxCamLock);
+    return hit;
+}
+
+static ID3D11PixelShader* vx_make_ps(ID3D11Device* dev, const char* macro)
+{
+    D3D_SHADER_MACRO m[2];
+    ID3DBlob* blob = NULL;
+    ID3D11PixelShader* ps = NULL;
+    m[0].Name = macro;
+    m[0].Definition = "1";
+    m[1].Name = NULL;
+    m[1].Definition = NULL;
+    g_inCreateMagenta = 1;
+    if (!cs_compile(dev, "voxel_occ_ps.hlsl", "ps_5_0", macro != NULL ? m : NULL, &blob) ||
+        FAILED(g_origCreatePs(dev, blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &ps)))
+    {
+        ps = NULL;
+    }
+    g_inCreateMagenta = 0;
+    if (blob != NULL)
+    {
+        blob->Release();
+    }
+    return ps;
+}
+
+static int vx_prepare(ID3D11Device* dev)
+{
+    D3D11_RASTERIZER_DESC rd = {};
+    D3D11_DEPTH_STENCIL_DESC dd = {};
+    AcquireSRWLockExclusive(&g_vxLock);
+    if (g_vxPrepared)
+    {
+        ReleaseSRWLockExclusive(&g_vxLock);
+        return g_vxPsGs != NULL;
+    }
+    g_vxPrepared = 1;
+    ReleaseSRWLockExclusive(&g_vxLock);
+    g_vxPsGs = vx_make_ps(dev, "VXPS_GS");
+    g_vxPsAxis = vx_make_ps(dev, NULL);
+    rd.FillMode = D3D11_FILL_SOLID;
+    rd.CullMode = D3D11_CULL_NONE;
+    rd.DepthClipEnable = TRUE;
+    dd.DepthEnable = FALSE;
+    dd.StencilEnable = FALSE;
+    for (int i = 0; i < 18 && g_vxPsAxis != NULL; ++i)
+    {
+        float v[4] = { (float)(i % 3), (float)(i / 3), 0.0f, 0.0f };
+        g_vxAxisSettings[i] = vx_make_cb(dev, v, sizeof(v));
+    }
+    if (g_vxPsGs == NULL || g_vxPsAxis == NULL || FAILED(dev->CreateRasterizerState(&rd, &g_vxRs)) ||
+        FAILED(dev->CreateDepthStencilState(&dd, &g_vxDss)))
+    {
+        g_vxPsGs = NULL;
+        g_vxFailed = 1;
+        log_core("mgsvcs_core: voxel probe disabled (shader or state build failed)");
+        return 0;
+    }
+    log_core("mgsvcs_core: voxel probe compiled (6 levels, single-pass GS)");
+    return 1;
+}
+
+// Called after Fox's own DrawIndexed(Instanced). Cheap early outs first; the rest only for meshes of the G-buffer pass.
+static void vx_after_draw(ID3D11DeviceContext* ctx, UINT count, UINT instances, UINT start, INT base, UINT startInstance,
+    void* issue, int instanced)
+{
+    ID3D11RenderTargetView* rtv[8] = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+    ID3D11DepthStencilView* dsv = NULL;
+    ID3D11Device* dev = NULL;
+    ID3D11HullShader* hs = NULL;
+    int nrt = 0;
+    if (!g_vxLive || g_vxFailed || issue == NULL || g_origPSSet == NULL || t_lastVsCtx != ctx || t_lastVs == NULL ||
+        t_lastPsCtx != ctx || t_lastPs == NULL || !vx_is_static_vs(t_lastVs))
+    {
+        return;
+    }
+    ctx->OMGetRenderTargets(8, rtv, &dsv);
+    for (int i = 0; i < 8; ++i)
+    {
+        nrt += rtv[i] != NULL;
+    }
+    if (nrt >= 3 && dsv != NULL)
+    {
+        ctx->GetDevice(&dev);
+        ctx->HSGetShader(&hs, NULL, NULL);
+        ID3D11Buffer* oldVsCb = NULL;
+        ctx->VSGetConstantBuffers(2, 1, &oldVsCb);
+        VxCam* cam = dev != NULL && vx_prepare(dev) && vx_ensure(dev) ? vx_cam(ctx, oldVsCb) : NULL;
+        ID3D11GeometryShader* gs = (cam != NULL && hs == NULL) ? vx_get_gs(dev, t_lastVs) : NULL;
+        if (cam != NULL && hs == NULL && gs == NULL)
+        {
+            InterlockedIncrement(&g_vxNoGs);
+        }
+        if (cam != NULL && (hs != NULL || gs != NULL))
+        {
+            ID3D11Buffer* oldPsCb = NULL;
+            ID3D11Buffer* oldGsCb = NULL;
+            ID3D11Buffer* oldDsCb = NULL;
+            ID3D11GeometryShader* oldGs = NULL;
+            ID3D11DomainShader* ds = NULL;
+            ID3D11RasterizerState* oldRs = NULL;
+            ID3D11DepthStencilState* oldDss = NULL;
+            UINT oldRef = 0;
+            D3D11_VIEWPORT oldVp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
+            UINT nvp = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+            ID3D11PixelShader* foxPs = t_lastPs;
+            ctx->RSGetViewports(&nvp, oldVp);
+            ctx->RSGetState(&oldRs);
+            ctx->OMGetDepthStencilState(&oldDss, &oldRef);
+            ctx->PSGetConstantBuffers(12, 1, &oldPsCb);
+            ctx->GSGetShader(&oldGs, NULL, NULL);
+            ctx->GSGetConstantBuffers(12, 1, &oldGsCb);
+            ctx->DSGetShader(&ds, NULL, NULL);
+            if (ds != NULL)
+            {
+                ctx->DSGetConstantBuffers(2, 1, &oldDsCb);
+            }
+            ctx->RSSetState(g_vxRs);
+            ctx->OMSetDepthStencilState(g_vxDss, 0);
+            ctx->OMSetRenderTargetsAndUnorderedAccessViews(0, NULL, NULL, 0, 1, &g_vxUav, NULL);
+            if (hs == NULL)
+            {
+                D3D11_VIEWPORT vp[3];
+                for (int i = 0; i < 3; ++i)
+                {
+                    int axis = i;
+                    vp[i].TopLeftX = 0.0f;
+                    vp[i].TopLeftY = 0.0f;
+                    vp[i].Width = axis == 0 ? 128.0f : 128.0f;
+                    vp[i].Height = axis == 1 ? 128.0f : 64.0f;
+                    vp[i].MinDepth = 0.0f;
+                    vp[i].MaxDepth = 1.0f;
+                }
+                g_origPSSet(ctx, g_vxPsGs, NULL, 0);
+                ctx->GSSetShader(gs, NULL, 0);
+                ctx->GSSetConstantBuffers(12, 1, &cam->gsCb);
+                ctx->VSSetConstantBuffers(2, 1, &cam->scene);
+                ctx->RSSetViewports(3, vp);
+                if (instanced)
+                {
+                    reinterpret_cast<DrawIndexedInstancedFn>(issue)(ctx, count, instances, start, base, startInstance);
+                }
+                else
+                {
+                    reinterpret_cast<DrawIndexedFn>(issue)(ctx, count, start, base);
+                }
+            }
+            else
+            {
+                g_origPSSet(ctx, g_vxPsAxis, NULL, 0);
+                for (int i = 0; i < 18; ++i)
+                {
+                    int axis = i % 3;
+                    D3D11_VIEWPORT vp = {};
+                    vp.Width = 128.0f;
+                    vp.Height = axis == 1 ? 128.0f : 64.0f;
+                    vp.MaxDepth = 1.0f;
+                    ctx->VSSetConstantBuffers(2, 1, &cam->axis[i]);
+                    if (ds != NULL)
+                    {
+                        ctx->DSSetConstantBuffers(2, 1, &cam->axis[i]);
+                    }
+                    ctx->PSSetConstantBuffers(12, 1, &g_vxAxisSettings[i]);
+                    ctx->RSSetViewports(1, &vp);
+                    if (instanced)
+                    {
+                        reinterpret_cast<DrawIndexedInstancedFn>(issue)(ctx, count, instances, start, base, startInstance);
+                    }
+                    else
+                    {
+                        reinterpret_cast<DrawIndexedFn>(issue)(ctx, count, start, base);
+                    }
+                }
+                InterlockedIncrement(&g_vxTess);
+            }
+            ctx->VSSetConstantBuffers(2, 1, &oldVsCb);
+            if (ds != NULL)
+            {
+                ctx->DSSetConstantBuffers(2, 1, &oldDsCb);
+            }
+            ctx->GSSetShader(oldGs, NULL, 0);
+            ctx->GSSetConstantBuffers(12, 1, &oldGsCb);
+            ctx->PSSetConstantBuffers(12, 1, &oldPsCb);
+            g_origPSSet(ctx, foxPs, NULL, 0);
+            ctx->RSSetState(oldRs);
+            ctx->OMSetDepthStencilState(oldDss, oldRef);
+            ctx->OMSetRenderTargetsAndUnorderedAccessViews(8, rtv, dsv, 0, 0, NULL, NULL);
+            ctx->RSSetViewports(nvp, oldVp);
+            InterlockedIncrement(&g_vxDraws);
+            if (instanced)
+            {
+                InterlockedIncrement(&g_vxInstanced);
+            }
+            gi_release((IUnknown**)&oldPsCb);
+            gi_release((IUnknown**)&oldGsCb);
+            gi_release((IUnknown**)&oldDsCb);
+            gi_release((IUnknown**)&oldGs);
+            gi_release((IUnknown**)&ds);
+            gi_release((IUnknown**)&oldRs);
+            gi_release((IUnknown**)&oldDss);
+        }
+        gi_release((IUnknown**)&oldVsCb);
+    }
+    gi_release((IUnknown**)&hs);
+    if (dev != NULL)
+    {
+        dev->Release();
+    }
+    for (int i = 0; i < 8; ++i)
+    {
+        gi_release((IUnknown**)&rtv[i]);
+    }
+    gi_release((IUnknown**)&dsv);
+}
+
+// Voxel AO on Fox's ambient light (ADR-0038 step 3). Fox writes its whole ambient (probes + sky) into both full-res light buffers in
+// one draw (BilateralUpscale2x2, 21753ba508632260) before any lamp or the sun is added. Right after that draw: density volume from the
+// occupancy grid, 16 rays per half-res pixel through it, edge-aware blur, then a multiply-blend fullscreen pass into the same two
+// targets. Lamps and the sun are never touched; GI on or off does not matter. Per frame, no history.
+static ID3D11PixelShader* g_ambUpPs = NULL;
+static ID3D11VertexShader* g_ambVs = NULL;
+static ID3D11PixelShader* g_ambPs = NULL;
+static ID3D11BlendState* g_ambBlend = NULL;
+static ID3D11DepthStencilState* g_ambDss = NULL;
+static ID3D11RasterizerState* g_ambRs = NULL;
+static ID3D11ComputeShader* g_aoDensCs = NULL;
+static ID3D11ComputeShader* g_aoRayCs = NULL;
+static ID3D11ComputeShader* g_aoBlurCs = NULL;
+static ID3D11Texture3D* g_densTex = NULL;
+static ID3D11UnorderedAccessView* g_densUav = NULL;
+static ID3D11Texture2D* g_aoTex[2] = { NULL, NULL };
+static ID3D11UnorderedAccessView* g_aoUav[2] = { NULL, NULL };
+static ID3D11ShaderResourceView* g_aoSrv[2] = { NULL, NULL };
+static ID3D11Buffer* g_aoSizeCb = NULL;
+static ID3D11Buffer* g_aoParamCb = NULL;
+static ID3D11Buffer* g_aoApplyCb = NULL;
+static UINT g_aoFullW = 0;
+static UINT g_aoFullH = 0;
+static int g_ambPrepared = 0;
+static int g_ambFailed = 0;
+static int g_ambLoggedPath = 0;
+static ID3D11Buffer* g_ambSceneRing[8] = {};
+static float g_ambSceneKey[8][20];
+static size_t g_ambSceneNext = 0;
+static __declspec(thread) int t_inAmb = 0;
+
+static void amb_on_created(ID3D11PixelShader* ps)
+{
+    if (g_ambUpPs == NULL && ps != NULL)
+    {
+        g_ambUpPs = ps;
+        g_ambUpPs->AddRef();
+        log_core("mgsvcs_core: voxel AO found Fox's ambient upsample shader");
+    }
+}
+
+static ID3DBlob* amb_compile(ID3D11Device* dev, const char* target, const char* macro)
+{
+    D3D_SHADER_MACRO m[2];
+    ID3DBlob* blob = NULL;
+    m[0].Name = macro;
+    m[0].Definition = "1";
+    m[1].Name = NULL;
+    m[1].Definition = NULL;
+    if (!cs_compile(dev, "voxel_ao_apply_ps.hlsl", target, m, &blob))
+    {
+        return NULL;
+    }
+    return blob;
+}
+
+static int amb_prepare(ID3D11Device* dev)
+{
+    D3D_SHADER_MACRO none[1];
+    ID3DBlob* vsb;
+    ID3DBlob* psb;
+    D3D11_BLEND_DESC bd = {};
+    D3D11_DEPTH_STENCIL_DESC dd = {};
+    D3D11_RASTERIZER_DESC rd = {};
+    if (g_ambPrepared)
+    {
+        return !g_ambFailed;
+    }
+    g_ambPrepared = 1;
+    none[0].Name = NULL;
+    none[0].Definition = NULL;
+    g_aoDensCs = gi_compile_cs(dev, "voxel_dens_cs.hlsl", none);
+    g_aoRayCs = gi_compile_cs(dev, "voxel_ao_cs.hlsl", none);
+    g_aoBlurCs = gi_compile_cs(dev, "voxel_ao_blur_cs.hlsl", none);
+    g_inCreateMagenta = 1;
+    vsb = amb_compile(dev, "vs_5_0", "AMB_VS");
+    psb = amb_compile(dev, "ps_5_0", "AMB_PS");
+    if (vsb != NULL)
+    {
+        dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), NULL, &g_ambVs);
+    }
+    if (psb != NULL && g_origCreatePs != NULL)
+    {
+        g_origCreatePs(dev, psb->GetBufferPointer(), psb->GetBufferSize(), NULL, &g_ambPs);
+    }
+    g_inCreateMagenta = 0;
+    if (vsb != NULL)
+    {
+        vsb->Release();
+    }
+    if (psb != NULL)
+    {
+        psb->Release();
+    }
+    bd.IndependentBlendEnable = TRUE;
+    for (int i = 0; i < 2; ++i)
+    {
+        bd.RenderTarget[i].BlendEnable = TRUE;
+        bd.RenderTarget[i].SrcBlend = D3D11_BLEND_ZERO;
+        bd.RenderTarget[i].DestBlend = D3D11_BLEND_SRC_COLOR;   // dest * src
+        bd.RenderTarget[i].BlendOp = D3D11_BLEND_OP_ADD;
+        bd.RenderTarget[i].SrcBlendAlpha = D3D11_BLEND_ZERO;
+        bd.RenderTarget[i].DestBlendAlpha = D3D11_BLEND_ONE;    // alpha untouched
+        bd.RenderTarget[i].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        bd.RenderTarget[i].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    }
+    dd.DepthEnable = FALSE;
+    dd.StencilEnable = FALSE;
+    rd.FillMode = D3D11_FILL_SOLID;
+    rd.CullMode = D3D11_CULL_NONE;
+    rd.DepthClipEnable = FALSE;
+    if (g_aoDensCs == NULL || g_aoRayCs == NULL || g_aoBlurCs == NULL || g_ambVs == NULL || g_ambPs == NULL ||
+        FAILED(dev->CreateBlendState(&bd, &g_ambBlend)) || FAILED(dev->CreateDepthStencilState(&dd, &g_ambDss)) ||
+        FAILED(dev->CreateRasterizerState(&rd, &g_ambRs)))
+    {
+        g_ambFailed = 1;
+        log_core("mgsvcs_core: voxel AO disabled (shader or state build failed)");
+        return 0;
+    }
+    log_core("mgsvcs_core: voxel AO compiled");
+    return 1;
+}
+
+static int amb_ensure_targets(ID3D11Device* dev, UINT fullW, UINT fullH)
+{
+    UINT w = (fullW + 1) / 2;
+    UINT h = (fullH + 1) / 2;
+    int ok = 1;
+    if (g_aoFullW == fullW && g_aoFullH == fullH && g_aoTex[0] != NULL && g_densTex != NULL)
+    {
+        return 1;
+    }
+    for (int i = 0; i < 2; ++i)
+    {
+        gi_release((IUnknown**)&g_aoSrv[i]);
+        gi_release((IUnknown**)&g_aoUav[i]);
+        gi_release((IUnknown**)&g_aoTex[i]);
+    }
+    gi_release((IUnknown**)&g_aoSizeCb);
+    for (int i = 0; i < 2 && ok; ++i)
+    {
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = w;
+        td.Height = h;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R16_FLOAT;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+        ok = SUCCEEDED(dev->CreateTexture2D(&td, NULL, &g_aoTex[i])) &&
+            SUCCEEDED(dev->CreateUnorderedAccessView(g_aoTex[i], NULL, &g_aoUav[i])) &&
+            SUCCEEDED(dev->CreateShaderResourceView(g_aoTex[i], NULL, &g_aoSrv[i]));
+    }
+    if (ok && g_densTex == NULL)
+    {
+        D3D11_TEXTURE3D_DESC td = {};
+        D3D11_SAMPLER_DESC sd = {};
+        td.Width = 128;
+        td.Height = 64;
+        td.Depth = 768;   // 6 levels stacked along z
+        td.MipLevels = 1;
+        td.Format = DXGI_FORMAT_R8_UNORM;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.MaxLOD = D3D11_FLOAT32_MAX;
+        ok = SUCCEEDED(dev->CreateTexture3D(&td, NULL, &g_densTex)) &&
+            SUCCEEDED(dev->CreateUnorderedAccessView(g_densTex, NULL, &g_densUav)) &&
+            SUCCEEDED(dev->CreateShaderResourceView(g_densTex, NULL, &g_densSrv)) &&
+            SUCCEEDED(dev->CreateSamplerState(&sd, &g_aoSmp));
+    }
+    if (ok)
+    {
+        D3D11_BUFFER_DESC cb = {};
+        D3D11_SUBRESOURCE_DATA init = {};
+        float v[4] = { (float)w, (float)h, (float)fullW, (float)fullH };
+        cb.ByteWidth = sizeof(v);
+        cb.Usage = D3D11_USAGE_IMMUTABLE;
+        cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        init.pSysMem = v;
+        ok = SUCCEEDED(dev->CreateBuffer(&cb, &init, &g_aoSizeCb));
+    }
+    if (ok && g_aoParamCb == NULL)
+    {
+        D3D11_BUFFER_DESC cb = {};
+        cb.ByteWidth = 16;
+        cb.Usage = D3D11_USAGE_DEFAULT;
+        cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        ok = SUCCEEDED(dev->CreateBuffer(&cb, NULL, &g_aoParamCb)) && SUCCEEDED(dev->CreateBuffer(&cb, NULL, &g_aoApplyCb));
+    }
+    if (!ok)
+    {
+        g_ambFailed = 1;
+        log_core("mgsvcs_core: voxel AO disabled (target creation failed)");
+        return 0;
+    }
+    g_aoFullW = fullW;
+    g_aoFullH = fullH;
+    return 1;
+}
+
+// The full-res depth among the pixel shader's SRVs (the upsample reads it): largest D32/D24-style texture.
+static ID3D11ShaderResourceView* amb_find_depth(ID3D11DeviceContext* ctx, UINT* w, UINT* h)
+{
+    ID3D11ShaderResourceView* srvs[8] = {};
+    ID3D11ShaderResourceView* best = NULL;
+    UINT bestW = 0;
+    ctx->PSGetShaderResources(0, 8, srvs);
+    for (int i = 0; i < 8; ++i)
+    {
+        ID3D11Resource* res = NULL;
+        if (srvs[i] == NULL)
+        {
+            continue;
+        }
+        srvs[i]->GetResource(&res);
+        if (res != NULL)
+        {
+            ID3D11Texture2D* tex = NULL;
+            if (SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex)) && tex != NULL)
+            {
+                D3D11_TEXTURE2D_DESC td = {};
+                tex->GetDesc(&td);
+                // decide by the VIEW format: Fox's depth is R32G8X24 (D32 + stencil), bound twice: depth view and stencil view
+                D3D11_SHADER_RESOURCE_VIEW_DESC vd = {};
+                srvs[i]->GetDesc(&vd);
+                if ((vd.Format == DXGI_FORMAT_R32_FLOAT || vd.Format == DXGI_FORMAT_R24_UNORM_X8_TYPELESS ||
+                        vd.Format == DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS) &&
+                    td.Width >= 1280 && td.Width > bestW)
+                {
+                    bestW = td.Width;
+                    *w = td.Width;
+                    *h = td.Height;
+                    if (best != NULL)
+                    {
+                        best->Release();
+                    }
+                    best = srvs[i];
+                    best->AddRef();
+                }
+                tex->Release();
+            }
+            res->Release();
+        }
+        srvs[i]->Release();
+    }
+    return best;
+}
+
+// Scene constants for the compute passes. The upsample's own PS b2 when it holds the INVERSE view (deferred style, like the
+// combine): used as is, exactly this frame. Otherwise a copy with the view matrix inverted. Returns an AddRef'd buffer (or NULL)
+// and the CPU copy of the constants.
+static ID3D11Buffer* amb_scene(ID3D11DeviceContext* ctx, float* r)
+{
+    ID3D11Buffer* bound = NULL;
+    ctx->PSGetConstantBuffers(2, 1, &bound);
+    if (bound == NULL)
+    {
+        return NULL;
+    }
+    if (!is_scene_cb(bound) || (!load_scene_upload(ctx, bound, r) && !load_scene_upload_any(bound, r)))
+    {
+        bound->Release();
+        return NULL;
+    }
+    float d = fabsf(r[35] - r[80]) + fabsf(r[39] - r[81]) + fabsf(r[43] - r[82]);
+    if (d < 0.5f)
+    {
+        if (!g_ambLoggedPath)
+        {
+            g_ambLoggedPath = 1;
+            log_core("mgsvcs_core: voxel AO uses the upsample pass's own scene constants (inverse view)");
+        }
+        return bound;   // deferred-style: rows 8..10 already hold camera -> world
+    }
+    bound->Release();
+    {
+        float key[20];
+        double v[16];
+        double vi[16];
+        ID3D11Device* dev = NULL;
+        ID3D11Buffer* out = NULL;
+        float w[120];
+        memcpy(key, r + 32, 16 * sizeof(float));
+        memcpy(key + 16, r + 80, 4 * sizeof(float));
+        for (size_t i = 0; i < 8; ++i)
+        {
+            if (g_ambSceneRing[i] != NULL && memcmp(g_ambSceneKey[i], key, sizeof(key)) == 0)
+            {
+                g_ambSceneRing[i]->AddRef();
+                return g_ambSceneRing[i];
+            }
+        }
+        for (int i = 0; i < 16; ++i)
+        {
+            v[i] = r[32 + i];
+        }
+        if (!vx_inverse4(v, vi))
+        {
+            return NULL;
+        }
+        memcpy(w, r, sizeof(w));
+        for (int i = 0; i < 16; ++i)
+        {
+            w[32 + i] = (float)vi[i];
+        }
+        ctx->GetDevice(&dev);
+        if (dev != NULL)
+        {
+            D3D11_BUFFER_DESC bd = {};
+            D3D11_SUBRESOURCE_DATA init = {};
+            bd.ByteWidth = kSceneCbBytes;
+            bd.Usage = D3D11_USAGE_IMMUTABLE;
+            bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            init.pSysMem = w;
+            if (SUCCEEDED(dev->CreateBuffer(&bd, &init, &out)) && out != NULL)
+            {
+                size_t slot = g_ambSceneNext;
+                g_ambSceneNext = (g_ambSceneNext + 1) % 8;
+                if (g_ambSceneRing[slot] != NULL)
+                {
+                    g_ambSceneRing[slot]->Release();
+                }
+                g_ambSceneRing[slot] = out;
+                memcpy(g_ambSceneKey[slot], key, sizeof(key));
+                out->AddRef();
+            }
+            dev->Release();
+        }
+        if (!g_ambLoggedPath)
+        {
+            g_ambLoggedPath = 1;
+            log_core("mgsvcs_core: voxel AO builds its own inverse view from the upsample pass's scene constants");
+        }
+        return out;
+    }
+}
+
+static int g_ambLoggedMiss = 0;
+static int g_ambLoggedSeen = 0;
+
+// One-time explanation of why the ambient AO could not run (what the upsample pass really binds).
+static void amb_log_miss(ID3D11DeviceContext* ctx, int haveDepth, int haveScene)
+{
+    char line[256];
+    ID3D11ShaderResourceView* srvs[8] = {};
+    ID3D11Buffer* b2 = NULL;
+    D3D11_BUFFER_DESC bd = {};
+    if (g_ambLoggedMiss)
+    {
+        return;
+    }
+    g_ambLoggedMiss = 1;
+    sprintf_s(line, sizeof(line), "mgsvcs_core: voxel AO cannot run: depth found=%d scene constants found=%d", haveDepth, haveScene);
+    log_core(line);
+    ctx->PSGetShaderResources(0, 8, srvs);
+    for (int i = 0; i < 8; ++i)
+    {
+        if (srvs[i] == NULL)
+        {
+            continue;
+        }
+        ID3D11Resource* res = NULL;
+        srvs[i]->GetResource(&res);
+        if (res != NULL)
+        {
+            ID3D11Texture2D* tex = NULL;
+            if (SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex)) && tex != NULL)
+            {
+                D3D11_TEXTURE2D_DESC td = {};
+                tex->GetDesc(&td);
+                D3D11_SHADER_RESOURCE_VIEW_DESC vd = {};
+                srvs[i]->GetDesc(&vd);
+                sprintf_s(line, sizeof(line), "mgsvcs_core: voxel AO upsample pass t%d = %ux%u format %d view %d", i, td.Width, td.Height, (int)td.Format, (int)vd.Format);
+                log_core(line);
+                tex->Release();
+            }
+            res->Release();
+        }
+        srvs[i]->Release();
+    }
+    ctx->PSGetConstantBuffers(2, 1, &b2);
+    if (b2 != NULL)
+    {
+        b2->GetDesc(&bd);
+        sprintf_s(line, sizeof(line), "mgsvcs_core: voxel AO upsample pass b2 = %u bytes", bd.ByteWidth);
+        log_core(line);
+        b2->Release();
+    }
+    else
+    {
+        log_core("mgsvcs_core: voxel AO upsample pass has no b2");
+    }
+}
+
+static void amb_after_draw(ID3D11DeviceContext* ctx)
+{
+    ID3D11ShaderResourceView* depth;
+    ID3D11ShaderResourceView* normal = NULL;
+    ID3D11Device* dev = NULL;
+    ID3D11Buffer* scene;
+    UINT fw = 0;
+    UINT fh = 0;
+    float r[120];
+    if (!g_vxLive || !(g_vxAoLive || g_vxGiLive || (g_llsLive > 0 && g_llsVoxel > 0.0f)) || g_ambFailed || t_inAmb || g_ambUpPs == NULL || t_lastPsCtx != ctx || t_lastPs != g_ambUpPs ||
+        g_vxSrv == NULL || g_origPSSet == NULL)
+    {
+        return;
+    }
+    AcquireSRWLockExclusive(&g_giLock);
+    normal = g_giNormalSrv;
+    if (normal != NULL)
+    {
+        normal->AddRef();
+    }
+    ReleaseSRWLockExclusive(&g_giLock);
+    t_inAmb = 1;
+    if (g_lampUav != NULL)
+    {
+        const UINT zl[4] = { 0, 0, 0, 0 };
+        ctx->ClearUnorderedAccessViewUint(g_lampUav, zl);   // new frame: no lamp yet
+        InterlockedExchange(&g_lampNext[0], 0);
+        InterlockedExchange(&g_lampNext[1], 0);
+        InterlockedExchange(&g_lampNext[2], 0);
+    }
+    if (!g_ambLoggedSeen)
+    {
+        g_ambLoggedSeen = 1;
+        log_core("mgsvcs_core: voxel AO saw Fox's ambient upsample draw");
+    }
+    depth = amb_find_depth(ctx, &fw, &fh);
+    scene = depth != NULL ? amb_scene(ctx, r) : NULL;
+    if (depth == NULL || scene == NULL)
+    {
+        amb_log_miss(ctx, depth != NULL, scene != NULL);
+    }
+    ctx->GetDevice(&dev);
+    if (depth != NULL && scene != NULL && dev != NULL && amb_prepare(dev) && amb_ensure_targets(dev, fw, fh))
+    {
+        const int ao = g_vxAoLive && normal != NULL;
+        ProfQuery apq;
+        int apr = prof_begin(ctx, PROF_VXAO, &apq);
+        // --- compute: density volume, rays, blur ---
+        ID3D11ComputeShader* oldCs = NULL;
+        ID3D11ClassInstance* oldInst[16];
+        UINT oldInstCount = 16;
+        ID3D11Buffer* oldCb[3] = { NULL, NULL, NULL };   // b2, b12, b13
+        ID3D11ShaderResourceView* oldSrv[6] = {};
+        ID3D11SamplerState* oldSmp = NULL;
+        ID3D11UnorderedAccessView* oldUav = NULL;
+        ID3D11ShaderResourceView* nullSrv[6] = {};
+        ID3D11UnorderedAccessView* nullUav = NULL;
+        ID3D11ShaderResourceView* srv[6];
+        float ap[4];
+        float cam[4];
+        const UINT hw = (fw + 1) / 2;
+        const UINT hh = (fh + 1) / 2;
+        ap[0] = g_vxAoStrength;
+        ap[1] = g_vxAoRadius;
+        ap[2] = g_vxAoPower;
+        ap[3] = 3.0f;
+        cam[0] = r[86];
+        cam[1] = r[87];
+        cam[2] = 0.7f;   // share of the darkening applied to ambient specular
+        cam[3] = 0.0f;
+        ctx->UpdateSubresource(g_aoParamCb, 0, NULL, ap, 0, 0);
+        ctx->UpdateSubresource(g_aoApplyCb, 0, NULL, cam, 0, 0);
+        ctx->CSGetShader(&oldCs, oldInst, &oldInstCount);
+        ctx->CSGetConstantBuffers(2, 1, &oldCb[0]);
+        ctx->CSGetConstantBuffers(12, 1, &oldCb[1]);
+        ctx->CSGetConstantBuffers(13, 1, &oldCb[2]);
+        ctx->CSGetShaderResources(0, 6, oldSrv);
+        ctx->CSGetSamplers(0, 1, &oldSmp);
+        ctx->CSGetUnorderedAccessViews(0, 1, &oldUav);
+        // density
+        for (int i = 0; i < 6; ++i)
+        {
+            srv[i] = NULL;
+        }
+        srv[4] = g_vxSrv;
+        ctx->CSSetShaderResources(0, 6, srv);
+        ctx->CSSetShader(g_aoDensCs, NULL, 0);
+        ctx->CSSetUnorderedAccessViews(0, 1, &g_densUav, NULL);
+        ctx->Dispatch(128 / 4, 64 / 4, 768 / 4);
+        ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
+        ctx->CSSetShaderResources(0, 6, nullSrv);
+        g_densTick = GetTickCount();
+        if (ao)
+        {
+        // rays
+        ctx->CSSetConstantBuffers(2, 1, &scene);
+        ctx->CSSetConstantBuffers(12, 1, &g_aoParamCb);
+        ctx->CSSetConstantBuffers(13, 1, &g_aoSizeCb);
+        srv[0] = depth;
+        srv[1] = normal;
+        srv[2] = NULL;
+        srv[3] = NULL;
+        srv[4] = NULL;
+        srv[5] = g_densSrv;
+        ctx->CSSetShaderResources(0, 6, srv);
+        ctx->CSSetSamplers(0, 1, &g_aoSmp);
+        ctx->CSSetShader(g_aoRayCs, NULL, 0);
+        ctx->CSSetUnorderedAccessViews(0, 1, &g_aoUav[0], NULL);
+        ctx->Dispatch((hw + 7) / 8, (hh + 7) / 8, 1);
+        ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
+        ctx->CSSetShaderResources(0, 6, nullSrv);
+        // blur
+        srv[0] = depth;
+        srv[1] = normal;
+        srv[2] = g_aoSrv[0];
+        srv[3] = NULL;
+        srv[4] = NULL;
+        srv[5] = NULL;
+        ctx->CSSetShaderResources(0, 6, srv);
+        ctx->CSSetShader(g_aoBlurCs, NULL, 0);
+        ctx->CSSetUnorderedAccessViews(0, 1, &g_aoUav[1], NULL);
+        ctx->Dispatch((hw + 7) / 8, (hh + 7) / 8, 1);
+        ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
+        ctx->CSSetShaderResources(0, 6, nullSrv);
+        }
+        ctx->CSSetShader(oldCs, oldInst, oldInstCount);
+        ctx->CSSetConstantBuffers(2, 1, &oldCb[0]);
+        ctx->CSSetConstantBuffers(12, 1, &oldCb[1]);
+        ctx->CSSetConstantBuffers(13, 1, &oldCb[2]);
+        ctx->CSSetShaderResources(0, 6, oldSrv);
+        ctx->CSSetSamplers(0, 1, &oldSmp);
+        ctx->CSSetUnorderedAccessViews(0, 1, &oldUav, NULL);
+        if (oldCs != NULL)
+        {
+            oldCs->Release();
+        }
+        for (UINT i = 0; i < oldInstCount && i < 16; ++i)
+        {
+            if (oldInst[i] != NULL)
+            {
+                oldInst[i]->Release();
+            }
+        }
+        for (int i = 0; i < 3; ++i)
+        {
+            gi_release((IUnknown**)&oldCb[i]);
+        }
+        for (int i = 0; i < 6; ++i)
+        {
+            gi_release((IUnknown**)&oldSrv[i]);
+        }
+        gi_release((IUnknown**)&oldSmp);
+        gi_release((IUnknown**)&oldUav);
+
+        // --- graphics: multiply the ambient in the two light buffers ---
+        if (ao)
+        {
+            ID3D11InputLayout* oldLayout = NULL;
+            D3D_PRIMITIVE_TOPOLOGY oldTopo = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
+            ID3D11VertexShader* oldVs = NULL;
+            ID3D11BlendState* oldBlend = NULL;
+            FLOAT oldFactor[4] = { 0, 0, 0, 0 };
+            UINT oldMask = 0xffffffff;
+            ID3D11DepthStencilState* oldDss = NULL;
+            UINT oldRef = 0;
+            ID3D11RasterizerState* oldRs = NULL;
+            ID3D11ShaderResourceView* oldPsSrv[2] = { NULL, NULL };
+            ID3D11Buffer* oldPsCb[2] = { NULL, NULL };   // b12, b13
+            ID3D11ShaderResourceView* psSrv[2];
+            ID3D11Buffer* newCb12 = g_aoApplyCb;
+            ID3D11Buffer* newCb13 = g_aoSizeCb;
+            DrawFn rawDraw = reinterpret_cast<DrawFn>(find_vtable_orig(g_drawOrig, ctx));
+            ID3D11PixelShader* foxPs = t_lastPs;
+            ctx->IAGetInputLayout(&oldLayout);
+            ctx->IAGetPrimitiveTopology(&oldTopo);
+            ctx->VSGetShader(&oldVs, NULL, NULL);
+            ctx->OMGetBlendState(&oldBlend, oldFactor, &oldMask);
+            ctx->OMGetDepthStencilState(&oldDss, &oldRef);
+            ctx->RSGetState(&oldRs);
+            ctx->PSGetShaderResources(0, 2, oldPsSrv);
+            ctx->PSGetConstantBuffers(12, 1, &oldPsCb[0]);
+            ctx->PSGetConstantBuffers(13, 1, &oldPsCb[1]);
+            psSrv[0] = g_aoSrv[1];
+            psSrv[1] = depth;
+            ctx->IASetInputLayout(NULL);
+            ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx->VSSetShader(g_ambVs, NULL, 0);
+            g_origPSSet(ctx, g_ambPs, NULL, 0);
+            ctx->OMSetBlendState(g_ambBlend, NULL, 0xffffffff);
+            ctx->OMSetDepthStencilState(g_ambDss, 0);
+            ctx->RSSetState(g_ambRs);
+            ctx->PSSetShaderResources(0, 2, psSrv);
+            ctx->PSSetConstantBuffers(12, 1, &newCb12);
+            ctx->PSSetConstantBuffers(13, 1, &newCb13);
+            if (rawDraw != NULL)
+            {
+                rawDraw(ctx, 3, 0);
+            }
+            ctx->PSSetConstantBuffers(12, 1, &oldPsCb[0]);
+            ctx->PSSetConstantBuffers(13, 1, &oldPsCb[1]);
+            ctx->PSSetShaderResources(0, 2, oldPsSrv);
+            ctx->RSSetState(oldRs);
+            ctx->OMSetDepthStencilState(oldDss, oldRef);
+            ctx->OMSetBlendState(oldBlend, oldFactor, oldMask);
+            g_origPSSet(ctx, foxPs, NULL, 0);
+            ctx->VSSetShader(oldVs, NULL, 0);
+            ctx->IASetPrimitiveTopology(oldTopo);
+            ctx->IASetInputLayout(oldLayout);
+            gi_release((IUnknown**)&oldLayout);
+            gi_release((IUnknown**)&oldVs);
+            gi_release((IUnknown**)&oldBlend);
+            gi_release((IUnknown**)&oldDss);
+            gi_release((IUnknown**)&oldRs);
+            gi_release((IUnknown**)&oldPsSrv[0]);
+            gi_release((IUnknown**)&oldPsSrv[1]);
+            gi_release((IUnknown**)&oldPsCb[0]);
+            gi_release((IUnknown**)&oldPsCb[1]);
+            InterlockedIncrement(&g_ambRuns);
+        }
+        if (apr)
+        {
+            prof_end(ctx, &apq);
+        }
+    }
+    else
+    {
+        InterlockedIncrement(&g_ambMiss);
+    }
+    if (dev != NULL)
+    {
+        dev->Release();
+    }
+    gi_release((IUnknown**)&scene);
+    gi_release((IUnknown**)&depth);
+    gi_release((IUnknown**)&normal);
+    t_inAmb = 0;
+}
+
+static void STDMETHODCALLTYPE HookDrawIndexedInstancedVx(ID3D11DeviceContext* self, UINT count, UINT instances, UINT start,
+    INT base, UINT startInstance)
+{
+    DrawIndexedInstancedFn orig = reinterpret_cast<DrawIndexedInstancedFn>(find_vtable_orig(g_diiOrig, self));
+    if (orig != NULL)
+    {
+        orig(self, count, instances, start, base, startInstance);
+    }
+    vx_after_draw(self, count, instances, start, base, startInstance, reinterpret_cast<void*>(orig), 1);
+}
+
 static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT count, UINT start, INT base)
 {
     DrawIndexedFn orig = reinterpret_cast<DrawIndexedFn>(find_vtable_orig(g_drawIndexedOrig, self));
@@ -6998,6 +9576,11 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
     }
     gi_note_sun_draw(self);
     if (water_draw(self, cs_issue_draw_indexed, reinterpret_cast<void*>(orig), count, start, base, 1))
+    {
+        return;
+    }
+    lamp_capture(self);
+    if (lls_draw(self, cs_issue_draw_indexed, reinterpret_cast<void*>(orig), count, start, base))
     {
         return;
     }
@@ -7018,6 +9601,8 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
         JitterScope jitter(self);
         orig(self, count, start, base);
     }
+    vx_after_draw(self, count, 1, start, base, 0, reinterpret_cast<void*>(orig), 0);
+    amb_after_draw(self);
     if (g_menuVisible && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
     {
         menu_after_blit(self);
@@ -7027,13 +9612,13 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
 static void patch_context_draws(void* ctx)
 {
     if (!dlaa_armed() && !smaa_armed() && !cs_armed() && !gi_armed() && !tone_armed() && !water_armed() &&
-        !g_menuEnable && !sun_armed())
+        !g_menuEnable && !sun_armed() && !lls_armed() && !vx_armed())
     {
         return;
     }
     patch_slot_per_vtable(ctx, kDrawSlot, reinterpret_cast<void*>(&HookDraw), g_drawOrig, "Draw");
     patch_slot_per_vtable(ctx, kDrawIndexedSlot, reinterpret_cast<void*>(&HookDrawIndexed), g_drawIndexedOrig, "DrawIndexed");
-    if ((g_dlaaEnable && g_dlaaJitter) || water_armed())
+    if ((g_dlaaEnable && g_dlaaJitter) || water_armed() || vx_armed())
     {
         // Current VS per context: DLAA jitter, and 3D rivers (Fox's river VS marks river draws). Not tied to the
         // DLSS SDK build: without it, 3D rivers would silently never recognise a river draw.
@@ -7067,7 +9652,12 @@ static void patch_context_draws(void* ctx)
             g_executeOrig, "ExecuteCommandList");
     }
 #endif
-    if (g_dlaaCamera || g_dlaaEnable)
+    if (vx_armed() && !(g_dlaaEnable && g_dlaaJitter))
+    {
+        patch_slot_per_vtable(ctx, kDrawIndexedInstancedSlot, reinterpret_cast<void*>(&HookDrawIndexedInstancedVx), g_diiOrig,
+            "DrawIndexedInstanced");
+    }
+    if (scene_capture_armed())
     {
         patch_slot_per_vtable(ctx, kMapSlot, reinterpret_cast<void*>(&HookMap), g_mapOrig, "Map");
         patch_slot_per_vtable(ctx, kUnmapSlot, reinterpret_cast<void*>(&HookUnmap), g_unmapOrig, "Unmap");
@@ -7170,7 +9760,7 @@ static void patch_qi_device(ID3D11Device* device, int device1_plus)
             patch_slot(extra, kCreateTexture2DSlot, reinterpret_cast<void*>(&HookCreateTexture2D),
                 reinterpret_cast<void**>(&g_origCreateTex2D));
         }
-        if ((g_dlaaEnable && g_dlaaJitter) || water_armed())
+        if ((g_dlaaEnable && g_dlaaJitter) || water_armed() || vx_armed())
         {
             patch_slot(extra, kCreateVertexShaderSlot, reinterpret_cast<void*>(&HookCreateVertexShader),
                 reinterpret_cast<void**>(&g_origCreateVs));
@@ -7206,7 +9796,7 @@ static void patch_device_family(ID3D11Device* device)
         patch_slot(device, kCreateTexture2DSlot, reinterpret_cast<void*>(&HookCreateTexture2D),
             reinterpret_cast<void**>(&g_origCreateTex2D));
     }
-    if ((g_dlaaEnable && g_dlaaJitter) || water_armed())
+    if ((g_dlaaEnable && g_dlaaJitter) || water_armed() || vx_armed())
     {
         patch_slot(device, kCreateVertexShaderSlot, reinterpret_cast<void*>(&HookCreateVertexShader),
             reinterpret_cast<void**>(&g_origCreateVs));
@@ -7758,6 +10348,213 @@ static DWORD WINAPI ao_toggle_thread(LPVOID param)
             prev_dlaa = down ? 1 : 0;
         }
     }
+}
+
+// INI keys of the voxel world, lamp shadows and radiance cache (own function: the main parser chain hit the compiler's nesting limit).
+static int parse_voxel_keys(const char* section, const char* line, const char* eq)
+{
+    if (_stricmp(section, "exposure") == 0)
+    {
+        if (strstr(line, "enable"))
+        {
+            g_expEnable = atoi(eq + 1) != 0;
+        }
+        else if (strstr(line, "strength"))
+        {
+            g_expStrength = (float)atof(eq + 1);
+            g_expStrength = g_expStrength < 0.0f ? 0.0f : (g_expStrength > 1.0f ? 1.0f : g_expStrength);
+        }
+        else if (strstr(line, "adapt_seconds"))
+        {
+            g_expSeconds = (float)atof(eq + 1);
+            g_expSeconds = g_expSeconds < 1.0f ? 1.0f : (g_expSeconds > 600.0f ? 600.0f : g_expSeconds);
+        }
+        else if (strstr(line, "max_darken"))
+        {
+            g_expMinK = (float)atof(eq + 1);
+            g_expMinK = g_expMinK < 0.02f ? 0.02f : (g_expMinK > 1.0f ? 1.0f : g_expMinK);
+        }
+        return 1;
+    }
+    if (_stricmp(section, "voxel_gi") == 0 && strstr(line, "rt_gi_ss_share"))
+    {
+        g_vxSsShare = (float)atof(eq + 1);
+        g_vxSsShare = g_vxSsShare < 0.0f ? 0.0f : (g_vxSsShare > 1.0f ? 1.0f : g_vxSsShare);
+        return 1;
+    }
+    if (_stricmp(section, "voxel_gi") == 0 && strstr(line, "enable"))
+    {
+        g_vxEnable = atoi(eq + 1) != 0;
+        return 1;
+    }
+    if (_stricmp(section, "voxel_gi") == 0 && strstr(line, "lamp_memory"))
+    {
+        g_lampMemSec = (float)atof(eq + 1);
+        g_lampMemSec = g_lampMemSec < 0.0f ? 0.0f : (g_lampMemSec > 60.0f ? 60.0f : g_lampMemSec);
+        return 1;
+    }
+    if (_stricmp(section, "voxel_gi") == 0 && strstr(line, "multi_bounce"))
+    {
+        g_vxMultiBounce = (float)atof(eq + 1);
+        g_vxMultiBounce = g_vxMultiBounce < 0.0f ? 0.0f : (g_vxMultiBounce > 1.0f ? 1.0f : g_vxMultiBounce);
+        return 1;
+    }
+    if (_stricmp(section, "voxel_gi") == 0 && strstr(line, "rt_refl_strength"))
+    {
+        g_vxReflStrength = (float)atof(eq + 1);
+        g_vxReflStrength = g_vxReflStrength < 0.0f ? 0.0f : (g_vxReflStrength > 2.0f ? 2.0f : g_vxReflStrength);
+        return 1;
+    }
+    if (_stricmp(section, "voxel_gi") == 0 && strstr(line, "rt_refl_max_rough"))
+    {
+        g_vxReflMaxRough = (float)atof(eq + 1);
+        g_vxReflMaxRough = g_vxReflMaxRough < 0.05f ? 0.05f : (g_vxReflMaxRough > 1.0f ? 1.0f : g_vxReflMaxRough);
+        return 1;
+    }
+    if (_stricmp(section, "voxel_gi") == 0 && strstr(line, "rt_refl_cone"))
+    {
+        g_vxReflCone = (float)atof(eq + 1);
+        g_vxReflCone = g_vxReflCone < 0.25f ? 0.25f : (g_vxReflCone > 3.0f ? 3.0f : g_vxReflCone);
+        return 1;
+    }
+    if (_stricmp(section, "voxel_gi") == 0 && strstr(line, "rt_refl"))
+    {
+        g_vxReflLive = atoi(eq + 1) != 0;
+        return 1;
+    }
+    if (_stricmp(section, "voxel_gi") == 0 && strstr(line, "rt_sun_scale"))
+    {
+        g_vxSunScale = (float)atof(eq + 1);
+        g_vxSunScale = g_vxSunScale < 0.0f ? 0.0f : (g_vxSunScale > 4.0f ? 4.0f : g_vxSunScale);
+        return 1;
+    }
+    if (_stricmp(section, "voxel_gi") == 0 && strstr(line, "rt_sky_scale"))
+    {
+        g_vxSkyScale = (float)atof(eq + 1);
+        g_vxSkyScale = g_vxSkyScale < 0.0f ? 0.0f : (g_vxSkyScale > 4.0f ? 4.0f : g_vxSkyScale);
+        return 1;
+    }
+    if (_stricmp(section, "voxel_gi") == 0 && strstr(line, "rt_lamp_scale"))
+    {
+        g_vxLampScale = (float)atof(eq + 1);
+        g_vxLampScale = g_vxLampScale < 0.0f ? 0.0f : (g_vxLampScale > 4.0f ? 4.0f : g_vxLampScale);
+        return 1;
+    }
+    if (_stricmp(section, "voxel_gi") == 0 && strstr(line, "rt_light"))
+    {
+        g_vxLightLive = atoi(eq + 1) != 0;
+        return 1;
+    }
+    if (_stricmp(section, "voxel_gi") == 0 && strstr(line, "rt_ao_strength"))
+    {
+        g_vxAoStrength = (float)atof(eq + 1);
+        g_vxAoStrength = g_vxAoStrength < 0.0f ? 0.0f : (g_vxAoStrength > 1.0f ? 1.0f : g_vxAoStrength);
+        return 1;
+    }
+    if (_stricmp(section, "voxel_gi") == 0 && strstr(line, "rt_gi_intensity"))
+    {
+        g_vxGiIntensity = (float)atof(eq + 1);
+        g_vxGiIntensity = g_vxGiIntensity < 0.0f ? 0.0f : (g_vxGiIntensity > 8.0f ? 8.0f : g_vxGiIntensity);
+        return 1;
+    }
+    if (_stricmp(section, "voxel_gi") == 0 && strstr(line, "rt_gi_reach"))
+    {
+        g_vxGiReach = (float)atof(eq + 1);
+        g_vxGiReach = g_vxGiReach < 2.0f ? 2.0f : (g_vxGiReach > 60.0f ? 60.0f : g_vxGiReach);
+        return 1;
+    }
+    if (_stricmp(section, "voxel_gi") == 0 && strstr(line, "rt_gi"))
+    {
+        g_vxGiLive = atoi(eq + 1) != 0;
+        return 1;
+    }
+    if (_stricmp(section, "voxel_gi") == 0 && strstr(line, "rt_ao_power"))
+    {
+        g_vxAoPower = (float)atof(eq + 1);
+        g_vxAoPower = g_vxAoPower < 0.5f ? 0.5f : (g_vxAoPower > 4.0f ? 4.0f : g_vxAoPower);
+        return 1;
+    }
+    if (_stricmp(section, "voxel_gi") == 0 && strstr(line, "rt_ao_radius"))
+    {
+        g_vxAoRadius = (float)atof(eq + 1);
+        g_vxAoRadius = g_vxAoRadius < 1.0f ? 1.0f : (g_vxAoRadius > 60.0f ? 60.0f : g_vxAoRadius);
+        return 1;
+    }
+    if (_stricmp(section, "voxel_gi") == 0 && strstr(line, "rt_ao"))
+    {
+        g_vxAoLive = atoi(eq + 1) != 0;
+        return 1;
+    }
+    if (_stricmp(section, "radiance_cache") == 0 && strstr(line, "enable"))
+    {
+        g_rcEnable = atoi(eq + 1) != 0;
+        return 1;
+    }
+    if (_stricmp(section, "radiance_cache") == 0 && strstr(line, "sky_occlusion"))
+    {
+        g_svEnable = atoi(eq + 1) != 0;
+        return 1;
+    }
+    if (_stricmp(section, "radiance_cache") == 0 && strstr(line, "sky_strength"))
+    {
+        g_svStrength = (float)atof(eq + 1);
+        g_svStrength = g_svStrength < 0.0f ? 0.0f : (g_svStrength > 1.0f ? 1.0f : g_svStrength);
+        return 1;
+    }
+    if (_stricmp(section, "local_light_shadows") == 0 && strstr(line, "enable"))
+    {
+        g_llsEnable = atoi(eq + 1) != 0;
+        return 1;
+    }
+    if (_stricmp(section, "local_light_shadows") == 0 && strstr(line, "strength"))
+    {
+        g_llsStrength = (float)atof(eq + 1);
+        g_llsStrength = g_llsStrength < 0.0f ? 0.0f : (g_llsStrength > 1.0f ? 1.0f : g_llsStrength);
+        return 1;
+    }
+    if (_stricmp(section, "local_light_shadows") == 0 && strstr(line, "max_ray"))
+    {
+        g_llsRay = (float)atof(eq + 1);
+        g_llsRay = g_llsRay < 0.5f ? 0.5f : (g_llsRay > 20.0f ? 20.0f : g_llsRay);
+        return 1;
+    }
+    if (_stricmp(section, "local_light_shadows") == 0 && strstr(line, "thickness"))
+    {
+        g_llsThickness = (float)atof(eq + 1);
+        g_llsThickness = g_llsThickness < 0.05f ? 0.05f : (g_llsThickness > 3.0f ? 3.0f : g_llsThickness);
+        return 1;
+    }
+    if (_stricmp(section, "local_light_shadows") == 0 && strstr(line, "steps"))
+    {
+        g_llsSteps = atoi(eq + 1);
+        g_llsSteps = g_llsSteps < 4 ? 4 : (g_llsSteps > 48 ? 48 : g_llsSteps);
+        return 1;
+    }
+    if (_stricmp(section, "local_light_shadows") == 0 && strstr(line, "light_size"))
+    {
+        g_llsLightSize = (float)atof(eq + 1);
+        g_llsLightSize = g_llsLightSize < 0.0f ? 0.0f : (g_llsLightSize > 1.0f ? 1.0f : g_llsLightSize);
+        return 1;
+    }
+    if (_stricmp(section, "local_light_shadows") == 0 && strstr(line, "voxel_shadows"))
+    {
+        g_llsVoxel = (float)atof(eq + 1);
+        g_llsVoxel = g_llsVoxel < 0.0f ? 0.0f : (g_llsVoxel > 1.0f ? 1.0f : g_llsVoxel);
+        return 1;
+    }
+    if (_stricmp(section, "local_light_shadows") == 0 && strstr(line, "light_body"))
+    {
+        g_llsBody = (float)atof(eq + 1);
+        g_llsBody = g_llsBody < 0.0f ? 0.0f : (g_llsBody > 2.0f ? 2.0f : g_llsBody);
+        return 1;
+    }
+    if (_stricmp(section, "local_light_shadows") == 0 && strstr(line, "bias"))
+    {
+        g_llsBias = (float)atof(eq + 1);
+        g_llsBias = g_llsBias < 0.005f ? 0.005f : (g_llsBias > 0.3f ? 0.3f : g_llsBias);
+        return 1;
+    }
+    return 0;
 }
 
 static void read_ini(void)
@@ -8319,6 +11116,9 @@ static void read_ini(void)
                 g_sunBias = (float)atof(eq + 1);
                 g_sunBias = g_sunBias < 0.0f ? 0.0f : (g_sunBias > 0.2f ? 0.2f : g_sunBias);
             }
+            else if (parse_voxel_keys(section, line, eq))
+            {
+            }
             else if (_stricmp(section, "shafts") == 0 && strstr(line, "enable"))
             {
                 g_shaftEnable = atoi(eq + 1) != 0;
@@ -8416,7 +11216,15 @@ static void read_ini(void)
     g_csLive = cs_armed();
     g_giLive = gi_armed();
     g_sunLive = sun_armed() ? 1 : 0;
+    g_llsLive = lls_armed() ? 1 : 0;
     g_shaftLive = (g_shaftEnable && tone_armed()) ? 1 : 0;
+    g_rcLive = (g_rcEnable && g_giEnable && tone_armed()) ? 1 : 0;
+    g_svLive = (g_svEnable && g_rcLive) ? 1 : 0;
+    g_vxLive = (g_vxEnable && g_giEnable && tone_armed()) ? 1 : 0;
+    g_vxAoLive = g_vxAoLive && g_vxLive ? 1 : 0;
+    g_vxGiLive = g_vxGiLive && g_vxLive ? 1 : 0;
+    g_vxLightLive = g_vxLightLive && g_vxGiLive ? 1 : 0;
+    g_vxReflLive = g_vxReflLive && g_vxGiLive ? 1 : 0;
 }
 
 static HWND create_dummy_window(HINSTANCE inst)
