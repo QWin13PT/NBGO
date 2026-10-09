@@ -142,6 +142,10 @@ Human (after round 4): with deformation 0.2, wake 0.2, foam 0.8 it is "much more
 - **Contours** (`river_surf_cs.hlsl`, `river3_surface_ps.hlsl`): the Bernoulli field's gradient from a cubic B-spline over 4 x 4 coarse cells, Sobel gradients of the fine wave / bow fields, the surface map read through a B-spline in the pixel shader: no grid facets around rocks and legs.
 - **Ripples:** the waves' tilt has its own strength (`river3_ripples`, 1), apart from the macro deformation (rocks, legs). The wave grid is 0.25 m: rings of 0.5 m and longer; centimetre ripples (around a leg standing still, rain, bullets) need a finer grid around the player: proposed next.
 
+### Amendment 2026-10-09 (7) — fine ripples round the player
+
+Human: "follow the next step for ripples". `river_ripple_cs.hlsl` (new), three passes a frame after the coarse flow: `mask_main` (this frame's 4 cm waterline contact from `obs_main` u4, 3 x 3 smoothed), `advect_main` (the ripples carried by the solved current at full speed: semi-Lagrangian with a Catmull-Rom read clamped to the four nearest values, since a bilinear read erases ripples a few cells long within frames), `wave_main` (wave equation, 9-point Laplacian so rings stay round; the source moves the water level by the contact's change against its 0.15 s background plus the current running into the contact; dry cells hold still water). 512 x 512 x 4 cm, toroidal, every texel stamped with its 20.48 m world tile. Drawn by `river3_surface_ps.hlsl` (t21) as normal detail, faded beyond 9 m and where a pixel covers more than ~4 cm. `river3_fine_ripples` (normal gain 1.5, 0 = off), `river3_fine_source` (1). Rain already ripples through Fox's own screen-space ripple texture; bullet hits need recon of Fox's hit effects first.
+
 ---
 
 ## ADR-0035 — Backlog from the first in-game test of soft shadows and shafts (human 2026-10-08), ordered

@@ -8,7 +8,9 @@
 //                is not exact everywhere (Afghanistan: rock beds sit 0.1-0.5 m off it), so "clear" means "not a prop",
 //                not "within 12 cm of the terrain": otherwise a prop that left (Snake) would never be forgotten.
 //                Also marks the waterline contact map u7 (0.25 m cells): depth pixels 3-50 cm above the river surface,
-//                independent of the heightmap (legs, rock edges, logs) for the wave field.
+//                independent of the heightmap (legs, rock edges, logs) for the wave field, and the fine ripple contact
+//                u4 (4 cm cells, 20 m round the camera, pixels 2-30 cm above the surface: the legs' outline) for
+//                river_ripple_cs.
 //   prep_main    per cell: terrain bed (u0), persistent obstacle state (u5), geometry (u2): x = depth H (0 if not
 //                fluid), y = kind, zw = authored flow (m/s) scaled by the reach slope. Resets cells the window just wrapped.
 //                A prop only becomes an OBSTACLE once it has been there for about five seconds (static coverage w > 0.7):
@@ -36,6 +38,7 @@ RWStructuredBuffer<float4> g_obsState : register(u5);   // x top height (-1e9 = 
 RWBuffer<int> g_centre : register(u6);
 RWTexture2D<float4> g_flow : register(u7);       // vel_main
 RWTexture2D<uint> g_contact : register(u7);      // obs_main only: waterline contact map, 512 x 512 (0.25 m cells)
+RWTexture2D<uint> g_ripContact : register(u4);   // obs_main only: fine ripple contact, 512 x 512 (4 cm cells round the camera)
 
 static const int2 kDir[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };   // L R B T (world x, z)
 
@@ -82,6 +85,15 @@ void obs_main(uint3 id : SV_DispatchThreadID)
     {
         // waterline contact: something that stands in the water here (legs, a rock's edge, a log): independent of the heightmap
         g_contact[uint2(int2(floor(wp.xz / (0.5 * r0.x))) & 511)] = 1u;
+    }
+    if (r11.x > 0.0 && dy > 0.02 && dy < 0.3)
+    {
+        int2 cr = int2(floor(wp.xz / 0.04));
+        int2 dr = cr - (int2(floor(eye.xz / 0.04)) - 256);
+        if (all(dr >= 0) && all(dr < 512))
+        {
+            g_ripContact[uint2(cr & 511)] = 1u;
+        }
     }
     if (above > r2.x && dy < r2.y)
     {

@@ -457,3 +457,7 @@ Small camera-facing pictures (droplet clumps, mist puffs) thrown up, moved by gr
 ## B-spline (smooth interpolation)
 
 A way to read a value between grid points that bends smoothly, with no corners at the grid lines. Straight-line (bilinear) reading makes slopes jump at every cell edge, which drew the grid's outline into the water around rocks.
+
+## Ripple V (wake behind a leg in a current)
+
+When water runs past a leg or a stick faster than small ripples can travel (about 0.4 m/s for ripples 10-15 cm long), the ripples cannot get upstream: they are swept back into a V that opens downstream. The faster the current, the narrower the V. Boats and ducks make the same shape on still water.

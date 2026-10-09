@@ -371,6 +371,8 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "river3_reflect_sky", &g_river3SkyRefl, 0.0f },
     { "water", "river3_spray", &g_river3Spray, 0.0f },
     { "water", "river3_ripples", &g_river3Ripples, 0.0f },
+    { "water", "river3_fine_ripples", &g_river3FineRipples, 0.0f },
+    { "water", "river3_fine_source", &g_river3FineSource, 0.0f },
     { "water", "caustics", &g_waterCaustics, 0.0f },
     { "water", "sim_flowmap", &g_waterSweFlowMap, 0.0f },
     { "water", "sim_waves", &g_waterSweWaves, 0.0f },
@@ -1039,6 +1041,8 @@ static void menu_draw_ui(void)
                         ImGui::SliderFloat("Ripples follow the current##water", &g_river3FlowFollow, 0.0f, 1.0f, "%.2f");
                         ImGui::SliderFloat("Surface deformation (rocks, legs)##water", &g_river3Slope, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Ripples (waves from bodies)##water", &g_river3Ripples, 0.0f, 4.0f, "%.2f");
+                        ImGui::SliderFloat("Fine ripples (rings round the legs, 4 cm)##water", &g_river3FineRipples, 0.0f, 4.0f, "%.2f");
+                        ImGui::SliderFloat("Fine ripples: how strongly legs make them##water", &g_river3FineSource, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Wake from bodies in the water##water", &g_river3WaveSource, 0.0f, 0.6f, "%.2f");
                         ImGui::SliderFloat("Wave damping##water", &g_river3WaveDamp, 0.3f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Reflections of the scene##water", &g_river3Reflect, 0.0f, 1.0f, "%.2f");

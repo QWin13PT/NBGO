@@ -42,6 +42,7 @@ Texture2D g_fxShadow : register(t14);
 #if MGSVCS_RIVER_V3
 Texture2D<float4> g_r3Flow : register(t16);
 Texture2D<float4> g_r3Surf : register(t20);
+Texture2D<float4> g_r3Rip : register(t21);    // fine ripples (river_ripple_cs): x height (m), 4 cm texels, 20.48 m toroidal
 #endif
 
 struct RiverIn
@@ -251,6 +252,25 @@ float4 main(RiverIn i) : SV_Target0
         // is prepared on the fine grid with both strengths applied
         N.xz -= surf.xy * waterFrac;
         N = normalize(N);
+    }
+    if (r11.x > 0.0 && waterFrac > 0.0)
+    {
+        // fine ripples round the legs, the rings when wading, the V of small waves behind a leg in a current (20 m round the
+        // camera); faded where a pixel covers more than ~4 cm of water (they would only sparkle)
+        float ripFade = saturate((9.0 - max(abs(xzw.x - eyeW.x), abs(xzw.y - eyeW.z))) / 1.5);
+        float fwr = max(length(dPdx.xz), length(dPdy.xz));
+        float detail = saturate(2.0 - fwr / 0.04) * ripFade * waterFrac;
+        if (detail > 0.0)
+        {
+            float2 ruv = xzw / (512.0 * 0.04);
+            const float e = 1.0 / 512.0;
+            float hL = g_r3Rip.SampleLevel(g_samplerLinearWrap, ruv - float2(e, 0.0), 0).x;
+            float hR = g_r3Rip.SampleLevel(g_samplerLinearWrap, ruv + float2(e, 0.0), 0).x;
+            float hD = g_r3Rip.SampleLevel(g_samplerLinearWrap, ruv - float2(0.0, e), 0).x;
+            float hU = g_r3Rip.SampleLevel(g_samplerLinearWrap, ruv + float2(0.0, e), 0).x;
+            N.xz -= float2(hR - hL, hU - hD) * (r11.x * detail / (2.0 * 0.04));
+            N = normalize(N);
+        }
     }
 #endif
 
