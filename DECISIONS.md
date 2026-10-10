@@ -4,6 +4,107 @@ Architecture Decision Records. Newest first.
 
 ---
 
+## ADR-0040 — Unified lighting: one owner per light term, an offline reference renderer, then a DXR feasibility step
+
+**Status:** accepted, Stage 0 in progress (human 2026-10-10: "yes" to the staged plan; "don't remove the old work, just deactivate it in the menu with a deprecated note, and add the new one, so it's easier to test things out. Also take into account all other effects we built")
+**Date:** 2026-10-10
+**Phase:** 5c (lighting), supersedes the open-ended additions of ADR-0039
+
+### Context
+
+Human asked what full ray tracing / path tracing / "Lumen" would take: every light casting its own light and shadow, sky light driven by sun and moon, everything dynamic, without bugs, done systematically. Answer recorded (chat 2026-10-10): three routes. (1) The voxel system on a clean base, (2) a hybrid with hardware ray tracing (a D3D12 device beside the game's D3D11 device, shared textures + fences; the game's device answers QueryInterface for `ID3D11Device5`, which has the fence API; triangles from Fox's own vertex shaders by stream output), (3) a full path tracer replacing Fox's lighting (RTX Remix scale: out of reach). Prior art checked: `github.com/LoreanXavier/pt-pc` (MIT, native Vulkan re-implementation of P.T.; ray-traced shadows / AO / floor reflections, not path tracing; its `raytracing.cpp` layout = BLAS per static submesh cached, skinned meshes skinned in compute and rebuilt per frame, TLAS per frame, alpha-tested instances non-opaque) is the blueprint for route 2's data layout, not code we can drop in (it owns its renderer).
+
+Why the last rounds kept producing new bugs (ADR-0039 amendments: black shade, flicker, leaks, hills going black, double darkening), three root causes:
+1. **Scene data** is what Fox draws (frustum-culled, no grass, fat coarse voxels, never-seen surfaces have no colour).
+2. **No owner per light term.** Fox's ambient (sky SH + probes with baked bounce and artist lift) x GTAO x bitmask AO x voxel AO/near-field + SSILVB + RTGI + path tracing: every fix moved the balance.
+3. **No ground truth.** Judged by eye from screenshots.
+
+### Decision
+
+**The light budget.** Every pixel's light is the sum of these terms, each computed by exactly one owner; the screen-space / voxel / Fox estimators split a term by **distance band**, never stack on the same band:
+
+| Term | Owner (unified mode) | Band split |
+|---|---|---|
+| Sun / moon direct | our sun pass copy (soft shadows, BRDF; ADR-0032, `sun_brdf`) | cascades for everything they resolve; Bend contact shadows only below a shadow texel |
+| Lamp / fire direct | Fox lamp shaders; ours (`local_light_ps`) for no-shadow point lamps + flashlight | visibility = min(screen-space contact march <= 1 m, voxel cone) |
+| Sky light (ambient diffuse) | one estimator: sky visibility x Fox's live sky map | screen space 0 .. ~0.5 m (contact AO), voxels 0.5 m .. reach, Fox's ambient beyond reach and as fallback |
+| Bounce (indirect diffuse) | same estimator as the sky light (the rays that do not see the sky see a lit surface) | same bands; Fox's baked probe bounce only beyond reach |
+| Indirect specular | a chain, not a sum: SSR -> voxel cone -> Fox sky / cubemap | first one that hits wins |
+| Participating media | Fox fog + our shafts (ADR-0034) | shafts' extinction must not repeat Fox's fog extinction (checked against the reference) |
+| Exposure | Fox's meter + our eye adaptation | outside the comparison point: references are compared in light-buffer units before exposure / tonemap |
+
+Concrete double counts this removes in unified mode: GTAO radius 2 m and the bitmask AO's 5 m both overlap the voxel band (both shrink to the contact band), SSILVB's bounce (intensity 6) overlaps the voxel bounce (contact band only), Fox's probe bounce overlaps the traced bounce inside the reach.
+
+**Inventory of every effect and its place** (nothing deleted; "deprecated" = default off, controls moved to a collapsed menu group "Older lighting experiments (deprecated)" with a one-line note naming what replaces it):
+
+| Effect (ADR) | Today | Unified mode |
+|---|---|---|
+| Sun pass copy + soft shadows (0032), BRDF (materials) | on | kept, sun / moon owner |
+| Contact shadows, Bend (0027) | on | kept, below-texel band |
+| GTAO (0014) | on, 2 m | kept, radius capped to the contact band |
+| SSILVB GI + bitmask AO (0029) | on, intensity 6, 5 m | kept, contact band only |
+| Fox ambient (SkyLight_Encode) | base | far band + fallback |
+| Ambient takeover (`sky_light_ps`, 0039) | slider 0 | deprecated (the unified estimator replaces it) |
+| Voxel AO `rt_ao` (0038) | superseded by near_field | deprecated |
+| Near-field traced ambient (0039 "near traced, far Fox") | on, mix 0 | becomes the voxel-band owner; its mix / reach set from reference numbers |
+| RTGI gather `rt_gi`, RTGI v2 cones | adds nothing while near_field runs | deprecated (folded into near-field) |
+| Lit voxels, lamp memory, path-traced voxels (0039) | on / pt off | kept as the radiance source the near-field reads; path tracing judged against the reference |
+| Second bounce pass `multi_bounce` | on | deprecated if path-traced voxels match the reference |
+| `pt_ambient` (0039) | off | deprecated |
+| Radiance cache / sky occlusion (0036) | off | deprecated (already off) |
+| Lamp screen-space + voxel cone shadows (0035 B1, 0039) | on | kept, lamp owner's visibility |
+| Voxel reflections `rt_refl` (0039) | on | kept, middle link of the specular chain |
+| Water SSR + voxel water reflections, caustics (0031 / 0037, water session) | on | untouched; same specular chain; caustics stay a direct-light modifier |
+| Light shafts (0034) | on | kept; extinction checked against Fox fog |
+| Eye adaptation `[exposure]` (0039) | on | kept; outside the comparison point |
+| Tonemap GT, grade, SMAA / DLAA, bloom | | outside the light budget |
+
+The switch is a new top-level menu combo **"Lighting model: Unified (ADR-0040) / Legacy stack (deprecated)"**; Legacy restores today's behaviour exactly, so every step stays A/B-able in game.
+
+### Stage 0 (now): reference + scoring, then the unified mode
+
+| # | Work | Gate |
+|---|---|---|
+| R1 | `tools/rdc_export_scene.py` (headless qrenderdoc): world-space triangles of every G-buffer and sun-shadow draw (post-VS positions x inverse of each draw's own cVSScene rows 0..3; shadow draws add geometry behind / beside the camera), the lighting inputs (sun cPSLight, every lamp's cPSLight, Fox's sky map + its cPSObject at SkyLight_Encode), the G-buffer, and Fox's light buffer after ambient / sun / lamps | export loads, triangle count sane, a depth image rendered from the triangles matches Fox's depth |
+| R2 | `tests/ref/` CPU path tracer (BVH, multithreaded, minutes per frame): primary surface = Fox's G-buffer (exact), secondary hits = triangles; outputs per term: sun direct (ray shadow), lamps (ray shadow), sky light, bounce (N bounces), in light-buffer units | deterministic, converged (two seeds agree within 2 %) |
+| R3 | **Calibration gate**: on open flat ground the reference sky term equals Fox's ambient (Fox: `w = 1` -> ambient = sky(N)); reference sun direct equals Fox's sun pass where both see the sun | within 5 % median |
+| R4 | Score vanilla Fox against the reference on the test set (below): per-term error tables + false-colour images in `bench_report.md` | table exists |
+| U1 | Unified mode in game (menu combo, band rule, deprecations), defaults from R4; Legacy = today | human A/B |
+| U2 | Score our build: the same scenes captured with the mod active (`disable_in_renderdoc = 0`), same export | our error < Fox's in the voxel band, no scene worse |
+
+**Test set v1** (existing captures, vanilla): `sky_sun_clear_day`, `sky_sun_low_day`, `sky_overcast_day`, `sky_twilight_africa`, `phase2a_field_exhigh` (night, moon), `light_campfire_night`, `light_camp_lamps_night`, `materials-frame3483` (Snake in sun). Missing: a daytime shelter (tent / roof at noon, the scene that failed in ADR-0039) and a cave or interior: two captures to ask for.
+
+**Reference limits (recorded up front):** geometry is what the frame drew (G-buffer + shadow cascades): nothing the frame skipped; secondary-hit albedo = Fox's G-buffer where the hit is visible on screen, else the draw's mean visible albedo, else 0.3 grey; diffuse only in v1 (specular reference later); grass / alpha-tested leaves treated as opaque in v1.
+
+### Stage 1: DXR feasibility (after U1)
+
+(a) D3D12 device beside the game's, one shared texture + shared fence, paint a test colour into the game's frame; (b) stream output of world-space triangles at the G-buffer draws we already re-issue for voxelization (ADR-0039 step 2), BLAS cached per static mesh, rebuilt per frame for skinned (pt-pc layout); (c) sun shadow rays for one frame vs Fox's shadow map in the emulator. If (a) fails, route 2 is dropped and the voxel band keeps the job. If it works: DXR takes sun / moon / lamp shadows, AO and sharp reflections; voxels keep multi-bounce.
+
+### Stage 3: sky from sun and moon
+
+ADR-0030's Hillaire sky becomes the single sky source read by the sky light, the voxel lighting and the reflections. Open: whether Fox lights the night through the sun pass with the moon's direction (recon).
+
+### Consequences
+
+- No new visual feature lands until R1-R4 exist; every later change gets a number per scene plus the human's look.
+- Denoising stays spatial / world-space only (ADR-0039 constraint); DLSS Ray Reconstruction stays an option the human may choose later (needs the DLAA motion-vector work; pt-pc's `docs/upscaling.md` approach noted).
+
+### Stage 0 progress (2026-10-10): R1-R4 done on 8 vanilla scenes
+
+Built: `tools/rdc_export_scene.py`, `rdc_ps_alpha_flags.py`, `ref_io.py`, `ref_scene_build.py`, `ref_prepare.py`, `ref_compare.py`, `ref_run.py`, `ref_summary.py`, `tests/ref/ref_trace.cpp` + `run_ref.bat` (CPU path tracer, binned-SAH BVH, threads). Gates pass in every scene where they apply: geometry (< 1 % of vertices off Fox's depth), sky 0.969-0.991, sun 0.995-0.999, lamps 1.001 / 1.002, two seeds within 0.01 %. Table in `bench_report.md`, facts in FINDINGS "Light transport vs an offline reference".
+
+Fixed on the way (each would have produced a wrong reference): unflushed scene file read for categories; sRGB albedo view; post-VS vertices parked at w ~ 0 (giant false triangles); ray start offset (geometric normal from depth + 2 cm / 0.2 % minimum hit distance: thin grass and normal-mapped surfaces hit themselves); sky radiance = order-2 SH deconvolution of Fox's irradiance map (map / pi was 9 % low overcast); grass / leaf cards measured per material from Fox's depth (most G-buffer shaders discard, so the discard flag alone is useless); lamps drawn twice (stencil pass) and before the sun pass (terms split per event in draw order).
+
+What the numbers say for U1:
+- **Near band is where Fox is wrong**: 0-10 m Fox's ambient is 1.2-2x the reference (characters ~2x, Fox's AO ~1 on them); beyond 40 m in daylight it is within 3-15 %. So the voxel band (0.5 m .. reach) carries the correction and "Fox beyond the reach" is justified **by day**.
+- **Nights are not**: under probes Fox is ~1.8-1.9x at every distance (campfire). The far band at night needs Fox's live sky (moon) term instead of the probes, i.e. the measured version of `ambient_takeover`, gated by the sun pass colour (moon = dim blue sun).
+- **Characters need occlusion** (skinned meshes: dynamic voxel layer + the contact band).
+- Candidates for later stages, now measurable: far-field sun shadows (Fox has none beyond its cascades: 19-35 % of sunward far terrain should be shadowed), lamp shadows for no-shadow lamps (7-16 % of lamp-lit pixels lit through geometry; our `local_light_ps` shadows target exactly this).
+
+Next: U1 (unified mode + deprecated group in the menu), then U2 needs captures with the mod active (`[core] disable_in_renderdoc = 0`); and two new vanilla scenes the set lacks (daytime shelter at noon, a cave / interior).
+
+---
+
 ## ADR-0037 — River v3: a terrain-aware river (Fox heightmap bed, projected flow, wave perturbation) on Fox's own tessellated river meshes
 
 **Status:** proposed (human 2026-10-08: "a new river system like RDR2 / Crimson Desert, water that interacts with shore, rocks, grass, player, waterfall, gunfire; tessellated river or shallow water equation, do what you think is best; flow faster/slower with terrain and obstacles; colour/properties by location, Afghanistan or Africa"); R1 in progress

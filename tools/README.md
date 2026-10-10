@@ -22,3 +22,16 @@ Planned in later phases: `parse_frameanalysis.py`, `decompile_catalog.py`, `hash
 | `rdc_scene_census.py` | Which VS/PS pairs draw into the main depth before the combine, their RT formats and cbuffers; optionally writes VS bytecode to `MGSVCS_VS_DIR` (scratch, never the repo) so the plugin's jitter classifier can be run on it. Headless like `rdc_find_water.py` (~5 min per capture) → `analysis/frames/rdc_scene_census_<capture>.txt` |
 | `rdc_dump_shader_bytes.py` | Raw DXBC of every stage bound at `MGSVCS_EIDS` into `MGSVCS_OUT` (scratch). Use when `rdc_dump_shader_asm.py` crashes on non-UTF-8 source comments: disassemble yourself with `D3DDisassemble(..., D3D_DISASM_DISABLE_DEBUG_INFO)`. |
 | `hang_stacks.py` | Game frozen? Leave it running and run this: dumps `mgsvtpp.exe` with Windows' own `comsvcs.dll MiniDump`, prints every thread's `module+offset` frames (`mgsvcs_core.asi` marked). Also parses an existing `.dmp`. Note: every exit of this exe+IHHook setup writes an `msvcr110.dll+0x740c4` fast-fail dump in `%LOCALAPPDATA%\CrashDumps` (identical in all 10 dumps of 2026-10-06, DLAA off too): that is the normal quit path, not a crash. |
+
+### Offline reference renderer (ADR-0040 Stage 0)
+
+| Script | What it does |
+|---|---|
+| `rdc_export_scene.py` | Headless: every depth-writing mesh draw before the lighting combine (G-buffer, sun cascades, lamp shadow maps) as raw post-VS data, plus the lighting stages' constants, G-buffer and Fox's light buffer after ambient / sun / lamps → `captures/emu/ref_<capture>/` (gitignored). ~3-5 min per capture |
+| `rdc_ps_alpha_flags.py` | Headless: which of those pixel shaders cut out alpha (DXBC `discard`) → `ps_flags.txt` (leaf / grass cards become partly see-through in the reference) |
+| `ref_io.py` | Readers for an export (texture formats incl. sRGB views, constant buffers, events) |
+| `ref_scene_build.py` | World-space triangles (inverse of each draw's own cVSScene rows 0..3), duplicates removed, w≈0 / exploded vertices dropped; R1 gate = G-buffer vertices vs Fox's depth |
+| `ref_prepare.py` | Tracer input: pixels from Fox's depth / normals, Fox's sky irradiance map, sun and lamps from Fox's constants, per-triangle albedo and opacity, Fox's own terms for the comparison |
+| `ref_compare.py` | R3 gates (sky, sun, lamps vs Fox) and R4 scores (Fox ambient vs reference per distance band), PNGs incl. a ratio map |
+| `ref_run.py` | All of the above + `tests/ref/ref_trace.cpp` (2 seeds) for one or more captures; report in `captures/emu/ref_<capture>/ref_report.txt` |
+| `ref_summary.py` | One markdown table (gates + Fox ambient vs reference per distance band) from every `ref_report.txt` → paste into `bench_report.md` |
