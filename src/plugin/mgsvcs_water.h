@@ -25,6 +25,7 @@ static int river3_surface_ready(void);
 static int river3_use_ds(void);
 static int river3_enabled(void);
 static ID3D11DomainShader* river3_ds(void);
+static int river3_prepare_ds_locked(ID3D11Device* dev);
 static ID3D11Buffer* river3_cb(void);
 static ID3D11UnorderedAccessView* river3_scroll_uav(void);
 static void river3_ds_srvs(ID3D11ShaderResourceView* out[3]);
@@ -463,9 +464,110 @@ static void water_pause_probe(ID3D11DeviceContext* ctx, ID3D11Device* dev, int s
     }
 }
 
+// ---- shader bytecode cache (water review 2026-10-11, consolidation step 1). Every launch compiled ~37 water shaders with
+// D3DCompile at the first water draw (the near ocean shader alone takes 22 s with fxc). The bytecode is kept in mgsvcs_cache\
+// (game folder, created at runtime; a rollback leaves it behind, harmless) under a key of the source text, every .hlsli in
+// mgsvcs_shaders\ (includes resolve from there), the macros, the entry and the target: a redeploy or a changed include misses
+// once, a warm launch compiles nothing. [water] shader_cache = 0 compiles every launch (as before).
+static int g_waterShaderCache = 1;
+static uint64_t g_waterIncludeHash = 0;
+static int g_waterIncludeHashed = 0;
+static int g_waterCompiled = 0;
+static int g_waterCached = 0;
+static double g_waterCompileMs = 0.0;
+
+static uint64_t water_hash_more(uint64_t h, const void* data, size_t n)
+{
+    const unsigned char* p = (const unsigned char*)data;
+    for (size_t i = 0; i < n; ++i)
+    {
+        h ^= p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+// Hash of every include file (name + text), computed once per launch: any include change invalidates every cached shader.
+static uint64_t water_include_hash(void)
+{
+    if (!g_waterIncludeHashed)
+    {
+        uint64_t h = 1469598103934665603ULL;
+        WIN32_FIND_DATAA fd;
+        HANDLE f = FindFirstFileA("mgsvcs_shaders\\*.hlsli", &fd);
+        if (f != INVALID_HANDLE_VALUE)
+        {
+            do
+            {
+                char p[200];
+                sprintf_s(p, sizeof(p), "mgsvcs_shaders\\%s", fd.cFileName);
+                char* s = read_whole_file(p);
+                h = water_hash_more(h, fd.cFileName, strlen(fd.cFileName));
+                if (s != NULL)
+                {
+                    h = water_hash_more(h, s, strlen(s));
+                    free(s);
+                }
+            } while (FindNextFileA(f, &fd));
+            FindClose(f);
+        }
+        g_waterIncludeHash = h;
+        g_waterIncludeHashed = 1;
+    }
+    return g_waterIncludeHash;
+}
+
+static ID3DBlob* water_cache_load(const char* path)
+{
+    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+    {
+        return NULL;
+    }
+    DWORD size = GetFileSize(h, NULL);
+    ID3DBlob* blob = NULL;
+    if (size != INVALID_FILE_SIZE && size > 0 && size < 8 * 1024 * 1024 && SUCCEEDED(D3DCreateBlob(size, &blob)))
+    {
+        DWORD nread = 0;
+        if (!ReadFile(h, blob->GetBufferPointer(), size, &nread, NULL) || nread != size)
+        {
+            blob->Release();
+            blob = NULL;
+        }
+    }
+    CloseHandle(h);
+    return blob;
+}
+
+static void water_cache_store(const char* path, ID3DBlob* blob)
+{
+    CreateDirectoryA("mgsvcs_cache", NULL);
+    HANDLE h = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+    {
+        return;
+    }
+    DWORD nw = 0;
+    WriteFile(h, blob->GetBufferPointer(), (DWORD)blob->GetBufferSize(), &nw, NULL);
+    CloseHandle(h);
+}
+
+// One log line per prepare stage: what was compiled (and how long it took), what came from the cache.
+static void water_log_compiles(const char* stage)
+{
+    char line[200];
+    sprintf_s(line, sizeof(line), "mgsvcs_core: water shaders (%s): %d compiled in %.0f ms, %d from the cache", stage,
+        g_waterCompiled, g_waterCompileMs, g_waterCached);
+    log_core(line);
+    g_waterCompiled = 0;
+    g_waterCached = 0;
+    g_waterCompileMs = 0.0;
+}
+
 static ID3DBlob* water_compile_entry(const char* file, const char* target, const D3D_SHADER_MACRO* macros, const char* entry)
 {
     char path[160];
+    char cpath[200];
     char* src;
     ID3DBlob* blob = NULL;
     ID3DBlob* err = NULL;
@@ -478,6 +580,33 @@ static ID3DBlob* water_compile_entry(const char* file, const char* target, const
         log_core(line);
         return NULL;
     }
+    cpath[0] = 0;
+    if (g_waterShaderCache)
+    {
+        uint64_t key = water_include_hash();
+        key = water_hash_more(key, path, strlen(path));
+        key = water_hash_more(key, src, strlen(src));
+        key = water_hash_more(key, entry, strlen(entry));
+        key = water_hash_more(key, target, strlen(target));
+        for (const D3D_SHADER_MACRO* m = macros; m != NULL && m->Name != NULL; ++m)
+        {
+            key = water_hash_more(key, m->Name, strlen(m->Name));
+            key = water_hash_more(key, "=", 1);
+            if (m->Definition != NULL)
+            {
+                key = water_hash_more(key, m->Definition, strlen(m->Definition));
+            }
+        }
+        sprintf_s(cpath, sizeof(cpath), "mgsvcs_cache\\water_%016llx.cso", (unsigned long long)key);
+        blob = water_cache_load(cpath);
+        if (blob != NULL)
+        {
+            g_waterCached++;
+            free(src);
+            return blob;
+        }
+    }
+    double t0 = water_now();
     if (FAILED(D3DCompile(src, strlen(src), path, macros, D3D_COMPILE_STANDARD_FILE_INCLUDE, entry, target,
             D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err)))
     {
@@ -490,6 +619,12 @@ static ID3DBlob* water_compile_entry(const char* file, const char* target, const
         }
         blob = NULL;
     }
+    else if (cpath[0] != 0 && blob != NULL)
+    {
+        water_cache_store(cpath, blob);
+    }
+    g_waterCompiled++;
+    g_waterCompileMs += (water_now() - t0) * 1000.0;
     if (err != NULL)
     {
         err->Release();
@@ -584,10 +719,7 @@ static int water_prepare_locked(ID3D11Device* dev)
     ok = g_waterCsInit && g_waterCsSpec && g_waterCsFftH && g_waterCsFftV && g_waterCsAssemble;
     g_waterOurPs[0] = water_ps(dev, "a0f7776719426909-ps_replace.hlsl");
     g_waterOurPs[1] = water_ps(dev, "30a362a39da5b301-ps_replace.hlsl");
-    g_waterOurPs[2] = water_ps(dev, "ac5ca67fc05aac36-ps_replace.hlsl");
-    g_waterOurPs[3] = water_ps(dev, "b1c7dd688928e3c6-ps_replace.hlsl");
-    g_waterOurPs[4] = water_ps(dev, "14fce022f2506642-ps_replace.hlsl");
-    g_waterOurPs[5] = water_ps(dev, "f6eec3b1d0aefa41-ps_replace.hlsl");
+    // slots 2..5 (v1 river shading, deprecated) are compiled by water_prepare_river_v1_locked when [water] river = 1
     ok = ok && g_waterOurPs[0] && g_waterOurPs[1];
     {
         ID3DBlob* b = water_compile("water_ocean_grid_vs.hlsl", "vs_5_0", NULL);
@@ -710,65 +842,7 @@ static int water_prepare_locked(ID3D11Device* dev)
         g_waterFieldReady = fok;
         log_core(fok ? "mgsvcs_core: water interaction field ready" : "mgsvcs_core: water interaction field failed (off)");
     }
-    if (ok)
-    {
-        // River simulation: optional.
-        int sok = 1;
-        const DXGI_FORMAT fmts[8] = { DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT,
-            DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT,
-            DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32_UINT };
-        g_waterCsSweObserve = water_cs_entry(dev, "water_swe_cs.hlsl", NULL, "observe_main");
-        g_waterCsSweMerge = water_cs_entry(dev, "water_swe_cs.hlsl", NULL, "merge_main");
-        g_waterCsSweSolve = water_cs_entry(dev, "water_swe_cs.hlsl", NULL, "main");
-        g_waterCsSweCentre = water_cs_entry(dev, "water_swe_cs.hlsl", NULL, "centre_main");
-        sok = g_waterCsSweObserve && g_waterCsSweMerge && g_waterCsSweSolve && g_waterCsSweCentre;
-        for (int i = 0; i < 8 && sok; ++i)
-        {
-            D3D11_TEXTURE2D_DESC td = {};
-            td.Width = 512;
-            td.Height = 512;
-            td.MipLevels = 1;
-            td.ArraySize = 1;
-            td.SampleDesc.Count = 1;
-            td.Usage = D3D11_USAGE_DEFAULT;
-            td.Format = fmts[i];
-            td.BindFlags = D3D11_BIND_UNORDERED_ACCESS | (i < 5 ? D3D11_BIND_SHADER_RESOURCE : 0);
-            g_waterSweTex[i] = NULL;
-            g_waterSweUav[i] = NULL;
-            sok = SUCCEEDED(dev->CreateTexture2D(&td, NULL, &g_waterSweTex[i])) &&
-                SUCCEEDED(dev->CreateUnorderedAccessView(g_waterSweTex[i], NULL, &g_waterSweUav[i]));
-            if (sok && i < 5)
-            {
-                sok = SUCCEEDED(dev->CreateShaderResourceView(g_waterSweTex[i], NULL, &g_waterSweSrv[i]));
-            }
-        }
-        if (sok)
-        {
-            int init[2] = { 0x7fffffff, 0x7fffffff };
-            D3D11_BUFFER_DESC bd = {};
-            D3D11_SUBRESOURCE_DATA sd = {};
-            D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
-            bd.ByteWidth = sizeof(init);
-            bd.Usage = D3D11_USAGE_DEFAULT;
-            bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-            sd.pSysMem = init;
-            ud.Format = DXGI_FORMAT_R32_SINT;
-            ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-            ud.Buffer.NumElements = 2;
-            sok = SUCCEEDED(dev->CreateBuffer(&bd, &sd, &g_waterSweCentreBuf)) &&
-                SUCCEEDED(dev->CreateUnorderedAccessView(g_waterSweCentreBuf, &ud, &g_waterSweCentreUav));
-        }
-        if (sok)
-        {
-            D3D11_BUFFER_DESC bd = {};
-            bd.ByteWidth = 4 * 16;
-            bd.Usage = D3D11_USAGE_DEFAULT;
-            bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-            sok = SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_waterSweCb));
-        }
-        g_waterSweReady = sok;
-        log_core(sok ? "mgsvcs_core: water river simulation ready" : "mgsvcs_core: water river simulation failed (off)");
-    }
+    // the shallow-water simulation (v1b, deprecated) is prepared by water_prepare_swe_locked when [water] simulation = 1
     if (ok)
     {
         D3D11_RASTERIZER_DESC rd = {};
@@ -777,6 +851,7 @@ static int water_prepare_locked(ID3D11Device* dev)
         rd.DepthClipEnable = TRUE;
         ok = SUCCEEDED(dev->CreateRasterizerState(&rd, &g_waterRs));
     }
+    water_log_compiles("FFT, ocean, grid, field");
     if (!ok)
     {
         g_waterFailed = 1;
@@ -786,11 +861,103 @@ static int water_prepare_locked(ID3D11Device* dev)
     g_waterReady = 1;
     log_core(g_waterGridVs != NULL ? "mgsvcs_core: water ready (FFT, ocean, grid)" :
                                      "mgsvcs_core: water ready (FFT, ocean; no grid VS -> Fox tiles)");
-    if (g_waterOurPs[2] == NULL)
-    {
-        log_core("mgsvcs_core: water river shader missing (river stays Fox)");
-    }
+    log_core("mgsvcs_core: water deferred until switched on: v1 river shading, v2 tessellation, shallow-water simulation");
     return 1;
+}
+
+// v1 river shading (deprecated, [water] river = 1; slots 2..5 = Fox's four river families): compiled the first time a river
+// draws with it switched on, not at launch (water review 2026-10-11, consolidation step 1).
+static int g_waterRiverV1Ready = 0;
+static int g_waterRiverV1Failed = 0;
+
+static int water_prepare_river_v1_locked(ID3D11Device* dev)
+{
+    if (g_waterRiverV1Ready || g_waterRiverV1Failed)
+    {
+        return g_waterRiverV1Ready;
+    }
+    g_waterOurPs[2] = water_ps(dev, "ac5ca67fc05aac36-ps_replace.hlsl");
+    g_waterOurPs[3] = water_ps(dev, "b1c7dd688928e3c6-ps_replace.hlsl");
+    g_waterOurPs[4] = water_ps(dev, "14fce022f2506642-ps_replace.hlsl");
+    g_waterOurPs[5] = water_ps(dev, "f6eec3b1d0aefa41-ps_replace.hlsl");
+    g_waterRiverV1Ready = g_waterOurPs[2] != NULL;
+    g_waterRiverV1Failed = !g_waterRiverV1Ready;
+    water_log_compiles("river v1 shading");
+    if (!g_waterRiverV1Ready)
+    {
+        log_core("mgsvcs_core: water river v1 shader missing (river stays Fox)");
+    }
+    return g_waterRiverV1Ready;
+}
+
+// River shallow-water simulation (v1b, deprecated, [water] simulation = 1): four compute shaders and eight 512^2 textures,
+// prepared the first time a river draws with it switched on.
+static int g_waterSweFailed = 0;
+
+static int water_prepare_swe_locked(ID3D11Device* dev)
+{
+    if (g_waterSweReady || g_waterSweFailed)
+    {
+        return g_waterSweReady;
+    }
+    int sok = 1;
+    const DXGI_FORMAT fmts[8] = { DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT,
+        DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT,
+        DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32_UINT };
+    g_waterCsSweObserve = water_cs_entry(dev, "water_swe_cs.hlsl", NULL, "observe_main");
+    g_waterCsSweMerge = water_cs_entry(dev, "water_swe_cs.hlsl", NULL, "merge_main");
+    g_waterCsSweSolve = water_cs_entry(dev, "water_swe_cs.hlsl", NULL, "main");
+    g_waterCsSweCentre = water_cs_entry(dev, "water_swe_cs.hlsl", NULL, "centre_main");
+    sok = g_waterCsSweObserve && g_waterCsSweMerge && g_waterCsSweSolve && g_waterCsSweCentre;
+    for (int i = 0; i < 8 && sok; ++i)
+    {
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = 512;
+        td.Height = 512;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.Format = fmts[i];
+        td.BindFlags = D3D11_BIND_UNORDERED_ACCESS | (i < 5 ? D3D11_BIND_SHADER_RESOURCE : 0);
+        g_waterSweTex[i] = NULL;
+        g_waterSweUav[i] = NULL;
+        sok = SUCCEEDED(dev->CreateTexture2D(&td, NULL, &g_waterSweTex[i])) &&
+            SUCCEEDED(dev->CreateUnorderedAccessView(g_waterSweTex[i], NULL, &g_waterSweUav[i]));
+        if (sok && i < 5)
+        {
+            sok = SUCCEEDED(dev->CreateShaderResourceView(g_waterSweTex[i], NULL, &g_waterSweSrv[i]));
+        }
+    }
+    if (sok)
+    {
+        int init[2] = { 0x7fffffff, 0x7fffffff };
+        D3D11_BUFFER_DESC bd = {};
+        D3D11_SUBRESOURCE_DATA sd = {};
+        D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+        bd.ByteWidth = sizeof(init);
+        bd.Usage = D3D11_USAGE_DEFAULT;
+        bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+        sd.pSysMem = init;
+        ud.Format = DXGI_FORMAT_R32_SINT;
+        ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+        ud.Buffer.NumElements = 2;
+        sok = SUCCEEDED(dev->CreateBuffer(&bd, &sd, &g_waterSweCentreBuf)) &&
+            SUCCEEDED(dev->CreateUnorderedAccessView(g_waterSweCentreBuf, &ud, &g_waterSweCentreUav));
+    }
+    if (sok)
+    {
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = 4 * 16;
+        bd.Usage = D3D11_USAGE_DEFAULT;
+        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        sok = SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_waterSweCb));
+    }
+    g_waterSweReady = sok;
+    g_waterSweFailed = !sok;
+    water_log_compiles("shallow-water simulation");
+    log_core(sok ? "mgsvcs_core: water river simulation ready" : "mgsvcs_core: water river simulation failed (off)");
+    return sok;
 }
 
 // Called from HookCreatePixelShader for every Fox pixel shader.
@@ -1919,13 +2086,8 @@ static int water_river3d_prepare_locked(ID3D11Device* dev)
     int ok = 1;
     g_inCreateMagenta = 1;
     {
-        ID3DBlob* b = water_compile("water_river_tess_hs.hlsl", "hs_5_0", NULL);
-        ok = ok && b != NULL && SUCCEEDED(dev->CreateHullShader(b->GetBufferPointer(), b->GetBufferSize(), NULL, &g_waterRiverHs));
-        if (b != NULL) b->Release();
-        b = water_compile("water_river_tess_ds.hlsl", "ds_5_0", NULL);
-        ok = ok && b != NULL && SUCCEEDED(dev->CreateDomainShader(b->GetBufferPointer(), b->GetBufferSize(), NULL, &g_waterRiverDs));
-        if (b != NULL) b->Release();
-        b = water_compile("water_river_flow_vs.hlsl", "vs_5_0", NULL);
+        // the v2 hull / domain shaders are compiled by water_prepare_tess_locked when river_3d (or v3 displacement) is switched on
+        ID3DBlob* b = water_compile("water_river_flow_vs.hlsl", "vs_5_0", NULL);
         ok = ok && b != NULL && SUCCEEDED(dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), NULL, &g_waterRiverFlowVs));
         if (ok)
         {
@@ -2105,6 +2267,7 @@ static int water_river3d_prepare_locked(ID3D11Device* dev)
             }
         }
     }
+    water_log_compiles("river map, obstacles, spray, caustics");
     if (!ok)
     {
         g_waterRiver3dFailed = 1;
@@ -2112,8 +2275,36 @@ static int water_river3d_prepare_locked(ID3D11Device* dev)
         return 0;
     }
     g_waterRiver3dReady = 1;
-    log_core("mgsvcs_core: water 3D river ready (tessellation, flow map)");
+    log_core("mgsvcs_core: water river map ready (flow map, obstacles, spray, caustics)");
     return 1;
+}
+
+// v2 tessellated river (deprecated, [water] river_3d = 1) and river v3's opt-in vertex displacement (river3_displacement > 0):
+// the hull and domain shaders are compiled the first time a river draws with either switched on.
+static int g_waterTessReady = 0;
+static int g_waterTessFailed = 0;
+
+static int water_prepare_tess_locked(ID3D11Device* dev)
+{
+    if (g_waterTessReady || g_waterTessFailed)
+    {
+        return g_waterTessReady;
+    }
+    int ok = 1;
+    g_inCreateMagenta = 1;
+    ID3DBlob* b = water_compile("water_river_tess_hs.hlsl", "hs_5_0", NULL);
+    ok = ok && b != NULL && SUCCEEDED(dev->CreateHullShader(b->GetBufferPointer(), b->GetBufferSize(), NULL, &g_waterRiverHs));
+    if (b != NULL) b->Release();
+    b = water_compile("water_river_tess_ds.hlsl", "ds_5_0", NULL);
+    ok = ok && b != NULL && SUCCEEDED(dev->CreateDomainShader(b->GetBufferPointer(), b->GetBufferSize(), NULL, &g_waterRiverDs));
+    if (b != NULL) b->Release();
+    g_inCreateMagenta = 0;
+    g_waterTessReady = ok;
+    g_waterTessFailed = !ok;
+    water_log_compiles("river v2 tessellation");
+    log_core(ok ? "mgsvcs_core: water river tessellation ready (v2 / v3 displacement)" :
+                  "mgsvcs_core: water river tessellation failed (rivers stay flat)");
+    return ok;
 }
 
 // Draws the river surface Fox is drawing right now (its vertex / index buffers are bound and valid) top-down
@@ -2498,7 +2689,7 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
             water_river_draw_flow(ctx, a, b, c);   // this river piece into the map, while its buffers are valid
             g_waterRiverFlowValid = 1;
         }
-        int tessellate = g_waterRiver3d;   // the older tessellated river (v2); river v3 runs without it
+        int tessellate = g_waterRiver3d && water_prepare_tess_locked(dev);   // the older tessellated river (v2); river v3 runs without it
         if (!tessellate)
         {
             // Fox's surface, then river v3's per-pixel pass (debug views, or the foam look when the surface shader is off) over it.
@@ -2529,7 +2720,7 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
         ID3D11ShaderResourceView* oSrv[2] = { NULL, NULL };
         ID3D11SamplerState* oSmp[2] = { NULL, NULL };
         ID3D11Buffer* scene = NULL;
-        int r3 = river3_use_ds();          // v3 domain shader + its textures for this draw (opt-in: river3_displacement > 0)
+        int r3 = river3_use_ds() && tessellate && river3_prepare_ds_locked(dev);   // v3 domain shader + its textures (opt-in: river3_displacement > 0)
         ID3D11ShaderResourceView* oSrvX[2] = { NULL, NULL };   // DS t2..t3 (v3 only)
         ID3D11Buffer* oDsCb8 = NULL;
         ctx->HSGetShader(&oHs, NULL, NULL);
@@ -2827,7 +3018,7 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
     AcquireSRWLockExclusive(&g_waterLock);
     // Setup runs on the first water draw of any kind (ocean or river): a river-only map never draws the
     // ocean (in-game 2026-10-05: Afghanistan river stayed Fox because setup only ran from the ocean).
-    if (water_prepare_locked(dev) && (slot < 2 || g_waterOurPs[slot] != NULL))
+    if (water_prepare_locked(dev) && (slot < 2 || (water_prepare_river_v1_locked(dev) && g_waterOurPs[slot] != NULL)))
     {
         double now = water_now();
         double sim = water_sim_now();
@@ -2943,7 +3134,7 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
         }
         water_fill_params(params, (float)fmod(sim, 256.0));
         ctx->UpdateSubresource(g_waterCb, 0, NULL, params, 0, 0);
-        if (slot >= 2 && (now - g_waterLastRiver) > 0.004 && g_waterSwe && g_waterSweReady && !g_waterPaused)
+        if (slot >= 2 && (now - g_waterLastRiver) > 0.004 && g_waterSwe && water_prepare_swe_locked(dev) && !g_waterPaused)
         {
             ID3D11Buffer* sceneCb = NULL;
             ID3D11ShaderResourceView* depth = NULL;
@@ -3074,7 +3265,8 @@ static void water_ini_line(const char* line, const char* val)
     {
         return;   // river3_* keys (must come first: "enable", "debug_view" ... would match inside them)
     }
-    if (strstr(line, "river_3d")) g_waterRiver3d = atoi(val) != 0;
+    if (strstr(line, "shader_cache")) g_waterShaderCache = atoi(val) != 0;
+    else if (strstr(line, "river_3d")) g_waterRiver3d = atoi(val) != 0;
     else if (strstr(line, "waterline_weathering")) g_waterWeathering = water_clampf(val, 0.0f, 2.0f);
     else if (strstr(line, "wet_dry_speed")) g_waterWetDry = water_clampf(val, 0.0f, 20.0f);
     else if (strstr(line, "hide_fox_splash")) g_waterHideFoxSplash = atoi(val) != 0;

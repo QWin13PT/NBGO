@@ -140,7 +140,37 @@ static LONG g_river3Frames5s = 0;
 // Rivers can use v3 now (domain shader + solution)?
 static int river3_surface_ready(void)
 {
-    return g_river3 && g_river3Ready && g_river3SurfaceValid && g_river3Ds != NULL;
+    return g_river3 && g_river3Ready && g_river3SurfaceValid;
+}
+
+// The v3 domain shader (vertex displacement, opt-in) is compiled the first time a river draws with river3_displacement > 0
+// (water review 2026-10-11, consolidation step 1: nothing deprecated or opt-in compiles at launch).
+static int g_river3DsFailed = 0;
+
+static int river3_prepare_ds_locked(ID3D11Device* dev)
+{
+    if (g_river3Ds != NULL || g_river3DsFailed)
+    {
+        return g_river3Ds != NULL;
+    }
+    g_inCreateMagenta = 1;
+    ID3DBlob* b = water_compile("river3_tess_ds.hlsl", "ds_5_0", NULL);
+    if (b != NULL)
+    {
+        if (FAILED(dev->CreateDomainShader(b->GetBufferPointer(), b->GetBufferSize(), NULL, &g_river3Ds)))
+        {
+            g_river3Ds = NULL;
+        }
+        b->Release();
+    }
+    g_inCreateMagenta = 0;
+    g_river3DsFailed = g_river3Ds == NULL;
+    water_log_compiles("river v3 displacement");
+    if (g_river3DsFailed)
+    {
+        log_core("mgsvcs_core: river v3 domain shader missing (no vertex displacement)");
+    }
+    return g_river3Ds != NULL;
 }
 
 // The v3 domain shader (vertex displacement) is used only when asked for: Fox's river polygons can be 400 m wide while
@@ -354,12 +384,7 @@ static int river3_prepare_locked(ID3D11Device* dev)
         g_r3Cs[i] = water_cs_entry(dev, "river_sim_cs.hlsl", NULL, kRiver3CsEntry[i]);
         ok = ok && g_r3Cs[i] != NULL;
     }
-    ID3DBlob* b = water_compile("river3_tess_ds.hlsl", "ds_5_0", NULL);
-    ok = ok && b != NULL && SUCCEEDED(dev->CreateDomainShader(b->GetBufferPointer(), b->GetBufferSize(), NULL, &g_river3Ds));
-    if (b != NULL)
-    {
-        b->Release();
-    }
+    // river3_tess_ds.hlsl (opt-in vertex displacement) is compiled by river3_prepare_ds_locked when asked for
     g_r3ScrollCs = water_cs_entry(dev, "river_scroll_cs.hlsl", NULL, "main");
     ok = ok && g_r3ScrollCs != NULL;
     g_river3OverlayPs = water_ps(dev, "river3_overlay_ps.hlsl");   // optional: without it the foam and the debug views are lost
@@ -588,6 +613,7 @@ static int river3_prepare_locked(ID3D11Device* dev)
         log_core("mgsvcs_core: river v3 setup failed (rivers stay as v2)");
         return 0;
     }
+    water_log_compiles("river v3");
     g_river3Ready = 1;
     log_core("mgsvcs_core: river v3 ready (terrain bed, flow solver, domain shader)");
     return 1;

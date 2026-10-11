@@ -666,6 +666,15 @@ Decision: rivers default to Fox's shader (river = 0). River v2 keeps Fox's PS as
 - SSR on rivers only if it can be made clean (no per-pixel jitter without a temporal filter).
 Validation in the frame emulator against Fox before any in-game build.
 
+### Amendment 2026-10-11 (4) — consolidation step 1 after the water review: nothing deprecated compiles at launch, bytecode cache
+
+Water review (plan file `~/.claude/plans/do-a-full-analysis-replicated-gosling.md`, approved by the human): `water_prepare_locked` compiled and allocated every river generation on the first water draw, with `D3DCompile` and no cache: ~37 compiles (the near ocean shader alone 22 s with fxc), eight 512^2 textures for the shallow-water solver nobody switches on, the v1 river shaders, the v2 hull / domain shaders. Keep-old-work (ADR-0040) says keep them, not pay for them every launch.
+
+Decision: (1) **bytecode cache** (`water_compile_entry`): the compiled blob is stored in `mgsvcs_cache\` in the game folder under a key of the source text, every `.hlsli` in `mgsvcs_shaders\` (includes resolve from there; hashed once per launch), the macros, the entry and the target; a hit skips `D3DCompile`. `[water] shader_cache = 0` compiles every launch. A rollback leaves the folder behind (harmless, not in the deploy manifest). (2) **Lazy preparation**: v1 river shading (`water_prepare_river_v1_locked`, [water] river = 1), the shallow-water solver (`water_prepare_swe_locked`, simulation = 1), the v2 hull / domain shaders (`water_prepare_tess_locked`, river_3d = 1) and river v3's opt-in domain shader (`river3_prepare_ds_locked`, river3_displacement > 0; `river3_surface_ready` no longer needs it) are compiled the first time a river draws with the switch on. (3) Every prepare stage logs `water shaders (<stage>): N compiled in X ms, M from the cache`, and the launch logs what was deferred. Behaviour with everything at its defaults is unchanged; the first river draw after switching a deprecated path on pays its compile once (logged).
+
+Verified: builds; the log lines are the measurement (cold launch: compiled count and ms; warm launch: all from the cache). UNVERIFIED in game until the next launch's log is read. Not done yet (steps 2-3 of the review): the ocean's in-game cost and presets, one SSR helper.
+
+
 ---
 
 ## ADR-0030 — Phase 6 plan: realistic sky, atmosphere and clouds within Fox's art direction
