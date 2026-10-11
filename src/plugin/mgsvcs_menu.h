@@ -699,8 +699,8 @@ static void menu_draw_ui(void)
             g_profOn = on ? 1 : 0;
         }
         menu_help("Times our own passes on the GPU (milliseconds per frame, smoothed). Turn an effect off and "
-            "watch its line go to zero. Fox's own passes and the water are not in this list yet; at 60 FPS the "
-            "whole frame has 16.7 ms.");
+            "watch its line go to zero. Fox's own passes are not in this list; at 60 FPS the "
+            "whole frame has 16.7 ms. Water lines appear while water is in view (river lines at a river, ocean lines at sea).");
         if (on)
         {
             float total = 0.0f;
@@ -710,6 +710,15 @@ static void menu_draw_ui(void)
                 float ms = fresh ? g_profMs[i] : 0.0f;
                 total += ms;
                 ImGui::Text("%-38s %6.2f ms", kProfNames[i], (double)ms);
+            }
+            for (int i = 0; i < R3_PROF_SLOTS - 1; ++i)
+            {
+                // the water's own timestamps (mgsvcs_river.h): per sample, i.e. per frame for the compute / copy / grid slots,
+                // per draw for the river surface and flow-map slots
+                int fresh = g_r3ProfLast[i] != 0 && GetTickCount() - g_r3ProfLast[i] < 1500;
+                float ms = fresh ? g_r3ProfMs[i] : 0.0f;
+                total += ms;
+                ImGui::Text("%-38s %6.2f ms", kWaterProfNames[i], (double)ms);
             }
             ImGui::Separator();
             ImGui::Text("%-38s %6.2f ms", "Sum of the above", (double)total);
@@ -1027,6 +1036,17 @@ static void menu_draw_ui(void)
             if (g_waterFailed)
             {
                 ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "Water setup failed - see mgsvcs_core.log");
+            }
+            {
+                int preset = g_waterPreset;
+                if (ImGui::Combo("Preset##water", &preset, "Performance (reflections, glitter, spray, legs, fine ripples off)\0Quality (all on)\0Custom (the sliders below)\0"))
+                {
+                    g_waterPreset = preset;
+                    water_apply_preset(preset);
+                }
+                menu_help("Performance switches off the costly optional parts (ocean reflections, sun glitter, spray, the legs' "
+                    "interaction, reflection occlusion, the river's fine ripples and scene reflections, half the flow sweeps). "
+                    "Quality turns them all on. Measure the difference in Performance (GPU time per pass) above.");
             }
             ImGui::Combo("View##water", &g_waterDebug, "Final\0Normals\0Foam\0Reflection (red = SSR hit)\0Water transmittance\0Slope variance (ocean)\0River simulation (R foam, G speed, B active)\0Ripple field foam (river)\0Sun shadow (ocean)\0Reflection: R sky visible, G SSR hit (ocean)\0");
             if (ImGui::TreeNodeEx("Waves##water", ImGuiTreeNodeFlags_DefaultOpen))

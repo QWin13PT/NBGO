@@ -674,6 +674,11 @@ Decision: (1) **bytecode cache** (`water_compile_entry`): the compiled blob is s
 
 Verified: builds; the log lines are the measurement (cold launch: compiled count and ms; warm launch: all from the cache). UNVERIFIED in game until the next launch's log is read. Not done yet (steps 2-3 of the review): the ocean's in-game cost and presets, one SSR helper.
 
+### Amendment 2026-10-11 (5) — consolidation step 2: the ocean measured in game, water in the Performance list, presets
+
+The review found the ocean had never been timed in game (offline 1.7 ms, over the 0.7 ms budget) and the menu's Performance list said "the water is not in this list yet". Decision: the river v3 timestamp profiler (`mgsvcs_river.h`) grows to eight slots and is armed by `river3_profile` or the menu's Measure; the ocean path times its per-frame compute (legs / field / spray + FFT), the 3D grid + spray draw, the scene copy and the caustics surface map at the combine; every slot keeps a smoothed ms value. The Performance menu lists the seven water lines under the lighting passes (river lines at a river, ocean lines at sea), and the ocean's 5 s log line carries `gpu ms per frame: compute, draw, copy, caustics map`. **Presets** (`[water] preset`, menu "Preset"): Performance turns off the ocean SSR, the sun glitter, the spray, the legs' interaction field, the reflection occlusion, the river's 4 cm ripple solver and its scene reflections and halves the flow sweeps; Quality turns them all on at their defaults; Custom (the default) leaves the keys as they are. No cost is claimed for either until the log / menu numbers exist (`bench_report.md` then). UNVERIFIED in game.
+
+
 
 ---
 

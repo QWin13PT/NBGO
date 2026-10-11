@@ -26,6 +26,13 @@ static int river3_use_ds(void);
 static int river3_enabled(void);
 static ID3D11DomainShader* river3_ds(void);
 static int river3_prepare_ds_locked(ID3D11Device* dev);
+static void water_apply_preset(int i);   // mgsvcs_river.h: Performance / Quality / Custom
+static int g_waterPreset = 2;            // 0 Performance, 1 Quality, 2 Custom (water_apply_preset, mgsvcs_river.h)
+// the water's GPU timestamp profiler (mgsvcs_river.h): smoothed ms and last-sample tick per slot, read by the ocean log and the menu
+#define R3_PROF_SLOTS 8
+static float g_r3ProfMs[R3_PROF_SLOTS] = {};
+static DWORD g_r3ProfLast[R3_PROF_SLOTS] = {};
+static int water_prof_armed(void);
 static ID3D11Buffer* river3_cb(void);
 static ID3D11UnorderedAccessView* river3_scroll_uav(void);
 static void river3_ds_srvs(ID3D11ShaderResourceView* out[3]);
@@ -2878,6 +2885,7 @@ static int water_caustics_prepare(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneC
             ID3D11ShaderResourceView* srv[3] = { g_waterRiverFlowSrv, g_waterRiverFieldRan ? g_waterFieldSrv[2] : NULL,
                 g_waterFftValid ? g_waterSrv[kWDisp] : NULL };
             ID3D11SamplerState* smp[3] = { g_waterRiverFlowSmp, g_waterRiverFieldSmp, g_waterWrapSmp };
+            river3_prof_begin(ctx, 6);   // caustics surface map (menu Performance)
             ctx->CSSetShader(g_waterCsSurf, NULL, 0);
             ctx->CSSetConstantBuffers(2, 1, &sceneCb);
             ctx->CSSetConstantBuffers(5, 1, &g_waterSeaCb);
@@ -2887,6 +2895,7 @@ static int water_caustics_prepare(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneC
             ctx->CSSetUnorderedAccessViews(0, 1, &g_waterSurfUav, NULL);
             ctx->Dispatch(512 / 8, 512 / 8, 1);
             ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
+            river3_prof_end(ctx);
             ctx->CSSetShaderResources(0, 3, nullSrv);
             ctx->CSSetShader(oCs, NULL, 0);
             ctx->CSSetConstantBuffers(2, 1, &oCb[0]);
@@ -3061,9 +3070,11 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
         int oceanObs = slot < 2 && g_waterFieldReady && g_waterInteract && g_waterCsRiverObs != NULL &&
             water_river3d_prepare_locked(dev);
         int oceanMain = slot < 2 ? water_is_main_pass(ctx, 0) : 0;
-        if (slot < 2 && oceanMain && (now - g_waterLastOceanMain) > 0.004)
+        int oceanFirst = slot < 2 && oceanMain && (now - g_waterLastOceanMain) > 0.004;   // first main-view ocean draw of the frame
+        if (oceanFirst)
         {
             water_pause_probe(ctx, dev, 1);   // once per main-view frame: Fox's ocean scroll (pause detection)
+            river3_prof_begin(ctx, 3);        // ocean compute: legs / field / spray + FFT (menu Performance, ocean log)
         }
         if (oceanObs && oceanMain && (now - g_waterLastOceanMain) > 0.004)
         {
@@ -3121,12 +3132,15 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
             g_waterLastFft = sim;
             water_run_fft(ctx, (float)fmod(sim, 256.0), dt);   // camera-independent: any pass may run it
         }
+        river3_prof_end(ctx);   // closes the ocean compute query (no-op when none is open)
         if (slot < 2 && oceanMain && (now - g_waterLastCopyMain) > 0.004)
         {
             // main view only: the refraction / SSR scene copy and our 3D grid (side passes keep Fox's tiles)
             g_waterLastCopyMain = now;
             g_waterGridDrawnThisFrame = 0;
+            river3_prof_begin(ctx, 5);
             g_waterCopyThisFrame = water_copy_scene(ctx, dev);
+            river3_prof_end(ctx);
         }
         if (slot < 2)
         {
@@ -3181,9 +3195,11 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
             if (!g_waterGridDrawnThisFrame)
             {
                 g_waterGridDrawnThisFrame = 1;
+                river3_prof_begin(ctx, 4);
                 water_draw_grid(ctx, slot == 0, reinterpret_cast<DrawFn>(fn));
                 g_waterOceanGridFrames++;
                 water_spray_draw(ctx, reinterpret_cast<DrawFn>(fn));
+                river3_prof_end(ctx);
                 if (!g_waterLoggedGrid)
                 {
                     g_waterLoggedGrid = 1;
@@ -3201,10 +3217,15 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
         {
             // a frame where the sea falls back to Fox's tiles in the main view would show as a one-frame
             // change of look (flicker): main-view frames should match the frame rate, Fox tiles only side passes
-            char line[200];
+            char line[360];
+            DWORD tick = GetTickCount();
+            int fresh = g_r3ProfLast[3] != 0 && tick - g_r3ProfLast[3] < 2000;
             sprintf_s(line, sizeof(line), "mgsvcs_core: water ocean last 5 s: our grid %ld frames, Fox tiles %ld draws (last other pass: "
-                "viewport %u, depth %u; main depth %u)", g_waterOceanGridFrames, g_waterOceanFoxDraws, g_waterPassOtherVpW,
-                g_waterPassOtherDepthW, g_waterMainDepthW);
+                "viewport %u, depth %u; main depth %u); gpu ms per frame: compute %.2f, draw %.2f, copy %.2f, caustics map %.2f%s",
+                g_waterOceanGridFrames, g_waterOceanFoxDraws, g_waterPassOtherVpW, g_waterPassOtherDepthW, g_waterMainDepthW,
+                fresh ? (double)g_r3ProfMs[3] : 0.0, fresh ? (double)g_r3ProfMs[4] : 0.0, fresh ? (double)g_r3ProfMs[5] : 0.0,
+                (g_r3ProfLast[6] != 0 && tick - g_r3ProfLast[6] < 2000) ? (double)g_r3ProfMs[6] : 0.0,
+                water_prof_armed() ? "" : " (not measured: river3_profile = 0 and Measure off)");
             log_core(line);
             g_waterOceanGridFrames = g_waterOceanFoxDraws = 0;
             g_waterOceanLogT = now;
@@ -3266,6 +3287,7 @@ static void water_ini_line(const char* line, const char* val)
         return;   // river3_* keys (must come first: "enable", "debug_view" ... would match inside them)
     }
     if (strstr(line, "shader_cache")) g_waterShaderCache = atoi(val) != 0;
+    else if (strstr(line, "preset")) { int n = atoi(val); g_waterPreset = n < 0 ? 0 : (n > 2 ? 2 : n); water_apply_preset(g_waterPreset); }
     else if (strstr(line, "river_3d")) g_waterRiver3d = atoi(val) != 0;
     else if (strstr(line, "waterline_weathering")) g_waterWeathering = water_clampf(val, 0.0f, 2.0f);
     else if (strstr(line, "wet_dry_speed")) g_waterWetDry = water_clampf(val, 0.0f, 20.0f);

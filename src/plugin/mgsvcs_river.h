@@ -714,8 +714,13 @@ static void river3_ds_srvs(ID3D11ShaderResourceView* out[3])
     out[2] = g_r3Geom.s;
 }
 
-// ---- GPU timestamps around river v3's own work (log line "river v3 gpu (5 s)"): slot 0 the per-frame compute, 1 the surface draws,
-// 2 the flow-map draws (slot 3 is unused). One query open at a time (everything runs under g_waterLock).
+// ---- GPU timestamps around the water's own work. River v3 (log line "river v3 gpu (5 s)"): slot 0 the per-frame compute, 1 the
+// surface draws, 2 the flow-map draws. Ocean (water review 2026-10-11, step 2; log line "water ocean last 5 s", menu Performance):
+// 3 the per-frame compute (FFT, legs / field, spray), 4 the 3D grid + spray draw, 5 the scene copy, 6 the caustics surface map at
+// the combine. One query open at a time (everything runs under g_waterLock). Armed by river3_profile or the menu's Measure.
+static const char* const kWaterProfNames[R3_PROF_SLOTS] = { "Water: river v3 compute", "Water: river surface draws",
+    "Water: river flow-map draws", "Water: ocean compute (FFT, field)", "Water: ocean draw (grid + spray)",
+    "Water: ocean scene copy", "Water: caustics surface map", "Water: (unused)" };
 struct River3Query
 {
     ID3D11Query* dj;
@@ -732,12 +737,18 @@ static int g_r3QCreated = 0;
 static River3Query g_r3QOpen = {};
 static int g_r3QIsOpen = 0;
 static SRWLOCK g_r3QLock = SRWLOCK_INIT;
-static double g_r3ProfSum[4] = {};
-static LONG g_r3ProfCnt[4] = {};
+static double g_r3ProfSum[R3_PROF_SLOTS] = {};
+static LONG g_r3ProfCnt[R3_PROF_SLOTS] = {};
+// g_r3ProfMs / g_r3ProfLast (smoothed ms per sample, tick of the last sample) are declared in mgsvcs_water.h
+
+static int water_prof_armed(void)
+{
+    return g_river3Profile || g_profOn;
+}
 
 static void river3_prof_begin(ID3D11DeviceContext* ctx, int slot)
 {
-    if (!g_river3Profile || ctx == NULL || g_r3QIsOpen)
+    if (!water_prof_armed() || ctx == NULL || g_r3QIsOpen || slot < 0 || slot >= R3_PROF_SLOTS)
     {
         return;
     }
@@ -808,7 +819,7 @@ static void river3_prof_end(ID3D11DeviceContext* ctx)
 // immediate context only: collect finished timings
 static void river3_prof_poll(ID3D11DeviceContext* ic)
 {
-    if (!g_river3Profile || ic == NULL || ic->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE)
+    if (!water_prof_armed() || ic == NULL || ic->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE)
     {
         return;
     }
@@ -827,8 +838,11 @@ static void river3_prof_poll(ID3D11DeviceContext* ic)
             done = 1;
             if (!dd.Disjoint && dd.Frequency != 0 && b >= a)
             {
-                g_r3ProfSum[q.slot] += (double)(b - a) / (double)dd.Frequency * 1000.0;
+                double ms = (double)(b - a) / (double)dd.Frequency * 1000.0;
+                g_r3ProfSum[q.slot] += ms;
                 ++g_r3ProfCnt[q.slot];
+                g_r3ProfMs[q.slot] = g_r3ProfLast[q.slot] == 0 ? (float)ms : g_r3ProfMs[q.slot] * 0.9f + (float)ms * 0.1f;
+                g_r3ProfLast[q.slot] = now;
             }
         }
         else if (now - q.born > 4000)
@@ -1532,7 +1546,7 @@ static void river3_poll(ID3D11DeviceContext* ctx)
                 "frames timed %ld", g_r3ProfSum[0] / f, g_r3ProfSum[1] / f, g_r3ProfCnt[1] / f, g_r3ProfSum[2] / f, g_r3ProfCnt[2] / f, g_r3ProfCnt[0]);
             log_core(line);
         }
-        for (int k = 0; k < 4; ++k)
+        for (int k = 0; k < 3; ++k)   // the river's slots; the ocean's (3..6) are reported by the ocean's own 5 s log line
         {
             g_r3ProfSum[k] = 0.0;
             g_r3ProfCnt[k] = 0;
@@ -1673,4 +1687,35 @@ static int river3_ini_line(const char* line, const char* val)
     else if (strstr(line, "river3_wave_damp")) g_river3WaveDamp = water_clampf(val, 0.3f, 4.0f);
     else if (strstr(line, "river3_debug")) { int n = atoi(val); g_river3Debug = n < 0 ? 0 : (n > 12 ? 12 : n); }   // 1-6 and 12 views, 7-11 developer tests
     return 1;
+}
+
+// ---- water presets (water review 2026-10-11, step 2). The heavy, optional parts in one switch: Performance turns off the ocean's
+// screen-space reflections, the sun glitter (17 facet evaluations per pixel), the spray particles, the legs' interaction field,
+// the reflection occlusion, the river's 4 cm ripple solver (six FFT passes a frame) and its scene reflections, and halves the flow
+// solver's sweeps; Quality turns them all on at their defaults. Custom = the sliders as they are (the menu saves them).
+// Costs are what the Performance menu / the log measure, never claimed in advance. g_waterPreset lives in mgsvcs_water.h.
+static void water_apply_preset(int i)
+{
+    if (i == 0)
+    {
+        g_waterSsr = 0;
+        g_waterGlitter = 0.0f;
+        g_waterSpray = 0.0f;
+        g_waterInteract = 0;
+        g_waterReflOcclusion = 0;
+        g_river3FineRipples = 0.0f;
+        g_river3Reflect = 0.0f;
+        g_river3Iter = 4;
+    }
+    else if (i == 1)
+    {
+        g_waterSsr = 1;
+        g_waterGlitter = 1.0f;
+        g_waterSpray = 1.0f;
+        g_waterInteract = 1;
+        g_waterReflOcclusion = 1;
+        g_river3FineRipples = 6.0f;
+        g_river3Reflect = 0.8f;
+        g_river3Iter = 8;
+    }
 }
