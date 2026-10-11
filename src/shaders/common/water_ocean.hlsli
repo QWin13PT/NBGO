@@ -114,114 +114,26 @@ float3 SceneLinear(float2 uv, float3 tmParam)
 }
 
 // Screen-space reflection against Fox's scene depth (t13, no water in it). Returns rgb + hit weight.
-// Screen-space reflection, marched in SCREEN space (one sample every ~1/40 of the ray's screen length, no
-// per-pixel jitter: the old 12 world-space steps with noise jitter gave speckle "dots" and missed thin
-// geometry), perspective-correct depth along the ray, 6-step binary refinement, thickness test, fade at the
-// screen edges / ray end. roughBlur (uv) softens the hit by the local wave roughness.
+// The march is the shared one of water_common.hlsli (WSsrTrace: world-space steps growing to the distance, the crossing
+// bisected and accepted only when the gap closes, so a ray no longer jumps through a leg or a cliff), 40 steps to a distance
+// that grows with the view distance (40..600 m). Kept from the ocean's own march: the "still behind at the end" case, where
+// the ray went behind something solid whose hidden side the camera cannot see (the platform's underside, a leg): what is in
+// front is used, a bit dimmer, instead of the sky. roughBlur (uv) softens the hit by the local wave roughness.
 float4 TraceSsr(float3 wp, float3 r, float viewZ, float roughBlur, float3 tmParam)
 {
     const int kSteps = 40;
     float maxDist = clamp(viewZ * 2.0, 40.0, 600.0);
-    float2 uv0, uv1;
-    float z0, z1;
-    if (!WProjectToUv(wp, uv0, z0))
+    float4 s = WSsrTrace(g_foxDepth, g_sceneCopy, float2(1.0, 1.0), wp, r, 0.5, maxDist, kSteps, roughBlur);
+    if (s.w > 0.0)
     {
-        return 0.0;
+        return float4(WTppTonemapInverse(WGammaDecode(s.rgb), tmParam), s.w);
     }
-    float3 pEnd = wp + r * maxDist;
-    if (!WProjectToUv(pEnd, uv1, z1))
+    if (s.w < 0.0)
     {
-        // ray leaves through the near plane: shorten it to stay in front of the camera
-        maxDist *= 0.25;
-        pEnd = wp + r * maxDist;
-        if (!WProjectToUv(pEnd, uv1, z1))
-        {
-            return 0.0;
-        }
+        // still behind the scene at the end of the march: what is in front, a bit dimmer (hidden sides face away from the light)
+        return float4(WTppTonemapInverse(WGammaDecode(s.rgb), tmParam) * 0.6, -s.w * 0.8);
     }
-    // clip the screen segment to the viewport so all steps are useful
-    float2 d = uv1 - uv0;
-    float tEdge = 1.0;
-    if (d.x > 1e-6) tEdge = min(tEdge, (1.0 - uv0.x) / d.x);
-    if (d.x < -1e-6) tEdge = min(tEdge, -uv0.x / d.x);
-    if (d.y > 1e-6) tEdge = min(tEdge, (1.0 - uv0.y) / d.y);
-    if (d.y < -1e-6) tEdge = min(tEdge, -uv0.y / d.y);
-    tEdge = saturate(tEdge);
-    float invZ0 = 1.0 / max(z0, 1e-3);
-    float invZ1 = 1.0 / max(z1, 1e-3);
-    float aPrev = 0.0;
-    float hit = 0.0;
-    float2 uvHit = 0.0;
-    float2 uvBehind = -1.0;   // first point where the ray passed behind the scene (no clean hit)
-    bool behindEnd = false;
-    [loop]
-    for (int i = 1; i <= kSteps; ++i)
-    {
-        float a = tEdge * float(i) / float(kSteps);
-        float2 uv = uv0 + d * a;
-        float rz = 1.0 / lerp(invZ0, invZ1, a);   // perspective-correct view depth along the ray
-        float dep = g_foxDepth.SampleLevel(g_samplerPointClamp, uv, 0).x;
-        if (dep <= 0.0)
-        {
-            aPrev = a;
-            continue;   // sky (reflection of the sky is SkyRadiance)
-        }
-        float sz = WViewZFromDepth(dep);
-        float thick = max(1.0, rz * 0.05);
-        behindEnd = rz > sz + thick;
-        if (behindEnd && uvBehind.x < 0.0)
-        {
-            uvBehind = uv;
-        }
-        if (rz > sz + 0.03 && rz - sz < thick)
-        {
-            float lo = aPrev;
-            float hi = a;
-            [unroll]
-            for (int j = 0; j < 6; ++j)
-            {
-                float m = 0.5 * (lo + hi);
-                float2 uvm = uv0 + d * m;
-                float rzm = 1.0 / lerp(invZ0, invZ1, m);
-                float szm = WViewZFromDepth(max(g_foxDepth.SampleLevel(g_samplerPointClamp, uvm, 0).x, 1e-6));
-                if (rzm > szm)
-                {
-                    hi = m;
-                }
-                else
-                {
-                    lo = m;
-                }
-            }
-            uvHit = uv0 + d * hi;
-            float2 e = saturate(min(uvHit, 1.0 - uvHit) * 10.0);
-            hit = e.x * e.y * saturate((1.0 - hi / max(tEdge, 1e-3)) * 4.0 + 0.2);
-            break;
-        }
-        aPrev = a;
-    }
-    if (hit <= 0.0 && behindEnd && uvBehind.x >= 0.0)
-    {
-        // still behind the scene at the end of the march: it hit something whose hidden side we cannot see
-        // (the legs and the platform are solid down to the water). Use what is in front, a bit dimmer
-        // (hidden sides face away from the light), instead of the sky.
-        float2 e = saturate(min(uvBehind, 1.0 - uvBehind) * 10.0);
-        hit = e.x * e.y * 0.8;
-        uvHit = uvBehind;
-        float3 cb = SceneLinear(uvHit, tmParam) * 0.6;
-        return float4(cb, hit);
-    }
-    if (hit <= 0.0)
-    {
-        return 0.0;
-    }
-    float3 c = SceneLinear(uvHit, tmParam);
-    if (roughBlur > 0.0005)
-    {
-        c = (c * 2.0 + SceneLinear(uvHit + float2(roughBlur, 0.0), tmParam) + SceneLinear(uvHit - float2(roughBlur, 0.0), tmParam) +
-             SceneLinear(uvHit + float2(0.0, roughBlur), tmParam) + SceneLinear(uvHit - float2(0.0, roughBlur), tmParam)) / 6.0;
-    }
-    return float4(c, hit);
+    return 0.0;
 }
 
 // Sun glint: a tiny wave facet that mirrors the sun straight into the eye. Each 11 cm cell of sea holds a few

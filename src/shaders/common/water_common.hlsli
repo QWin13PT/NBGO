@@ -336,6 +336,89 @@ float WReflectionSkyVisibility(Texture2D shadowTex, float3 p, float3 r, float3 L
     return 1.0;
 }
 
+// ---------------------------------------------------------------- screen-space reflection march (ocean + river v3)
+// One march for every water shader (water review 2026-10-11, consolidation step 3; the maths is river v3's, ADR-0037
+// amendment 6, which found banks and cliffs where the ocean's thickness test let the ray jump through them). The ray steps
+// grow quadratically to maxDist; when it passes behind Fox's depth the crossing is bisected five times and counts as a hit
+// only if the gap closes up (a real surface). A large gap left after the bisection means the ray went behind a thin object
+// in front, and the march goes on. depthTex = Fox's depth (t13), sceneTex = the frame before the water, texScale = viewport
+// uv -> texture uv, blur = half-width (uv) of a five-tap blur at the hit (0 = none; the ocean's wave roughness).
+// Returns the scene copy's RAW colour (the caller decodes it its own way) and a weight: > 0 = a hit (confidence fading at
+// the screen edges and at the end of the march); < 0 = no hit, but the ray stayed behind something solid to the end
+// (a platform's underside, a leg: the colour is what is in front at the first point behind, |weight| = its edge fade); 0 = miss.
+// The helper samples the scene itself because fxc (X4000) refuses a texture fetch in the caller at a uv the helper returned.
+float4 WSsrTrace(Texture2D depthTex, Texture2D sceneTex, float2 texScale, float3 wp, float3 r, float jitter, float maxDist,
+    int steps, float blur)
+{
+    float2 behind = -1.0;
+    bool behindNow = false;
+    float tPrev = 0.05;
+    [loop]
+    for (int k = 1; k <= steps; ++k)
+    {
+        float f = (float(k) - jitter) / float(steps);
+        float t = maxDist * f * f + 0.1;
+        float2 uv;
+        float rz;
+        if (!WProjectToUv(wp + r * t, uv, rz) || any(uv < 0.0) || any(uv > 1.0))
+        {
+            break;
+        }
+        float d = depthTex.SampleLevel(g_samplerPointClamp, uv * texScale, 0).x;
+        float gap = d > 0.0 ? rz - WViewZFromDepth(d) : -1.0;   // d = 0: sky, nothing to hit
+        behindNow = gap > 0.02;
+        if (gap > 0.02)
+        {
+            if (behind.x < 0.0)
+            {
+                behind = uv;
+            }
+            float a = tPrev, b = t;
+            float2 uvh = uv;
+            [unroll]
+            for (int j = 0; j < 5; ++j)
+            {
+                float m = 0.5 * (a + b);
+                float2 uvm;
+                float rzm;
+                WProjectToUv(wp + r * m, uvm, rzm);
+                float szm = WViewZFromDepth(max(depthTex.SampleLevel(g_samplerPointClamp, uvm * texScale, 0).x, 1e-6));
+                if (rzm > szm)
+                {
+                    b = m;
+                    uvh = uvm;
+                    gap = rzm - szm;
+                }
+                else
+                {
+                    a = m;
+                }
+            }
+            if (gap < max(0.15, b * 0.03) + (b - a) * 2.0)
+            {
+                float2 e = saturate(min(uvh, 1.0 - uvh) * 10.0);
+                float3 c = sceneTex.SampleLevel(g_samplerLinearClamp, uvh * texScale, 0).rgb;
+                if (blur > 0.0005)
+                {
+                    c = (c * 2.0 + sceneTex.SampleLevel(g_samplerLinearClamp, (uvh + float2(blur, 0.0)) * texScale, 0).rgb +
+                         sceneTex.SampleLevel(g_samplerLinearClamp, (uvh - float2(blur, 0.0)) * texScale, 0).rgb +
+                         sceneTex.SampleLevel(g_samplerLinearClamp, (uvh + float2(0.0, blur)) * texScale, 0).rgb +
+                         sceneTex.SampleLevel(g_samplerLinearClamp, (uvh - float2(0.0, blur)) * texScale, 0).rgb) / 6.0;
+                }
+                return float4(c, e.x * e.y * saturate((1.0 - f) * 4.0));
+            }
+        }
+        tPrev = t;
+    }
+    if (behindNow && behind.x >= 0.0)
+    {
+        float2 e = saturate(min(behind, 1.0 - behind) * 10.0);
+        float3 c = sceneTex.SampleLevel(g_samplerLinearClamp, behind * texScale, 0).rgb;
+        return float4(c, -(e.x * e.y));
+    }
+    return float4(0.0, 0.0, 0.0, 0.0);
+}
+
 // Caustic focusing from the convergence of refracted sun rays (Jacobian of the ray map):
 // a ray through a surface with slope s lands displaced by depth * k * s (k ~ 1 - 1/1.33), so light
 // is concentrated by 1 / det(I + depth * k * dS/dx). dsdx = (dsx/dx, dsz/dz, dsx/dz).

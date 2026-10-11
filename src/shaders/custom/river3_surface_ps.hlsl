@@ -91,63 +91,17 @@ float FxPow5(float x)   // (1 - x)^5 the way Fox writes it
 
 #if MGSVCS_RIVER_V3
 // ---- river v3 helpers
-// Screen-space reflection against Fox's depth (the scene copy t3 is the lit frame before the water). The ray steps grow
-// quadratically to 80 m; when it passes behind the depth surface the crossing is bisected, and it counts as a hit only if
-// the crossing closes up (a real surface: banks, rocks, cliffs, Snake). A large gap left after the bisection means the ray
-// went behind a thin object in front, and the march goes on. Returns the reflected colour (decoded like Fox's distortion)
-// and a confidence that fades at the screen edges and at the end of the march.
+// Screen-space reflection against Fox's depth (the scene copy t3 is the lit frame before the water): the shared march of
+// water_common.hlsli (WSsrTrace, 24 steps to 80 m), the hit's colour decoded like Fox's distortion. Returns colour + confidence.
 float4 R3Ssr(float3 wp, float3 r, float jitter)
 {
-    const int kSteps = 24;
-    const float maxDist = 80.0;
     float2 texScale = g_renderInfo.xy * g_renderBuffer.zw;   // viewport uv -> texture uv (the buffers can be larger than the view)
-    float tPrev = 0.05;
-    [loop]
-    for (int k = 1; k <= kSteps; ++k)
+    float4 s = WSsrTrace(g_fxDepth, g_fxScene, texScale, wp, r, jitter, 80.0, 24, 0.0);
+    if (s.w > 0.0)
     {
-        float f = (float(k) - jitter) / float(kSteps);
-        float t = maxDist * f * f + 0.1;
-        float2 uv;
-        float rz;
-        if (!WProjectToUv(wp + r * t, uv, rz) || any(uv < 0.0) || any(uv > 1.0))
-        {
-            break;
-        }
-        float d = g_fxDepth.SampleLevel(g_samplerPointClamp, uv * texScale, 0).x;
-        float gap = d > 0.0 ? rz - WViewZFromDepth(d) : -1.0;   // d = 0: sky, nothing to hit
-        if (gap > 0.02)
-        {
-            float a = tPrev, b = t;
-            float2 uvh = uv;
-            [unroll]
-            for (int j = 0; j < 5; ++j)
-            {
-                float m = 0.5 * (a + b);
-                float2 uvm;
-                float rzm;
-                WProjectToUv(wp + r * m, uvm, rzm);
-                float szm = WViewZFromDepth(max(g_fxDepth.SampleLevel(g_samplerPointClamp, uvm * texScale, 0).x, 1e-6));
-                if (rzm > szm)
-                {
-                    b = m;
-                    uvh = uvm;
-                    gap = rzm - szm;
-                }
-                else
-                {
-                    a = m;
-                }
-            }
-            if (gap < max(0.15, b * 0.03) + (b - a) * 2.0)
-            {
-                float2 e = saturate(min(uvh, 1.0 - uvh) * 10.0);
-                float3 c = FxDecode(g_fxScene.SampleLevel(g_samplerLinearClamp, uvh * texScale, 0).rgb);
-                return float4(c, e.x * e.y * saturate((1.0 - f) * 4.0));
-            }
-        }
-        tPrev = t;
+        return float4(FxDecode(s.rgb), s.w);
     }
-    return float4(0.0, 0.0, 0.0, 0.0);
+    return float4(0.0, 0.0, 0.0, 0.0);   // a miss, or the ray ended behind something solid (the river keeps Fox's cubemap there)
 }
 
 // The fine surface map (0.25 m texels) through a cubic B-spline (four bilinear fetches): the tilt changes smoothly across texels

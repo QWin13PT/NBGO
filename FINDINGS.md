@@ -697,5 +697,13 @@ Constant-buffer sizes cb0/cb2/cb5 match the Nexus 2615 source exactly. Render si
 
 **NOT verified:** in game (the ocean path only runs there), the cost (`river v3 gpu` before / after), and whether Fox's low river shadow rate (the port keeps it) still makes the shadow too faint to judge; the shadow debug view is emulator-only.
 
+### Water consolidation (2026-10-11): one reflection march, what fxc refuses
+
+**VERIFIED (fxc 10.0.28000, `/O3 /WX`):** a helper that marches Fox's depth and returns the hit uv compiles, but any `Texture2D.SampleLevel` in the CALLER at that uv raises X4000 "use of potentially uninitialized variable (<caller name>)", with the helper written as out parameters, inout parameters, a struct return, a packed float4 return, with or without `break`, with or without a texture parameter, with the loop bound as a literal, and with `#pragma warning(disable: 4000)` at the call (ignored). Reading the uv or confidence without sampling compiles; sampling inside the helper compiles. So shared fetch-at-hit helpers must fetch the colour themselves (`WSsrTrace`).
+
+**VERIFIED (emulator, `EMU_PS_DEFS=...;MGSVCS_R3_SSR_DEBUG=1`, both captures):** river v3 with `WSsrTrace` renders the SSR debug view and the full v3 frame bit-identical to the inline march (0 of 518 400 and 0 of 3 686 400 pixels differ). **VERIFIED (ocean preview, 2560x1440 synthetic strut):** the ocean's old screen-space march vs `WSsrTrace`: 0.22 % (wind 12) and 0.28 % (wind 6.5) of the pixels change by more than 2/255 in the frames with SSR on, max 90, identical elsewhere; the strut's reflection stays in place (before / after strip checked). The near ocean PS compiles in 4.9 s with the shared march, 22 s with its own.
+
+
+
 
 
