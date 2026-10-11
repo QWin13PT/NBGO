@@ -166,8 +166,9 @@ float4 WFoxFog(Texture2D fogTex, float2 pixel, float viewZ)
 
 // ---------------------------------------------------------------- Fox cascaded sun shadow (t14)
 // Fox's cascade pick for a cascade-0 shadow position: atlas uv (4 cascades in 2x2), compare depth, and
-// d(depth) / d(cascade-0 z) of the chosen cascade. False when outside all four cascades.
-bool WFoxShadowAtlas(float3 shadowPos, out float2 uv, out float z, out float zScale)
+// d(depth) / d(cascade-0 z) of the chosen cascade, plus the cascade level (0..3, for water_shadow.hlsli).
+// False when outside all four cascades.
+bool WFoxShadowAtlasLevel(float3 shadowPos, out float2 uv, out float z, out float zScale, out float level)
 {
     float res = max(g_shadowMapRes.x, 1.0);
     float2 halfPix = 0.5 / res;
@@ -197,7 +198,7 @@ bool WFoxShadowAtlas(float3 shadowPos, out float2 uv, out float z, out float zSc
     w = in1 > 0.5 ? cx.w : w;
     r = in0 > 0.5 ? c0 : r;
     w = in0 > 0.5 ? 1.0 : w;
-    float level = r.w;
+    level = r.w;
     uv = r.xy * 0.5 + 0.5;
     uv.y = 1.0 - uv.y;
     uv *= 0.5;
@@ -208,6 +209,12 @@ bool WFoxShadowAtlas(float3 shadowPos, out float2 uv, out float z, out float zSc
     z = r.z;
     zScale = scale * w;
     return in0 + in1 + in2 + in3 > 0.5;
+}
+
+bool WFoxShadowAtlas(float3 shadowPos, out float2 uv, out float z, out float zScale)
+{
+    float level;
+    return WFoxShadowAtlasLevel(shadowPos, uv, z, zScale, level);
 }
 
 // Returns Fox's "shadow rate" (1 = lit) for an interpolated cascade-0 shadow position.

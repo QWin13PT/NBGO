@@ -24,6 +24,9 @@ Texture2D g_foxFoam2 : register(t5);
 Texture2D g_foxFog : register(t12);
 Texture2D g_foxDepth : register(t13);
 Texture2D g_foxShadow : register(t14);
+// The sun pass's shadow filter on the sea (b9 = the sun settings; unbound = the nine single taps below)
+#define WSHADOW_TEX g_foxShadow
+#include "water_shadow.hlsli"
 
 Texture2D g_sceneCopy : register(t20);
 Texture2DArray g_fftDisp : register(t21);
@@ -369,6 +372,13 @@ OceanOut OceanMain(OceanIn i)
     // anyway. 9 taps in a fixed rotated pattern, 0.3 m radius (stable in the world, no screen noise). The
     // water body uses a softer shadow below (shadowBody).
     float shadow = 0.0;
+    if (g_sunP1.x >= 1.0)
+    {
+        // the sun pass's own filter (water_shadow.hlsli) at the rest position: the same edge on the sea as on the struts
+        // and the platform (soft, or Fox's 4 taps), with the same settings
+        shadow = WSunShadowSoft(WShadowPosOfWorld(float3(xzRest.x, yRest, xzRest.y)), viewZ, pixel);
+    }
+    else
     {
         const float2 o[9] = { float2(0, 0), float2(0.30, 0.08), float2(-0.08, 0.30), float2(-0.30, -0.08), float2(0.08, -0.30),
                               float2(0.15, 0.15), float2(-0.15, 0.15), float2(-0.15, -0.15), float2(0.15, -0.15) };

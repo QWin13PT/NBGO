@@ -1207,12 +1207,15 @@ static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* 
     ctx->PSGetConstantBuffers(8, 1, &oCb8);
     ID3D11ShaderResourceView* srv[6] = { g_r3Flow.s, g_r3Bed.s, g_r3Geom.s, g_r3Foam[g_r3FoamCur].s, g_r3Surf.s,
         river3_ripples_on() ? g_r3RipState.s : NULL };                                                                     // t21 fine ripples
+    ID3D11Buffer* oldSunCb = NULL;
     g_origPSSet(ctx, g_river3SurfacePs, NULL, 0);
     ctx->PSSetShaderResources(16, 6, srv);
     ctx->PSSetConstantBuffers(8, 1, &g_river3Cb);
+    ID3D11Buffer* sunCb = water_sun_cb_bind(ctx, &oldSunCb);   // b9: the sun pass's shadow settings (water_shadow.hlsli)
     river3_prof_begin(ctx, 1);
     issue(ctx, fn, a, b, c);
     river3_prof_end(ctx);
+    water_sun_cb_restore(ctx, sunCb, oldSunCb);
     g_origPSSet(ctx, oPs, NULL, 0);
     ctx->PSSetShaderResources(16, 6, oSrv);
     ctx->PSSetConstantBuffers(8, 1, &oCb8);

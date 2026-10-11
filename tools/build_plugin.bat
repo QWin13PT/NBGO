@@ -94,6 +94,7 @@ copy /Y "%ROOT%\src\shaders\common\bend_sss_gpu.hlsli" "%ROOT%\dist\mgsvcs_shade
 copy /Y "%ROOT%\src\shaders\custom\ssilvb_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\ssilvb_blur_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\water_common.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\common\water_shadow.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\water_ocean.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\water_river.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\replacements\a0f7776719426909-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul

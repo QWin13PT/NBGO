@@ -687,3 +687,15 @@ Constant-buffer sizes cb0/cb2/cb5 match the Nexus 2615 source exactly. Render si
 
 **VERIFIED (human screenshots 2026-10-09, round 7 build):** white soft glows 1-2 m wide over the river at rocks, banks and legs: river v3's mist puffs (our spray PS), many faint ones piling up at every impact (brightest against the light). River hits now throw no mist (river_spray_cs); the drops (Fox's own Liquid2Final look) stay.
 
+### River v3 round 8 (2026-10-11): sun shadows on the water (human: "edges differ from the ground")
+
+**VERIFIED (code):** Fox's river shader (and our exact port) takes ONE hardware 2x2 comparison tap in the shadow atlas at the interpolated cascade-0 position, lit = (1 - tap)^2, then its range fade and the material's shadow rate with a 30-70 m distance correction (`water_common.hlsli` `WFoxSunShadow`, `river3_surface_ps.hlsl`); our ocean took nine such taps at the rest position. The ground is lit by our sun pass copy with Fox's 4-tap dithered filter plus the contact-hardening filter (`sun_shadow_soft.hlsli`). The lighting work never modifies the atlas or `cPSLight` (`g_sunShadowSrv` is only a captured reference), so the mismatch is in the water shaders. At Fox's river and ocean draws the pixel stage binds only b0 b2 b3 b4 b5 (exports `river_africa_walking_river` EID 14773, `water_river_afegan` 35744+, `water_ocean_mb_oceanone`); our b8 (cRiverSim) and b12 (cMgsvcsWater) leave **b9 free** for the sun settings.
+
+**VERIFIED (fxc, /WX):** the river surface with the filter compiles in 3.0 s (v3) / 0.2 s (port), the near ocean PS in 22.3 s, the far one in 5.9 s, the v1 river in 0.9 s: no compile-time trap.
+
+**VERIFIED (emulator, `tests/emu/run_river3_surface.bat` + `shadow_diff.py`, Afghanistan pool 2560x1440):** port checks unchanged (0 of 518 400 and 0 of 3 686 400 pixels off by more than 1/255; the whitewater port too). Shadow term alone on 2 159 916 river pixels: 1-tap mean 0.963 (1.0 % in shadow: that spot has little shadow on the water, the cliff shadow lies on the rocks); Fox's 4 taps change 0.35 % of the pixels, the soft filter 0.47 %, both with a mean shift of 0.000 and the dark area within 1 % (70 484 -> 70 913 dark pixels in the 600x340 window round Snake): the shadow stays where it was, only its edge changes. Side by side (`captures/results/emu_water_river_afegan_ours_shadow{1tap,fox,soft}.png`): 1 tap = stair-stepped outline of Snake's shadow on the water, 4 taps = smooth outline, soft = a penumbra that widens with the distance from his boots, as on the ground.
+
+**NOT verified:** in game (the ocean path only runs there), the cost (`river v3 gpu` before / after), and whether Fox's low river shadow rate (the port keeps it) still makes the shadow too faint to judge; the shadow debug view is emulator-only.
+
+
+

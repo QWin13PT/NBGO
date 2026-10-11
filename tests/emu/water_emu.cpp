@@ -906,6 +906,27 @@ int main(int argc, char** argv)
         g_dev->CreatePixelShader(sb->GetBufferPointer(), sb->GetBufferSize(), nullptr, &swapPs);
         printf("EMU_PS_FILE: river surface drawn with %s\n", f8.c_str());
     }
+    // EMU_SUN=mode,softness,maxpen,contrast,blocker,filter,bias: the sun pass's shadow settings (sun_settings_cb layout) at
+    // PS b9 of the swapped river surface, as the plugin binds them (water_shadow.hlsli: the water filtered like the ground).
+    // Unset = b9 unbound = Fox's one tap (the port check).
+    ID3D11Buffer* sunCb = nullptr;
+    if (getenv("EMU_SUN"))
+    {
+        float sv[12] = {};
+        const char* p = getenv("EMU_SUN");
+        for (int k = 0; k < 7 && *p; ++k)
+        {
+            char* end = nullptr;
+            sv[k] = strtof(p, &end);
+            if (end == p) break;
+            p = end;
+            if (*p == ',') ++p;
+        }
+        std::vector<char> sb((char*)sv, (char*)sv + sizeof(sv));
+        sunCb = MakeBuffer(sb, D3D11_BIND_CONSTANT_BUFFER);
+        printf("EMU_SUN: shadow mode %.0f, softness %.2f, max penumbra %.2f, contrast %.1f, taps %.0f / %.0f, bias %.3f at PS b9\n",
+            sv[0], sv[1], sv[2], sv[3], sv[4], sv[5], sv[6]);
+    }
     for (auto& dr : g_draws)
     {
         if (combinePs && (dr.ps == "94ebfbaef8847e35" || dr.ps == "88bb7688e2536007"))
@@ -999,6 +1020,10 @@ int main(int argc, char** argv)
                 ID3D11ShaderResourceView* ovs[6] = { r3Srv[0], r3Srv[1], r3Srv[2], r3FoamSrv, r3SurfSrv, r3RipSrv };   // t21 fine ripples (EMU_R3_RIP)
                 g_ctx->PSSetShaderResources(16, 6, ovs);
                 g_ctx->PSSetConstantBuffers(8, 1, &r3Cb);
+            }
+            if (sunCb)
+            {
+                g_ctx->PSSetConstantBuffers(9, 1, &sunCb);   // EMU_SUN: the sun pass's shadow settings (water_shadow.hlsli)
             }
         }
         if (combinePs && dr.ps == "b94d5406d4afc98b")

@@ -473,3 +473,11 @@ One texture holding many frames of an animation in a grid (Fox's water splash: 8
 ## Airy waves (surface waves in Fourier space)
 
 Linear water-wave theory: a small wave of any length k travels at its own speed, set by omega^2 = (g k + surface tension x k^3) tanh(k x depth). Splitting the water surface into its wavelengths (an FFT), each one can be advanced exactly by its own frequency and the result put back together. River v3's fine ripples do this (after Jeschke & Wojtan 2023), so rings and wakes disperse as in real water.
+
+## Penumbra
+
+The soft edge of a shadow: the band where only part of the sun is hidden by the caster. It is wider the farther the caster is from the surface the shadow falls on (a leaf 20 m up makes a blurry shadow, a boot on the ground a crisp one).
+
+## Contact-hardening shadow (PCSS)
+
+A shadow filter that measures, in the shadow map, how far the caster is above each pixel and blurs the shadow edge by that distance: sharp where things touch, soft far from them. Our sun pass does this for the ground; since 2026-10-11 the water uses the same filter, so a shadow edge looks the same on the bank and on the river.

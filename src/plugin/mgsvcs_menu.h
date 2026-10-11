@@ -1130,6 +1130,8 @@ static void menu_draw_ui(void)
                 {
                     g_waterReflOcclusion = ro ? 1 : 0;
                 }
+                menu_help("Shadows on the sea and on the rivers use the Sun shadows setting (Soft / Fox, same softness, taps and "
+                    "bias as the ground), so a shadow edge is the same on the water as on the bank or the strut beside it.");
             }
             if (ImGui::TreeNodeEx("Weather##water", ImGuiTreeNodeFlags_DefaultOpen))
             {
@@ -1235,7 +1237,8 @@ static void menu_draw_ui(void)
                     "and it carries that foam downstream, so rocks leave trails. Streaks show where the water runs fast. "
                     "Under it, Fox's own terrain heightmap gives the exact bed and shore, boulders and bodies come "
                     "from the depth buffer, and Fox's measured flow is projected around them (faster through narrows, "
-                    "dead water behind rocks). Fox's water shading is untouched underneath. "
+                    "dead water behind rocks). Fox's water shading is untouched underneath, except that the sun shadow on the "
+                    "water is filtered like the ground (Sun shadows: Soft / Fox). "
                     "The View selector paints the hidden maps over the water to check them.");
                 if (ImGui::TreeNodeEx("Old river experiments (outdated)##water", 0))
                 {

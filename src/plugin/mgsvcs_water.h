@@ -1465,11 +1465,43 @@ static int water_copy_scene(ID3D11DeviceContext* ctx, ID3D11Device* dev)
 }
 
 // Binds our SRVs/cbuffer on the pixel stage, draws with ps, restores Fox's bindings.
+// Sun shadow settings for the water shaders (water_shadow.hlsli, PS b9): the sun pass's own buffer (sun_settings_cb in
+// mgsvcs_core.cpp, immutable, rebuilt when a value changes), so the water filters Fox's shadow atlas exactly as the ground
+// does (ADR-0037 amendment 10: the shadow edge on the river differed from the bank). NULL when the sun pass is off or failed:
+// the shaders then keep Fox's one tap. Returns the bound buffer (AddRef'd); water_sun_cb_restore releases it.
+static ID3D11Buffer* water_sun_cb_bind(ID3D11DeviceContext* ctx, ID3D11Buffer** old)
+{
+    ID3D11Buffer* cb = NULL;
+    *old = NULL;
+    ctx->PSGetConstantBuffers(9, 1, old);
+    if (sun_armed() && !g_sunFailed)
+    {
+        ID3D11Device* dev = NULL;
+        ctx->GetDevice(&dev);
+        if (dev != NULL)
+        {
+            cb = sun_settings_cb(dev);
+            dev->Release();
+        }
+    }
+    ctx->PSSetConstantBuffers(9, 1, &cb);
+    return cb;
+}
+
+static void water_sun_cb_restore(ID3D11DeviceContext* ctx, ID3D11Buffer* cb, ID3D11Buffer* old)
+{
+    ctx->PSSetConstantBuffers(9, 1, &old);
+    gi_release((IUnknown**)&old);
+    gi_release((IUnknown**)&cb);
+}
+
 static void water_draw_with_ps(ID3D11DeviceContext* ctx, ID3D11PixelShader* ps, ID3D11PixelShader* foxPs,
     CsDrawFn issue, void* fn, UINT a, UINT b, INT c)
 {
     ID3D11ShaderResourceView* oldSrv[7] = { NULL, NULL, NULL, NULL, NULL, NULL, NULL };
     ID3D11Buffer* oldCb = NULL;
+    ID3D11Buffer* oldSunCb = NULL;
+    ID3D11Buffer* sunCb = NULL;
     ID3D11ShaderResourceView* srv[7];
     srv[0] = g_waterCopyThisFrame ? g_waterCopySrv : NULL;
     srv[1] = g_waterFftValid ? g_waterSrv[kWDisp] : NULL;
@@ -1503,9 +1535,11 @@ static void water_draw_with_ps(ID3D11DeviceContext* ctx, ID3D11PixelShader* ps, 
         gi_release((IUnknown**)&rtv2[0]);
         gi_release((IUnknown**)&rtv2[1]);
     }
+    sunCb = water_sun_cb_bind(ctx, &oldSunCb);   // b9: the sun pass's shadow settings (water_shadow.hlsli)
     g_origPSSet(ctx, ps, NULL, 0);
     issue(ctx, fn, a, b, c);
     g_origPSSet(ctx, foxPs, NULL, 0);
+    water_sun_cb_restore(ctx, sunCb, oldSunCb);
     if (marks)
     {
         ctx->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, NULL, NULL,
