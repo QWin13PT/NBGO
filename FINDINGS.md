@@ -703,6 +703,16 @@ Constant-buffer sizes cb0/cb2/cb5 match the Nexus 2615 source exactly. Render si
 
 **VERIFIED (emulator, `EMU_PS_DEFS=...;MGSVCS_R3_SSR_DEBUG=1`, both captures):** river v3 with `WSsrTrace` renders the SSR debug view and the full v3 frame bit-identical to the inline march (0 of 518 400 and 0 of 3 686 400 pixels differ). **VERIFIED (ocean preview, 2560x1440 synthetic strut):** the ocean's old screen-space march vs `WSsrTrace`: 0.22 % (wind 12) and 0.28 % (wind 6.5) of the pixels change by more than 2/255 in the frames with SSR on, max 90, identical elsewhere; the strut's reflection stays in place (before / after strip checked). The near ocean PS compiles in 4.9 s with the shared march, 22 s with its own.
 
+### River wet banks (2026-10-12)
+
+**VERIFIED (headless listing, `river_africa_walking.rdc`):** the sun pass is EID 14308 (`94ebfb...`), the lighting combine EID 14393 (`b94d...`); exported with the river draws as `captures/emu/river_africa_walking_combine` (MGSVCS_EIDS=14308,14393,14686-14863), so the combine can be replayed against the river solver dump of the same frame.
+
+**VERIFIED (emulator, `tests/emu/run_river_wet.bat`):** with the wet map from the dump, our combine changes 6.4 % of the frame with the water hidden and 0.3 % with it drawn, 99.8 % of the changes darker (max 30/255): the waterline band along the banks, the base of the boulder, the grass edge; the river bed and far ground unchanged. 43.6 % of the 64 m window has river water within 1.25 m; wet top 11 cm (median) above the surface on this calm, flat reach (no foam, no waders in the dump).
+
+**VERIFIED (fxc, same load):** the GI combine compiles in 65 s without the wet branch and 67 s with it; alone it takes ~40 s (the combine is already the slowest shader the plugin compiles at start).
+
+
+
 
 
 

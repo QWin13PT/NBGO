@@ -1685,6 +1685,7 @@ static int river3_ini_line(const char* line, const char* val)
     else if (strstr(line, "river3_slope")) g_river3Slope = water_clampf(val, 0.0f, 12.0f);
     else if (strstr(line, "river3_wave_source")) g_river3WaveSource = water_clampf(val, 0.0f, 0.6f);
     else if (strstr(line, "river3_wave_damp")) g_river3WaveDamp = water_clampf(val, 0.3f, 4.0f);
+    else if (strstr(line, "river3_wet")) g_river3Wet = water_clampf(val, 0.0f, 2.0f);
     else if (strstr(line, "river3_debug")) { int n = atoi(val); g_river3Debug = n < 0 ? 0 : (n > 12 ? 12 : n); }   // 1-6 and 12 views, 7-11 developer tests
     return 1;
 }
@@ -1718,4 +1719,95 @@ static void water_apply_preset(int i)
         g_river3Reflect = 0.8f;
         g_river3Iter = 8;
     }
+}
+
+// ---- river wet banks (water review 2026-10-11, visual item C; ADR-0037 amendment 11). river_wet_cs.hlsl turns last frame's river
+// (surface, speed, foam, waves) into a wet line map of 256 x 256 cells of 0.25 m round the camera, which the lighting combine reads at
+// t21 (water_caustics.hlsli RiverWetBanks) in place of the sea's wet line. Ping-pong: splashes dry at [water] wet_dry_speed.
+// Called from water_caustics_prepare with g_waterLock held. Returns the map to bind, or NULL (no river solution, or off).
+static ID3D11ComputeShader* g_r3WetCs = NULL;
+static int g_r3WetFailed = 0;
+static River3Tex g_r3Wet[2] = {};
+static int g_r3WetCur = 0;
+static ID3D11Buffer* g_r3WetCb = NULL;
+static double g_r3WetLastT = -1.0;
+
+static ID3D11ShaderResourceView* river3_wet_pass(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffer* sceneCb)
+{
+    if (g_river3Wet <= 0.0f || !g_river3 || !g_river3Ready || !g_river3SurfaceValid || g_r3WetFailed || sceneCb == NULL)
+    {
+        return NULL;
+    }
+    if (g_r3WetCs == NULL)
+    {
+        g_inCreateMagenta = 1;
+        g_r3WetCs = water_cs_entry(dev, "river_wet_cs.hlsl", NULL, "main");
+        g_inCreateMagenta = 0;
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = 32;
+        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        int ok = g_r3WetCs != NULL && SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_r3WetCb)) &&
+            river3_make_tex(dev, &g_r3Wet[0], DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 1) &&
+            river3_make_tex(dev, &g_r3Wet[1], DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 1);
+        water_log_compiles("river wet banks");
+        if (!ok)
+        {
+            g_r3WetFailed = 1;
+            log_core("mgsvcs_core: river wet banks failed (off)");
+            return NULL;
+        }
+        log_core("mgsvcs_core: river wet banks ready");
+    }
+    double now = water_sim_now();
+    float dt = g_r3WetLastT < 0.0 ? 0.0f : (float)(now - g_r3WetLastT);
+    dt = dt < 0.0f ? 0.0f : (dt > 0.1f ? 0.1f : dt);
+    g_r3WetLastT = now;
+    const int wavesOn = g_r3WaveCs != NULL && g_river3Surface && g_river3WaveSource > 0.0f;
+    float wc[8] = { dt, g_waterWetDry * 0.01f, g_river3Wet, kWaterFieldSize, wavesOn ? 1.0f : 0.0f, 0, 0, 0 };
+    ctx->UpdateSubresource(g_r3WetCb, 0, NULL, wc, 0, 0);
+
+    ID3D11ComputeShader* oCs = NULL;
+    ID3D11Buffer* oCb[3] = { NULL, NULL, NULL };   // b2, b8, b10
+    ID3D11ShaderResourceView* oSrv[10] = {};
+    ID3D11UnorderedAccessView* oUav = NULL;
+    ctx->CSGetShader(&oCs, NULL, NULL);
+    ctx->CSGetConstantBuffers(2, 1, &oCb[0]);
+    ctx->CSGetConstantBuffers(8, 1, &oCb[1]);
+    ctx->CSGetConstantBuffers(10, 1, &oCb[2]);
+    ctx->CSGetShaderResources(0, 10, oSrv);
+    ctx->CSGetUnorderedAccessViews(0, 1, &oUav);
+
+    int prev = g_r3WetCur, next = 1 - g_r3WetCur;
+    ID3D11ShaderResourceView* in[10] = { NULL, g_r3Bed.s, g_r3Geom.s, NULL, NULL, NULL, g_r3Flow.s, g_r3Foam[g_r3FoamCur].s,
+        wavesOn ? g_r3Wave[g_r3WaveCur].s : NULL, g_r3Wet[prev].s };
+    ID3D11UnorderedAccessView* nullUav = NULL;
+    ID3D11ShaderResourceView* nullSrv[10] = {};
+    ctx->CSSetShader(g_r3WetCs, NULL, 0);
+    ctx->CSSetConstantBuffers(2, 1, &sceneCb);
+    ctx->CSSetConstantBuffers(8, 1, &g_river3Cb);
+    ctx->CSSetConstantBuffers(10, 1, &g_r3WetCb);
+    ctx->CSSetShaderResources(0, 10, in);
+    ctx->CSSetUnorderedAccessViews(0, 1, &g_r3Wet[next].u, NULL);
+    ctx->Dispatch(R3_N / 8, R3_N / 8, 1);
+    ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
+    ctx->CSSetShaderResources(0, 10, nullSrv);
+    g_r3WetCur = next;
+
+    ctx->CSSetShader(oCs, NULL, 0);
+    ctx->CSSetConstantBuffers(2, 1, &oCb[0]);
+    ctx->CSSetConstantBuffers(8, 1, &oCb[1]);
+    ctx->CSSetConstantBuffers(10, 1, &oCb[2]);
+    ctx->CSSetShaderResources(0, 10, oSrv);
+    ctx->CSSetUnorderedAccessViews(0, 1, &oUav, NULL);
+    gi_release((IUnknown**)&oCs);
+    for (int i = 0; i < 3; ++i)
+    {
+        gi_release((IUnknown**)&oCb[i]);
+    }
+    for (int i = 0; i < 10; ++i)
+    {
+        gi_release((IUnknown**)&oSrv[i]);
+    }
+    gi_release((IUnknown**)&oUav);
+    return g_r3Wet[g_r3WetCur].s;
 }

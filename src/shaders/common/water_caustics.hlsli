@@ -499,7 +499,54 @@ BarnacleSample CaBarnacles(float2 q, float density)
 //   albedo:   in / out
 //   sunScale: multiply Fox's sun-only diffuse (relit with the barnacle normals)
 //   ambScale: multiply the rest of the diffuse light (cavity occlusion)
-Texture2D<float> g_wetLine : register(t21);   // wet line on walls (world height, m), toroidal 64 m field window
+// Wet line (t21), toroidal 64 m window of 0.25 m cells. Sea: R32F, x = how high the waves last reached on a wall (water_field_cs).
+// Rivers (river_wet_cs): x = wet top (world height, -1e9 dry), y = river surface under it, z = window stamp.
+Texture2D<float4> g_wetLine : register(t21);
+
+// River banks and rocks (river_wet_cs, g_cw[11].w = strength while its map is bound): dark and glossy up to where the water
+// reaches, a damp band along calm water, higher at rapids, splashed rocks and where a wader went, drying afterwards; the bed
+// under the water is left alone (it is seen through Fox's water).
+void RiverWetBanks(float2 uv, float viewZ, inout float3 albedo, inout float specScale)
+{
+    float3 P = CaWorldPos(uv, viewZ);
+    float3 eye = CaEye();
+    float halfWin = g_cw[5].w * 0.5 - 2.0;
+    float dWin = max(abs(P.x - eye.x), abs(P.z - eye.z));
+    if (dWin >= halfWin || g_cw[5].w < 1.0)
+    {
+        return;
+    }
+    float cell = g_cw[5].w / 256.0;
+    float2 f = P.xz / cell - 0.5;
+    int2 c0 = int2(floor(f));
+    float2 w = f - float2(c0);
+    float n = CaNoise(float3(P.xz * 3.1, P.y * 2.3));   // ragged edge, about +-2 cm
+    float wet = 0.0;
+    [unroll]
+    for (int k = 0; k < 4; ++k)
+    {
+        int2 o = int2(k & 1, k >> 1);
+        float4 m = g_wetLine.Load(int3((c0 + o) & 255, 0));
+        float wk = 0.0;
+        if (m.x > -1e8 && P.y > m.y - 0.03)
+        {
+            // soaked up to the wet top (ragged edge), then damp for another ~25 cm as the water wicks up into soil and rock
+            float top = m.x + 0.04 * n;
+            wk = max(saturate((top - P.y) / 0.05), 0.45 * saturate((top + 0.25 - P.y) / 0.25));
+        }
+        wet += wk * (o.x ? w.x : 1.0 - w.x) * (o.y ? w.y : 1.0 - w.y);
+    }
+    wet *= saturate((halfWin - dWin) / 4.0) * saturate(g_cw[11].w);
+    if (wet <= 0.0)
+    {
+        return;
+    }
+    // wet ground and rock: darker (water fills the pores: less light scattered back), a little more saturated, glossy
+    float lum = dot(albedo, float3(0.2126, 0.7152, 0.0722));
+    float3 a = max(lerp(lum.xxx, albedo, 1.25), 0.0) * 0.58;
+    albedo = lerp(albedo, a, wet);
+    specScale = lerp(specScale, 2.5, wet);
+}
 
 void WaterlineWeathering(float2 uv, int2 px, float viewZ, inout float3 albedo, out float sunScale, out float ambScale,
     out float specScale)
@@ -507,7 +554,15 @@ void WaterlineWeathering(float2 uv, int2 px, float viewZ, inout float3 albedo, o
     sunScale = 1.0;
     ambScale = 1.0;
     specScale = 1.0;
-    if (g_cw[12].z <= 0.0 || g_cw[13].y < 0.5)
+    if (g_cw[13].y < 0.5)
+    {
+        if (g_cw[11].w > 0.0)
+        {
+            RiverWetBanks(uv, viewZ, albedo, specScale);   // no sea in view: the river's wet banks
+        }
+        return;
+    }
+    if (g_cw[12].z <= 0.0)
     {
         return;
     }
@@ -551,9 +606,9 @@ void WaterlineWeathering(float2 uv, int2 px, float viewZ, inout float3 albedo, o
     {
         float cell = g_cw[5].w / 256.0;
         int2 c = int2(floor(P.xz / cell)) & 255;
-        float wetTop = max(max(g_wetLine.Load(int3(c, 0)), g_wetLine.Load(int3((c + int2(1, 0)) & 255, 0))),
-                         max(g_wetLine.Load(int3((c + int2(0, 1)) & 255, 0)), g_wetLine.Load(int3((c - int2(1, 0)) & 255, 0))));
-        wetTop = max(wetTop, g_wetLine.Load(int3((c - int2(0, 1)) & 255, 0)));
+        float wetTop = max(max(g_wetLine.Load(int3(c, 0)).x, g_wetLine.Load(int3((c + int2(1, 0)) & 255, 0)).x),
+                         max(g_wetLine.Load(int3((c + int2(0, 1)) & 255, 0)).x, g_wetLine.Load(int3((c - int2(1, 0)) & 255, 0)).x));
+        wetTop = max(wetTop, g_wetLine.Load(int3((c - int2(0, 1)) & 255, 0)).x);
         float wetDyn = z < 0.0 ? 1.0 : saturate((wetTop - P.y) / 0.25);
         wet = lerp(splash, wetDyn, saturate((halfWin - dWin) / 6.0));
     }

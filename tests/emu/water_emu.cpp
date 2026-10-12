@@ -413,6 +413,9 @@ int main(int argc, char** argv)
             wp[53] = 1.0f;
         }
         wp[50] = getenv("EMU_WEATHER") ? (float)atof(getenv("EMU_WEATHER")) : 0.0f;
+        // river wet banks (EMU_R3_WET=<strength>, needs EMU_COMBINE + EMU_RIVER3): river_wet_cs on the dump, read by the combine at t21
+        wp[23] = 64.0f;   // the wet-line window (kWaterFieldSize)
+        wp[47] = getenv("EMU_R3_WET") ? (float)atof(getenv("EMU_R3_WET")) : 0.0f;
         std::vector<char> v((char*)wp, (char*)wp + sizeof(wp));
         waterCb = MakeBuffer(v, D3D11_BIND_CONSTANT_BUFFER);
         printf("3D river: amplitude %.3f m, time %.2f s, target edge %.1f px, flow %.2f m/s, eye %.1f %.1f %.1f\n",
@@ -773,6 +776,7 @@ int main(int argc, char** argv)
     ID3D11SamplerState* caCmp = nullptr;
     ID3D11Buffer* caLight = nullptr;
     ID3D11Buffer* caParams = nullptr;
+    ID3D11ShaderResourceView* wetSrv = nullptr;   // EMU_R3_WET: river wet map (t21)
     if (getenv("EMU_COMBINE") && waterCb)
     {
         D3D_SHADER_MACRO gi[] = { { "MGSVCS_TONE_GI", "1" }, { nullptr, nullptr } };
@@ -865,6 +869,56 @@ int main(int argc, char** argv)
             for (int y = 0; y < 512; ++y) fwrite((char*)m.pData + y * m.RowPitch, 1, 512 * 16, f);
             fclose(f);
             g_ctx->Unmap(st, 0);
+        }
+        if (getenv("EMU_R3_WET") && r3Cb)
+        {
+            // river wet banks, as the plugin runs them at the combine: one pass (dt 0: no drying, no previous map)
+            ID3DBlob* wb = CompileOurs(L"src\\shaders\\custom\\river_wet_cs.hlsl", "cs_5_0");
+            if (!wb) return 1;
+            ID3D11ComputeShader* wcs = nullptr;
+            g_dev->CreateComputeShader(wb->GetBufferPointer(), wb->GetBufferSize(), nullptr, &wcs);
+            D3D11_TEXTURE2D_DESC td = {};
+            td.Width = td.Height = 256; td.MipLevels = td.ArraySize = 1; td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; td.SampleDesc.Count = 1;
+            td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+            ID3D11Texture2D* wt[2] = {};
+            ID3D11ShaderResourceView* ws[2] = {};
+            ID3D11UnorderedAccessView* wu = nullptr;
+            for (int i = 0; i < 2; ++i)
+            {
+                g_dev->CreateTexture2D(&td, nullptr, &wt[i]);
+                g_dev->CreateShaderResourceView(wt[i], nullptr, &ws[i]);
+            }
+            g_dev->CreateUnorderedAccessView(wt[1], nullptr, &wu);
+            float wc[8] = { 0.0f, 0.02f, (float)atof(getenv("EMU_R3_WET")), 64.0f, 0.0f, 0, 0, 0 };
+            std::vector<char> wcv((char*)wc, (char*)wc + sizeof(wc));
+            ID3D11Buffer* wcb = MakeBuffer(wcv, D3D11_BIND_CONSTANT_BUFFER);
+            g_ctx->ClearState();
+            g_ctx->CSSetShader(wcs, nullptr, 0);
+            g_ctx->CSSetConstantBuffers(2, 1, &psScene);
+            g_ctx->CSSetConstantBuffers(8, 1, &r3Cb);
+            g_ctx->CSSetConstantBuffers(10, 1, &wcb);
+            ID3D11ShaderResourceView* in[10] = { nullptr, r3Srv[1], r3Srv[2], nullptr, nullptr, nullptr, r3Srv[0], r3FoamSrv, nullptr, ws[0] };
+            g_ctx->CSSetShaderResources(0, 10, in);
+            g_ctx->CSSetUnorderedAccessViews(0, 1, &wu, nullptr);
+            g_ctx->Dispatch(32, 32, 1);
+            g_ctx->ClearState();
+            wetSrv = ws[1];
+            if (getenv("EMU_WET_DUMP"))
+            {
+                D3D11_TEXTURE2D_DESC sd2 = td;
+                sd2.BindFlags = 0; sd2.Usage = D3D11_USAGE_STAGING; sd2.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                ID3D11Texture2D* st = nullptr;
+                g_dev->CreateTexture2D(&sd2, nullptr, &st);
+                g_ctx->CopyResource(st, wt[1]);
+                D3D11_MAPPED_SUBRESOURCE m;
+                g_ctx->Map(st, 0, D3D11_MAP_READ, 0, &m);
+                FILE* f = nullptr;
+                fopen_s(&f, (outDir + "\\emu_" + cap + "_wet.rgba32f").c_str(), "wb");
+                for (int y = 0; y < 256; ++y) fwrite((char*)m.pData + y * m.RowPitch, 1, 256 * 16, f);
+                fclose(f);
+                g_ctx->Unmap(st, 0);
+            }
+            printf("river wet banks: map computed (strength %.2f)\n", wc[2]);
         }
         // GI params (b12): all zero = Fox's maths (no bounce, Fox AO, Fox curve)
         float gp[24] = {};
@@ -1033,6 +1087,10 @@ int main(int argc, char** argv)
             g_ctx->PSSetShaderResources(14, 3, gi3);
             ID3D11ShaderResourceView* ca[3] = { surfSrv, caNormal, caShadow };   // t17..t19
             g_ctx->PSSetShaderResources(17, 3, ca);
+            if (wetSrv)
+            {
+                g_ctx->PSSetShaderResources(21, 1, &wetSrv);   // EMU_R3_WET: river wet map
+            }
             g_ctx->PSSetSamplers(12, 1, &caCmp);
             g_ctx->PSSetConstantBuffers(11, 1, &waterCb);
             g_ctx->PSSetConstantBuffers(12, 1, &caParams);

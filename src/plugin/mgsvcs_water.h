@@ -27,6 +27,10 @@ static int river3_enabled(void);
 static ID3D11DomainShader* river3_ds(void);
 static int river3_prepare_ds_locked(ID3D11Device* dev);
 static void water_apply_preset(int i);   // mgsvcs_river.h: Performance / Quality / Custom
+// River wet banks (river_wet_cs, mgsvcs_river.h): run at the lighting combine, bound there at t21 instead of the sea's wet line
+static ID3D11ShaderResourceView* river3_wet_pass(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffer* sceneCb);
+static ID3D11ShaderResourceView* g_waterRiverWetSrv = NULL;   // this frame's river wet map (NULL: the sea's wet line, if any)
+static float g_river3Wet = 1.0f;                              // [water] river3_wet: how high and how dark river banks get wet (0 = off)
 static int g_waterPreset = 2;            // 0 Performance, 1 Quality, 2 Custom (water_apply_preset, mgsvcs_river.h)
 // the water's GPU timestamp profiler (mgsvcs_river.h): smoothed ms and last-sample tick per slot, read by the ocean log and the menu
 #define R3_PROF_SLOTS 8
@@ -1092,6 +1096,7 @@ static void water_fill_params(float p[64], float time)
     p[44] = g_waterRiverFlowSpeed;
     p[45] = g_waterRiverWaveScale;
     p[46] = (float)g_waterReflOcclusion;   // g_w11.z
+    p[47] = g_waterRiverWetSrv != NULL ? g_river3Wet : 0.0f;   // g_w11.w: river wet banks in the combine (strength; 0 = none)
     p[41] = g_waterFoamSharp;              // g_w10.y
     p[48] = g_waterRiverInteractHeight;   // g_w12: interaction field -> 3D river surface
     p[49] = (float)(g_waterRiverInteract && g_waterInteract && g_waterFieldReady && g_waterRiverFieldRan);
@@ -2836,7 +2841,7 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
 // with the map and our constants to bind (t17, b11), 0 when there is no water near or caustics are off.
 static ID3D11ShaderResourceView* water_wet_srv(void)
 {
-    return g_waterWetSrv;
+    return g_waterRiverWetSrv != NULL ? g_waterRiverWetSrv : g_waterWetSrv;
 }
 
 static int water_caustics_prepare(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, ID3D11ShaderResourceView** surf,
@@ -2856,6 +2861,7 @@ static int water_caustics_prepare(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneC
     }
     int ok = 0;
     AcquireSRWLockExclusive(&g_waterLock);
+    g_waterRiverWetSrv = NULL;
     if (water_prepare_locked(dev) && water_river3d_prepare_locked(dev) && g_waterSurfUav != NULL)
     {
         double now = water_now();
@@ -2865,6 +2871,10 @@ static int water_caustics_prepare(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneC
         {
             float params[64];
             g_waterSurfRan = 1;
+            if (river && !g_waterSeaRecent)
+            {
+                g_waterRiverWetSrv = river3_wet_pass(ctx, dev, sceneCb);   // before the constants: p[47] says whether it ran
+            }
             water_fill_params(params, (float)fmod(water_sim_now(), 256.0));
             ctx->UpdateSubresource(g_waterCb, 0, NULL, params, 0, 0);
 

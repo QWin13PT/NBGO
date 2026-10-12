@@ -398,6 +398,7 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "river3_ripples", &g_river3Ripples, 0.0f },
     { "water", "river3_fine_ripples", &g_river3FineRipples, 0.0f },
     { "water", "river3_fine_source", &g_river3FineSource, 0.0f },
+    { "water", "river3_wet", &g_river3Wet, 0.0f },
     { "water", "caustics", &g_waterCaustics, 0.0f },
     { "water", "sim_flowmap", &g_waterSweFlowMap, 0.0f },
     { "water", "sim_waves", &g_waterSweWaves, 0.0f },
@@ -1232,6 +1233,10 @@ static void menu_draw_ui(void)
                         }
                     }
                     ImGui::SliderFloat("Foam##water", &g_river3Foam, 0.0f, 1.0f, "%.2f");
+                    ImGui::SliderFloat("Wet banks and rocks##water", &g_river3Wet, 0.0f, 2.0f, "%.2f");
+                    menu_help("Ground, rocks and roots are dark and glossy for a band above the water: a few centimetres along calm "
+                        "water, higher where it runs fast, much higher where it hits a rock and where you wade, drying slowly after "
+                        "(Water > Wet legs: drying speed). Within 32 m of the camera; needs the lighting combine (GI or caustics on).");
                     ImGui::SliderFloat("Streaks in fast water##water", &g_river3Streaks, 0.0f, 1.0f, "%.2f");
                     ImGui::SliderFloat("Foam along the shore (off by default)##water", &g_river3FoamShore, 0.0f, 1.0f, "%.2f");
                     ImGui::SliderFloat("Foam lasts (s)##water", &g_river3FoamDecay, 0.3f, 4.0f, "%.1f");
