@@ -398,6 +398,8 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "river3_ripples", &g_river3Ripples, 0.0f },
     { "water", "river3_fine_ripples", &g_river3FineRipples, 0.0f },
     { "water", "river3_standing_waves", &g_river3Standing, 0.0f },
+    { "water", "river3_v_wakes", &g_river3VWake, 0.0f },
+    { "water", "river3_v_wake_speed", &g_river3VWakeSpeed, 0.0f },
     { "water", "river3_flow_stretch", &g_river3FlowStretch, 0.0f },
     { "water", "river3_flow_phase", &g_river3FlowPhase, 0.0f },
     { "water", "river3_fine_source", &g_river3FineSource, 0.0f },
@@ -1222,6 +1224,11 @@ static void menu_draw_ui(void)
                             menu_help("The sun shadow on the river is filtered like the ground beside it (Sun shadows: Soft / Fox), so a "
                                 "shadow edge continues from the bank onto the water. Off = Fox's own single-tap shadow (hard, stair-stepped).");
                         }
+                        ImGui::SliderFloat("Wakes: V behind rocks and legs##water", &g_river3VWake, 0.0f, 16.0f, "%.1f");
+                        menu_help("A V of small waves opens downstream from every rock and from Snake's legs. It comes out of a wave "
+                            "simulation carried by the current, so it bends with the water round the obstacles. 0 = off.");
+                        ImGui::SliderFloat("Wakes: V width (wave speed)##water", &g_river3VWakeSpeed, 0.1f, 1.5f, "%.2f");
+                        menu_help("Speed of the small waves that draw the V (m/s). Higher = a wider V; slower currents than this get no V.");
                         ImGui::SliderFloat("Standing waves at rocks##water", &g_river3Standing, 0.0f, 6.0f, "%.2f");
                         menu_help("Fast water running past a rock leaves a V of crests that stands still, and a hump just behind the rock. "
                             "Stronger in fast water (they grow with the speed squared): faint in slow rivers, clear in rapids. 0 = off.");

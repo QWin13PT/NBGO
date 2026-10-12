@@ -321,7 +321,7 @@ float4 main(RiverIn i) : SV_Target0
     }
 #endif
 #if MGSVCS_RIVER_V3
-    if ((r7.w > 0.0 || r10.y > 0.0 || r10.w > 0.0) && waterFrac > 0.0)
+    if ((r7.w > 0.0 || r10.y > 0.0 || r10.w > 0.0 || r12.z > 0.0) && waterFrac > 0.0)
     {
         // the Bernoulli dip / bulge beside rocks, the bow at the legs (x r7.w) and the waves (x r10.y) tilt the surface; the tilt map
         // is prepared on the fine grid with both strengths applied

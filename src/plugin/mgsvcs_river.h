@@ -43,6 +43,9 @@ static float g_river3FineSource = 1.0f;     // how strongly legs make those ripp
 static float g_river3Standing = 0.0f;       // standing waves at rocks: V of crests + hump behind the rock (river_stand_cs.hlsl, ADR-0037
                                             // amendment 15); gain of their tilt, 0 = off (the passes do not run)
 static float g_river3FlowStretch = 0.0f;    // flow look (amendment 16): ripples stretched into streaks along fast water, 0 = round (Fox)
+static float g_river3VWake = 6.0f;           // wakes: the V behind rocks and legs from the wake simulation (river_wake_cs.hlsl, ADR-0037
+                                            // amendment 18); slope gain, 0 = off (the pass does not run)
+static float g_river3VWakeSpeed = 0.35f;     // wakes: speed of the short waves that draw the V (m/s): the V's half angle = asin(this / current)
 static int g_river3SoftShadow = 1;          // sun shadow on the river filtered like the ground (water_shadow.hlsli; ADR-0037 amendments 10, 17);
                                             // 0 = Fox's one comparison tap (the exact port)
 static float g_river3FlowPhase = 0.0f;      // flow look: each place runs the flow-map cycle at its own time, 0 = one cycle for the river
@@ -87,6 +90,9 @@ static River3Tex g_r3Contact = {};                          // fine waterline co
 static River3Tex g_r3Bow = {};                              // fine steady bow height around the contact (512^2 R16_FLOAT, river_wave_cs u1)
 static River3Tex g_r3Surf = {};                             // fine surface map (512^2): xy tilt, z water fraction, w foam (what the pixel shader reads)
 static ID3D11ComputeShader* g_r3SurfCs = NULL;              // river_surf_cs.hlsl
+static ID3D11ComputeShader* g_r3WakeCs = NULL;             // river_wake_cs.hlsl (optional: no wakes)
+static River3Tex g_r3Wake[2] = {};                          // wake field, fine grid (512^2 R16G16_FLOAT: height, vertical velocity), ping-pong
+static int g_r3WakeCur = 0;
 static ID3D11ComputeShader* g_r3StandCs[2] = { NULL, NULL };  // river_stand_cs.hlsl: emit_main, splat_main (optional: no standing waves)
 static ID3D11Buffer* g_r3StandEmit = NULL;                  // emitters (1024 x 32 bytes, structured)
 static ID3D11UnorderedAccessView* g_r3StandEmitU = NULL;
@@ -421,6 +427,11 @@ static int river3_prepare_locked(ID3D11Device* dev)
     {
         log_core("mgsvcs_core: river v3 surface map shader missing (Fox's river shader stays)");
     }
+    g_r3WakeCs = water_cs_entry(dev, "river_wake_cs.hlsl", NULL, "main");   // optional: no wakes without it
+    if (g_r3WakeCs == NULL)
+    {
+        log_core("mgsvcs_core: river v3 wake shader missing (no V behind rocks and legs)");
+    }
     g_r3StandCs[0] = water_cs_entry(dev, "river_stand_cs.hlsl", NULL, "emit_main");   // optional: no standing waves without them
     g_r3StandCs[1] = water_cs_entry(dev, "river_stand_cs.hlsl", NULL, "splat_main");
     if (g_r3StandCs[0] == NULL || g_r3StandCs[1] == NULL)
@@ -535,6 +546,12 @@ static int river3_prepare_locked(ID3D11Device* dev)
     if (!river3_make_tex(dev, &g_r3Surf, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, 1, NULL, 0, R3_F))
     {
         g_r3SurfCs = NULL;
+    }
+    if (g_r3WakeCs != NULL &&
+        (!river3_make_tex(dev, &g_r3Wake[0], DXGI_FORMAT_R16G16_FLOAT, 1, 1, NULL, 0, R3_F) ||
+         !river3_make_tex(dev, &g_r3Wake[1], DXGI_FORMAT_R16G16_FLOAT, 1, 1, NULL, 0, R3_F)))
+    {
+        g_r3WakeCs = NULL;   // no wake textures: the rest of v3 still works
     }
     if (g_r3StandCs[0] != NULL)
     {
@@ -687,6 +704,11 @@ static int river3_prepare_locked(ID3D11Device* dev)
 static int river3_ripples_on(void);
 
 // Standing waves at rocks: need their shaders and buffers, and the surface map that carries their tilt to the surface shader
+static int river3_wake_on(void)
+{
+    return g_river3VWake > 0.0f && g_r3WakeCs != NULL && g_r3SurfCs != NULL && g_river3Surface;
+}
+
 static int river3_standing_on(void)
 {
     return g_river3Standing > 0.0f && g_r3StandCs[0] != NULL && g_r3SurfCs != NULL && g_river3Surface;
@@ -745,6 +767,8 @@ static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
     c[47] = 0.012f * g_river3FineSource;   // water level moved per full change of contact (m)
     c[48] = g_river3FlowStretch;        // r12.x: flow look, ripples stretched along fast water (river3_surface_ps)
     c[49] = g_river3FlowPhase;          // r12.y: flow look, flow-map cycle offset by place
+    c[50] = river3_wake_on() ? g_river3VWake : 0.0f;   // r12.z: wakes, slope gain (river_wake_cs, river_surf_cs)
+    c[51] = g_river3VWakeSpeed;          // r12.w: wakes, speed of the short waves (m/s)
 }
 
 // Fine ripples (river_ripple_cs): need their shaders and textures and the surface shader (they are drawn as its normal detail)
@@ -1236,6 +1260,20 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
         clearAll();
         g_r3SprayT = now;
     }
+    // 7a) wakes: a slow-wave field carried by the full current, held up at rocks and legs: the V comes out of the simulation
+    const int wakeOn = river3_wake_on() && dt > 0.0f;
+    if (wakeOn)
+    {
+        int prev = g_r3WakeCur, next = 1 - g_r3WakeCur;
+        ID3D11ShaderResourceView* in[9] = { NULL, NULL, g_r3Geom.s, NULL, NULL, NULL, g_r3Flow.s, g_r3Wake[prev].s,
+            wavesOn ? g_r3Contact.s : NULL };                                                                              // t2 geom, t6 flow, t7 previous wake, t8 legs
+        ctx->CSSetShaderResources(0, 9, in);
+        ctx->CSSetUnorderedAccessViews(0, 1, &g_r3Wake[next].u, NULL);
+        ctx->CSSetShader(g_r3WakeCs, NULL, 0);
+        ctx->Dispatch(R3_F / 8, R3_F / 8, 1);
+        clearAll();
+        g_r3WakeCur = next;
+    }
     // 7b) standing waves at rocks: rock cells in fast water become emitters, their V patterns are laid on the fine grid
     const int standOn = river3_standing_on();
     if (standOn)
@@ -1262,8 +1300,9 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
     {
         ID3D11ShaderResourceView* in[8] = { NULL, NULL, g_r3Geom.s, NULL, NULL, NULL, g_r3Flow.s, g_r3Wave[g_r3WaveCur].s };   // t2 geom, t6 flow, t7 waves
         ctx->CSSetShaderResources(0, 8, in);
-        ID3D11ShaderResourceView* in810[3] = { g_r3Foam[g_r3FoamCur].s, wavesOn ? g_r3Bow.s : NULL, standOn ? g_r3StandAcc.s : NULL };   // t8 foam, t9 bow, t10 standing
-        ctx->CSSetShaderResources(8, 3, in810);
+        ID3D11ShaderResourceView* in811[4] = { g_r3Foam[g_r3FoamCur].s, wavesOn ? g_r3Bow.s : NULL, standOn ? g_r3StandAcc.s : NULL,
+            wakeOn ? g_r3Wake[g_r3WakeCur].s : NULL };                                                                     // t8 foam, t9 bow, t10 standing, t11 wakes
+        ctx->CSSetShaderResources(8, 4, in811);
         ctx->CSSetUnorderedAccessViews(0, 1, &g_r3Surf.u, NULL);
         ctx->CSSetShader(g_r3SurfCs, NULL, 0);
         ctx->Dispatch(R3_F / 8, R3_F / 8, 1);
@@ -1797,6 +1836,8 @@ static int river3_ini_line(const char* line, const char* val)
     else if (strstr(line, "river3_wave_source")) g_river3WaveSource = water_clampf(val, 0.0f, 0.6f);
     else if (strstr(line, "river3_wave_damp")) g_river3WaveDamp = water_clampf(val, 0.3f, 4.0f);
     else if (strstr(line, "river3_wet")) g_river3Wet = water_clampf(val, 0.0f, 2.0f);
+    else if (strstr(line, "river3_v_wake_speed")) g_river3VWakeSpeed = water_clampf(val, 0.1f, 1.5f);
+    else if (strstr(line, "river3_v_wakes")) g_river3VWake = water_clampf(val, 0.0f, 16.0f);
     else if (strstr(line, "river3_soft_shadow")) g_river3SoftShadow = atoi(val) != 0;
     else if (strstr(line, "river3_standing_waves")) g_river3Standing = water_clampf(val, 0.0f, 6.0f);
     else if (strstr(line, "river3_flow_stretch")) g_river3FlowStretch = water_clampf(val, 0.0f, 3.0f);

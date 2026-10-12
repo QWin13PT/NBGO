@@ -26,7 +26,9 @@ cbuffer cRiverSim : register(b8)
     float4 r11;  // fine ripples (river_ripple_cs, 4 cm cells): x normal gain (0 = off), y water depth for the dispersion (m), z damping (1/s),
                  // w source strength (m of water level per unit of contact change)
     float4 r12;  // flow look (river3_surface_ps.hlsl): x ripples stretched into streaks along fast water (0 = round, as Fox),
-                 // y each place runs the flow-map cycle at its own time (0 = one cycle for the whole river), zw unused
+                 // y each place runs the flow-map cycle at its own time (0 = one cycle for the whole river),
+                 // z wakes: V behind rocks and legs from the wake simulation (river_wake_cs.hlsl), slope gain (0 = off),
+                 // w wakes: speed of the short waves that draw the V (m/s; the V's half angle is asin(w / current speed))
 };
 
 #endif

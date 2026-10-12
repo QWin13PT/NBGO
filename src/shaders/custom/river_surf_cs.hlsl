@@ -22,6 +22,7 @@ Texture2D<float4> g_flowIn : register(t6);   // 256^2: xy velocity, z Bernoulli,
 Texture2D<float4> g_waveIn : register(t7);   // 512^2: x height
 Texture2D<float> g_foamIn : register(t8);    // 256^2
 Texture2D<float> g_bowIn : register(t9);     // 512^2: steady bow height around waterline contact (river_wave_cs)
+Texture2D<float2> g_wakeIn : register(t11);   // 512^2: wakes (river_wake_cs.hlsl), x height (m)
 Texture2D<int> g_standIn : register(t10);   // 512 x 1024: rows 0-511 weight x height, rows 512-1023 weight (fixed point)
 RWTexture2D<float4> g_surfOut : register(u0);
 
@@ -93,6 +94,17 @@ float2 FineAt(int2 cf, int2 loF)
     return float2(g_waveIn.Load(int3(tx, 0)).x, g_bowIn.Load(int3(tx, 0)));
 }
 
+// wake height (m) on the fine grid (the V behind rocks and legs)
+float WakeAt(int2 cf, int2 loF)
+{
+    int2 d = cf - loF;
+    if (any(d < 0) || any(d >= FN))
+    {
+        return 0.0;
+    }
+    return g_wakeIn.Load(int3(uint2(cf & FMASK), 0)).x;
+}
+
 // standing waves at rocks (m) on the fine grid: weighted average of the emitters covering the cell
 float StandAt(int2 cf, int2 loF)
 {
@@ -137,6 +149,15 @@ void main(uint3 id : SV_DispatchThreadID)
             float t02 = StandAt(c + int2(-1, 1), loF), t12 = StandAt(c + int2(0, 1), loF), t22 = StandAt(c + int2(1, 1), loF);
             float2 sg = float2((t20 + 2.0 * t21 + t22) - (t00 + 2.0 * t01 + t02), (t02 + 2.0 * t12 + t22) - (t00 + 2.0 * t10 + t20)) / (8.0 * kFineCell);
             slope += sg * r10.w;
+        }
+        if (r12.z > 0.0)
+        {
+            // wakes (ADR-0037 amendment 18): the V the wake simulation draws behind rocks and legs
+            float k00 = WakeAt(c + int2(-1, -1), loF), k10 = WakeAt(c + int2(0, -1), loF), k20 = WakeAt(c + int2(1, -1), loF);
+            float k01 = WakeAt(c + int2(-1, 0), loF), k21 = WakeAt(c + int2(1, 0), loF);
+            float k02 = WakeAt(c + int2(-1, 1), loF), k12 = WakeAt(c + int2(0, 1), loF), k22 = WakeAt(c + int2(1, 1), loF);
+            float2 kg = float2((k20 + 2.0 * k21 + k22) - (k00 + 2.0 * k01 + k02), (k02 + 2.0 * k12 + k22) - (k00 + 2.0 * k10 + k20)) / (8.0 * kFineCell);
+            slope += kg * r12.z;
         }
     }
     float foam = lerp(lerp(FoamAt(iw, lo), FoamAt(iw + int2(1, 0), lo), fw.x), lerp(FoamAt(iw + int2(0, 1), lo), FoamAt(iw + int2(1, 1), lo), fw.x), fw.y);

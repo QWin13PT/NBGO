@@ -484,7 +484,9 @@ int main(int argc, char** argv)
                 getenv("EMU_R3_RIP") ? (getenv("EMU_R3_RIPGAIN") ? (float)atof(getenv("EMU_R3_RIPGAIN")) : 6.0f) : 0.0f,
                 0.35f, 0.35f, 0.012f,     // r11: fine ripples (normal gain only matters here: the field is loaded, not simulated)
                 getenv("EMU_R3_STRETCH") ? (float)atof(getenv("EMU_R3_STRETCH")) : 0.0f,
-                getenv("EMU_R3_PHASE") ? (float)atof(getenv("EMU_R3_PHASE")) : 0.0f, 0.0f, 0.0f };   // r12: flow look (stretch, phase by place)
+                getenv("EMU_R3_PHASE") ? (float)atof(getenv("EMU_R3_PHASE")) : 0.0f,
+                getenv("EMU_R3_WAKE") ? (float)atof(getenv("EMU_R3_WAKE")) : 0.0f,
+                getenv("EMU_R3_WAKE_SPEED") ? (float)atof(getenv("EMU_R3_WAKE_SPEED")) : 0.35f };   // r12: flow look (stretch, phase by place), wakes (gain, wave speed)
             if (getenv("EMU_R3_RIP"))
             {
                 std::ifstream rf(getenv("EMU_R3_RIP"), std::ios::binary);
@@ -678,6 +680,61 @@ int main(int argc, char** argv)
                     fclose(af);
                     g_ctx->Unmap(ast, 0);
                 }
+                ID3D11ShaderResourceView* wakeSrv = nullptr;   // EMU_R3_WAKE=<gain>: wakes (river_wake_cs.hlsl) run to steady state, t11 of the surface map
+                if (getenv("EMU_R3_WAKE"))
+                {
+                    ID3DBlob* kb = CompileOurs(L"src\\shaders\\custom\\river_wake_cs.hlsl", "cs_5_0");
+                    if (!kb) return 1;
+                    ID3D11ComputeShader* kcs = nullptr;
+                    g_dev->CreateComputeShader(kb->GetBufferPointer(), kb->GetBufferSize(), nullptr, &kcs);
+                    ID3D11ShaderResourceView* ksrv[2] = {};
+                    ID3D11UnorderedAccessView* kuav[2] = {};
+                    ID3D11Texture2D* ktex[2] = {};
+                    for (int i = 0; i < 2; ++i)
+                    {
+                        D3D11_TEXTURE2D_DESC td = {};
+                        td.Width = td.Height = 512; td.MipLevels = td.ArraySize = 1; td.Format = DXGI_FORMAT_R16G16_FLOAT; td.SampleDesc.Count = 1;
+                        td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+                        g_dev->CreateTexture2D(&td, nullptr, &ktex[i]);
+                        g_dev->CreateShaderResourceView(ktex[i], nullptr, &ksrv[i]);
+                        g_dev->CreateUnorderedAccessView(ktex[i], nullptr, &kuav[i]);
+                    }
+                    int kIters = getenv("EMU_R3_WAKE_ITERS") ? atoi(getenv("EMU_R3_WAKE_ITERS")) : 600;
+                    int kc = 0;
+                    g_ctx->CSSetShader(kcs, nullptr, 0);
+                    g_ctx->CSSetConstantBuffers(2, 1, &fscene);
+                    g_ctx->CSSetConstantBuffers(8, 1, &r3Cb);
+                    for (int it = 0; it < kIters; ++it)
+                    {
+                        ID3D11ShaderResourceView* n8[8] = {};
+                        ID3D11UnorderedAccessView* nu1[1] = {};
+                        g_ctx->CSSetShaderResources(0, 8, n8);
+                        g_ctx->CSSetUnorderedAccessViews(0, 1, nu1, nullptr);
+                        g_ctx->CSSetShaderResources(2, 1, &r3Srv[2]);   // t2 geom
+                        g_ctx->CSSetShaderResources(6, 1, &r3Srv[0]);   // t6 flow
+                        g_ctx->CSSetShaderResources(7, 1, &ksrv[kc]);   // t7 previous wake (t8 contact: none in a static frame)
+                        g_ctx->CSSetUnorderedAccessViews(0, 1, &kuav[1 - kc], nullptr);
+                        g_ctx->Dispatch(64, 64, 1);
+                        kc = 1 - kc;
+                    }
+                    g_ctx->ClearState();
+                    wakeSrv = ksrv[kc];
+                    // the field for a top view: emu_<cap>_wake.f16x2 (512 x 512 x 2 half floats)
+                    D3D11_TEXTURE2D_DESC kd = {};
+                    ktex[kc]->GetDesc(&kd);
+                    kd.BindFlags = 0; kd.Usage = D3D11_USAGE_STAGING; kd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                    ID3D11Texture2D* kst = nullptr;
+                    g_dev->CreateTexture2D(&kd, nullptr, &kst);
+                    g_ctx->CopyResource(kst, ktex[kc]);
+                    D3D11_MAPPED_SUBRESOURCE km;
+                    g_ctx->Map(kst, 0, D3D11_MAP_READ, 0, &km);
+                    FILE* kf = nullptr;
+                    fopen_s(&kf, (outDir + "\\emu_" + cap + "_wake.f16x2").c_str(), "wb");
+                    for (int y = 0; y < 512; ++y) fwrite((char*)km.pData + y * km.RowPitch, 1, 512 * 4, kf);
+                    fclose(kf);
+                    g_ctx->Unmap(kst, 0);
+                    printf("river v3 wakes: %d steps on the solver dump\n", kIters);
+                }
                 {
                     // surface map (tilt, water fraction, foam) on the fine grid, as the plugin builds it for the pixel shader
                     ID3DBlob* sb = CompileOurs(L"src\\shaders\\custom\\river_surf_cs.hlsl", "cs_5_0");
@@ -717,8 +774,8 @@ int main(int argc, char** argv)
                             printf("river v3: wave field from %s\n", getenv("EMU_R3_WAVE"));
                         }
                     }
-                    ID3D11ShaderResourceView* sin[11] = { nullptr, nullptr, r3Srv[2], nullptr, nullptr, nullptr, r3Srv[0], waveSrv, r3FoamSrv, nullptr, standSrv };   // t2 geom, t6 flow, t7 waves, t8 foam, t10 standing waves
-                    g_ctx->CSSetShaderResources(0, 11, sin);
+                    ID3D11ShaderResourceView* sin[12] = { nullptr, nullptr, r3Srv[2], nullptr, nullptr, nullptr, r3Srv[0], waveSrv, r3FoamSrv, nullptr, standSrv, wakeSrv };   // t2 geom, t6 flow, t7 waves, t8 foam, t10 standing waves, t11 wakes
+                    g_ctx->CSSetShaderResources(0, 12, sin);
                     g_ctx->CSSetUnorderedAccessViews(0, 1, &suav, nullptr);
                     g_ctx->Dispatch(64, 64, 1);
                     g_ctx->ClearState();
