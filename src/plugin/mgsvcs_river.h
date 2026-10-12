@@ -40,7 +40,7 @@ static int g_river3SprayFoxLook = 1;        // river drops drawn with Fox's own 
 static float g_river3Ripples = 1.0f;        // tilt of the waves from bodies and wakes, its own strength (the deformation gain is for rocks / legs)
 static float g_river3FineRipples = 6.0f;    // fine ripples (4 cm grid round the camera: rings when wading, the V behind a leg in a current); 0 = off
 static float g_river3FineSource = 1.0f;
-static float g_river3Eddies = 1.0f;
+static float g_river3Eddies = 0.0f;         // eddies behind rocks (0 = off; off by default since 2026-10-12: may hide the water piling up at rocks in fast rivers)
 static float g_river3Plunge = 1.0f;         // waterfall plunge: white churning water at the foot of a drop (0 = off)         // eddies behind rocks: the ripples and foam swirl in the dead water (0 = off)     // how strongly legs make those ripples (x 12 mm of water level per full change of contact)
 static int g_river3Profile = 1;             // GPU timestamps around river v3's own work, in the log (river3_profile)
 static int g_river3Debug = 0;               // 0 = the look (foam, streaks), 1 depth, 2 speed, 3 Froude, 4 kind, 5 Bernoulli, 6 authored flow, 12 foam
@@ -1519,6 +1519,14 @@ static void river3_poll(ID3D11DeviceContext* ctx)
         sprintf_s(line, sizeof(line), "mgsvcs_core: river v3 (5 s): %ld frames; terrain check %d depth px: %.1f %% within 10 cm, %.1f %% within 50 cm "
             "(expect >= 80 / 90); cells: river %d, water %d, obstacle %d, bank %d; depth px: props %d, terrain %d",
             g_river3Frames5s, v[8], 100.0 * v[9] / tested, 100.0 * v[10] / tested, v[16], v[13], v[14], v[15], v[11], v[12]);
+        log_core(line);
+        // why rocks are (not) found: depth pixels over the river, those standing out of the terrain, and their height above the river
+        // surface (a rock counts only below river3_obstacle_top above it: a wrong surface height would reject every rock)
+        sprintf_s(line, sizeof(line), "mgsvcs_core: river v3 obstacle test (5 s): %d depth px over the river; %d stand > %.2f m out of the terrain, "
+            "by height above the river surface: <-0.5 m %d, -0.5..0 %d, 0..0.3 %d, 0.3..0.6 %d, 0.6..0.9 %d, 0.9..1.5 %d, 1.5..3 %d, 3..6 %d, "
+            "6..12 %d, >12 %d; rejected as higher than %.2f m: %d",
+            v[18], v[20] + v[21] + v[22] + v[23] + v[24] + v[25] + v[26] + v[27] + v[28] + v[29], g_river3ObsMin, v[20], v[21], v[22], v[23],
+            v[24], v[25], v[26], v[27], v[28], v[29], g_river3ObsTop, v[17]);
         log_core(line);
         {
             // how far the visible river bed is from Fox's terrain heightmap (depth pixels under the river surface, 10 cm bins from -1.5 m)

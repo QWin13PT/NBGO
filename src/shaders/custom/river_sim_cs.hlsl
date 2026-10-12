@@ -81,6 +81,23 @@ void obs_main(uint3 id : SV_DispatchThreadID)
     }
     float above = wp.y - TerrainHeight(wp.xz);
     float dy = wp.y - rm.w;                 // height above the river surface
+    if (r3.w > 0.5)
+    {
+        // why rocks are (not) found (log "river v3 obstacle test"): [18] pixels over the river; [20..29] the pixels standing more
+        // than r2.x above the terrain, by height above the river surface (< -0.5, -0.5..0, 0..0.3, 0.3..0.6, 0.6..0.9, 0.9..1.5,
+        // 1.5..3, 3..6, 6..12, > 12 m); [17] of those, rejected as more than r2.y above the surface
+        InterlockedAdd(g_centre[18], 1);
+        if (above > r2.x)
+        {
+            int bin = dy < -0.5 ? 0 : (dy < 0.0 ? 1 : (dy < 0.3 ? 2 : (dy < 0.6 ? 3 : (dy < 0.9 ? 4 : (dy < 1.5 ? 5 : (dy < 3.0 ? 6 :
+                (dy < 6.0 ? 7 : (dy < 12.0 ? 8 : 9))))))));
+            InterlockedAdd(g_centre[20 + bin], 1);
+            if (dy >= r2.y)
+            {
+                InterlockedAdd(g_centre[17], 1);
+            }
+        }
+    }
     if (r8.x > 0.0 && dy > 0.03 && dy < 0.5)
     {
         // waterline contact: something that stands in the water here (legs, a rock's edge, a log): independent of the heightmap
