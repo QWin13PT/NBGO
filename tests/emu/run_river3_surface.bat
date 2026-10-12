@@ -52,6 +52,27 @@ if errorlevel 1 set ERR=1
 set EMU_PS_HASH=
 REM back to the river surface shader (the whitewater check above left its own file set: the v3 frame was black)
 set EMU_PS_FILE=src/shaders/custom/river3_surface_ps.hlsl
+REM 3) shadow on the water (ADR-0037 amendments 10, 17): the sun shadow term alone, grey, with (a) Fox's one tap (no settings bound),
+REM    (b) Fox's 4-tap filter (Sun shadows "Fox"), (c) the soft contact-hardening filter with the [sun_shadow] defaults: the
+REM    Afghanistan pool has the cliff's shadow across the water. shadow_diff.py reports how much (b) and (c) change against (a).
+set EMU_PS_DEFS=MGSVCS_RIVER_RIPPLE=1;MGSVCS_RIVER_V3=1;MGSVCS_R3_SHADOW_DEBUG=1
+set EMU_SUN=
+set EMU_TAG=_shadow1tap
+"%OUT%\water_emu.exe" %CAP2% "%OUT%" >nul
+set EMU_SUN=0,0.12,0.5,2,12,16,0.01
+set EMU_TAG=_shadowfox
+"%OUT%\water_emu.exe" %CAP2% "%OUT%" >nul
+set EMU_SUN=1,0.12,0.5,2,12,16,0.01
+set EMU_TAG=_shadowsoft
+"%OUT%\water_emu.exe" %CAP2% "%OUT%" >nul
+python tests\emu\shadow_diff.py "%OUT%" %CAP2% 2560 1440 captures/results
+if errorlevel 1 set ERR=1
+REM the whole frame with the soft filter on, for the eye (captures/results/emu_%CAP2%_ours_softshadow.png)
+set EMU_PS_DEFS=MGSVCS_RIVER_RIPPLE=1;MGSVCS_RIVER_V3=1
+set EMU_TAG=_softshadow
+"%OUT%\water_emu.exe" %CAP2% "%OUT%" >nul
+python tests\emu\emu_png.py "%OUT%" %CAP2% 2560 1440 captures/results
+set EMU_SUN=
 set EMU_PS_DEFS=MGSVCS_RIVER_RIPPLE=1;MGSVCS_RIVER_V3=1
 set EMU_TESS=0.12
 set EMU_RIVER3=%DUMP%

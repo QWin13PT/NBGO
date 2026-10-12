@@ -437,6 +437,7 @@ static MenuIntSetting g_menuInts[] = {
     { "water", "river3_iterations", &g_river3Iter, 0 },
     { "water", "river3_scroll", &g_river3Scroll, 0 },
     { "water", "river3_flow_layer", &g_river3Layer, 0 },
+    { "water", "river3_soft_shadow", &g_river3SoftShadow, 0 },
     { "water", "caustics_light", &g_waterCausticLight, 0 },
     { "water", "weather_waves", &g_waterWeather, 0 },
     { "water", "weather_test", &g_waterWeatherTest, 0 },
@@ -1212,6 +1213,15 @@ static void menu_draw_ui(void)
                         ImGui::SliderFloat("Surface deformation (rocks, legs)##water", &g_river3Slope, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Ripples (waves from bodies)##water", &g_river3Ripples, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Fine ripples (rings round the legs, 4 cm)##water", &g_river3FineRipples, 0.0f, 16.0f, "%.1f");
+                        {
+                            bool ss = g_river3SoftShadow != 0;
+                            if (ImGui::Checkbox("Shadows on the water like on the ground##water", &ss))
+                            {
+                                g_river3SoftShadow = ss ? 1 : 0;
+                            }
+                            menu_help("The sun shadow on the river is filtered like the ground beside it (Sun shadows: Soft / Fox), so a "
+                                "shadow edge continues from the bank onto the water. Off = Fox's own single-tap shadow (hard, stair-stepped).");
+                        }
                         ImGui::SliderFloat("Standing waves at rocks##water", &g_river3Standing, 0.0f, 6.0f, "%.2f");
                         menu_help("Fast water running past a rock leaves a V of crests that stands still, and a hump just behind the rock. "
                             "Stronger in fast water (they grow with the speed squared): faint in slow rivers, clear in rapids. 0 = off.");

@@ -43,6 +43,8 @@ static float g_river3FineSource = 1.0f;     // how strongly legs make those ripp
 static float g_river3Standing = 0.0f;       // standing waves at rocks: V of crests + hump behind the rock (river_stand_cs.hlsl, ADR-0037
                                             // amendment 15); gain of their tilt, 0 = off (the passes do not run)
 static float g_river3FlowStretch = 0.0f;    // flow look (amendment 16): ripples stretched into streaks along fast water, 0 = round (Fox)
+static int g_river3SoftShadow = 1;          // sun shadow on the river filtered like the ground (water_shadow.hlsli; ADR-0037 amendments 10, 17);
+                                            // 0 = Fox's one comparison tap (the exact port)
 static float g_river3FlowPhase = 0.0f;      // flow look: each place runs the flow-map cycle at its own time, 0 = one cycle for the river
 static int g_river3Profile = 1;             // GPU timestamps around river v3's own work, in the log (river3_profile)
 static int g_river3Debug = 0;               // 0 = the look (foam, streaks), 1 depth, 2 speed, 3 Froude, 4 kind, 5 Bernoulli, 6 authored flow, 12 foam
@@ -1343,7 +1345,16 @@ static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* 
     g_origPSSet(ctx, g_river3SurfacePs, NULL, 0);
     ctx->PSSetShaderResources(16, 6, srv);
     ctx->PSSetConstantBuffers(8, 1, &g_river3Cb);
-    ID3D11Buffer* sunCb = water_sun_cb_bind(ctx, &oldSunCb);   // b9: the sun pass's shadow settings (water_shadow.hlsli)
+    ID3D11Buffer* sunCb = NULL;
+    if (g_river3SoftShadow)
+    {
+        sunCb = water_sun_cb_bind(ctx, &oldSunCb);   // b9: the sun pass's shadow settings (water_shadow.hlsli)
+    }
+    else
+    {
+        ctx->PSGetConstantBuffers(9, 1, &oldSunCb);   // nothing at b9 = Fox's one tap
+        ctx->PSSetConstantBuffers(9, 1, &sunCb);
+    }
     river3_prof_begin(ctx, 1);
     issue(ctx, fn, a, b, c);
     river3_prof_end(ctx);
@@ -1786,6 +1797,7 @@ static int river3_ini_line(const char* line, const char* val)
     else if (strstr(line, "river3_wave_source")) g_river3WaveSource = water_clampf(val, 0.0f, 0.6f);
     else if (strstr(line, "river3_wave_damp")) g_river3WaveDamp = water_clampf(val, 0.3f, 4.0f);
     else if (strstr(line, "river3_wet")) g_river3Wet = water_clampf(val, 0.0f, 2.0f);
+    else if (strstr(line, "river3_soft_shadow")) g_river3SoftShadow = atoi(val) != 0;
     else if (strstr(line, "river3_standing_waves")) g_river3Standing = water_clampf(val, 0.0f, 6.0f);
     else if (strstr(line, "river3_flow_stretch")) g_river3FlowStretch = water_clampf(val, 0.0f, 3.0f);
     else if (strstr(line, "river3_flow_phase")) g_river3FlowPhase = water_clampf(val, 0.0f, 1.0f);

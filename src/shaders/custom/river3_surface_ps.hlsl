@@ -43,6 +43,13 @@ Texture2D g_fxShadow : register(t14);
 Texture2D<float4> g_r3Flow : register(t16);
 Texture2D<float4> g_r3Surf : register(t20);
 Texture2D<float4> g_r3Rip : register(t21);    // fine ripples (river_ripple_cs): x height (m; z 0), 4 cm texels, 20.48 m toroidal
+// The sun pass's shadow filter on the water (b9 = the sun settings; unbound = Fox's one tap, so the port check stays exact).
+// ADR-0037 amendment 10, back after the 9 October restore (amendment 17); switch [water] river3_soft_shadow (the plugin binds b9 or not).
+#define WSHADOW_TEX g_fxShadow
+#include "water_shadow.hlsli"
+#endif
+#ifndef MGSVCS_R3_SHADOW_DEBUG
+#define MGSVCS_R3_SHADOW_DEBUG 0   // 1 = the sun shadow term as grey (emulator shadow runs)
 #endif
 
 struct RiverIn
@@ -386,7 +393,15 @@ float4 main(RiverIn i) : SV_Target0
     float3 weatherColor = g_mat[7].xyz;
 
     // ---- sun shadow with Fox's distance correction
+#if MGSVCS_RIVER_V3
+    // filtered like the ground beside it (water_shadow.hlsli: soft / Fox's 4 taps / Fox's one tap when no settings are bound)
+    float shadowTerm = WSunShadowSoft(i.shadow.xyz, viewZ, pixel);
+#if MGSVCS_R3_SHADOW_DEBUG
+    return float4(shadowTerm, shadowTerm, shadowTerm, 1.0);
+#endif
+#else
     float shadowTerm = WFoxSunShadow(g_fxShadow, i.shadow.xyz, viewZ);
+#endif
     float correction = saturate(1.0 - shadowRate + (viewZ - 30.0) / 40.0);
     float shadow = correction + shadowTerm * (1.0 - correction);
 
