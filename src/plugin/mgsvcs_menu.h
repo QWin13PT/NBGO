@@ -400,6 +400,7 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "river3_fine_source", &g_river3FineSource, 0.0f },
     { "water", "river3_wet", &g_river3Wet, 0.0f },
     { "water", "river3_eddies", &g_river3Eddies, 0.0f },
+    { "water", "river3_plunge", &g_river3Plunge, 0.0f },
     { "water", "caustics", &g_waterCaustics, 0.0f },
     { "water", "sim_flowmap", &g_waterSweFlowMap, 0.0f },
     { "water", "sim_waves", &g_waterSweWaves, 0.0f },
@@ -1210,6 +1211,8 @@ static void menu_draw_ui(void)
                         ImGui::SliderFloat("Ripples follow the current##water", &g_river3FlowFollow, 0.0f, 1.0f, "%.2f");
                         ImGui::SliderFloat("Eddies behind rocks##water", &g_river3Eddies, 0.0f, 3.0f, "%.2f");
                         menu_help("In the still water behind a rock the ripples and the foam swirl, as eddies shed by the rock drift downstream.");
+                        ImGui::SliderFloat("Waterfall foot (white churning water)##water", &g_river3Plunge, 0.0f, 3.0f, "%.2f");
+                        menu_help("Where the river falls more than about a metre, the pool at the foot churns white and rings run out from it.");
                         ImGui::SliderFloat("Surface deformation (rocks, legs)##water", &g_river3Slope, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Ripples (waves from bodies)##water", &g_river3Ripples, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Fine ripples (rings round the legs, 4 cm)##water", &g_river3FineRipples, 0.0f, 16.0f, "%.1f");

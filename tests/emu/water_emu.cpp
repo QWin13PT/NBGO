@@ -438,6 +438,21 @@ int main(int argc, char** argv)
             for (int i = 0; i < 3; ++i)
             {
                 std::vector<float> v = loadF(names[i], 256 * 256 * ch[i]);
+                if (i == 1 && getenv("EMU_R3_STEP"))
+                {
+                    // EMU_R3_STEP=<rows>,<height m>: a synthetic weir: the bed (so the surface) of every cell more than <rows> texel rows
+                    // (0.5 m each) on the -z side of the camera texel (row 153) is raised: water falls over that line (waterfall plunge test)
+                    int rows = 0;
+                    float hgt = 3.0f;
+                    sscanf_s(getenv("EMU_R3_STEP"), "%d,%f", &rows, &hgt);
+                    for (int y = 0; y < 256; ++y)
+                    {
+                        int dz = ((y - 153 + 128) & 255) - 128;
+                        if (dz < rows)
+                            for (int x = 0; x < 256; ++x) v[(size_t)y * 256 + x] += hgt;
+                    }
+                    printf("EMU_R3_STEP: bed raised by %.1f m for rows < %d from the camera\n", hgt, rows);
+                }
                 {
                     // texel under the capture camera (cell 5374, -3687 -> texel 254, 153): flow must read (-0.10, 0.99, 0.002, 0.667)
                     const float* q = &v[((size_t)153 * 256 + 254) * ch[i]];
@@ -453,7 +468,7 @@ int main(int argc, char** argv)
                 g_dev->CreateShaderResourceView(t, nullptr, &r3Srv[i]);
             }
             float foamAmt = getenv("EMU_R3_FOAM_AMT") ? (float)atof(getenv("EMU_R3_FOAM_AMT")) : 0.8f;
-            float rc[48] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
+            float rc[52] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
                 1.0f, getenv("EMU_R3_CHOP") ? (float)atof(getenv("EMU_R3_CHOP")) : 0.12f,
                 getenv("EMU_R3_DEBUG") ? (float)atof(getenv("EMU_R3_DEBUG")) : 0.0f, tessTime,
                 0, 1.0f / 60.0f, getenv("EMU_R3_DISP") ? (float)atof(getenv("EMU_R3_DISP")) : 1.0f, 1.0f,   // r5.z displacement scale: 0 must equal Fox
@@ -467,7 +482,8 @@ int main(int argc, char** argv)
                 1.0f, getenv("EMU_R3_RIPPLES") ? (float)atof(getenv("EMU_R3_RIPPLES")) : 1.0f, 0.0f,
                 getenv("EMU_R3_EDDY") ? (float)atof(getenv("EMU_R3_EDDY")) : 0.0f,   // r10: spray, ripples, -, eddies (EMU_R3_EDDY)
                 getenv("EMU_R3_RIP") ? (getenv("EMU_R3_RIPGAIN") ? (float)atof(getenv("EMU_R3_RIPGAIN")) : 6.0f) : 0.0f,
-                0.35f, 0.35f, 0.012f };   // r11: fine ripples (normal gain only matters here: the field is loaded, not simulated)
+                0.35f, 0.35f, 0.012f,     // r11: fine ripples (normal gain only matters here: the field is loaded, not simulated)
+                getenv("EMU_R3_PLUNGE") ? (float)atof(getenv("EMU_R3_PLUNGE")) : 1.0f, 0.0f, 0.0f, 0.0f };   // r12: waterfall plunge
             if (getenv("EMU_R3_RIP"))
             {
                 std::ifstream rf(getenv("EMU_R3_RIP"), std::ios::binary);
@@ -541,6 +557,7 @@ int main(int argc, char** argv)
                     g_ctx->CSSetShaderResources(0, 8, nulls);
                     g_ctx->CSSetUnorderedAccessViews(0, 1, nu, nullptr);
                     ID3D11ShaderResourceView* in[6] = { r3Srv[2], r3Srv[0], fsrv[cur] };   // t2 geom, t6 flow, t7 previous foam
+                    g_ctx->CSSetShaderResources(1, 1, &r3Srv[1]);   // t1 bed (waterfall plunge)
                     g_ctx->CSSetShaderResources(2, 1, &in[0]);
                     g_ctx->CSSetShaderResources(6, 1, &in[1]);
                     g_ctx->CSSetShaderResources(7, 1, &in[2]);
@@ -557,6 +574,24 @@ int main(int argc, char** argv)
                 }
                 g_ctx->ClearState();
                 r3FoamSrv = fsrv[cur];
+                if (getenv("EMU_FOAM_DUMP"))
+                {
+                    ID3D11Resource* fr = nullptr;
+                    fsrv[cur]->GetResource(&fr);
+                    D3D11_TEXTURE2D_DESC fd2 = {};
+                    fd2.Width = fd2.Height = 256; fd2.MipLevels = fd2.ArraySize = 1; fd2.Format = DXGI_FORMAT_R32_FLOAT; fd2.SampleDesc.Count = 1;
+                    fd2.Usage = D3D11_USAGE_STAGING; fd2.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                    ID3D11Texture2D* fst = nullptr;
+                    g_dev->CreateTexture2D(&fd2, nullptr, &fst);
+                    g_ctx->CopyResource(fst, fr);
+                    D3D11_MAPPED_SUBRESOURCE fm;
+                    g_ctx->Map(fst, 0, D3D11_MAP_READ, 0, &fm);
+                    FILE* ff = nullptr;
+                    fopen_s(&ff, (outDir + "\\emu_" + cap + "_foam.f32").c_str(), "wb");
+                    for (int y = 0; y < 256; ++y) fwrite((char*)fm.pData + y * fm.RowPitch, 1, 256 * 4, ff);
+                    fclose(ff);
+                    g_ctx->Unmap(fst, 0);
+                }
                 {
                     // surface map (tilt, water fraction, foam) on the fine grid, as the plugin builds it for the pixel shader
                     ID3DBlob* sb = CompileOurs(L"src\\shaders\\custom\\river_surf_cs.hlsl", "cs_5_0");

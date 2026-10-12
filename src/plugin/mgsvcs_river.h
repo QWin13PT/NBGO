@@ -40,7 +40,8 @@ static int g_river3SprayFoxLook = 1;        // river drops drawn with Fox's own 
 static float g_river3Ripples = 1.0f;        // tilt of the waves from bodies and wakes, its own strength (the deformation gain is for rocks / legs)
 static float g_river3FineRipples = 6.0f;    // fine ripples (4 cm grid round the camera: rings when wading, the V behind a leg in a current); 0 = off
 static float g_river3FineSource = 1.0f;
-static float g_river3Eddies = 1.0f;         // eddies behind rocks: the ripples and foam swirl in the dead water (0 = off)     // how strongly legs make those ripples (x 12 mm of water level per full change of contact)
+static float g_river3Eddies = 1.0f;
+static float g_river3Plunge = 1.0f;         // waterfall plunge: white churning water at the foot of a drop (0 = off)         // eddies behind rocks: the ripples and foam swirl in the dead water (0 = off)     // how strongly legs make those ripples (x 12 mm of water level per full change of contact)
 static int g_river3Profile = 1;             // GPU timestamps around river v3's own work, in the log (river3_profile)
 static int g_river3Debug = 0;               // 0 = the look (foam, streaks), 1 depth, 2 speed, 3 Froude, 4 kind, 5 Bernoulli, 6 authored flow, 12 foam
 static float g_river3Foam = 0.8f;           // foam / whitewater drawn (0 = none, 1 = strong)
@@ -121,7 +122,7 @@ static ID3D11ComputeShader* g_r3Cs[R3_CS_COUNT] = {};
 static ID3D11ComputeShader* g_r3ScrollCs = NULL;            // river_scroll_cs.hlsl: filtered scroll rate per river material
 static ID3D11Texture2D* g_r3FlowMapStage = NULL;            // river map copy for the world-flow statistics in the log
 #define R3_SCROLL_SLOT 28
-#define R3_CB_FLOATS 48
+#define R3_CB_FLOATS 52
 static ID3D11DomainShader* g_river3Ds = NULL;
 static ID3D11PixelShader* g_river3OverlayPs = NULL;         // per-pixel pass over Fox's surface (debug views today)
 static int g_river3Ready = 0;
@@ -673,6 +674,7 @@ static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
     c[45] = 0.3f;                       // water depth for the dispersion (m): ripples are deep-water waves at river depths anyway
     c[46] = 0.2f;                       // damping (1/s): rings last a few seconds in calm water
     c[47] = 0.012f * g_river3FineSource;   // water level moved per full change of contact (m)
+    c[48] = g_river3Plunge;             // r12.x: waterfall plunge (foam + churn at the foot of a drop)
 }
 
 // Fine ripples (river_ripple_cs): need their shaders and textures and the surface shader (they are drawn as its normal detail)
@@ -1071,7 +1073,7 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
     if (wavesOn)
     {
         int prev = g_r3WaveCur, next = 1 - g_r3WaveCur;
-        ID3D11ShaderResourceView* in[8] = { NULL, NULL, g_r3Geom.s, NULL, NULL, NULL, g_r3Flow.s, g_r3Wave[prev].s };   // t2 geom, t6 flow, t7 previous waves
+        ID3D11ShaderResourceView* in[8] = { NULL, g_r3Bed.s, g_r3Geom.s, NULL, NULL, NULL, g_r3Flow.s, g_r3Wave[prev].s };   // t1 bed (plunge), t2 geom, t6 flow, t7 previous waves
         ctx->CSSetShaderResources(0, 8, in);
         ctx->CSSetShaderResources(8, 1, &g_r3Contact.s);                                                                  // t8 contact
         ID3D11UnorderedAccessView* wu[2] = { g_r3Wave[next].u, g_r3Bow.u };   // u0 waves, u1 bow height at the contact
@@ -1132,7 +1134,7 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
     if (g_r3FoamCs != NULL && g_river3Foam > 0.0f)
     {
         int prev = g_r3FoamCur, next = 1 - g_r3FoamCur;
-        ID3D11ShaderResourceView* in[8] = { NULL, NULL, g_r3Geom.s, NULL, NULL, NULL, g_r3Flow.s, g_r3Foam[prev].s };   // t2 geom, t6 flow, t7 previous foam
+        ID3D11ShaderResourceView* in[8] = { NULL, g_r3Bed.s, g_r3Geom.s, NULL, NULL, NULL, g_r3Flow.s, g_r3Foam[prev].s };   // t1 bed (plunge), t2 geom, t6 flow, t7 previous foam
         ctx->CSSetShaderResources(0, 8, in);
         ctx->CSSetShaderResources(8, 1, &g_r3Wave[g_r3WaveCur].s);                                                        // t8 wave field (activity)
         ctx->CSSetUnorderedAccessViews(0, 1, &g_r3Foam[next].u, NULL);
@@ -1688,6 +1690,7 @@ static int river3_ini_line(const char* line, const char* val)
     else if (strstr(line, "river3_wave_damp")) g_river3WaveDamp = water_clampf(val, 0.3f, 4.0f);
     else if (strstr(line, "river3_wet")) g_river3Wet = water_clampf(val, 0.0f, 2.0f);
     else if (strstr(line, "river3_eddies")) g_river3Eddies = water_clampf(val, 0.0f, 3.0f);
+    else if (strstr(line, "river3_plunge")) g_river3Plunge = water_clampf(val, 0.0f, 3.0f);
     else if (strstr(line, "river3_debug")) { int n = atoi(val); g_river3Debug = n < 0 ? 0 : (n > 12 ? 12 : n); }   // 1-6 and 12 views, 7-11 developer tests
     return 1;
 }

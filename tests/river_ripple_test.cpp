@@ -278,7 +278,7 @@ int main(int argc, char** argv)
     R.cbScene = Cb(scene, sizeof(scene));
     // the plugin defaults: r0.x 0.5 m cells, r5.y dt, r10.z short-wave damping 1.5e-4 m^2/s, r11 = (gain 1, depth 0.3 m, damping
     // 0.2 /s, source 12 mm)
-    float rp[48] = {};
+    float rp[52] = {};
     rp[0] = 0.5f;
     rp[1] = 9.81f;
     rp[21] = 1.0f / 60.0f;

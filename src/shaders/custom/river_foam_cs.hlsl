@@ -12,6 +12,7 @@
 #define RIVER_NO_MAP
 #include "river_common.hlsli"
 
+Texture2D<float> g_bedIn : register(t1);     // riverbed height (for the waterfall plunge)
 Texture2D<float4> g_geomIn : register(t2);   // x depth, y kind, zw authored flow
 Texture2D<float4> g_flowIn : register(t6);   // xy velocity, z Bernoulli, w Froude
 Texture2D<float> g_foamPrev : register(t7);
@@ -75,6 +76,8 @@ void main(uint3 id : SV_DispatchThreadID)
     float act = 0.25 * (g_waveIn.Load(int3(f0, 0)).w + g_waveIn.Load(int3(f0 + int2(1, 0), 0)).w +
                         g_waveIn.Load(int3(f0 + int2(0, 1), 0)).w + g_waveIn.Load(int3(f0 + int2(1, 1), 0)).w);
     float shore = (1.0 - smoothstep(0.02, 0.12, G.x)) * saturate(speed) * r7.x * 0.4;
-    float src = 0.9 * impact + 1.2 * act + shore;
+    // the foot of a waterfall: the falling water churns the pool white (river_common.hlsli R3Plunge)
+    float plunge = r12.x > 0.0 ? R3Plunge(g_bedIn, g_geomIn, c, lo) * r12.x : 0.0;
+    float src = 0.9 * impact + 1.2 * act + shore + 3.0 * plunge;
     g_foamOut[id.xy] = saturate(F + src * r6.z * dt);
 }

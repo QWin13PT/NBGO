@@ -78,6 +78,12 @@ float DecodeH(uint e)
     return e / 256.0 - 3000.0;
 }
 
+// Cell kinds in geom.y
+#define KIND_NONE 0.0       // no river mesh here
+#define KIND_WATER 1.0
+#define KIND_BANK 2.0       // under the river polygon but dry (terrain above the surface)
+#define KIND_OBSTACLE 3.0   // a prop or body that breaks the surface
+
 #ifndef RIVER_NO_MAP
 // River map (the flow-map pass of water_river_flow_*): xy = flow (m/s), z = tile stamp, w = surface height.
 // Same grid (256 x 0.5 m) and same tile stamps as water_river_tess.hlsli: a texel is valid only if it was written
@@ -152,10 +158,42 @@ float2 R3EddyVel(float2 xz, float2 v, float2 a, float time)
     return float2(dz, -dx) * (length(a) * 0.45 * wake);
 }
 
-// Cell kinds in geom.y
-#define KIND_NONE 0.0       // no river mesh here
-#define KIND_WATER 1.0
-#define KIND_BANK 2.0       // under the river polygon but dry (terrain above the surface)
-#define KIND_OBSTACLE 3.0   // a prop or body that breaks the surface
+// ---- waterfall plunge (water review 2026-10-12, visual item D; ADR-0037 amendment 13). Fox draws a waterfall as part of a river mesh
+// whose steep section the river map leaves out (water_river_flow_ps discards steep triangles), so the map holds the upper river and
+// the pool at their own levels, a cell or two apart. Water cell c is at the foot of a fall when a river surface within ~1 m is much
+// higher than its own: returns 0..1 (0 below a 0.8 m drop, 1 from about 4 m). Same answer in the foam and the wave passes.
+float R3Plunge(Texture2D<float> bedTex, Texture2D<float4> geomTex, int2 c, int2 lo)
+{
+    if (!InWindow(c, lo))
+    {
+        return 0.0;
+    }
+    float4 G = geomTex.Load(int3(TexelOf(c), 0));
+    if (G.y != KIND_WATER)
+    {
+        return 0.0;
+    }
+    float s = bedTex.Load(int3(TexelOf(c), 0)) + G.x;
+    float top = s;
+    [unroll]
+    for (int j = -2; j <= 2; ++j)
+    {
+        [unroll]
+        for (int i = -2; i <= 2; ++i)
+        {
+            int2 n = c + int2(i, j);
+            if ((i != 0 || j != 0) && InWindow(n, lo))
+            {
+                float4 g = geomTex.Load(int3(TexelOf(n), 0));
+                if (g.y == KIND_WATER)
+                {
+                    top = max(top, bedTex.Load(int3(TexelOf(n), 0)) + g.x);
+                }
+            }
+        }
+    }
+    return saturate((top - s - 0.8) / 3.2);
+}
+
 
 #endif

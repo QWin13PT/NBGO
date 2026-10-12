@@ -20,6 +20,7 @@
 #define FN 512
 #define FMASK 511
 
+Texture2D<float> g_bedIn : register(t1);     // 256^2: riverbed height (for the waterfall plunge)
 Texture2D<float4> g_geomIn : register(t2);   // 256^2: x depth, y kind
 Texture2D<float4> g_flowIn : register(t6);   // 256^2: xy velocity
 Texture2D<float4> g_wavePrev : register(t7); // 512^2
@@ -161,6 +162,15 @@ void main(uint3 id : SV_DispatchThreadID)
     float depth = max(G.x, 0.05);
     float c2 = min(min(r0.y * depth, 2.0), 0.4 * kFineCell * kFineCell / max(dt * dt, 1e-6));
     float vNew = hv.y + c2 * lap / (kFineCell * kFineCell) * dt;
+    // the foot of a waterfall: the falling water kicks the pool up and down in evolving blobs (~0.7 m, a few times a second),
+    // so the water churns there and rings run out from it (river_common.hlsli R3Plunge)
+    float plunge = r12.x > 0.0 ? saturate(R3Plunge(g_bedIn, g_geomIn, cc, lo) * r12.x) : 0.0;
+    if (plunge > 0.0)
+    {
+        float n = R3Noise3(float3(float2(c) * (kFineCell * 1.4), r4.w * 3.0)) - 0.5;
+        vNew += n * 6.0 * plunge * dt;
+        act = max(act, plunge);
+    }
     vNew *= exp(-r8.y * dt);
     float hNew = hv.x * exp(-r8.w * dt) + vNew * dt + r8.x * bump * dt;
     float lim = min(0.5 * depth, 0.2);

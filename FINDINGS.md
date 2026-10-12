@@ -717,6 +717,14 @@ Constant-buffer sizes cb0/cb2/cb5 match the Nexus 2615 source exactly. Render si
 
 **VERIFIED (emulator):** the frame emulator builds river v3's surface map (water fraction, tilt, foam) only with `EMU_R3_OVERLAY` set; without it the surface shader's flow-following, deformation and foam are all off (`surf.z` = 0). `EMU_R3_FOAM` is not a switch (the foam runs with the overlay unless `EMU_R3_NOFOAM`). With it: eddies change 11.6 % of the still frame. The wet-bank test (`tests/emu/run_river_wet.bat`) had run without foam for this reason; rerun with it: 8.7 % of the frame changes with the water hidden (was 6.4 %), wet top median 11 cm, p95 15 cm, max 52 cm (the boulders the current throws foam at).
 
+### Waterfalls (2026-10-12): what Fox draws, the plunge
+
+**VERIFIED (`captures/emu/water_river_afegan`, vertex buffers):** the Afghanistan waterfall is the river surface mesh EID 35752 (`ac5c`, VS `9221`, 85 triangles: flat top 295.6 m, lip 291.27-291.50 m at normal y -0.59, a vertical section at normal y -0.02 from 291.27 down to 284.56 m) with Fox's whitewater layer `e6fc` drawn on the same mesh (EID 35816); the pool is a flat `ac5c` mesh at 287.01 m (35763), so the sheet reaches 2.4 m under the pool surface. An upper cascade (35744) has a vertical section 293.3-300.0 m. The other `e6fc` draws in this frame are seven flat 16-triangle patches at 286.95-287.19 m on the pool. Seen from above a vertical triangle covers 0.39 m2 (~1.6 cells of 0.5 m): too thin to rasterise into the river map reliably, hence the plunge test on the river grid (a drop to a water cell within 1 m).
+
+**VERIFIED (synthetic weir on the Africa dump):** foam at the foot 0.81 (no weir 0.00) over 120 cells, 0.73 / 0.70 / 0.35 / 0.18 / 0.09 / 0.05 / 0.02 at 0-6 m downstream; elsewhere 0.0117 vs 0.0113. Waves (`tests/run_wave_test.bat`, `WAVE_STEP=8,3`, no wader): finite, peak 0.113 m, mean |h| 6.2 mm at the foot, 0 at 8 m and beyond.
+
+
+
 
 
 

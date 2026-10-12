@@ -127,8 +127,8 @@ int main(int argc, char** argv)
     memcpy(eye, sc.data() + 80 * 4, sizeof(eye));   // cVSScene m_eyepos (float4 index 20)
     ID3D11Buffer* cbScene = Cb(sc.data(), (UINT)sc.size());
     // r8: wave source 0.25 m/s, damping 1.2 /s, drift 0.3 x flow, relaxation 0.8 /s (the plugin defaults)
-    float rp[48] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
-        1.0f, 0.12f, 0, 0,  0, 1.0f / 60.0f, 1.0f, 1.0f,  1.0f, 1.2f, 1.0f, 1.0f,  0.0f, 0.0f, 1.0f, 3.0f,  0.25f, 1.2f, 0.3f, 0.8f,  1.0f, 0.35f, 0.8f, 0.8f,  1.0f, 1.0f, 0.0f, 0.0f,  0.0f, 0.4f, 0.5f, 0.006f };
+    float rp[52] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
+        1.0f, 0.12f, 0, 0,  0, 1.0f / 60.0f, 1.0f, 1.0f,  1.0f, 1.2f, 1.0f, 1.0f,  0.0f, 0.0f, 1.0f, 3.0f,  0.25f, 1.2f, 0.3f, 0.8f,  1.0f, 0.35f, 0.8f, 0.8f,  1.0f, 1.0f, 0.0f, 0.0f,  0.0f, 0.4f, 0.5f, 0.006f,  1.0f, 0.0f, 0.0f, 0.0f };   // r12.x: waterfall plunge
     ID3D11Buffer* cbRiver = Cb(rp, sizeof(rp));
 
     Inc inc;
@@ -143,6 +143,27 @@ int main(int argc, char** argv)
     g_dev->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &cs);
 
     Tex tGeom = MakeTex(256, DXGI_FORMAT_R32G32B32A32_FLOAT, geom.data(), 256 * 16);
+    // WAVE_STEP=<rows>,<height m> (waterfall plunge test, ADR-0037 amendment 13): the riverbed of the dump with every texel row more
+    // than <rows> rows (0.5 m) on the -z side of the camera texel raised by <height>, bound at t1; no wader; the river time advances
+    // so the plunge kicks evolve. Checks: finite, bounded, the water churns at the weir's foot and stays calm far from it.
+    int stepRows = 0;
+    float stepH = 0.0f;
+    const bool stepMode = getenv("WAVE_STEP") != nullptr;
+    std::vector<float> bed(256 * 256, 0.0f);
+    if (stepMode)
+    {
+        sscanf_s(getenv("WAVE_STEP"), "%d,%f", &stepRows, &stepH);
+        std::vector<char> bb = ReadBin(std::string(dump) + "\\bed.f32");
+        if (bb.size() >= bed.size() * 4) memcpy(bed.data(), bb.data(), bed.size() * 4);
+        for (int y = 0; y < 256; ++y)
+        {
+            int dz = ((y - 153 + 128) & 255) - 128;
+            if (dz < stepRows)
+                for (int x = 0; x < 256; ++x) bed[(size_t)y * 256 + x] += stepH;
+        }
+        printf("WAVE_STEP: bed raised by %.1f m for rows < %d from the camera texel row\n", stepH, stepRows);
+    }
+    Tex tBed = MakeTex(256, DXGI_FORMAT_R32_FLOAT, bed.data(), 256 * 4);
     Tex tFlow = MakeTex(256, DXGI_FORMAT_R32G32B32A32_FLOAT, flow.data(), 256 * 16);
     Tex wave[2] = { MakeTex(512, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, 0), MakeTex(512, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, 0) };
     Tex tContact = MakeTex(512, DXGI_FORMAT_R32_UINT, nullptr, 0);
@@ -182,9 +203,16 @@ int main(int argc, char** argv)
     const float walkT = 5.0f;
     const int dumpAt[3] = { 120, 299, 599 };
     std::vector<float> hf(512 * 512);
+    std::vector<double> footSum(frames, 0.0), farSum(frames, 0.0);
+    float stepPeak = 0.0f;
     for (int f = 0; f < frames; ++f)
     {
         float t = f / 60.0f;
+        if (stepMode)
+        {
+            rp[19] = t;   // r4.w: river time (the plunge kicks evolve with it)
+            g_ctx->UpdateSubresource(cbRiver, 0, nullptr, rp, 0, 0);
+        }
         float walkT2 = t < walkT ? t : walkT;
         float walked = 1.5f * walkT2;    // metres along the walking direction
         std::vector<uint32_t> contact(512 * 512, 0);
@@ -199,8 +227,12 @@ int main(int argc, char** argv)
                 contact[(size_t)(fz & 511) * 512 + (fx & 511)] = 1u;
             }
         }
+        if (stepMode)
+        {
+            std::fill(contact.begin(), contact.end(), 0u);   // no wader: only the weir
+        }
         g_ctx->UpdateSubresource(tContact.t, 0, nullptr, contact.data(), 512 * 4, 0);
-        ID3D11ShaderResourceView* srvs[8] = { nullptr, nullptr, tGeom.s, nullptr, nullptr, nullptr, tFlow.s, wave[cur].s };
+        ID3D11ShaderResourceView* srvs[8] = { nullptr, stepMode ? tBed.s : nullptr, tGeom.s, nullptr, nullptr, nullptr, tFlow.s, wave[cur].s };
         g_ctx->CSSetShader(cs, nullptr, 0);
         g_ctx->CSSetConstantBuffers(2, 1, &cbScene);
         g_ctx->CSSetConstantBuffers(8, 1, &cbRiver);
@@ -234,6 +266,30 @@ int main(int argc, char** argv)
             }
         }
         g_ctx->Unmap(stage, 0);
+        if (stepMode)
+        {
+            // mean |h| at the weir's foot (coarse rows stepRows .. stepRows + 2 from the camera) vs far from it (>= 8 m either side)
+            const int camFineRow = (camCellZ * 2) & 511;
+            double fs = 0.0, fa = 0.0;
+            int fn = 0, an = 0;
+            for (int y = 0; y < 512; ++y)
+            {
+                int dzF = ((y - camFineRow + 256) & 511) - 256;
+                int dz = (int)floorf(dzF * 0.5f);
+                bool foot = dz >= stepRows && dz < stepRows + 3;
+                bool away = dz >= stepRows + 16 || dz < stepRows - 16;
+                if (!foot && !away) continue;
+                for (int x = 0; x < 512; ++x)
+                {
+                    float a = fabsf(hf[y * 512 + x]);
+                    if (foot) { fs += a; ++fn; }
+                    else { fa += a; ++an; }
+                }
+            }
+            footSum[f] = fn ? fs / fn : 0.0;
+            farSum[f] = an ? fa / an : 0.0;
+            stepPeak = fmaxf(stepPeak, mx);
+        }
         peak = fmaxf(peak, mx);
         if (t < walkT) peakMoving = fmaxf(peakMoving, mx);
         // extents at the end of the walk (frame 299 = 5.0 s): how far behind the wader and how wide across the walk |h| > 4 mm
@@ -262,6 +318,19 @@ int main(int argc, char** argv)
             fclose(fp);
         }
         if ((f % 60) == 59) printf("t = %.1f s: max |h| = %.4f m\n", (f + 1) / 60.0f, mx);
+    }
+    if (stepMode)
+    {
+        double foot = 0.0, farv = 0.0;
+        int n = 0;
+        for (int f = frames - 120; f < frames; ++f)
+            if (footSum[f] > 0.0 || farSum[f] > 0.0) { foot += footSum[f]; farv += farSum[f]; ++n; }
+        foot /= n > 0 ? n : 1;
+        farv /= n > 0 ? n : 1;
+        printf("weir: finite %s, peak %.4f m; last 2 s: mean |h| at the foot %.4f m, far from it %.5f m\n", finite ? "yes" : "NO", stepPeak, foot, farv);
+        bool okStep = finite && stepPeak < 0.2f && foot > 0.003 && foot > 5.0 * farv;
+        printf("RESULT: %s\n", okStep ? "PASS" : "FAIL");
+        return okStep ? 0 : 1;
     }
     printf("finite: %s; peak %.4f m (walking %.4f); at the end of the walk: trail behind %.2f m, width %.2f m; after stopping: 1.5 s %.4f, 3 s %.4f\n",
         finite ? "yes" : "NO", peak, peakMoving, trail, width, after15, after30);

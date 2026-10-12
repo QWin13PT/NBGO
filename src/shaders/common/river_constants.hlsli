@@ -25,6 +25,7 @@ cbuffer cRiverSim : register(b8)
                  // damping of short waves (m^2/s, x k^2), w unused
     float4 r11;  // fine ripples (river_ripple_cs, 4 cm cells): x normal gain (0 = off), y water depth for the dispersion (m), z damping (1/s),
                  // w source strength (m of water level per unit of contact change)
+    float4 r12;  // x waterfall plunge strength (foam and churn at the foot of a drop, river_common.hlsli R3Plunge; 0 = off), yzw unused
 };
 
 #endif
