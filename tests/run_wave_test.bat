@@ -20,10 +20,5 @@ if errorlevel 1 (
 REM the wader starts 3 m in front of the capture camera and walks 7.5 m away from it (-z) over 5 s
 "%OUT%\river_wave_test.exe" "%DUMP%" "captures\emu\river_africa_walking_river\cb_14773_VS_2.bin" "%OUT%" 2687.0 -1846.0 0.0 -1.0
 set ERR=%ERRORLEVEL%
-REM waterfall plunge (ADR-0037 amendment 13): a 3 m weir 4 m from the camera, no wader: the foot must churn, the rest stay calm
-set WAVE_STEP=8,3
-"%OUT%\river_wave_test.exe" "%DUMP%" "captures\emu\river_africa_walking_river\cb_14773_VS_2.bin" "%OUT%"
-if errorlevel 1 set ERR=1
-set WAVE_STEP=
 popd
 exit /b %ERR%

@@ -12,7 +12,6 @@
 #define RIVER_NO_MAP
 #include "river_common.hlsli"
 
-Texture2D<float> g_bedIn : register(t1);     // riverbed height (for the waterfall plunge)
 Texture2D<float4> g_geomIn : register(t2);   // x depth, y kind, zw authored flow
 Texture2D<float4> g_flowIn : register(t6);   // xy velocity, z Bernoulli, w Froude
 Texture2D<float> g_foamPrev : register(t7);
@@ -44,9 +43,6 @@ void main(uint3 id : SV_DispatchThreadID)
     float4 f = g_flowIn.Load(int3(t, 0));
     float dt = r5.y;
     float speed = length(f.xy);
-    // eddies behind obstacles (river_common.hlsli): the foam swirls in the dead water and lingers there, as it does behind real rocks
-    float wake = R3Wake(f.xy, G.zw) * r10.w;
-    f.xy += R3EddyVel(CellCentre(c), f.xy, G.zw, r4.w);
     // Cells within 3 of the window border were not in last frame's window (the camera moved): their texel holds foam from
     // 256 cells away. They start empty.
     int2 d = c - lo;
@@ -57,7 +53,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float2 fr = p - float2(i0);
     float a = lerp(FoamAt(i0, lo), FoamAt(i0 + int2(1, 0), lo), fr.x);
     float b = lerp(FoamAt(i0 + int2(0, 1), lo), FoamAt(i0 + int2(1, 1), lo), fr.x);
-    float tau = min(max(r6.y, 0.1), 3.0 / max(speed, 0.25)) * (1.0 + 1.5 * saturate(wake));
+    float tau = min(max(r6.y, 0.1), 3.0 / max(speed, 0.25));
     float F = fresh ? 0.0 : lerp(a, b, fr.y) * exp(-dt / tau);
 
     // impact on a static obstacle
@@ -76,8 +72,6 @@ void main(uint3 id : SV_DispatchThreadID)
     float act = 0.25 * (g_waveIn.Load(int3(f0, 0)).w + g_waveIn.Load(int3(f0 + int2(1, 0), 0)).w +
                         g_waveIn.Load(int3(f0 + int2(0, 1), 0)).w + g_waveIn.Load(int3(f0 + int2(1, 1), 0)).w);
     float shore = (1.0 - smoothstep(0.02, 0.12, G.x)) * saturate(speed) * r7.x * 0.4;
-    // the foot of a waterfall: the falling water churns the pool white (river_common.hlsli R3Plunge)
-    float plunge = r12.x > 0.0 ? R3Plunge(g_bedIn, g_geomIn, c, lo) * r12.x : 0.0;
-    float src = 0.9 * impact + 1.2 * act + shore + 3.0 * plunge;
+    float src = 0.9 * impact + 1.2 * act + shore;
     g_foamOut[id.xy] = saturate(F + src * r6.z * dt);
 }

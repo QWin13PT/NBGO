@@ -378,8 +378,6 @@ MENU_SAVED_KEYS = {
     ("water", "river3_spray"),
     ("water", "river3_hide_fox_spray"),
     ("water", "river3_spray_fox_look"),
-    ("water", "river3_wet"),
-    ("water", "river3_plunge"),
     ("water", "river3_iterations"),
     ("water", "river3_flow_smooth"),
     ("water", "river3_flow_speed"),

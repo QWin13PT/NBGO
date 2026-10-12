@@ -39,9 +39,9 @@ static int g_river3HideFoxSpray = 1;        // hide Fox's own liquid particles (
 static int g_river3SprayFoxLook = 1;        // river drops drawn with Fox's own liquid shader and texture (once Fox has drawn one of its own)
 static float g_river3Ripples = 1.0f;        // tilt of the waves from bodies and wakes, its own strength (the deformation gain is for rocks / legs)
 static float g_river3FineRipples = 6.0f;    // fine ripples (4 cm grid round the camera: rings when wading, the V behind a leg in a current); 0 = off
-static float g_river3FineSource = 1.0f;
+static float g_river3FineSource = 1.0f;     // how strongly legs make those ripples (x 12 mm of water level per full change of contact)
 static float g_river3Eddies = 0.0f;         // eddies behind rocks (0 = off; off by default since 2026-10-12: may hide the water piling up at rocks in fast rivers)
-static float g_river3Plunge = 1.0f;         // waterfall plunge: white churning water at the foot of a drop (0 = off)         // eddies behind rocks: the ripples and foam swirl in the dead water (0 = off)     // how strongly legs make those ripples (x 12 mm of water level per full change of contact)
+static float g_river3Plunge = 0.0f;         // waterfall plunge (reverted 2026-10-12 with the river back to 9 Oct: no shader reads it)
 static int g_river3Profile = 1;             // GPU timestamps around river v3's own work, in the log (river3_profile)
 static int g_river3Debug = 0;               // 0 = the look (foam, streaks), 1 depth, 2 speed, 3 Froude, 4 kind, 5 Bernoulli, 6 authored flow, 12 foam
 static float g_river3Foam = 0.8f;           // foam / whitewater drawn (0 = none, 1 = strong)

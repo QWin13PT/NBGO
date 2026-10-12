@@ -41,15 +41,8 @@ Texture2D g_fxDepth : register(t13);
 Texture2D g_fxShadow : register(t14);
 #if MGSVCS_RIVER_V3
 Texture2D<float4> g_r3Flow : register(t16);
-Texture2D<float4> g_r3Geom : register(t18);   // x depth, y kind, zw authored flow (for the eddies' wake)
 Texture2D<float4> g_r3Surf : register(t20);
 Texture2D<float4> g_r3Rip : register(t21);    // fine ripples (river_ripple_cs): x height (m; z 0), 4 cm texels, 20.48 m toroidal
-// The sun pass's shadow filter on the water (b9 = the sun settings; unbound = Fox's one tap, so the port check stays exact)
-#define WSHADOW_TEX g_fxShadow
-#include "water_shadow.hlsli"
-#endif
-#ifndef MGSVCS_R3_SHADOW_DEBUG
-#define MGSVCS_R3_SHADOW_DEBUG 0   // 1 = output the sun shadow term as grey (emulator: tests/emu/run_river3_surface.bat "shadow" runs)
 #endif
 
 struct RiverIn
@@ -92,17 +85,63 @@ float FxPow5(float x)   // (1 - x)^5 the way Fox writes it
 
 #if MGSVCS_RIVER_V3
 // ---- river v3 helpers
-// Screen-space reflection against Fox's depth (the scene copy t3 is the lit frame before the water): the shared march of
-// water_common.hlsli (WSsrTrace, 24 steps to 80 m), the hit's colour decoded like Fox's distortion. Returns colour + confidence.
+// Screen-space reflection against Fox's depth (the scene copy t3 is the lit frame before the water). The ray steps grow
+// quadratically to 80 m; when it passes behind the depth surface the crossing is bisected, and it counts as a hit only if
+// the crossing closes up (a real surface: banks, rocks, cliffs, Snake). A large gap left after the bisection means the ray
+// went behind a thin object in front, and the march goes on. Returns the reflected colour (decoded like Fox's distortion)
+// and a confidence that fades at the screen edges and at the end of the march.
 float4 R3Ssr(float3 wp, float3 r, float jitter)
 {
+    const int kSteps = 24;
+    const float maxDist = 80.0;
     float2 texScale = g_renderInfo.xy * g_renderBuffer.zw;   // viewport uv -> texture uv (the buffers can be larger than the view)
-    float4 s = WSsrTrace(g_fxDepth, g_fxScene, texScale, wp, r, jitter, 80.0, 24, 0.0);
-    if (s.w > 0.0)
+    float tPrev = 0.05;
+    [loop]
+    for (int k = 1; k <= kSteps; ++k)
     {
-        return float4(FxDecode(s.rgb), s.w);
+        float f = (float(k) - jitter) / float(kSteps);
+        float t = maxDist * f * f + 0.1;
+        float2 uv;
+        float rz;
+        if (!WProjectToUv(wp + r * t, uv, rz) || any(uv < 0.0) || any(uv > 1.0))
+        {
+            break;
+        }
+        float d = g_fxDepth.SampleLevel(g_samplerPointClamp, uv * texScale, 0).x;
+        float gap = d > 0.0 ? rz - WViewZFromDepth(d) : -1.0;   // d = 0: sky, nothing to hit
+        if (gap > 0.02)
+        {
+            float a = tPrev, b = t;
+            float2 uvh = uv;
+            [unroll]
+            for (int j = 0; j < 5; ++j)
+            {
+                float m = 0.5 * (a + b);
+                float2 uvm;
+                float rzm;
+                WProjectToUv(wp + r * m, uvm, rzm);
+                float szm = WViewZFromDepth(max(g_fxDepth.SampleLevel(g_samplerPointClamp, uvm * texScale, 0).x, 1e-6));
+                if (rzm > szm)
+                {
+                    b = m;
+                    uvh = uvm;
+                    gap = rzm - szm;
+                }
+                else
+                {
+                    a = m;
+                }
+            }
+            if (gap < max(0.15, b * 0.03) + (b - a) * 2.0)
+            {
+                float2 e = saturate(min(uvh, 1.0 - uvh) * 10.0);
+                float3 c = FxDecode(g_fxScene.SampleLevel(g_samplerLinearClamp, uvh * texScale, 0).rgb);
+                return float4(c, e.x * e.y * saturate((1.0 - f) * 4.0));
+            }
+        }
+        tPrev = t;
     }
-    return float4(0.0, 0.0, 0.0, 0.0);   // a miss, or the ray ended behind something solid (the river keeps Fox's cubemap there)
+    return float4(0.0, 0.0, 0.0, 0.0);
 }
 
 // The fine surface map (0.25 m texels) through a cubic B-spline (four bilinear fetches): the tilt changes smoothly across texels
@@ -169,24 +208,10 @@ float4 main(RiverIn i) : SV_Target0
     float flowFollow = saturate(r7.z * waterFrac * 1.5);
     float det = dPdx.x * dPdy.z - dPdy.x * dPdx.z;
     flowFollow *= abs(det) > 1e-9 ? 1.0 : 0.0;
-#if MGSVCS_R3_EDDY_DEBUG
-    {
-        // debug: r = eddy speed (m/s, x 2), g = wake (dead water), b = flow-following weight
-        float2 authD = g_r3Geom.SampleLevel(g_samplerLinearWrap, wuv, 0).zw;
-        return float4(saturate(length(R3EddyVel(xzw, solved.xy, authD, r4.w)) * 2.0), R3Wake(solved.xy, authD), flowFollow, 1.0);
-    }
-#endif
     if (flowFollow > 0.0)
     {
-        // eddies behind obstacles (river_common.hlsli R3EddyVel): the ripples swirl in the dead water instead of standing still
-        float2 vEff = solved.xy;
-        if (r10.w > 0.0)
-        {
-            float2 auth = g_r3Geom.SampleLevel(g_samplerLinearWrap, wuv, 0).zw;
-            vEff += R3EddyVel(xzw, solved.xy, auth, r4.w);
-        }
         // the solved velocity in uv units: pattern coordinates move by J^-1 v, J = d world / d uv from the screen derivatives
-        float2 ab = float2(vEff.x * dPdy.z - dPdy.x * vEff.y, dPdx.x * vEff.y - dPdx.z * vEff.x) / det;
+        float2 ab = float2(solved.x * dPdy.z - dPdy.x * solved.y, dPdx.x * solved.y - dPdx.z * solved.x) / det;
         float2 uvVel = clamp(dUdx * ab.x + dUdy * ab.y, -4.0, 4.0);   // uv units per second (the clamp only guards degenerate derivatives)
         const float period = 2.0;
         float ph0 = frac(r4.w / period);
@@ -293,15 +318,7 @@ float4 main(RiverIn i) : SV_Target0
     float3 weatherColor = g_mat[7].xyz;
 
     // ---- sun shadow with Fox's distance correction
-#if MGSVCS_RIVER_V3
-    // filtered like the ground beside it (water_shadow.hlsli: soft / Fox's 4 taps / Fox's one tap when no settings are bound)
-    float shadowTerm = WSunShadowSoft(i.shadow.xyz, viewZ, pixel);
-#if MGSVCS_R3_SHADOW_DEBUG
-    return float4(shadowTerm, shadowTerm, shadowTerm, 1.0);
-#endif
-#else
     float shadowTerm = WFoxSunShadow(g_fxShadow, i.shadow.xyz, viewZ);
-#endif
     float correction = saturate(1.0 - shadowRate + (viewZ - 30.0) / 40.0);
     float shadow = correction + shadowTerm * (1.0 - correction);
 

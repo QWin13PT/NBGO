@@ -398,9 +398,6 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "river3_ripples", &g_river3Ripples, 0.0f },
     { "water", "river3_fine_ripples", &g_river3FineRipples, 0.0f },
     { "water", "river3_fine_source", &g_river3FineSource, 0.0f },
-    { "water", "river3_wet", &g_river3Wet, 0.0f },
-    { "water", "river3_eddies", &g_river3Eddies, 0.0f },
-    { "water", "river3_plunge", &g_river3Plunge, 0.0f },
     { "water", "caustics", &g_waterCaustics, 0.0f },
     { "water", "sim_flowmap", &g_waterSweFlowMap, 0.0f },
     { "water", "sim_waves", &g_waterSweWaves, 0.0f },
@@ -1209,10 +1206,6 @@ static void menu_draw_ui(void)
                     if (g_river3Surface)
                     {
                         ImGui::SliderFloat("Ripples follow the current##water", &g_river3FlowFollow, 0.0f, 1.0f, "%.2f");
-                        ImGui::SliderFloat("Eddies behind rocks##water", &g_river3Eddies, 0.0f, 3.0f, "%.2f");
-                        menu_help("In the still water behind a rock the ripples and the foam swirl, as eddies shed by the rock drift downstream.");
-                        ImGui::SliderFloat("Waterfall foot (white churning water)##water", &g_river3Plunge, 0.0f, 3.0f, "%.2f");
-                        menu_help("Where the river falls more than about a metre, the pool at the foot churns white and rings run out from it.");
                         ImGui::SliderFloat("Surface deformation (rocks, legs)##water", &g_river3Slope, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Ripples (waves from bodies)##water", &g_river3Ripples, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Fine ripples (rings round the legs, 4 cm)##water", &g_river3FineRipples, 0.0f, 16.0f, "%.1f");
@@ -1239,10 +1232,6 @@ static void menu_draw_ui(void)
                         }
                     }
                     ImGui::SliderFloat("Foam##water", &g_river3Foam, 0.0f, 1.0f, "%.2f");
-                    ImGui::SliderFloat("Wet banks and rocks##water", &g_river3Wet, 0.0f, 2.0f, "%.2f");
-                    menu_help("Ground, rocks and roots are dark and glossy for a band above the water: a few centimetres along calm "
-                        "water, higher where it runs fast, much higher where it hits a rock and where you wade, drying slowly after "
-                        "(Water > Wet legs: drying speed). Within 32 m of the camera; needs the lighting combine (GI or caustics on).");
                     ImGui::SliderFloat("Streaks in fast water##water", &g_river3Streaks, 0.0f, 1.0f, "%.2f");
                     ImGui::SliderFloat("Foam along the shore (off by default)##water", &g_river3FoamShore, 0.0f, 1.0f, "%.2f");
                     ImGui::SliderFloat("Foam lasts (s)##water", &g_river3FoamDecay, 0.3f, 4.0f, "%.1f");
@@ -1268,8 +1257,7 @@ static void menu_draw_ui(void)
                     "and it carries that foam downstream, so rocks leave trails. Streaks show where the water runs fast. "
                     "Under it, Fox's own terrain heightmap gives the exact bed and shore, boulders and bodies come "
                     "from the depth buffer, and Fox's measured flow is projected around them (faster through narrows, "
-                    "dead water behind rocks). Fox's water shading is untouched underneath, except that the sun shadow on the "
-                    "water is filtered like the ground (Sun shadows: Soft / Fox). "
+                    "dead water behind rocks). Fox's water shading is untouched underneath. "
                     "The View selector paints the hidden maps over the water to check them.");
                 if (ImGui::TreeNodeEx("Old river experiments (outdated)##water", 0))
                 {

@@ -30,7 +30,7 @@ static void water_apply_preset(int i);   // mgsvcs_river.h: Performance / Qualit
 // River wet banks (river_wet_cs, mgsvcs_river.h): run at the lighting combine, bound there at t21 instead of the sea's wet line
 static ID3D11ShaderResourceView* river3_wet_pass(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffer* sceneCb);
 static ID3D11ShaderResourceView* g_waterRiverWetSrv = NULL;   // this frame's river wet map (NULL: the sea's wet line, if any)
-static float g_river3Wet = 1.0f;                              // [water] river3_wet: how high and how dark river banks get wet (0 = off)
+static float g_river3Wet = 0.0f;                              // [water] river3_wet: how high and how dark river banks get wet (0 = off)
 static int g_waterPreset = 2;            // 0 Performance, 1 Quality, 2 Custom (water_apply_preset, mgsvcs_river.h)
 // the water's GPU timestamp profiler (mgsvcs_river.h): smoothed ms and last-sample tick per slot, read by the ocean log and the menu
 #define R3_PROF_SLOTS 8
