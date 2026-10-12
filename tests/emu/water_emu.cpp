@@ -42,12 +42,12 @@ public:
     HRESULT __stdcall Close(LPCVOID) override { return S_OK; }
 };
 
-static ID3DBlob* CompileOurs(const wchar_t* file, const char* target, const D3D_SHADER_MACRO* macros = nullptr)
+static ID3DBlob* CompileOurs(const wchar_t* file, const char* target, const D3D_SHADER_MACRO* macros = nullptr, const char* entry = "main")
 {
     CommonInclude inc;
     ID3DBlob* b = nullptr;
     ID3DBlob* e = nullptr;
-    if (FAILED(D3DCompileFromFile(file, macros, &inc, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &e)))
+    if (FAILED(D3DCompileFromFile(file, macros, &inc, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &e)))
     {
         printf("compile failed %ls\n%s\n", file, e ? (const char*)e->GetBufferPointer() : "");
         return nullptr;
@@ -480,10 +480,11 @@ int main(int argc, char** argv)
                 getenv("EMU_R3_SKY") ? (float)atof(getenv("EMU_R3_SKY")) : 0.35f, foamAmt,
                 getenv("EMU_R3_SSR") ? (float)atof(getenv("EMU_R3_SSR")) : 0.8f,   // r9: Fox whitewater, sky share of the reflection, amount, reflections
                 1.0f, getenv("EMU_R3_RIPPLES") ? (float)atof(getenv("EMU_R3_RIPPLES")) : 1.0f, 0.0f,
-                getenv("EMU_R3_EDDY") ? (float)atof(getenv("EMU_R3_EDDY")) : 0.0f,   // r10: spray, ripples, -, eddies (EMU_R3_EDDY)
+                getenv("EMU_R3_STAND") ? (float)atof(getenv("EMU_R3_STAND")) : 0.0f,   // r10: spray, ripples, -, standing waves at rocks
                 getenv("EMU_R3_RIP") ? (getenv("EMU_R3_RIPGAIN") ? (float)atof(getenv("EMU_R3_RIPGAIN")) : 6.0f) : 0.0f,
                 0.35f, 0.35f, 0.012f,     // r11: fine ripples (normal gain only matters here: the field is loaded, not simulated)
-                getenv("EMU_R3_PLUNGE") ? (float)atof(getenv("EMU_R3_PLUNGE")) : 1.0f, 0.0f, 0.0f, 0.0f };   // r12: waterfall plunge
+                getenv("EMU_R3_STRETCH") ? (float)atof(getenv("EMU_R3_STRETCH")) : 0.0f,
+                getenv("EMU_R3_PHASE") ? (float)atof(getenv("EMU_R3_PHASE")) : 0.0f, 0.0f, 0.0f };   // r12: flow look (stretch, phase by place)
             if (getenv("EMU_R3_RIP"))
             {
                 std::ifstream rf(getenv("EMU_R3_RIP"), std::ios::binary);
@@ -592,6 +593,91 @@ int main(int argc, char** argv)
                     fclose(ff);
                     g_ctx->Unmap(fst, 0);
                 }
+                ID3D11ShaderResourceView* standSrv = nullptr;   // EMU_R3_STAND=<gain>: standing waves at rocks (river_stand_cs.hlsl), t10 of the surface map
+                if (getenv("EMU_R3_STAND"))
+                {
+                    ID3DBlob* eb = CompileOurs(L"src\\shaders\\custom\\river_stand_cs.hlsl", "cs_5_0", nullptr, "emit_main");
+                    ID3DBlob* pb = CompileOurs(L"src\\shaders\\custom\\river_stand_cs.hlsl", "cs_5_0", nullptr, "splat_main");
+                    if (!eb || !pb) return 1;
+                    ID3D11ComputeShader* ecs = nullptr;
+                    ID3D11ComputeShader* pcs = nullptr;
+                    g_dev->CreateComputeShader(eb->GetBufferPointer(), eb->GetBufferSize(), nullptr, &ecs);
+                    g_dev->CreateComputeShader(pb->GetBufferPointer(), pb->GetBufferSize(), nullptr, &pcs);
+                    D3D11_BUFFER_DESC bd = {};
+                    bd.ByteWidth = 1024 * 32; bd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+                    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED; bd.StructureByteStride = 32;
+                    ID3D11Buffer* emit = nullptr;
+                    g_dev->CreateBuffer(&bd, nullptr, &emit);
+                    ID3D11UnorderedAccessView* emitUav = nullptr;
+                    ID3D11ShaderResourceView* emitSrv = nullptr;
+                    g_dev->CreateUnorderedAccessView(emit, nullptr, &emitUav);
+                    g_dev->CreateShaderResourceView(emit, nullptr, &emitSrv);
+                    D3D11_BUFFER_DESC cd = {};
+                    cd.ByteWidth = 16; cd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+                    cd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+                    ID3D11Buffer* cnt = nullptr;
+                    g_dev->CreateBuffer(&cd, nullptr, &cnt);
+                    D3D11_UNORDERED_ACCESS_VIEW_DESC cu = {};
+                    cu.Format = DXGI_FORMAT_R32_TYPELESS; cu.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+                    cu.Buffer.NumElements = 4; cu.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+                    ID3D11UnorderedAccessView* cntUav = nullptr;
+                    g_dev->CreateUnorderedAccessView(cnt, &cu, &cntUav);
+                    D3D11_SHADER_RESOURCE_VIEW_DESC cs = {};
+                    cs.Format = DXGI_FORMAT_R32_TYPELESS; cs.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
+                    cs.BufferEx.NumElements = 4; cs.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
+                    ID3D11ShaderResourceView* cntSrv = nullptr;
+                    g_dev->CreateShaderResourceView(cnt, &cs, &cntSrv);
+                    D3D11_TEXTURE2D_DESC ad = {};
+                    ad.Width = 512; ad.Height = 1024; ad.MipLevels = ad.ArraySize = 1; ad.Format = DXGI_FORMAT_R32_SINT; ad.SampleDesc.Count = 1;
+                    ad.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+                    ID3D11Texture2D* acc = nullptr;
+                    g_dev->CreateTexture2D(&ad, nullptr, &acc);
+                    ID3D11UnorderedAccessView* accUav = nullptr;
+                    g_dev->CreateUnorderedAccessView(acc, nullptr, &accUav);
+                    g_dev->CreateShaderResourceView(acc, nullptr, &standSrv);
+                    UINT z4[4] = {};
+                    g_ctx->ClearUnorderedAccessViewUint(cntUav, z4);
+                    g_ctx->ClearUnorderedAccessViewUint(accUav, z4);
+                    g_ctx->CSSetConstantBuffers(2, 1, &fscene);
+                    g_ctx->CSSetConstantBuffers(8, 1, &r3Cb);
+                    g_ctx->CSSetShaderResources(2, 1, &r3Srv[2]);   // t2 geom
+                    ID3D11UnorderedAccessView* eu[3] = { emitUav, cntUav, accUav };
+                    g_ctx->CSSetUnorderedAccessViews(0, 3, eu, nullptr);
+                    g_ctx->CSSetShader(ecs, nullptr, 0);
+                    g_ctx->Dispatch(32, 32, 1);
+                    ID3D11UnorderedAccessView* nu3[3] = {};
+                    g_ctx->CSSetUnorderedAccessViews(0, 3, nu3, nullptr);
+                    ID3D11UnorderedAccessView* au[3] = { nullptr, nullptr, accUav };
+                    g_ctx->CSSetUnorderedAccessViews(0, 3, au, nullptr);
+                    ID3D11ShaderResourceView* es[2] = { emitSrv, cntSrv };
+                    g_ctx->CSSetShaderResources(9, 2, es);
+                    g_ctx->CSSetShader(pcs, nullptr, 0);
+                    g_ctx->Dispatch(1024, 1, 1);
+                    g_ctx->ClearState();
+                    // emitter count for the log
+                    D3D11_BUFFER_DESC sd2 = {};
+                    sd2.ByteWidth = 16; sd2.Usage = D3D11_USAGE_STAGING; sd2.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                    ID3D11Buffer* st2 = nullptr;
+                    g_dev->CreateBuffer(&sd2, nullptr, &st2);
+                    g_ctx->CopyResource(st2, cnt);
+                    D3D11_MAPPED_SUBRESOURCE m2;
+                    g_ctx->Map(st2, 0, D3D11_MAP_READ, 0, &m2);
+                    printf("river v3 standing waves: %u rock cells in fast water emit\n", *(UINT*)m2.pData);
+                    g_ctx->Unmap(st2, 0);
+                    // the accumulated field (512 x 1024 int32: weight x height, weight) for a top view: emu_<cap>_stand.i32
+                    D3D11_TEXTURE2D_DESC ad2 = ad;
+                    ad2.BindFlags = 0; ad2.Usage = D3D11_USAGE_STAGING; ad2.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                    ID3D11Texture2D* ast = nullptr;
+                    g_dev->CreateTexture2D(&ad2, nullptr, &ast);
+                    g_ctx->CopyResource(ast, acc);
+                    D3D11_MAPPED_SUBRESOURCE am;
+                    g_ctx->Map(ast, 0, D3D11_MAP_READ, 0, &am);
+                    FILE* af = nullptr;
+                    fopen_s(&af, (outDir + "\\emu_" + cap + "_stand.i32").c_str(), "wb");
+                    for (int y = 0; y < 1024; ++y) fwrite((char*)am.pData + y * am.RowPitch, 1, 512 * 4, af);
+                    fclose(af);
+                    g_ctx->Unmap(ast, 0);
+                }
                 {
                     // surface map (tilt, water fraction, foam) on the fine grid, as the plugin builds it for the pixel shader
                     ID3DBlob* sb = CompileOurs(L"src\\shaders\\custom\\river_surf_cs.hlsl", "cs_5_0");
@@ -631,8 +717,8 @@ int main(int argc, char** argv)
                             printf("river v3: wave field from %s\n", getenv("EMU_R3_WAVE"));
                         }
                     }
-                    ID3D11ShaderResourceView* sin[9] = { nullptr, nullptr, r3Srv[2], nullptr, nullptr, nullptr, r3Srv[0], waveSrv, r3FoamSrv };   // t2 geom, t6 flow, t7 waves, t8 foam
-                    g_ctx->CSSetShaderResources(0, 9, sin);
+                    ID3D11ShaderResourceView* sin[11] = { nullptr, nullptr, r3Srv[2], nullptr, nullptr, nullptr, r3Srv[0], waveSrv, r3FoamSrv, nullptr, standSrv };   // t2 geom, t6 flow, t7 waves, t8 foam, t10 standing waves
+                    g_ctx->CSSetShaderResources(0, 11, sin);
                     g_ctx->CSSetUnorderedAccessViews(0, 1, &suav, nullptr);
                     g_ctx->Dispatch(64, 64, 1);
                     g_ctx->ClearState();

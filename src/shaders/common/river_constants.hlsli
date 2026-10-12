@@ -22,7 +22,7 @@ cbuffer cRiverSim : register(b8)
     float4 r9;   // x 1 = Fox's authored whitewater mask replaced by our impact foam, y share of Fox's sky picture in the added
                  // reflection where the screen-space ray finds nothing, z whitewater amount, w reflection amount
     float4 r10;  // x spray amount (droplets / mist thrown up at impacts), y ripples (wave-field tilt gain), z fine ripples: extra
-                 // damping of short waves (m^2/s, x k^2), w unused
+                 // damping of short waves (m^2/s, x k^2), w standing waves at rocks (gain, 0 = off; river_stand_cs.hlsl)
     float4 r11;  // fine ripples (river_ripple_cs, 4 cm cells): x normal gain (0 = off), y water depth for the dispersion (m), z damping (1/s),
                  // w source strength (m of water level per unit of contact change)
 };

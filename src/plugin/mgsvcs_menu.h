@@ -397,6 +397,7 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "river3_spray", &g_river3Spray, 0.0f },
     { "water", "river3_ripples", &g_river3Ripples, 0.0f },
     { "water", "river3_fine_ripples", &g_river3FineRipples, 0.0f },
+    { "water", "river3_standing_waves", &g_river3Standing, 0.0f },
     { "water", "river3_fine_source", &g_river3FineSource, 0.0f },
     { "water", "caustics", &g_waterCaustics, 0.0f },
     { "water", "sim_flowmap", &g_waterSweFlowMap, 0.0f },
@@ -1209,6 +1210,9 @@ static void menu_draw_ui(void)
                         ImGui::SliderFloat("Surface deformation (rocks, legs)##water", &g_river3Slope, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Ripples (waves from bodies)##water", &g_river3Ripples, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Fine ripples (rings round the legs, 4 cm)##water", &g_river3FineRipples, 0.0f, 16.0f, "%.1f");
+                        ImGui::SliderFloat("Standing waves at rocks##water", &g_river3Standing, 0.0f, 6.0f, "%.2f");
+                        menu_help("Fast water running past a rock leaves a V of crests that stands still, and a hump just behind the rock. "
+                            "Stronger in fast water (they grow with the speed squared): faint in slow rivers, clear in rapids. 0 = off.");
                         ImGui::SliderFloat("Fine ripples: how strongly legs make them##water", &g_river3FineSource, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Wake from bodies in the water##water", &g_river3WaveSource, 0.0f, 0.6f, "%.2f");
                         ImGui::SliderFloat("Wave damping##water", &g_river3WaveDamp, 0.3f, 4.0f, "%.2f");

@@ -3,6 +3,8 @@
 //   x, y = tilt of the surface, already scaled (dimensionless): the macro shape (Bernoulli dip / bulge at rocks, the bow at the legs)
 //          x r7.w "surface deformation", plus the waves (ripples from bodies, wakes) x r10.y "ripples", their own strength;
 //   z = water fraction (0 on banks / obstacles), w = foam amount.
+// Standing waves at rocks (ADR-0037 amendment 15): the V and the hump that river_stand_cs.hlsl laid on the fine grid (t10, weighted
+// average of the emitters there) are differentiated with the waves and added x r10.w (0 = off: not read at all).
 // Smooth contours (human 2026-10-09: "when they contour a rock it could be smoother and more natural"): the Bernoulli field lives on
 // 0.5 m cells, and its slope from bilinear values steps from cell to cell, which drew the faceted outline of the grid around rocks.
 // Its gradient now comes from a cubic B-spline over 4 x 4 cells (continuous slope and curvature), and the fine wave / bow fields are
@@ -20,6 +22,7 @@ Texture2D<float4> g_flowIn : register(t6);   // 256^2: xy velocity, z Bernoulli,
 Texture2D<float4> g_waveIn : register(t7);   // 512^2: x height
 Texture2D<float> g_foamIn : register(t8);    // 256^2
 Texture2D<float> g_bowIn : register(t9);     // 512^2: steady bow height around waterline contact (river_wave_cs)
+Texture2D<int> g_standIn : register(t10);   // 512 x 1024: rows 0-511 weight x height, rows 512-1023 weight (fixed point)
 RWTexture2D<float4> g_surfOut : register(u0);
 
 static const float kFineCell = 0.25;
@@ -90,6 +93,20 @@ float2 FineAt(int2 cf, int2 loF)
     return float2(g_waveIn.Load(int3(tx, 0)).x, g_bowIn.Load(int3(tx, 0)));
 }
 
+// standing waves at rocks (m) on the fine grid: weighted average of the emitters covering the cell
+float StandAt(int2 cf, int2 loF)
+{
+    int2 d = cf - loF;
+    if (any(d < 0) || any(d >= FN))
+    {
+        return 0.0;
+    }
+    uint2 tx = uint2(cf & FMASK);
+    float v = float(g_standIn.Load(int3(tx, 0))) / 100000.0;
+    float w = float(g_standIn.Load(int3(tx + uint2(0, FN), 0))) / 10000.0;
+    return v / max(w, 1.0);
+}
+
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
@@ -113,6 +130,14 @@ void main(uint3 id : SV_DispatchThreadID)
         float2 gz = ((s02 + 2.0 * s12 + s22) - (s00 + 2.0 * s10 + s20)) / (8.0 * kFineCell);
         float2 macro = BernoulliGrad(xz, lo) + float2(gx.y, gz.y);
         slope = macro * r7.w + float2(gx.x, gz.x) * r10.y;
+        if (r10.w > 0.0)
+        {
+            float t00 = StandAt(c + int2(-1, -1), loF), t10 = StandAt(c + int2(0, -1), loF), t20 = StandAt(c + int2(1, -1), loF);
+            float t01 = StandAt(c + int2(-1, 0), loF), t21 = StandAt(c + int2(1, 0), loF);
+            float t02 = StandAt(c + int2(-1, 1), loF), t12 = StandAt(c + int2(0, 1), loF), t22 = StandAt(c + int2(1, 1), loF);
+            float2 sg = float2((t20 + 2.0 * t21 + t22) - (t00 + 2.0 * t01 + t02), (t02 + 2.0 * t12 + t22) - (t00 + 2.0 * t10 + t20)) / (8.0 * kFineCell);
+            slope += sg * r10.w;
+        }
     }
     float foam = lerp(lerp(FoamAt(iw, lo), FoamAt(iw + int2(1, 0), lo), fw.x), lerp(FoamAt(iw + int2(0, 1), lo), FoamAt(iw + int2(1, 1), lo), fw.x), fw.y);
     g_surfOut[id.xy] = float4(slope, wf, foam);

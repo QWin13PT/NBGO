@@ -40,7 +40,8 @@ static int g_river3SprayFoxLook = 1;        // river drops drawn with Fox's own 
 static float g_river3Ripples = 1.0f;        // tilt of the waves from bodies and wakes, its own strength (the deformation gain is for rocks / legs)
 static float g_river3FineRipples = 6.0f;    // fine ripples (4 cm grid round the camera: rings when wading, the V behind a leg in a current); 0 = off
 static float g_river3FineSource = 1.0f;     // how strongly legs make those ripples (x 12 mm of water level per full change of contact)
-static float g_river3Eddies = 0.0f;         // eddies behind rocks (0 = off; off by default since 2026-10-12: may hide the water piling up at rocks in fast rivers)
+static float g_river3Standing = 2.0f;       // standing waves at rocks: V of crests + hump behind the rock (river_stand_cs.hlsl, ADR-0037
+                                            // amendment 15); gain of their tilt, 0 = off (the passes do not run)
 static float g_river3Plunge = 0.0f;         // waterfall plunge (reverted 2026-10-12 with the river back to 9 Oct: no shader reads it)
 static int g_river3Profile = 1;             // GPU timestamps around river v3's own work, in the log (river3_profile)
 static int g_river3Debug = 0;               // 0 = the look (foam, streaks), 1 depth, 2 speed, 3 Froude, 4 kind, 5 Bernoulli, 6 authored flow, 12 foam
@@ -83,6 +84,14 @@ static River3Tex g_r3Contact = {};                          // fine waterline co
 static River3Tex g_r3Bow = {};                              // fine steady bow height around the contact (512^2 R16_FLOAT, river_wave_cs u1)
 static River3Tex g_r3Surf = {};                             // fine surface map (512^2): xy tilt, z water fraction, w foam (what the pixel shader reads)
 static ID3D11ComputeShader* g_r3SurfCs = NULL;              // river_surf_cs.hlsl
+static ID3D11ComputeShader* g_r3StandCs[2] = { NULL, NULL };  // river_stand_cs.hlsl: emit_main, splat_main (optional: no standing waves)
+static ID3D11Buffer* g_r3StandEmit = NULL;                  // emitters (1024 x 32 bytes, structured)
+static ID3D11UnorderedAccessView* g_r3StandEmitU = NULL;
+static ID3D11ShaderResourceView* g_r3StandEmitS = NULL;
+static ID3D11Buffer* g_r3StandCount = NULL;                 // emitter counter (raw, byte 0), cleared every frame
+static ID3D11UnorderedAccessView* g_r3StandCountU = NULL;
+static ID3D11ShaderResourceView* g_r3StandCountS = NULL;
+static River3Tex g_r3StandAcc = {};                         // 512 x 1024 R32_SINT: weight x height, weight (river_surf_cs t10)
 static ID3D11ComputeShader* g_r3SprayCs = NULL;             // river_spray_cs.hlsl: spray at every impact, into the ocean's spray particles
 static ID3D11PixelShader* g_r3SprayPs = NULL;               // water_spray_ps.hlsl with MGSVCS_SPRAY_RIVER (lit like Fox's river)
 static ID3D11Buffer* g_r3SprayCb = NULL;                    // b13 for water_spray_cs: [0].w = dt
@@ -409,6 +418,13 @@ static int river3_prepare_locked(ID3D11Device* dev)
     {
         log_core("mgsvcs_core: river v3 surface map shader missing (Fox's river shader stays)");
     }
+    g_r3StandCs[0] = water_cs_entry(dev, "river_stand_cs.hlsl", NULL, "emit_main");   // optional: no standing waves without them
+    g_r3StandCs[1] = water_cs_entry(dev, "river_stand_cs.hlsl", NULL, "splat_main");
+    if (g_r3StandCs[0] == NULL || g_r3StandCs[1] == NULL)
+    {
+        g_r3StandCs[0] = NULL;
+        log_core("mgsvcs_core: river v3 standing-wave shader missing (no standing waves at rocks)");
+    }
     g_r3ScrollRecCs = water_cs_entry(dev, "river_scroll_rec_cs.hlsl", NULL, "main");
     ok = ok && g_r3ScrollRecCs != NULL;
     g_r3SprayCs = water_cs_entry(dev, "river_spray_cs.hlsl", NULL, "main");   // optional: no river spray without it
@@ -517,6 +533,50 @@ static int river3_prepare_locked(ID3D11Device* dev)
     {
         g_r3SurfCs = NULL;
     }
+    if (g_r3StandCs[0] != NULL)
+    {
+        // standing waves: emitter list + counter + the fine accumulation (two 512^2 layers stacked: weight x height, weight)
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = 1024 * 32;
+        bd.StructureByteStride = 32;
+        bd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        int sok = SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_r3StandEmit)) &&
+            SUCCEEDED(dev->CreateUnorderedAccessView(g_r3StandEmit, NULL, &g_r3StandEmitU)) &&
+            SUCCEEDED(dev->CreateShaderResourceView(g_r3StandEmit, NULL, &g_r3StandEmitS));
+        D3D11_BUFFER_DESC cd = {};
+        cd.ByteWidth = 16;
+        cd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        cd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+        D3D11_UNORDERED_ACCESS_VIEW_DESC cu = {};
+        cu.Format = DXGI_FORMAT_R32_TYPELESS;
+        cu.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+        cu.Buffer.NumElements = 4;
+        cu.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+        D3D11_SHADER_RESOURCE_VIEW_DESC cs = {};
+        cs.Format = DXGI_FORMAT_R32_TYPELESS;
+        cs.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
+        cs.BufferEx.NumElements = 4;
+        cs.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
+        sok = sok && SUCCEEDED(dev->CreateBuffer(&cd, NULL, &g_r3StandCount)) &&
+            SUCCEEDED(dev->CreateUnorderedAccessView(g_r3StandCount, &cu, &g_r3StandCountU)) &&
+            SUCCEEDED(dev->CreateShaderResourceView(g_r3StandCount, &cs, &g_r3StandCountS));
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = R3_F;
+        td.Height = 2 * R3_F;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R32_SINT;
+        td.SampleDesc.Count = 1;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        sok = sok && SUCCEEDED(dev->CreateTexture2D(&td, NULL, &g_r3StandAcc.t)) &&
+            SUCCEEDED(dev->CreateShaderResourceView(g_r3StandAcc.t, NULL, &g_r3StandAcc.s)) &&
+            SUCCEEDED(dev->CreateUnorderedAccessView(g_r3StandAcc.t, NULL, &g_r3StandAcc.u));
+        if (!sok)
+        {
+            g_r3StandCs[0] = NULL;   // no standing waves: the rest of v3 still works
+        }
+    }
     if (!river3_make_tex(dev, &g_r3RipContact, DXGI_FORMAT_R32_UINT, 1, 1, NULL, 0, R3_F) ||
         !river3_make_tex(dev, &g_r3RipMask, DXGI_FORMAT_R16_FLOAT, 1, 1, NULL, 0, R3_F) ||
         !river3_make_tex(dev, &g_r3RipState, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 1, NULL, 0, R3_F) ||
@@ -623,6 +683,12 @@ static int river3_prepare_locked(ID3D11Device* dev)
 
 static int river3_ripples_on(void);
 
+// Standing waves at rocks: need their shaders and buffers, and the surface map that carries their tilt to the surface shader
+static int river3_standing_on(void)
+{
+    return g_river3Standing > 0.0f && g_r3StandCs[0] != NULL && g_r3SurfCs != NULL && g_river3Surface;
+}
+
 static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
 {
     memset(c, 0, R3_CB_FLOATS * sizeof(float));
@@ -669,7 +735,7 @@ static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
     c[40] = g_river3Spray;
     c[41] = g_river3Ripples;
     c[42] = 1.5e-4f;                    // fine ripples: extra damping of short waves (m^2/s, like a viscosity): x k^2
-    c[43] = g_river3Eddies;             // r10.w: eddies behind obstacles (river_common.hlsli R3EddyVel)
+    c[43] = river3_standing_on() ? g_river3Standing : 0.0f;   // r10.w: standing waves at rocks (river_stand_cs, river_surf_cs)
     c[44] = river3_ripples_on() ? g_river3FineRipples : 0.0f;   // 0: obs_main marks no ripple contact, the surface shader reads none
     c[45] = 0.3f;                       // water depth for the dispersion (m): ripples are deep-water waves at river depths anyway
     c[46] = 0.2f;                       // damping (1/s): rings last a few seconds in calm water
@@ -1166,13 +1232,34 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
         clearAll();
         g_r3SprayT = now;
     }
-    // 8) surface map for the pixel shader: tilt (Bernoulli + waves), water fraction, foam, on the fine grid
+    // 7b) standing waves at rocks: rock cells in fast water become emitters, their V patterns are laid on the fine grid
+    const int standOn = river3_standing_on();
+    if (standOn)
+    {
+        const UINT zero4[4] = { 0, 0, 0, 0 };
+        ctx->ClearUnorderedAccessViewUint(g_r3StandCountU, zero4);
+        ctx->ClearUnorderedAccessViewUint(g_r3StandAcc.u, zero4);
+        ctx->CSSetShaderResources(2, 1, &g_r3Geom.s);                                                                     // t2 geom
+        ID3D11UnorderedAccessView* eu[3] = { g_r3StandEmitU, g_r3StandCountU, g_r3StandAcc.u };
+        ctx->CSSetUnorderedAccessViews(0, 3, eu, NULL);
+        ctx->CSSetShader(g_r3StandCs[0], NULL, 0);
+        ctx->Dispatch(R3_N / 8, R3_N / 8, 1);
+        clearAll();
+        ID3D11ShaderResourceView* es[2] = { g_r3StandEmitS, g_r3StandCountS };                                             // t9 emitters, t10 count
+        ctx->CSSetShaderResources(9, 2, es);
+        ID3D11UnorderedAccessView* au[3] = { NULL, NULL, g_r3StandAcc.u };
+        ctx->CSSetUnorderedAccessViews(0, 3, au, NULL);
+        ctx->CSSetShader(g_r3StandCs[1], NULL, 0);
+        ctx->Dispatch(1024, 1, 1);   // one group per possible emitter; groups past the count return at once
+        clearAll();
+    }
+    // 8) surface map for the pixel shader: tilt (Bernoulli + waves + standing waves), water fraction, foam, on the fine grid
     if (g_r3SurfCs != NULL && g_river3Surface)
     {
         ID3D11ShaderResourceView* in[8] = { NULL, NULL, g_r3Geom.s, NULL, NULL, NULL, g_r3Flow.s, g_r3Wave[g_r3WaveCur].s };   // t2 geom, t6 flow, t7 waves
         ctx->CSSetShaderResources(0, 8, in);
-        ID3D11ShaderResourceView* in89[2] = { g_r3Foam[g_r3FoamCur].s, wavesOn ? g_r3Bow.s : NULL };                        // t8 foam, t9 bow height
-        ctx->CSSetShaderResources(8, 2, in89);
+        ID3D11ShaderResourceView* in810[3] = { g_r3Foam[g_r3FoamCur].s, wavesOn ? g_r3Bow.s : NULL, standOn ? g_r3StandAcc.s : NULL };   // t8 foam, t9 bow, t10 standing
+        ctx->CSSetShaderResources(8, 3, in810);
         ctx->CSSetUnorderedAccessViews(0, 1, &g_r3Surf.u, NULL);
         ctx->CSSetShader(g_r3SurfCs, NULL, 0);
         ctx->Dispatch(R3_F / 8, R3_F / 8, 1);
@@ -1697,7 +1784,7 @@ static int river3_ini_line(const char* line, const char* val)
     else if (strstr(line, "river3_wave_source")) g_river3WaveSource = water_clampf(val, 0.0f, 0.6f);
     else if (strstr(line, "river3_wave_damp")) g_river3WaveDamp = water_clampf(val, 0.3f, 4.0f);
     else if (strstr(line, "river3_wet")) g_river3Wet = water_clampf(val, 0.0f, 2.0f);
-    else if (strstr(line, "river3_eddies")) g_river3Eddies = water_clampf(val, 0.0f, 3.0f);
+    else if (strstr(line, "river3_standing_waves")) g_river3Standing = water_clampf(val, 0.0f, 6.0f);
     else if (strstr(line, "river3_plunge")) g_river3Plunge = water_clampf(val, 0.0f, 3.0f);
     else if (strstr(line, "river3_debug")) { int n = atoi(val); g_river3Debug = n < 0 ? 0 : (n > 12 ? 12 : n); }   // 1-6 and 12 views, 7-11 developer tests
     return 1;
