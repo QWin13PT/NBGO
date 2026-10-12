@@ -1,0 +1,233 @@
+rdc_find_clouds capture=C:\Users\Miguel\Desktop\MGSV Modding\captures\inbox\sky_overcast_day.rdc
+draws=1221
+cloud-reading draws: [10394, 10575]
+
+--- EID 10394  ID3D11DeviceContext::Draw()
+    VS 57ca6a0836f099f6 entry=main src=SunLight_DL_CS_ES_vs.hlsl
+    VS b0                            res=2096 buffer 64 B
+    VS b1                            res=2097 buffer 16 B
+    VS b2                            res=2098 buffer 480 B
+    VS b3                            res=2099 buffer 176 B
+    VS b4                            res=2100 buffer 128 B
+    VS b5                            res=2101 buffer 208 B
+    VS b6                            res=2102 buffer 3072 B
+    VS b7                            res=2103 buffer 576 B
+    VS cb0 'cVSSystem' size=64
+      [ 0] 0  0  0  0
+      [ 1] 1920  1080  0  0
+      [ 2] 1920  1080  0.000520833  0.000925926
+      [ 3] -0.758472  -0.616846  0.210287  1
+    PS 94ebfbaef8847e35 entry=main src=SunLight_DL_CS_ES_ps.hlsl
+    PS b0                            res=2096 buffer 64 B
+    PS b1                            res=2097 buffer 16 B
+    PS b2                            res=2098 buffer 480 B
+    PS b3                            res=2099 buffer 176 B
+    PS b4                            res=2100 buffer 128 B
+    PS b5                            res=2101 buffer 208 B
+    PS b6                            res=2102 buffer 3072 B
+    PS b7                            res=2103 buffer 576 B
+    PS t0   g_NormalTexture          res=2255 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+    PS t1   g_SpecularTexture        res=2258 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+    PS t2   g_DepthTexture           res=2237 1920x1080x1 a1 m1 D32S8_TYPELESS
+    PS t3   g_ShadowTexture          res=251 2048x2048x1 a1 m1 D24S8_TYPELESS
+    PS t4   g_CloudTexture           res=101 1x1x1 a1 m1 B8G8R8A8_UNORM
+    PS t5                            res=105 1x1x1 a1 m1 B8G8R8A8_UNORM
+    PS t8   g_lut2                   res=139 64x16x16 a1 m1 B8G8R8A8_UNORM
+    PS t9   g_lut1                   res=137 64x64x1 a1 m1 B8G8R8A8_UNORM
+    PS t10  g_MaterialTexture        res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM
+    PS t11                           res=65104 64x64x1 a6 m5 BC1_SRGB
+    PS t12  g_RandomTexture          res=127 32x32x1 a1 m1 B8G8R8A8_UNORM
+    PS t13                           res=3493 64x64x1 a6 m5 BC1_UNORM
+    PS t14                           res=2261 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+    PS t15  g_SkyReflectTexture      res=155 128x256x1 a1 m1 R16G16B16A16_TYPELESS
+    PS cb2 'cPSScene' size=480
+      [ 0] -1.66771  -2.78242e-05  -0.530318  111.052
+      [ 1] 0.280125  2.97056  -0.881075  -142.292
+      [ 2] 4.99143e-06  -5.1263e-06  -1.56965e-05  0.0850288
+      [ 3] -0.289353  0.297172  0.909925  -929.119
+      [ 4] -1.75  0  0  0
+      [ 5] 0  3.11111  0  0
+      [ 6] 0  0  -1.72503e-05  0.0690012
+      [ 7] 0  0  1  0
+      [ 8] 0.952978  0.0900401  -0.289353  -204.251
+      [ 9] 1.5907e-05  0.954824  0.297172  319.779
+      [10] 0.303039  -0.283203  0.909925  851.706
+      [11] -0  0  -0  1
+      [12] 0.137687  -0.0807989  0.259603  -0.528167
+      [13] 0.143144  -0.225855  -0.146215  0.297472
+      [14] 0.231154  0.187991  -0.0640876  0.130387
+      [15] 0  0  0  1
+    PS cb5 'cPSObject' size=208
+      [ 0] 0.952978  1.58995e-05  0.303039  -63.4584
+      [ 1] 0.0900401  0.954824  -0.283203  -45.7366
+      [ 2] -0.289353  0.297172  0.909925  -929.119
+      [ 3] 0  0  0  1
+      [ 4] 0.952978  1.58995e-05  0.303039  -63.4585
+      [ 5] 0.0900401  0.954824  -0.283203  -45.7366
+      [ 6] -0.289353  0.297172  0.909925  -929.119
+      [ 7] 0  0  0  1
+      [ 8] 0  0  2.01856e-39  0
+      [ 9] 0.00372257  0.000351719  -0.00113029  -0.797856
+      [10] 0.00118375  -0.00110626  0.0035544  3.32698
+      [11] 1  0  0  0
+      [12] 0  0  1  1
+    PS cb3 'cPSLight' size=176
+      [ 0] 0.758472  0.616846  -0.210287  0
+      [ 1] 7772.86  7772.86  7772.86  0.0436194
+      [ 2] 1  0.649547  0.21  0
+      [ 3] 0.7  0.7  0.7  0
+      [ 4] 2.75748e-40  0  1.90577e-42  1.0762e-42
+      [ 5] 0  0  0  0
+      [ 6] 0.0666667  -29  1.14868  0
+      [ 7] 0  0  0  0
+      [ 8] 33.4612  15.7462  0  0
+      [ 9] 1.91417e-42  1.0762e-42  0  0
+      [10] 0  0  0  0
+    asm -> analysis\raw\asm_clouds_sky_overcast_day_94ebfbaef8847e35.txt
+    OUT res=2267 1920x1080x1 a1 m1 R16G16B16A16_TYPELESS
+    OUT res=2270 1920x1080x1 a1 m1 R16G16B16A16_TYPELESS
+    blend en=True BlendMultiplier.One/BlendMultiplier.One  depth func=CompareFunction.GreaterEqual write=False
+
+--- EID 10575  ID3D11DeviceContext::DrawIndexed()
+    VS 74534ceb6bebf428 entry=main src=tpp3dfw_constant_sky_vs.hlsl
+    VS b0                            res=2155 buffer 64 B
+    VS b1                            res=2156 buffer 16 B
+    VS b2                            res=2157 buffer 480 B
+    VS b3                            res=2158 buffer 176 B
+    VS b4                            res=2159 buffer 128 B
+    VS b5                            res=2160 buffer 208 B
+    VS b6                            res=2162 buffer 3072 B
+    VS b7                            res=2163 buffer 576 B
+    VS cb2 'cVSScene' size=480
+      [ 0] -1.66771  -2.78242e-05  -0.530318  111.052
+      [ 1] 0.280125  2.97056  -0.881075  -142.292
+      [ 2] 4.99143e-06  -5.1263e-06  -1.56965e-05  0.0850288
+      [ 3] -0.289353  0.297172  0.909925  -929.119
+      [ 4] -1.75  0  0  0
+      [ 5] 0  3.11111  0  0
+      [ 6] 0  0  -1.72503e-05  0.0690012
+      [ 7] 0  0  1  0
+      [ 8] 0.952978  1.58995e-05  0.303039  -63.4585
+      [ 9] 0.0900401  0.954824  -0.283203  -45.7366
+      [10] -0.289353  0.297172  0.909925  -929.119
+      [11] 0  0  0  1
+      [12] 0.137687  -0.0807989  0.259603  -0.528167
+      [13] 0.143144  -0.225855  -0.146215  0.297472
+      [14] 0.231154  0.187991  -0.0640876  0.130387
+      [15] 0  0  0  1
+    VS cb5 'cVSObject' size=208
+      [ 0] 3621.32  0.0241673  1151.55  0.00159347
+      [ 1] 342.152  1451.33  -1076.17  95.6934
+      [ 2] -1099.54  451.701  3457.72  29.7828
+      [ 3] 0  0  0  1
+      [ 4] 3800  0  0  -204.251
+      [ 5] 0  1520  0  420
+      [ 6] 0  0  3800  851.706
+      [ 7] 0  0  0  1
+      [ 8] 0  0  0  1
+      [ 9] -0.839196  -0.5265  0.136191  1
+      [10] 7772.86  7772.86  7772.86  0
+      [11] 0  0  0  0
+      [12] 0  0  0  0
+    VS cb4 'cVSMaterial' size=128
+      [ 0] 0.8275  0.545169  -0.134293  0.241445
+      [ 1] 0.439089  0.0244623  0.596882  3.35503e+06
+      [ 2] 3.187e+06  1.07136  0.609811  0.9
+      [ 3] 5  332185  0.402452  0.98
+      [ 4] 0.715926  0.207362  15  1.33964e+06
+      [ 5] 20  0.585315  1.07136  1
+      [ 6] 0.02  -1.02041  1513.76  1603.93
+      [ 7] 0  0.78042  25  1771.99
+    PS 7e8e97ceb177a44a entry=main src=tpp3dfw_constant_sky_ps.hlsl
+    PS b0                            res=2155 buffer 64 B
+    PS b1                            res=2156 buffer 16 B
+    PS b2                            res=2157 buffer 480 B
+    PS b3                            res=2158 buffer 176 B
+    PS b4                            res=2159 buffer 128 B
+    PS b5                            res=2160 buffer 208 B
+    PS b6                            res=2162 buffer 3072 B
+    PS b7                            res=2163 buffer 576 B
+    PS t0   inCloudTexture           res=64100 2048x2048x1 a1 m1 BC3_UNORM
+    PS t1   inCylCloudTexture        res=3437 2048x512x1 a1 m1 BC3_UNORM
+    PS t2                            res=3569 128x128x1 a1 m6 BC1_UNORM
+    PS t3                            res=3569 128x128x1 a1 m6 BC1_UNORM
+    PS t4                            res=3569 128x128x1 a1 m6 BC1_UNORM
+    PS t5                            res=3569 128x128x1 a1 m6 BC1_UNORM
+    PS t6                            res=3569 128x128x1 a1 m6 BC1_UNORM
+    PS t7                            res=3569 128x128x1 a1 m6 BC1_UNORM
+    PS t8                            res=251 2048x2048x1 a1 m1 D24S8_TYPELESS
+    PS t9                            res=2267 1920x1080x1 a1 m1 R16G16B16A16_TYPELESS
+    PS t10                           res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM
+    PS t11                           res=65104 64x64x1 a6 m5 BC1_SRGB
+    PS t12  g_tex_fog                res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS
+    PS t13                           res=2237 1920x1080x1 a1 m1 D32S8_TYPELESS
+    PS t14                           res=2261 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+    PS t15  inMesh                   res=125 8x8x1 a1 m1 B8G8R8A8_UNORM
+    PS cb2 'cPSScene' size=480
+      [ 0] -1.66771  -2.78242e-05  -0.530318  111.052
+      [ 1] 0.280125  2.97056  -0.881075  -142.292
+      [ 2] 4.99143e-06  -5.1263e-06  -1.56965e-05  0.0850288
+      [ 3] -0.289353  0.297172  0.909925  -929.119
+      [ 4] -1.75  0  0  0
+      [ 5] 0  3.11111  0  0
+      [ 6] 0  0  -1.72503e-05  0.0690012
+      [ 7] 0  0  1  0
+      [ 8] 0.952978  1.58995e-05  0.303039  -63.4585
+      [ 9] 0.0900401  0.954824  -0.283203  -45.7366
+      [10] -0.289353  0.297172  0.909925  -929.119
+      [11] 0  0  0  1
+      [12] 0.137687  -0.0807989  0.259603  -0.528167
+      [13] 0.143144  -0.225855  -0.146215  0.297472
+      [14] 0.231154  0.187991  -0.0640876  0.130387
+      [15] 0  0  0  1
+    PS cb5 'cPSObject' size=208
+      [ 0] 3621.32  0.0241673  1151.55  0.00159347
+      [ 1] 342.152  1451.33  -1076.17  95.6934
+      [ 2] -1099.54  451.701  3457.72  29.7828
+      [ 3] 0  0  0  1
+      [ 4] 3800  0  0  -204.251
+      [ 5] 0  1520  0  420
+      [ 6] 0  0  3800  851.706
+      [ 7] 0  0  0  1
+      [ 8] 0  0  0  1
+      [ 9] -0.839196  -0.5265  0.136191  1
+      [10] 7772.86  7772.86  7772.86  0
+      [11] 0  0  0  0
+      [12] 0  0  0  0
+    PS cb4 'cPSMaterial' size=128
+      [ 0] 0.8275  0.545169  -0.134293  0.241445
+      [ 1] 0.439089  0.0244623  0.596882  3.35503e+06
+      [ 2] 3.187e+06  1.07136  0.609811  0.9
+      [ 3] 5  332185  0.402452  0.98
+      [ 4] 0.715926  0.207362  15  1.33964e+06
+      [ 5] 20  0.585315  1.07136  1
+      [ 6] 0.02  -1.02041  1513.76  1603.93
+      [ 7] 0  0.78042  25  1771.99
+    PS cb0 'cPSSystem' size=64
+      [ 0] 0  0  0  0
+      [ 1] 1920  1080  0  0
+      [ 2] 1920  1080  0.000520833  0.000925926
+      [ 3] -0.758472  -0.616846  0.210287  1
+    asm failed: 'utf-8' codec can't decode byte 0x82 in position 16620: invalid start byte
+    OUT res=2221 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+    blend en=True BlendMultiplier.One/BlendMultiplier.InvSrcAlpha  depth func=CompareFunction.GreaterEqual write=False
+
+===== texture g_CloudTexture res=101 1x1x1 a1 m1 B8G8R8A8_UNORM (read at EID 10394)
+    stats res=101 B8G8R8A8_UNORM mean=1.000 >0.1=1.000 hist8=0.000 0.000 0.000 0.000 0.000 0.000 0.000 1.000
+    png -> analysis\raw\clouds_sky_overcast_day_g_CloudTexture_res101.png
+    writers: 
+    readers: 10394:PS_Resource
+
+===== texture inCloudTexture res=64100 2048x2048x1 a1 m1 BC3_UNORM (read at EID 10575)
+    png -> analysis\raw\clouds_sky_overcast_day_inCloudTexture_res64100.png
+    writers: 0:CPUWrite
+    readers: 10575:PS_Resource
+    (uploaded by the CPU: a loaded asset or a CPU-made texture, no GPU writer)
+
+===== texture inCylCloudTexture res=3437 2048x512x1 a1 m1 BC3_UNORM (read at EID 10575)
+    png -> analysis\raw\clouds_sky_overcast_day_inCylCloudTexture_res3437.png
+    writers: 0:CPUWrite
+    readers: 10575:PS_Resource
+    (uploaded by the CPU: a loaded asset or a CPU-made texture, no GPU writer)
+
+DONE_CLOUDS

@@ -1,0 +1,421 @@
+// Offline preview of the volumetric clouds (atmosphere stage 5, C1): runs the same shaders the game will run, on a hardware
+// D3D11 device outside the game:
+//   atmo_sky_cs.hlsl passes 1-3 (transmittance, multiple scattering, sky view) for the shot's sun,
+//   cloud_noise_cs.hlsl (base 128^3, detail 32^3, weather map 512^2, once),
+//   cloud_march_cs.hlsl pass 0 (sky light for the clouds) + pass 1 (the march),
+//   tests/cloud_preview_cs.hlsl (sky + sun + ground with cloud shadows, tone-mapped) -> raw BGRA -> tests/cloud_preview.py -> PNG.
+// Shots: weather (Fox's ids clear / cloudy / rain ...) x sun x camera, chosen to judge the RDR2 look (human 2026-10-13).
+// Build + run: tests\run_cloud_preview.bat [shot name filter]
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "d3dcompiler.lib")
+
+static ID3D11Device* g_dev = nullptr;
+static ID3D11DeviceContext* g_ctx = nullptr;
+static const UINT W = 1280, H = 720;
+static const float kPi = 3.14159265f;
+
+struct V3 { float x, y, z; };
+static V3 Mk(float x, float y, float z) { return { x, y, z }; }
+static V3 Cross(V3 a, V3 b) { return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x }; }
+static V3 Norm(V3 a) { float l = sqrtf(a.x * a.x + a.y * a.y + a.z * a.z); return { a.x / l, a.y / l, a.z / l }; }
+static V3 Dir(float azDeg, float elDeg)   // azimuth from +z toward +x, elevation above the horizon
+{
+    float a = azDeg * kPi / 180.0f, e = elDeg * kPi / 180.0f;
+    return { cosf(e) * sinf(a), sinf(e), cosf(e) * cosf(a) };
+}
+
+// includes: next to the including file first, then src\shaders\common (as the plugin resolves them)
+struct Inc : ID3DInclude
+{
+    std::vector<std::string> dirs;
+    HRESULT __stdcall Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID parent, LPCVOID* data, UINT* bytes) override
+    {
+        const char* roots[] = { "src/shaders/custom/", "src/shaders/common/", "tests/" };
+        for (const char* r : roots)
+        {
+            std::string path = std::string(r) + name;
+            FILE* f = nullptr;
+            if (fopen_s(&f, path.c_str(), "rb") == 0 && f)
+            {
+                fseek(f, 0, SEEK_END);
+                long n = ftell(f);
+                fseek(f, 0, SEEK_SET);
+                char* buf = new char[n];
+                fread(buf, 1, n, f);
+                fclose(f);
+                *data = buf;
+                *bytes = (UINT)n;
+                return S_OK;
+            }
+        }
+        return E_FAIL;
+    }
+    HRESULT __stdcall Close(LPCVOID data) override
+    {
+        delete[] (const char*)data;
+        return S_OK;
+    }
+};
+static Inc g_inc;
+
+static ID3D11ComputeShader* Cs(const wchar_t* path, const char* def, const char* val, const char* def2 = nullptr, const char* val2 = nullptr)
+{
+    D3D_SHADER_MACRO m[3] = { { def, val }, { def2, val2 }, { nullptr, nullptr } };
+    ID3DBlob* b = nullptr;
+    ID3DBlob* e = nullptr;
+    if (FAILED(D3DCompileFromFile(path, def ? m : nullptr, &g_inc, "main", "cs_5_0",
+            D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &e)))
+    {
+        printf("compile failed %ls %s=%s\n%s\n", path, def ? def : "", val ? val : "", e ? (const char*)e->GetBufferPointer() : "");
+        exit(1);
+    }
+    ID3D11ComputeShader* cs = nullptr;
+    g_dev->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &cs);
+    b->Release();
+    return cs;
+}
+
+struct Tex { ID3D11Resource* res; ID3D11ShaderResourceView* srv; ID3D11UnorderedAccessView* uav; };
+
+static Tex Tex2(UINT w, UINT h, DXGI_FORMAT fmt)
+{
+    Tex t = {};
+    D3D11_TEXTURE2D_DESC d = {};
+    d.Width = w; d.Height = h; d.MipLevels = 1; d.ArraySize = 1; d.Format = fmt; d.SampleDesc.Count = 1;
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+    ID3D11Texture2D* p = nullptr;
+    g_dev->CreateTexture2D(&d, nullptr, &p);
+    t.res = p;
+    g_dev->CreateShaderResourceView(p, nullptr, &t.srv);
+    g_dev->CreateUnorderedAccessView(p, nullptr, &t.uav);
+    return t;
+}
+
+static Tex Tex3(UINT n, DXGI_FORMAT fmt)
+{
+    Tex t = {};
+    D3D11_TEXTURE3D_DESC d = {};
+    d.Width = n; d.Height = n; d.Depth = n; d.MipLevels = 1; d.Format = fmt;
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+    ID3D11Texture3D* p = nullptr;
+    g_dev->CreateTexture3D(&d, nullptr, &p);
+    t.res = p;
+    g_dev->CreateShaderResourceView(p, nullptr, &t.srv);
+    g_dev->CreateUnorderedAccessView(p, nullptr, &t.uav);
+    return t;
+}
+
+static Tex Structured(UINT count, const float* init)
+{
+    Tex t = {};
+    D3D11_BUFFER_DESC d = {};
+    d.ByteWidth = count * 16; d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+    d.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED; d.StructureByteStride = 16;
+    D3D11_SUBRESOURCE_DATA sd = { init, 0, 0 };
+    ID3D11Buffer* p = nullptr;
+    g_dev->CreateBuffer(&d, init ? &sd : nullptr, &p);
+    t.res = p;
+    g_dev->CreateShaderResourceView(p, nullptr, &t.srv);
+    g_dev->CreateUnorderedAccessView(p, nullptr, &t.uav);
+    return t;
+}
+
+static ID3D11Buffer* Cb(UINT bytes)
+{
+    D3D11_BUFFER_DESC d = {};
+    d.ByteWidth = bytes; d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    ID3D11Buffer* b = nullptr;
+    g_dev->CreateBuffer(&d, nullptr, &b);
+    return b;
+}
+
+static void Unbind()
+{
+    ID3D11UnorderedAccessView* nu[2] = {};
+    ID3D11ShaderResourceView* ns[32] = {};
+    g_ctx->CSSetUnorderedAccessViews(0, 2, nu, nullptr);
+    g_ctx->CSSetShaderResources(0, 32, ns);
+}
+
+// Fox weather ids 0 clear, 1 cloudy, 2 rain, 3 sandstorm, 4 fog -> cloud weather (coverage, type, wetness, cirrus) + haze
+// (the haze per weather is the atmosphere module's g_atmoHazeOf, mgsvcs_lightmodel.h)
+struct Wx { float cov, type, wet, cirrus, haze, base; };
+static const Wx kWx[5] = {
+    { 0.32f, 0.55f, 0.00f, 0.70f, 1.0f, 1500.0f },   // clear: fair-weather cumulus + cirrus
+    { 0.62f, 0.65f, 0.25f, 0.40f, 2.0f, 1400.0f },   // cloudy: towering cumulus, broken
+    { 0.97f, 0.40f, 0.90f, 0.00f, 3.0f,  900.0f },   // rain: thick dark deck, low
+    { 0.35f, 0.45f, 0.00f, 0.30f, 8.0f, 1800.0f },   // sandstorm (the dust itself is the fog pass's job)
+    { 0.75f, 0.15f, 0.30f, 0.00f, 12.0f, 500.0f },   // fog: low stratus
+};
+
+struct Shot { const char* name; int wx; float sunAz, sunEl, camYaw, camPitch, camH, exposure; };
+static const Shot kShots[] = {
+    { "clear_noon_away",      0, 180.0f, 62.0f,   0.0f,  6.0f,  40.0f,  5.0f },
+    { "clear_afternoon_sun",  0,  20.0f, 28.0f,   0.0f,  8.0f,  40.0f,  4.0f },
+    { "clear_look_up",        0, 120.0f, 45.0f,  20.0f, 55.0f,  40.0f,  5.0f },
+    { "cloudy_afternoon",     1, 200.0f, 35.0f,   0.0f,  8.0f,  40.0f,  5.0f },
+    { "cloudy_towards_sun",   1,  10.0f, 22.0f,   0.0f,  7.0f,  40.0f,  4.0f },
+    { "sunset_towards_sun",   0,  15.0f,  4.0f,   0.0f,  5.0f,  40.0f, 10.0f },
+    { "sunset_away",          1, 180.0f,  5.0f,   0.0f,  6.0f,  40.0f, 10.0f },
+    { "rain_deck",            2, 120.0f, 40.0f,   0.0f,  6.0f,  40.0f,  8.0f },
+    { "fog_stratus",          4, 120.0f, 40.0f,   0.0f,  6.0f,  40.0f,  6.0f },
+    { "high_above_valley",    1, 230.0f, 30.0f,  40.0f, -8.0f, 900.0f,  5.0f },
+};
+
+int main(int argc, char** argv)
+{
+    const char* outDir = argc > 1 ? argv[1] : ".";
+    const char* filter = argc > 2 ? argv[2] : "";
+    D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &g_dev, nullptr, &g_ctx)))
+    {
+        printf("no device\n");
+        return 1;
+    }
+    const wchar_t* atmo = L"src\\shaders\\custom\\atmo_sky_cs.hlsl";
+    ID3D11ComputeShader* atmoCs[4] = { nullptr, Cs(atmo, "ATMO_PASS", "1"), Cs(atmo, "ATMO_PASS", "2"), Cs(atmo, "ATMO_PASS", "3") };
+    const wchar_t* noise = L"src\\shaders\\custom\\cloud_noise_cs.hlsl";
+    ID3D11ComputeShader* noiseCs[3] = { Cs(noise, "CLOUD_NOISE_PASS", "0"), Cs(noise, "CLOUD_NOISE_PASS", "1"),
+        Cs(noise, "CLOUD_NOISE_PASS", "2") };
+    const wchar_t* march = L"src\\shaders\\custom\\cloud_march_cs.hlsl";
+    ID3D11ComputeShader* ambCs = Cs(march, "CLOUD_PASS", "0");
+    ID3D11ComputeShader* marchCs = Cs(march, "CLOUD_PASS", "1");
+    const wchar_t* prev = L"tests\\cloud_preview_cs.hlsl";
+    ID3D11ComputeShader* prevCs[3] = { Cs(prev, "CLOUD_VIEW", "0"), Cs(prev, "CLOUD_VIEW", "1"), Cs(prev, "CLOUD_VIEW", "2") };
+    ID3D11ComputeShader* accCs = Cs(prev, "CLOUD_VIEW", "9");
+    const int kFrames = 8;   // jittered frames averaged per shot
+
+    D3D11_SAMPLER_DESC sd = {};
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.MaxLOD = D3D11_FLOAT32_MAX;
+    ID3D11SamplerState* clampS = nullptr;
+    g_dev->CreateSamplerState(&sd, &clampS);
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+    ID3D11SamplerState* wrapS = nullptr;
+    g_dev->CreateSamplerState(&sd, &wrapS);
+
+    // noise volumes + weather map, once
+    Tex base = Tex3(128, DXGI_FORMAT_R8G8B8A8_UNORM);
+    Tex detail = Tex3(32, DXGI_FORMAT_R8G8B8A8_UNORM);
+    Tex weather = Tex2(512, 512, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    ID3D11Buffer* noiseCb = Cb(16);
+    float seed[4] = { 7.0f, 0, 0, 0 };
+    g_ctx->UpdateSubresource(noiseCb, 0, nullptr, seed, 0, 0);
+    g_ctx->CSSetConstantBuffers(0, 1, &noiseCb);
+    g_ctx->CSSetShader(noiseCs[0], nullptr, 0);
+    g_ctx->CSSetUnorderedAccessViews(0, 1, &base.uav, nullptr);
+    g_ctx->Dispatch(32, 32, 32);
+    g_ctx->CSSetShader(noiseCs[1], nullptr, 0);
+    g_ctx->CSSetUnorderedAccessViews(0, 1, &detail.uav, nullptr);
+    g_ctx->Dispatch(8, 8, 8);
+    g_ctx->CSSetShader(noiseCs[2], nullptr, 0);
+    g_ctx->CSSetUnorderedAccessViews(0, 1, &weather.uav, nullptr);
+    g_ctx->Dispatch(64, 64, 1);
+    Unbind();
+    {
+        // noise statistics per channel (percentiles), to keep the shape noise's contrast in check
+        Tex* vols[2] = { &base, &detail };
+        UINT sizes[2] = { 128, 32 };
+        for (int v = 0; v < 2; ++v)
+        {
+            D3D11_TEXTURE3D_DESC d = {};
+            d.Width = d.Height = d.Depth = sizes[v]; d.MipLevels = 1; d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ID3D11Texture3D* rb = nullptr;
+            g_dev->CreateTexture3D(&d, nullptr, &rb);
+            g_ctx->CopyResource(rb, vols[v]->res);
+            D3D11_MAPPED_SUBRESOURCE m = {};
+            g_ctx->Map(rb, 0, D3D11_MAP_READ, 0, &m);
+            UINT hist[4][256] = {};
+            UINT n = sizes[v];
+            for (UINT z = 0; z < n; ++z)
+                for (UINT y = 0; y < n; ++y)
+                {
+                    const unsigned char* row = (const unsigned char*)m.pData + z * m.DepthPitch + y * m.RowPitch;
+                    for (UINT x = 0; x < n; ++x)
+                        for (int c = 0; c < 4; ++c)
+                            hist[c][row[x * 4 + c]]++;
+                }
+            g_ctx->Unmap(rb, 0);
+            rb->Release();
+            for (int c = 0; c < 4; ++c)
+            {
+                UINT total = n * n * n, acc = 0;
+                int pc[5] = { -1, -1, -1, -1, -1 };
+                const float q[5] = { 0.05f, 0.25f, 0.5f, 0.75f, 0.95f };
+                for (int b = 0; b < 256; ++b)
+                {
+                    acc += hist[c][b];
+                    for (int k = 0; k < 5; ++k)
+                        if (pc[k] < 0 && acc >= q[k] * total) pc[k] = b;
+                }
+                printf("noise %s ch%d p5 %.2f p25 %.2f p50 %.2f p75 %.2f p95 %.2f\n", v ? "detail" : "base", c,
+                    pc[0] / 255.0, pc[1] / 255.0, pc[2] / 255.0, pc[3] / 255.0, pc[4] / 255.0);
+            }
+        }
+    }
+
+    Tex lut[3] = { Tex2(256, 64, DXGI_FORMAT_R16G16B16A16_FLOAT), Tex2(32, 32, DXGI_FORMAT_R16G16B16A16_FLOAT),
+        Tex2(192, 108, DXGI_FORMAT_R16G16B16A16_FLOAT) };
+    Tex clouds = Tex2(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    Tex acc = Tex2(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    Tex ldr = Tex2(W, H, DXGI_FORMAT_R8G8B8A8_UNORM);
+    Tex amb = Structured(4, nullptr);
+    ID3D11Buffer* atmoCb = Cb(64);
+    ID3D11Buffer* cloudCb = Cb(12 * 16);
+    ID3D11Buffer* prevCb = Cb(16);
+    D3D11_TEXTURE2D_DESC rd = {};
+    rd.Width = W; rd.Height = H; rd.MipLevels = 1; rd.ArraySize = 1; rd.Format = DXGI_FORMAT_R8G8B8A8_UNORM; rd.SampleDesc.Count = 1;
+    rd.Usage = D3D11_USAGE_STAGING; rd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ID3D11Texture2D* readback = nullptr;
+    g_dev->CreateTexture2D(&rd, nullptr, &readback);
+    D3D11_QUERY_DESC qd = { D3D11_QUERY_TIMESTAMP, 0 };
+    D3D11_QUERY_DESC qdj = { D3D11_QUERY_TIMESTAMP_DISJOINT, 0 };
+    ID3D11Query *q0 = nullptr, *q1 = nullptr, *qj = nullptr;
+    g_dev->CreateQuery(&qd, &q0);
+    g_dev->CreateQuery(&qd, &q1);
+    g_dev->CreateQuery(&qdj, &qj);
+
+    for (const Shot& s : kShots)
+    {
+        if (filter[0] && !strstr(s.name, filter))
+        {
+            continue;
+        }
+        const Wx& wx = kWx[s.wx];
+        V3 sun = Dir(s.sunAz, s.sunEl);
+        // atmosphere LUTs for this sun (state [0] = sun direction; passes 1..3 as the game runs them)
+        float state[24 * 4] = {};
+        state[0] = sun.x; state[1] = sun.y; state[2] = sun.z; state[3] = 1.0f;
+        Tex st = Structured(24, state);
+        float sand = s.wx == 3 ? 1.0f : 0.0f;
+        float acb[16] = { wx.haze, 1.1f, 1.0f, 1.0f, 1.0f, 1.0f + 0.5f * sand, 1.0f + 2.0f * sand, 0.8f, 0, 0, 0, 0, 0, 0, 0, 0 };
+        g_ctx->UpdateSubresource(atmoCb, 0, nullptr, acb, 0, 0);
+        g_ctx->CSSetConstantBuffers(0, 1, &atmoCb);
+        g_ctx->CSSetSamplers(0, 1, &clampS);
+        const UINT groups[4][2] = { { 0, 0 }, { 256 / 8, 64 / 8 }, { 32 / 8, 32 / 8 }, { 192 / 8, (108 + 7) / 8 } };
+        for (int p = 1; p <= 3; ++p)
+        {
+            ID3D11ShaderResourceView* in[3] = { p >= 2 ? lut[0].srv : nullptr, p >= 3 ? lut[1].srv : nullptr, nullptr };
+            ID3D11UnorderedAccessView* u[2] = { st.uav, lut[p - 1].uav };
+            g_ctx->CSSetShaderResources(0, 3, in);
+            g_ctx->CSSetUnorderedAccessViews(0, 2, u, nullptr);
+            g_ctx->CSSetShader(atmoCs[p], nullptr, 0);
+            g_ctx->Dispatch(groups[p][0], groups[p][1], 1);
+            Unbind();
+        }
+
+        // cloud constants
+        V3 f = Dir(s.camYaw, s.camPitch);
+        V3 r = Norm(Cross(Mk(0, 1, 0), f));
+        V3 u = Cross(f, r);
+        float tx = tanf(30.0f * kPi / 180.0f), ty = tx * H / W;
+        float cc[12][4] = {
+            { wx.base, 9000.0f, 32000.0f, 9000.0f },              // base, top, weather tile, cirrus altitude
+            { 0.0f, 0.0f, 0.0f, 0.0f },                           // wind offsets
+            { 7000.0f, 500.0f, 0.55f, 0.08f },                    // base tile, detail tile, erosion, extinction
+            { wx.cov, wx.type, wx.wet, wx.cirrus },
+            { 0.8f, -0.3f, 0.25f, 0.5f },                          // phase forward g, backward g, backward weight, octave factor
+            { 0.8f, 1.0f, 1.0f, wx.haze },                        // ambient, powder, sun scale, haze
+            { sun.x, sun.y, sun.z, 0.0f },
+            { 0.0f, s.camH, 0.0f, 0.0f },
+            { r.x * tx, r.y * tx, r.z * tx, 0.0f },
+            { u.x * ty, u.y * ty, u.z * ty, 0.0f },
+            { f.x, f.y, f.z, 0.0f },
+            { (float)W, (float)H, 300.0f, 60000.0f },             // size, longest step (m), longest march
+        };
+        g_ctx->UpdateSubresource(cloudCb, 0, nullptr, cc, 0, 0);
+        g_ctx->CSSetConstantBuffers(4, 1, &cloudCb);
+        ID3D11SamplerState* smp[2] = { wrapS, clampS };
+        g_ctx->CSSetSamplers(4, 2, smp);
+        ID3D11ShaderResourceView* in6[5] = { base.srv, detail.srv, weather.srv, lut[0].srv, lut[2].srv };
+        g_ctx->CSSetShaderResources(20, 5, in6);
+        g_ctx->CSSetShader(ambCs, nullptr, 0);
+        g_ctx->CSSetUnorderedAccessViews(0, 1, &amb.uav, nullptr);
+        g_ctx->Dispatch(1, 1, 1);
+        ID3D11UnorderedAccessView* nu = nullptr;
+        g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
+        g_ctx->CSSetShaderResources(25, 1, &amb.srv);
+
+        for (int fr = 0; fr < kFrames; ++fr)
+        {
+            cc[7][3] = (float)fr;
+            g_ctx->UpdateSubresource(cloudCb, 0, nullptr, cc, 0, 0);
+            if (fr == 0)
+            {
+                g_ctx->Begin(qj);
+                g_ctx->End(q0);
+            }
+            g_ctx->CSSetShader(marchCs, nullptr, 0);
+            g_ctx->CSSetUnorderedAccessViews(0, 1, &clouds.uav, nullptr);
+            g_ctx->Dispatch((W + 7) / 8, (H + 7) / 8, 1);
+            if (fr == 0)
+            {
+                g_ctx->End(q1);
+                g_ctx->End(qj);
+            }
+            g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
+            float pa[4] = { 0.0f, (float)kFrames, fr > 0 ? 1.0f : 0.0f, 0.0f };
+            g_ctx->UpdateSubresource(prevCb, 0, nullptr, pa, 0, 0);
+            g_ctx->CSSetConstantBuffers(0, 1, &prevCb);
+            g_ctx->CSSetShaderResources(0, 1, &clouds.srv);
+            g_ctx->CSSetUnorderedAccessViews(0, 1, &acc.uav, nullptr);
+            g_ctx->CSSetShader(accCs, nullptr, 0);
+            g_ctx->Dispatch((W + 7) / 8, (H + 7) / 8, 1);
+            g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
+            ID3D11ShaderResourceView* ns0 = nullptr;
+            g_ctx->CSSetShaderResources(0, 1, &ns0);
+        }
+
+        for (int v = 0; v < 3; ++v)
+        {
+            if (v == 2 && strcmp(s.name, kShots[0].name) != 0)
+            {
+                continue;   // the weather map view once
+            }
+            float pv[4] = { s.exposure, 0, 0, 0 };
+            g_ctx->UpdateSubresource(prevCb, 0, nullptr, pv, 0, 0);
+            g_ctx->CSSetConstantBuffers(0, 1, &prevCb);
+            g_ctx->CSSetShaderResources(0, 1, &acc.srv);
+            g_ctx->CSSetUnorderedAccessViews(0, 1, &ldr.uav, nullptr);
+            g_ctx->CSSetShader(prevCs[v], nullptr, 0);
+            g_ctx->Dispatch((W + 7) / 8, (H + 7) / 8, 1);
+            g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
+            ID3D11ShaderResourceView* ns = nullptr;
+            g_ctx->CSSetShaderResources(0, 1, &ns);
+            g_ctx->CopyResource(readback, ldr.res);
+            D3D11_MAPPED_SUBRESOURCE m = {};
+            g_ctx->Map(readback, 0, D3D11_MAP_READ, 0, &m);
+            static const char* suffix[3] = { "", "_alpha", "_weathermap" };
+            std::string path = std::string(outDir) + "\\cloud_" + s.name + suffix[v] + ".bgra";
+            FILE* fo = nullptr;
+            fopen_s(&fo, path.c_str(), "wb");
+            for (UINT y = 0; y < H; ++y)
+            {
+                fwrite((const char*)m.pData + y * m.RowPitch, 4, W, fo);
+            }
+            fclose(fo);
+            g_ctx->Unmap(readback, 0);
+        }
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj = {};
+        UINT64 t0 = 0, t1 = 0;
+        while (g_ctx->GetData(qj, &dj, sizeof(dj), 0) != S_OK) {}
+        g_ctx->GetData(q0, &t0, sizeof(t0), 0);
+        g_ctx->GetData(q1, &t1, sizeof(t1), 0);
+        printf("%-22s march %.2f ms at %ux%u (one frame, full resolution; image = %d frames averaged)\n", s.name,
+            dj.Disjoint ? -1.0 : (double)(t1 - t0) * 1000.0 / (double)dj.Frequency, W, H, kFrames);
+        Unbind();
+        st.res->Release();
+    }
+    printf("DONE\n");
+    return 0;
+}
