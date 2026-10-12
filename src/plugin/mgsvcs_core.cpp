@@ -6513,6 +6513,8 @@ static int g_sunLightCopied = 0;
 static ID3D11ShaderResourceView* water_wet_srv(void);   // wet line on walls (mgsvcs_water.h)
 static int water_caustics_prepare(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, ID3D11ShaderResourceView** surf,
     ID3D11ShaderResourceView** fftSlope, ID3D11Buffer** waterCb, ID3D11Buffer** seaCb);   // mgsvcs_water.h
+static void water_caustics_bind_extra(ID3D11DeviceContext* ctx);     // mgsvcs_water.h: b9, t24, t25 for the caustics
+static void water_caustics_unbind_extra(ID3D11DeviceContext* ctx);
 static ID3D11Texture2D* g_giTex[2] = { NULL, NULL };     // 0 = raw, 1 = blurred (half res RGBA16F)
 static ID3D11UnorderedAccessView* g_giUav[2] = { NULL, NULL };
 static ID3D11ShaderResourceView* g_giSrv[2] = { NULL, NULL };
@@ -8159,6 +8161,7 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
             ctx->PSSetConstantBuffers(11, 1, &waterCb);
             ctx->PSSetConstantBuffers(5, 1, &seaCb);
             ctx->PSSetConstantBuffers(13, 1, &g_sunLightCopy);
+            water_caustics_bind_extra(ctx);
         }
         {
             ProfQuery pq;
@@ -8171,6 +8174,7 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         }
         if (caustics)
         {
+            water_caustics_unbind_extra(ctx);
             ctx->PSSetShaderResources(17, 5, oldCa);
             ctx->PSSetSamplers(12, 1, &oldCaSmp);
             ctx->PSSetConstantBuffers(11, 1, &oldCaCb[0]);

@@ -441,6 +441,10 @@ static MenuIntSetting g_menuInts[] = {
     { "water", "river3_flow_layer", &g_river3Layer, 0 },
     { "water", "river3_soft_shadow", &g_river3SoftShadow, 0 },
     { "water", "caustics_light", &g_waterCausticLight, 0 },
+    { "water", "caustics_river_sync", &g_waterCaRiverSync, 0 },
+    { "water", "caustics_river_waves", &g_waterCaRiverWaves, 0 },
+    { "water", "caustics_reflect_sync", &g_waterCaReflSync, 0 },
+    { "water", "caustics_reflect_boost", &g_waterCaReflBoost, 0 },
     { "water", "weather_waves", &g_waterWeather, 0 },
     { "water", "weather_test", &g_waterWeatherTest, 0 },
     { "water", "interaction", &g_waterInteract, 0 },
@@ -1193,6 +1197,33 @@ static void menu_draw_ui(void)
                 menu_help("Light focused by the moving water surface: refracted sun on what is under the water, and sun "
                     "reflected by the waves onto what is above and beside it (only where that water is in sunlight). "
                     "1 = physical strength. Needs GI and contact shadows on (the lighting combine).");
+                {
+                    bool rs = g_waterCaRiverSync != 0, rw = g_waterCaRiverWaves != 0, ls = g_waterCaReflSync != 0, lb = g_waterCaReflBoost != 0;
+                    if (ImGui::Checkbox("Caustics move with the river's ripples##water", &rs))
+                    {
+                        g_waterCaRiverSync = rs ? 1 : 0;
+                    }
+                    menu_help("The light net on the riverbed is carried by the same current as the ripples you see (bending round "
+                        "rocks) and renews on the same 2 s cycle. Off = the old pattern on Fox's straight flow (1.6 s).");
+                    if (ImGui::Checkbox("Caustics react to waves, wakes and wading##water", &rw))
+                    {
+                        g_waterCaRiverWaves = rw ? 1 : 0;
+                    }
+                    menu_help("The river's own waves, the V behind rocks and legs and the small rings round the legs focus the light "
+                        "on the bed too. Off = the old procedural waves.");
+                    if (ImGui::Checkbox("Reflected caustics follow our lighting##water", &ls))
+                    {
+                        g_waterCaReflSync = ls ? 1 : 0;
+                    }
+                    menu_help("The light reflected onto rocks and bridges uses the ground's shadow filter (Sun shadows: Soft / Fox), "
+                        "the atmosphere's sun colour, and fades under a cloudy or foggy sky like the shadows do. Both kinds of caustics "
+                        "lose their contrast under a diffuse sky. Off = Fox's sun and single shadow tap, as before.");
+                    if (ImGui::Checkbox("Old 3 x boost of the reflected net##water", &lb))
+                    {
+                        g_waterCaReflBoost = lb ? 1 : 0;
+                    }
+                    menu_help("The reflected light net used to be drawn 3 times stronger than physical. Off = physical (with the switch above on).");
+                }
                 ImGui::TreePop();
             }
             if (ImGui::TreeNodeEx("Rivers##water", ImGuiTreeNodeFlags_DefaultOpen))

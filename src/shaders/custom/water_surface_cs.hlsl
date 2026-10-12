@@ -23,6 +23,11 @@ cbuffer cOceanObject : register(b5)
 };
 
 Texture2DArray<float4> g_fftDisp : register(t2);
+// river v3 (ADR-0031 amendment 7), bound only while v3 ran recently: solved flow (bends round obstacles), waves, wakes. Toroidal
+// 128 m windows (256^2 x 0.5 m, 512^2 x 0.25 m): a wrap sampler at world xz / 128 reads them; the 64 m map lies inside the window.
+Texture2D<float4> g_r3FlowC : register(t3);   // xy velocity (m/s)
+Texture2D<float4> g_r3WaveC : register(t4);   // x height (m)
+Texture2D<float2> g_r3WakeC : register(t5);   // x height (m)
 SamplerState g_wrapSampler : register(s2);
 RWTexture2D<float4> g_surf : register(u0);
 
@@ -57,6 +62,26 @@ void main(uint3 id : SV_DispatchThreadID)
         float amp = max(g_w9.z, 0.05);   // caustics follow real ripples even with the 3D surface off
         wave = RiverFlowHeight(xz, time, flow) * amp;
         flowOut = flow;
+        uint fl = (uint)(g_w13.x + 0.5);
+        uint w3, h3;
+        g_r3FlowC.GetDimensions(w3, h3);
+        if (w3 > 0u)
+        {
+            float2 uv3 = xz / 128.0;
+            if (fl & 2u)
+            {
+                flowOut = g_r3FlowC.SampleLevel(g_wrapSampler, uv3, 0).xy;   // the current the visible ripples follow
+            }
+            if (fl & 4u)
+            {
+                // the river's own surface instead of the old procedural waves: waves from bodies, the V behind rocks and legs
+                uint w4, h4, w5, h5;
+                g_r3WaveC.GetDimensions(w4, h4);
+                g_r3WakeC.GetDimensions(w5, h5);
+                wave = (w4 > 0u ? g_r3WaveC.SampleLevel(g_wrapSampler, uv3, 0).x : 0.0) +
+                       (w5 > 0u ? g_r3WakeC.SampleLevel(g_wrapSampler, uv3, 0).x : 0.0);
+            }
+        }
     }
     else if (g_w13.y > 0.5)
     {

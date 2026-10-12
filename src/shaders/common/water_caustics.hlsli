@@ -57,6 +57,44 @@ cbuffer cMgsvcsWaterC : register(b11)
     float4 g_cw[14];   // same layout as water_river_tess.hlsli: [0].y time, [13] caustics
 };
 
+// River v3 sync (ADR-0031 amendment 7, human 2026-10-12: "caustics do not look good, the movement or the reflection"). g_cw[13].x
+// carries bit flags on top of "on" (1): 2 = the net moves like the visible ripples (river v3's solved flow in the surface map, the
+// same 2 s two-phase cycle), 4 = the river's waves, wakes and 4 cm ripples focus the light too, 8 = the reflected light follows our
+// lighting (the sun pass's shadow filter and settings at b9, the atmosphere's sun colour and diffuse-sky fade), 16 = keep the old
+// 3 x boost of the reflected net. All 0 = the caustics as before.
+uint CaFlags()
+{
+    return (uint)(g_cw[13].x + 0.5);
+}
+
+// the sun pass's settings (sun_settings_cb, bound at b9 by the plugin; unbound = zeros = "no settings")
+cbuffer cMgsvcsSunC : register(b9)
+{
+    float4 g_sunP0;   // x shadow mode (0 Fox, 1 soft), y softness, z max penumbra (m), w edge contrast
+    float4 g_sunP1;   // x blocker taps (0 = not bound), y filter taps, z bias (m), w debug view
+    float4 g_sunP2;   // BRDF, unused here
+    float4 g_sunP3;   // atmosphere: x shadow fade (diffuse sky), y sun colour through the model's air, z haze (1 = clear)
+};
+Texture2D<float4> g_caAtmoTrans : register(t24);   // the atmosphere's transmittance (atmo_sky_cs.hlsl), for the sun colour
+Texture2D<float4> g_caRip : register(t25);         // river v3 fine ripples (river_ripple_cs): x height (m), 4 cm texels, 20.48 m toroidal
+
+// Fox's 4-tap dithered filter, as sun_light_ps.hlsl FoxShadow (sun_shadow_soft.hlsli needs it under this name)
+#define g_ShadowTexture g_foxShadowMap
+#define g_samplerShadowCmp g_shadowCmp
+float FoxShadow(float2 uv, float z, float2 pxy, float res)
+{
+    float4 d = step(0.3, frac(pxy.xyxy * 0.5)) * 2.0 - 1.0;
+    float4 off = (d * 0.125 + float4(0.5, 0.5, -0.5, -0.5)) * (1.0 / res);
+    float s = g_ShadowTexture.SampleCmpLevelZero(g_samplerShadowCmp, uv + off.xy, z);
+    s += g_ShadowTexture.SampleCmpLevelZero(g_samplerShadowCmp, uv + off.zy, z);
+    s += g_ShadowTexture.SampleCmpLevelZero(g_samplerShadowCmp, uv + off.xw, z);
+    s += g_ShadowTexture.SampleCmpLevelZero(g_samplerShadowCmp, uv + off.zw, z);
+    s = 1.0 - s * 0.25;
+    return s * s;
+}
+#include "sun_shadow_soft.hlsli"
+#include "atmo_sky.hlsli"
+
 #define CA_SURF_SIZE 64.0
 #define CA_SURF_CELL (CA_SURF_SIZE / 512.0)
 
@@ -158,11 +196,12 @@ float CaRipple(float2 xz, float t, float2 flow, float2 w)
 {
     // carried by the flow-map offset only (no rotation into the flow frame: that shears the pattern, see
     // RiverFlowHeight in water_river_tess.hlsli)
-    float ph0 = frac(t / 1.6);
-    float ph1 = frac(t / 1.6 + 0.5);
+    const float P = (CaFlags() & 2u) ? 2.0 : 1.6;   // 2 s: the visible ripples' cycle (river3_surface_ps.hlsl)
+    float ph0 = frac(t / P);
+    float ph1 = frac(t / P + 0.5);
     float wA = 1.0 - abs(1.0 - 2.0 * ph0);
-    float2 qa = xz - flow * (ph0 * 1.6);
-    float2 qb = xz - flow * (ph1 * 1.6) + 5.3;
+    float2 qa = xz - flow * (ph0 * P);
+    float2 qb = xz - flow * (ph1 * P) + 5.3;
     float hA = CaNoise(float3(qa / 0.18, t * 1.1)) * 0.010 * w.x + CaNoise(float3(qa / 0.09, t * 1.7 + 3.0)) * 0.005 * w.y;
     float hB = CaNoise(float3(qb / 0.18, t * 1.1 + 7.0)) * 0.010 * w.x + CaNoise(float3(qb / 0.09, t * 1.7 + 9.0)) * 0.005 * w.y;
     return (hA * wA + hB * (1.0 - wA)) * rsqrt(max(wA * wA + (1.0 - wA) * (1.0 - wA), 1e-4));
@@ -255,11 +294,14 @@ float CaFocus(float3 H, float s)
 // so its curvature is ~1 / sF: the net is sharpest sF metres of ray map from the surface.
 float3 CaWaveNet(float2 xz, float t, float2 flow, float lambda, float sF)
 {
-    const float P = 1.6;
+    const bool sync = (CaFlags() & 2u) != 0u;
+    const float P = sync ? 2.0 : 1.6;   // 2 s: the visible ripples' cycle, the same phase (both clocks are the water time)
     float ph0 = frac(t / P);
     float ph1 = frac(t / P + 0.5);
     float wA = 1.0 - abs(1.0 - 2.0 * ph0);
     float wB = 1.0 - wA;
+    // the visible ripples are carried, not reshaped in place: the net only drifts with them (a slow shimmer is kept)
+    const float omScale = sync ? 0.3 : 1.0;
     float2 warp = lambda * 0.45 * float2(sin(dot(xz, float2(0.83, 0.56)) * (1.3 / lambda) + t * 0.37),
                                          sin(dot(xz, float2(-0.47, 0.88)) * (1.1 / lambda) - t * 0.29));
     float2 qa = xz + warp - flow * (ph0 * P);
@@ -273,7 +315,7 @@ float3 CaWaveNet(float2 xz, float t, float2 flow, float lambda, float sF)
         float2 d = float2(cos(ang), sin(ang));
         float lf = exp2(-0.5 + frac(fi * 0.618 + 0.13));   // 0.7 .. 1.4
         float k = 6.2831853 / (lambda * lf);
-        float om = sqrt(9.81 * k + 7.3e-5 * k * k * k) * 0.6;   // capillary-gravity waves, slowed to a calm shimmer
+        float om = sqrt(9.81 * k + 7.3e-5 * k * k * k) * 0.6 * omScale;   // capillary-gravity waves, slowed to a calm shimmer
         float ph = fi * 1.71 + 0.3;
         float sa = sin(k * dot(d, qa) - om * t + ph);
         float sb = sin(k * dot(d, qb) - om * t + ph + 2.1 + fi);
@@ -305,6 +347,62 @@ float CaReflected(float3 Hnet, float3 Hbroad, float tRay, float tDrop, float F, 
     // gain on the net only (rivers 3): at a high sun F is ~0.02 and the physical lines (6 F) vanish; the even part stays physical.
     // Reflected light arrives from below at the sun's elevation, so only walls and undersides facing the water get it (facing).
     return F * facing * vis * fade * max(1.0 + gain * contrast * pattern, 0.0);
+}
+
+// Our lighting's sun: Fox's colour, or (atmosphere on) the colour that reaches the ground through the model's air at this sun
+// elevation and haze, with Fox's brightness: the same maths as sun_light_ps.hlsl, so reflected caustics match the lit ground.
+float3 CaSunColour(float3 foxColour, float3 Lw)
+{
+    if (!(CaFlags() & 8u) || g_sunP3.y <= 0.0)
+    {
+        return foxColour;
+    }
+    float muS = Lw.y;
+    float3 T = g_caAtmoTrans.SampleLevel(g_samplerLinear_Clamp, AtmoTransUv(kAtmoRg + ATMO_CAM_H, muS), 0).rgb;
+    float lumT = dot(T, float3(0.2126, 0.7152, 0.0722));
+    float lumF = dot(foxColour, float3(0.2126, 0.7152, 0.0722));
+    float elevDeg = degrees(asin(clamp(muS, -1.0, 1.0)));
+    float airMass = 1.0 / (max(muS, 0.0) + 0.50572 * pow(max(elevDeg + 6.07995, 0.01), -1.6364));
+    float dim = exp(-(max(g_sunP3.z, 1.0) - 1.0) * 0.0106 * min(airMass, 40.0));
+    float3 phys = lumT > 1e-6 ? T * (lumF / lumT) * dim : foxColour;
+    return lerp(foxColour, all(phys == phys) ? phys : foxColour, saturate(g_sunP3.y));
+}
+
+// Under a diffuse sky (cloud, rain, fog) the sun's light comes from everywhere and the bright net washes out: the pattern's
+// contrast follows the shadow fade of our lighting (1 = clear sky).
+float CaSkyContrast()
+{
+    return (CaFlags() & 8u) ? 1.0 - saturate(g_sunP3.x) : 1.0;
+}
+
+// Curvature (hxx, hzz, hxz) of river v3's 4 cm ripples at xz (rings round the legs, the V behind a leg): within ~9 m of the
+// camera where the ripple field lives, faded out where a pixel covers more than ~4 cm (they would only sparkle).
+float3 CaRippleHessian(float2 xz, float3 eye, float footprint)
+{
+    if (!(CaFlags() & 4u))
+    {
+        return 0.0;
+    }
+    uint rw, rh;
+    g_caRip.GetDimensions(rw, rh);
+    float near = saturate((9.0 - max(abs(xz.x - eye.x), abs(xz.y - eye.z))) / 1.5) * saturate(2.0 - footprint / 0.04);
+    if (rw == 0u || near <= 0.0)
+    {
+        return 0.0;
+    }
+    const float e = 0.04;
+    float2 u = xz / 20.48;
+    float d = e / 20.48;
+    float h0 = g_caRip.SampleLevel(g_samplerLinear_Wrap, u, 0).x;
+    float hpx = g_caRip.SampleLevel(g_samplerLinear_Wrap, u + float2(d, 0), 0).x;
+    float hmx = g_caRip.SampleLevel(g_samplerLinear_Wrap, u - float2(d, 0), 0).x;
+    float hpz = g_caRip.SampleLevel(g_samplerLinear_Wrap, u + float2(0, d), 0).x;
+    float hmz = g_caRip.SampleLevel(g_samplerLinear_Wrap, u - float2(0, d), 0).x;
+    float hpp = g_caRip.SampleLevel(g_samplerLinear_Wrap, u + float2(d, d), 0).x;
+    float hmm = g_caRip.SampleLevel(g_samplerLinear_Wrap, u - float2(d, d), 0).x;
+    float hpm = g_caRip.SampleLevel(g_samplerLinear_Wrap, u + float2(d, -d), 0).x;
+    float hmp = g_caRip.SampleLevel(g_samplerLinear_Wrap, u + float2(-d, d), 0).x;
+    return float3((hpx - 2.0 * h0 + hmx) / (e * e), (hpz - 2.0 * h0 + hmz) / (e * e), (hpp + hmm - hpm - hmp) / (4.0 * e * e)) * near;
 }
 
 // Fox's sun shadow (4 cascades in one map), as Fox's water / sun shaders (water_common.hlsli WFoxSunShadow).
@@ -343,11 +441,33 @@ float CaSunShadow(float3 wp, float viewRange)
     suv = min(suv, 1.0 - halfPix * 2.0);
     float oy = saturate(level - 1.0);
     suv += float2(level * 0.5 - oy, oy * 0.5) + halfPix;
-    float cmp = g_foxShadowMap.SampleCmpLevelZero(g_shadowCmp, suv, max(r.z, 1e-6));
-    float sh = (1.0 - cmp);
-    sh *= sh;
+    float zRef = max(r.z, 1e-6);
+    float sh;
+    if ((CaFlags() & 8u) && g_sunP1.x >= 1.0)
+    {
+        // our lighting's filter (the ground beside the water): soft contact-hardening or Fox's 4 taps, the sun pass's settings
+        float2 pxy = float2(wp.x * 37.0, wp.z * 37.0);   // a stable dither per world point (no pixel of its own)
+        if (g_sunP0.x > 0.5)
+        {
+            float3 nView = CaWorldToView(wp + float3(0.0, 1.0, 0.0)) - CaWorldToView(wp);
+            float4 dbg;
+            sh = SoftSunShadow(suv, float4(level, 0.0, 0.0, zRef), nView, g_sunLight[0].xyz, g_sunLight[1].w, pxy, res, dbg);
+        }
+        else
+        {
+            sh = FoxShadow(suv, zRef, pxy, res);
+        }
+    }
+    else
+    {
+        float cmp = g_foxShadowMap.SampleCmpLevelZero(g_shadowCmp, suv, zRef);
+        sh = (1.0 - cmp);
+        sh *= sh;
+    }
     float fade = saturate(g_sunLight[8].x * (viewRange + g_sunLight[8].y));
-    return saturate(fade * (1.0 - sh) + sh - g_sunLight[8].w);
+    float lit = saturate(fade * (1.0 - sh) + sh - g_sunLight[8].w);
+    // atmosphere: under a diffuse sky the sun's shadows weaken toward lit, as on the ground (sun_light_ps.hlsl g_sunP3.x)
+    return (CaFlags() & 8u) ? lerp(lit, 1.0, saturate(g_sunP3.x)) : lit;
 }
 
 // Ocean: sea level is a plane and the FFT waves exist everywhere, so no surface map / window is needed:
@@ -733,8 +853,9 @@ float3 WaterCausticLight(float2 uv, int2 px, float viewZ, float3 sunLight)
         float3 Hnet = CaWaveNet(Qxz, time, CaSurf(Qxz).zw, 0.18, 0.06) * (sEff * CaNetDetail(footprint, 0.18));
         // debug 5 / 6: broad waves only / the net only
         float3 H = abs(g_cw[10].x - 5.0) < 0.5 ? Hmap : (abs(g_cw[10].x - 6.0) < 0.5 ? Hnet : Hmap + Hnet);
+        H += CaRippleHessian(Qxz, eye, footprint) * sU;   // river v3's 4 cm ripples (flag 4)
         float focus = CaFocus(H, 1.0);
-        float fade = saturate(depth * 8.0) * exp(-depth * 0.35);
+        float fade = saturate(depth * 8.0) * exp(-depth * 0.35) * CaSkyContrast();
         extra += sunLight * (focus - 1.0) * fade * g_cw[13].z;
     }
     else if (g_cw[13].w > 0.0)
@@ -752,12 +873,16 @@ float3 WaterCausticLight(float2 uv, int2 px, float viewZ, float3 sunLight)
             bool havePrev = false;
             float prevGap = 0.0;
             float prevDrop = 0.0;
+            float tDrop = -1.0;      // where the mirrored ray meets the water (-1 = nowhere within 5 m)
+            float4 w = 0.0;
+            // the march only finds the water point; the light is worked out once after it (the shadow filter inside the loop
+            // tripled the combine's compile time)
             [loop]
             for (int i = 1; i <= 10; ++i)
             {
                 float drop = i * i * 0.05;   // 0.05 .. 5 m below P: nothing is reflected higher (CaReflected)
                 float2 Wxz = P.xz + L.xz / L.y * drop;
-                float4 w = CaSurf(Wxz);
+                w = CaSurf(Wxz);
                 if (w.y < -1e8)
                 {
                     havePrev = false;   // no water under this step
@@ -766,8 +891,19 @@ float3 WaterCausticLight(float2 uv, int2 px, float viewZ, float3 sunLight)
                 float gap = (P.y - drop) - (w.y + w.x);
                 if (gap <= 0.0)
                 {
-                    // crossed the surface: refine linearly between the last two steps, then light from W
-                    float tDrop = havePrev ? lerp(prevDrop, drop, prevGap / max(prevGap - gap, 1e-4)) : drop;
+                    // crossed the surface: refine linearly between the last two steps
+                    tDrop = havePrev ? lerp(prevDrop, drop, prevGap / max(prevGap - gap, 1e-4)) : drop;
+                    break;
+                }
+                havePrev = true;
+                prevGap = gap;
+                prevDrop = drop;
+            }
+            [branch]
+            if (tDrop >= 0.0)
+            {
+                {
+                    // light from W
                     float2 W = P.xz + L.xz / L.y * tDrop;
                     float3 Wp = float3(W.x, P.y - tDrop, W.y);
                     float tRay = tDrop / L.y;                                  // distance W -> P
@@ -777,7 +913,9 @@ float3 WaterCausticLight(float2 uv, int2 px, float viewZ, float3 sunLight)
                     // ~1.4 m: a bridge or an overhang 3-4 m up still gets a faint play of light), all of it gone at 5 m
                     float3 Hnet = CaWaveNet(W, time, w.zw, 0.6, 0.4) * CaNetDetail(footprint, 0.6);
                     float vis = CaSunShadow(Wp, length(Wp - eye));
-                    float refl = CaReflected(Hnet, CaHessian(W), tRay, tDrop, F, facing, vis, 5.0, 2.0, 0.457, 3.0);
+                    // the net's gain: 3 was an old boost (at a high sun the physical lines vanish); with flag 8 and not 16, physical
+                    float netGain = ((CaFlags() & 8u) && !(CaFlags() & 16u)) ? 1.0 : 3.0;
+                    float refl = CaReflected(Hnet * CaSkyContrast(), CaHessian(W), tRay, tDrop, F, facing, vis, 5.0, 2.0, 0.457, netGain);
                     if (abs(g_cw[10].x - 14.0) < 0.5)
                     {
                         return float3(F * 20.0, facing, vis) * 2.0;   // debug 14 (above water): Fresnel x 20, facing, sun at W
@@ -787,12 +925,8 @@ float3 WaterCausticLight(float2 uv, int2 px, float viewZ, float3 sunLight)
                         float fc = CaFocus(-(CaHessian(W) * 2.0 * tRay + Hnet * 0.457 * (1.0 - exp(-2.0 * tRay / 0.457))), 1.0);
                         return float3(1.0 - smoothstep(0.0, 5.0, tDrop), exp(-tDrop / 2.0), fc * 0.25) * 2.0;   // debug 15 (above water): fade, contrast, net / 4
                     }
-                    extra += sunColor * (refl * g_cw[13].w);
-                    break;
+                    extra += CaSunColour(sunColor, L) * (refl * g_cw[13].w);
                 }
-                havePrev = true;
-                prevGap = gap;
-                prevDrop = drop;
             }
         }
     }

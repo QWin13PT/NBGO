@@ -704,6 +704,21 @@ static int river3_prepare_locked(ID3D11Device* dev)
 static int river3_ripples_on(void);
 
 // Standing waves at rocks: need their shaders and buffers, and the surface map that carries their tilt to the surface shader
+// For the caustics (mgsvcs_water.h water_caustics_prepare / bind_extra): last frame's solved flow, waves, wakes and fine ripples,
+// only while v3 drew a river surface within the last second (stale textures would put old water under new places)
+static void river3_caustic_inputs(ID3D11ShaderResourceView* out[4])
+{
+    out[0] = out[1] = out[2] = out[3] = NULL;
+    if (!g_river3SurfaceValid || g_river3LastSim < 0.0 || water_sim_now() - g_river3LastSim > 1.0)
+    {
+        return;
+    }
+    out[0] = g_r3Flow.s;
+    out[1] = (g_r3WaveCs != NULL && g_river3WaveSource > 0.0f) ? g_r3Wave[g_r3WaveCur].s : NULL;
+    out[2] = (g_r3WakeCs != NULL && g_river3VWake > 0.0f) ? g_r3Wake[g_r3WakeCur].s : NULL;
+    out[3] = river3_ripples_on() ? g_r3RipState.s : NULL;
+}
+
 static int river3_wake_on(void)
 {
     return g_river3VWake > 0.0f && g_r3WakeCs != NULL && g_r3SurfCs != NULL && g_river3Surface;

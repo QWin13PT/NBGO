@@ -55,6 +55,7 @@ static ID3DBlob* CompileOurs(const wchar_t* file, const char* target, const D3D_
     return b;
 }
 static ID3D11DeviceContext* g_ctx = nullptr;
+static ID3D11ShaderResourceView* g_emuWakeSrv = nullptr;   // EMU_R3_WAKE: the wake field, also fed to the caustics surface map
 static std::string g_dir;
 
 static std::vector<char> ReadFile(const std::string& name)
@@ -403,7 +404,8 @@ int main(int argc, char** argv)
         wp[45] = getenv("EMU_WAVE_SCALE") ? (float)atof(getenv("EMU_WAVE_SCALE")) : 1.0f;
         // caustics (EMU_COMBINE): g_w13 = surface map valid, ocean, underwater strength, reflected strength
         bool combineMode = getenv("EMU_COMBINE") != nullptr;
-        wp[52] = combineMode ? 1.0f : 0.0f;
+        // EMU_CA_FLAGS=<bits>: caustics in step with river v3 / our lighting (2 river sync, 4 river waves, 8 our lighting, 16 boost)
+        wp[52] = combineMode ? 1.0f + (float)(getenv("EMU_CA_FLAGS") ? atoi(getenv("EMU_CA_FLAGS")) : 0) : 0.0f;
         wp[54] = getenv("EMU_CAUSTIC_UNDER") ? (float)atof(getenv("EMU_CAUSTIC_UNDER")) : 1.0f;
         wp[55] = getenv("EMU_CAUSTIC_REFLECT") ? (float)atof(getenv("EMU_CAUSTIC_REFLECT")) : 1.0f;
         // ocean: EMU_SEA=<sea level m> (g_w7.w override + g_w13.y ocean present), EMU_WEATHER=<waterline weathering>
@@ -719,6 +721,7 @@ int main(int argc, char** argv)
                     }
                     g_ctx->ClearState();
                     wakeSrv = ksrv[kc];
+                    g_emuWakeSrv = wakeSrv;
                     // the field for a top view: emu_<cap>_wake.f16x2 (512 x 512 x 2 half floats)
                     D3D11_TEXTURE2D_DESC kd = {};
                     ktex[kc]->GetDesc(&kd);
@@ -1027,6 +1030,9 @@ int main(int argc, char** argv)
         g_ctx->CSSetConstantBuffers(2, 1, &psScene);
         g_ctx->CSSetConstantBuffers(12, 1, &waterCb);
         g_ctx->CSSetShaderResources(0, 1, &flowSrv);
+        // river v3 for the caustics (t3 flow, t5 wakes; no wave field in a static frame), as the plugin binds them
+        ID3D11ShaderResourceView* v3c[3] = { r3Srv[0], nullptr, g_emuWakeSrv };
+        g_ctx->CSSetShaderResources(3, 3, v3c);
         ID3D11SamplerState* smps[3] = { flowSmp, wrap, wrap };
         g_ctx->CSSetSamplers(0, 3, smps);
         g_ctx->CSSetUnorderedAccessViews(0, 1, &surfUav, nullptr);
@@ -1274,6 +1280,11 @@ int main(int argc, char** argv)
             g_ctx->PSSetConstantBuffers(11, 1, &waterCb);
             g_ctx->PSSetConstantBuffers(12, 1, &caParams);
             g_ctx->PSSetConstantBuffers(13, 1, &caLight);
+            if (sunCb)
+            {
+                g_ctx->PSSetConstantBuffers(9, 1, &sunCb);   // EMU_SUN: the sun pass's settings for the reflected caustics
+            }
+            g_ctx->PSSetShaderResources(25, 1, &r3RipSrv);   // EMU_R3_RIP: fine ripples for the caustics (t24 atmosphere: none offline)
         }
         D3D11_BLEND_DESC bd = {};
         bd.RenderTarget[0].BlendEnable = dr.blend[0];
