@@ -40,10 +40,10 @@ static int g_river3SprayFoxLook = 1;        // river drops drawn with Fox's own 
 static float g_river3Ripples = 1.0f;        // tilt of the waves from bodies and wakes, its own strength (the deformation gain is for rocks / legs)
 static float g_river3FineRipples = 6.0f;    // fine ripples (4 cm grid round the camera: rings when wading, the V behind a leg in a current); 0 = off
 static float g_river3FineSource = 1.0f;     // how strongly legs make those ripples (x 12 mm of water level per full change of contact)
-static float g_river3Standing = 2.0f;       // standing waves at rocks: V of crests + hump behind the rock (river_stand_cs.hlsl, ADR-0037
+static float g_river3Standing = 0.0f;       // standing waves at rocks: V of crests + hump behind the rock (river_stand_cs.hlsl, ADR-0037
                                             // amendment 15); gain of their tilt, 0 = off (the passes do not run)
-static float g_river3FlowStretch = 1.0f;    // flow look (amendment 16): ripples stretched into streaks along fast water, 0 = round (Fox)
-static float g_river3FlowPhase = 1.0f;      // flow look: each place runs the flow-map cycle at its own time, 0 = one cycle for the river
+static float g_river3FlowStretch = 0.0f;    // flow look (amendment 16): ripples stretched into streaks along fast water, 0 = round (Fox)
+static float g_river3FlowPhase = 0.0f;      // flow look: each place runs the flow-map cycle at its own time, 0 = one cycle for the river
 static int g_river3Profile = 1;             // GPU timestamps around river v3's own work, in the log (river3_profile)
 static int g_river3Debug = 0;               // 0 = the look (foam, streaks), 1 depth, 2 speed, 3 Froude, 4 kind, 5 Bernoulli, 6 authored flow, 12 foam
 static float g_river3Foam = 0.8f;           // foam / whitewater drawn (0 = none, 1 = strong)
