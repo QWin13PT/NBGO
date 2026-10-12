@@ -398,6 +398,8 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "river3_ripples", &g_river3Ripples, 0.0f },
     { "water", "river3_fine_ripples", &g_river3FineRipples, 0.0f },
     { "water", "river3_standing_waves", &g_river3Standing, 0.0f },
+    { "water", "river3_flow_stretch", &g_river3FlowStretch, 0.0f },
+    { "water", "river3_flow_phase", &g_river3FlowPhase, 0.0f },
     { "water", "river3_fine_source", &g_river3FineSource, 0.0f },
     { "water", "caustics", &g_waterCaustics, 0.0f },
     { "water", "sim_flowmap", &g_waterSweFlowMap, 0.0f },
@@ -1213,6 +1215,12 @@ static void menu_draw_ui(void)
                         ImGui::SliderFloat("Standing waves at rocks##water", &g_river3Standing, 0.0f, 6.0f, "%.2f");
                         menu_help("Fast water running past a rock leaves a V of crests that stands still, and a hump just behind the rock. "
                             "Stronger in fast water (they grow with the speed squared): faint in slow rivers, clear in rapids. 0 = off.");
+                        ImGui::SliderFloat("Ripples stretched along fast water##water", &g_river3FlowStretch, 0.0f, 3.0f, "%.2f");
+                        menu_help("Ripples are drawn out into streaks along the current where the water runs fast, and stay round where "
+                            "it is slow. 0 = round everywhere (Fox).");
+                        ImGui::SliderFloat("Ripple cycle varies by place##water", &g_river3FlowPhase, 0.0f, 1.0f, "%.2f");
+                        menu_help("The moving ripple pattern is renewed every second; with this each part of the river renews at its own "
+                            "time, so the whole river does not pulse together. 0 = all at once (as before).");
                         ImGui::SliderFloat("Fine ripples: how strongly legs make them##water", &g_river3FineSource, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Wake from bodies in the water##water", &g_river3WaveSource, 0.0f, 0.6f, "%.2f");
                         ImGui::SliderFloat("Wave damping##water", &g_river3WaveDamp, 0.3f, 4.0f, "%.2f");

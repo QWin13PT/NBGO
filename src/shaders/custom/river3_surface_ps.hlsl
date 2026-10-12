@@ -177,6 +177,17 @@ float3 R3FlowNormal(float2 base, float scale, float2 uvDelta0, float2 uvDelta1, 
     float z = saturate(1.0 - dot(xy, xy)) + 0.0001;
     return float3(xy, z * rsqrt(z));
 }
+
+// the same with explicit uv gradients (gx, gy of uvDelta): the stretched flow look samples per 3 m cell, and the hardware
+// derivatives jump where neighbouring pixels of a quad belong to different cells (thin seams of the wrong mip level)
+float3 R3FlowNormalGrad(float2 base, float scale, float2 uvDelta0, float2 uvDelta1, float w0, float w1, float2 shiftB, float2 gx, float2 gy)
+{
+    float2 ta = g_fxNormal.SampleGrad(g_samplerLinearWrap, base + scale * uvDelta0, scale * gx, scale * gy).wy * 2.0 - 1.0;
+    float2 tb = g_fxNormal.SampleGrad(g_samplerLinearWrap, base + shiftB + scale * uvDelta1, scale * gx, scale * gy).wy * 2.0 - 1.0;
+    float2 xy = (ta * w0 + tb * w1) * rsqrt(w0 * w0 + w1 * w1);
+    float z = saturate(1.0 - dot(xy, xy)) + 0.0001;
+    return float3(xy, z * rsqrt(z));
+}
 #endif
 
 float4 main(RiverIn i) : SV_Target0
@@ -214,19 +225,76 @@ float4 main(RiverIn i) : SV_Target0
         float2 ab = float2(solved.x * dPdy.z - dPdy.x * solved.y, dPdx.x * solved.y - dPdx.z * solved.x) / det;
         float2 uvVel = clamp(dUdx * ab.x + dUdy * ab.y, -4.0, 4.0);   // uv units per second (the clamp only guards degenerate derivatives)
         const float period = 2.0;
-        float ph0 = frac(r4.w / period);
-        float ph1 = frac(r4.w / period + 0.5);
+        float tph = r4.w / period;
+        if (r12.y > 0.0)
+        {
+            // flow look (ADR-0037 amendment 16): each place runs the cycle at its own time (smooth noise over ~16 m), so the
+            // ripples do not all fade and jump together every second
+            tph += r12.y * WValueNoise(xzw * 0.06 + 17.0);
+        }
+        float ph0 = frac(tph);
+        float ph1 = frac(tph + 0.5);
         float w0 = 1.0 - abs(2.0 * ph0 - 1.0);
         float w1 = 1.0 - w0;
         float2 d0 = uv0 - uvVel * (ph0 * period);
         float2 d1 = uv0 - uvVel * (ph1 * period);
-        float3 f0 = R3FlowNormal(float2(0.13, 0.71), g_mat[6].x, d0, d1, w0, w1, float2(0.37, 0.19));
-        float3 f1 = R3FlowNormal(float2(0.43, 0.29), g_mat[6].y * 0.97, d0, d1, w0, w1, float2(0.23, 0.41));
-        ln = normalize(lerp(ln, normalize(f0 + f1), flowFollow));
+        float3 flowN;
+        if (r12.x > 0.0)
+        {
+            // flow look: the ripples stretch into streaks along fast water (up to 1 + 1.5 r12.x times longer at 2.5 m/s), round
+            // in slow water. Directional flow: 3 m cells, each stretches the pattern about its own centre along its own current
+            // (one axis for the whole river would warp the pattern where the river turns), the four nearest cells blended.
+            float2 gp = xzw / 3.0 - 0.5;
+            float2 gi = floor(gp);
+            float2 gf = gp - gi;
+            float3 acc = 0.0;
+            [unroll]
+            for (int cc = 0; cc < 4; ++cc)
+            {
+                float2 cw = (gi + float2(cc & 1, cc >> 1) + 0.5) * 3.0;
+                float2 cv = g_r3Flow.SampleLevel(g_samplerLinearWrap, cw / (RN * r0.x), 0).xy;
+                float sp = length(cv);
+                float sh = 1.0 - 1.0 / (1.0 + r12.x * 1.5 * saturate((sp - 0.1) / 2.4));   // share of the length removed along the flow
+                float2 fdir = cv * rsqrt(max(sp * sp, 1e-8));
+                // world xz vector to uv vector (the same map as the velocity above)
+                float2 rel = cw - xzw;
+                float2 abD = float2(fdir.x * dPdy.z - dPdy.x * fdir.y, dPdx.x * fdir.y - dPdx.z * fdir.x) / det;
+                float2 abC = float2(rel.x * dPdy.z - dPdy.x * rel.y, dPdx.x * rel.y - dPdx.z * rel.x) / det;
+                float2 uvDir = dUdx * abD.x + dUdy * abD.y;
+                uvDir *= rsqrt(max(dot(uvDir, uvDir), 1e-12));
+                float2 uvC = uv0 + dUdx * abC.x + dUdy * abC.y;   // uv at the cell centre
+                float2 e0 = d0 - uvDir * (dot(d0 - uvC, uvDir) * sh);
+                float2 e1 = d1 - uvDir * (dot(d1 - uvC, uvDir) * sh);
+                float2 gx = dUdx - uvDir * (dot(dUdx, uvDir) * sh);   // uv gradients stretched like the coordinates
+                float2 gy = dUdy - uvDir * (dot(dUdy, uvDir) * sh);
+                float3 g0 = R3FlowNormalGrad(float2(0.13, 0.71), g_mat[6].x, e0, e1, w0, w1, float2(0.37, 0.19), gx, gy);
+                float3 g1 = R3FlowNormalGrad(float2(0.43, 0.29), g_mat[6].y * 0.97, e0, e1, w0, w1, float2(0.23, 0.41), gx, gy);
+                float3 g = normalize(g0 + g1);
+                // a stretched bump is that much less steep along the flow (direction in the normal map frame from the tangents)
+                float2 un = float2(dot(i.tbn0.xz, fdir), dot(i.tbn1.xz, fdir));
+                un *= rsqrt(max(dot(un, un), 1e-12));
+                g.xy -= un * (dot(g.xy, un) * sh);
+                float wgt = ((cc & 1) ? gf.x : 1.0 - gf.x) * ((cc >> 1) ? gf.y : 1.0 - gf.y);
+                acc += normalize(g) * wgt;
+            }
+            flowN = normalize(acc);
+        }
+        else
+        {
+            float3 f0 = R3FlowNormal(float2(0.13, 0.71), g_mat[6].x, d0, d1, w0, w1, float2(0.37, 0.19));
+            float3 f1 = R3FlowNormal(float2(0.43, 0.29), g_mat[6].y * 0.97, d0, d1, w0, w1, float2(0.23, 0.41));
+            flowN = normalize(f0 + f1);
+        }
+        ln = normalize(lerp(ln, flowN, flowFollow));
     }
 #endif
     float3 Npre = ln.x * i.tbn0 + ln.y * i.tbn1 + ln.z * i.tbn2;   // world normal before the ripple
     float3 N = Npre;
+#if MGSVCS_RIVER_V3 && MGSVCS_R3_FLOW_DEBUG
+    // debug (emulator): 1 = relief of the flow-following ripples lit from one side, 2 = solved flow direction (r = +x, g = +z)
+    return MGSVCS_R3_FLOW_DEBUG == 1 ? float4(saturate(0.5 + 3.0 * dot(Npre.xz, float2(0.7071, 0.7071))).xxx, 1.0)
+                                     : float4(saturate(0.5 + 0.5 * solved.xy / max(length(solved.xy), 0.05)), saturate(length(solved.xy) / 3.0), 1.0);
+#endif
 #if MGSVCS_RIVER_RIPPLE
     {
         float2 sUV = pixel / g_renderInfo.xy;

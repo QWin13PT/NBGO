@@ -42,7 +42,8 @@ static float g_river3FineRipples = 6.0f;    // fine ripples (4 cm grid round the
 static float g_river3FineSource = 1.0f;     // how strongly legs make those ripples (x 12 mm of water level per full change of contact)
 static float g_river3Standing = 2.0f;       // standing waves at rocks: V of crests + hump behind the rock (river_stand_cs.hlsl, ADR-0037
                                             // amendment 15); gain of their tilt, 0 = off (the passes do not run)
-static float g_river3Plunge = 0.0f;         // waterfall plunge (reverted 2026-10-12 with the river back to 9 Oct: no shader reads it)
+static float g_river3FlowStretch = 1.0f;    // flow look (amendment 16): ripples stretched into streaks along fast water, 0 = round (Fox)
+static float g_river3FlowPhase = 1.0f;      // flow look: each place runs the flow-map cycle at its own time, 0 = one cycle for the river
 static int g_river3Profile = 1;             // GPU timestamps around river v3's own work, in the log (river3_profile)
 static int g_river3Debug = 0;               // 0 = the look (foam, streaks), 1 depth, 2 speed, 3 Froude, 4 kind, 5 Bernoulli, 6 authored flow, 12 foam
 static float g_river3Foam = 0.8f;           // foam / whitewater drawn (0 = none, 1 = strong)
@@ -740,7 +741,8 @@ static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
     c[45] = 0.3f;                       // water depth for the dispersion (m): ripples are deep-water waves at river depths anyway
     c[46] = 0.2f;                       // damping (1/s): rings last a few seconds in calm water
     c[47] = 0.012f * g_river3FineSource;   // water level moved per full change of contact (m)
-    c[48] = g_river3Plunge;             // r12.x: waterfall plunge (foam + churn at the foot of a drop)
+    c[48] = g_river3FlowStretch;        // r12.x: flow look, ripples stretched along fast water (river3_surface_ps)
+    c[49] = g_river3FlowPhase;          // r12.y: flow look, flow-map cycle offset by place
 }
 
 // Fine ripples (river_ripple_cs): need their shaders and textures and the surface shader (they are drawn as its normal detail)
@@ -1785,7 +1787,8 @@ static int river3_ini_line(const char* line, const char* val)
     else if (strstr(line, "river3_wave_damp")) g_river3WaveDamp = water_clampf(val, 0.3f, 4.0f);
     else if (strstr(line, "river3_wet")) g_river3Wet = water_clampf(val, 0.0f, 2.0f);
     else if (strstr(line, "river3_standing_waves")) g_river3Standing = water_clampf(val, 0.0f, 6.0f);
-    else if (strstr(line, "river3_plunge")) g_river3Plunge = water_clampf(val, 0.0f, 3.0f);
+    else if (strstr(line, "river3_flow_stretch")) g_river3FlowStretch = water_clampf(val, 0.0f, 3.0f);
+    else if (strstr(line, "river3_flow_phase")) g_river3FlowPhase = water_clampf(val, 0.0f, 1.0f);
     else if (strstr(line, "river3_debug")) { int n = atoi(val); g_river3Debug = n < 0 ? 0 : (n > 12 ? 12 : n); }   // 1-6 and 12 views, 7-11 developer tests
     return 1;
 }
