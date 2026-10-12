@@ -50,6 +50,8 @@ set EMU_TAG=_wwport
 python tests\emu\port_check.py "%OUT%\emu_%CAP2%_ours_plain.bgra" "%OUT%\emu_%CAP2%_ours_wwport.bgra"
 if errorlevel 1 set ERR=1
 set EMU_PS_HASH=
+REM back to the river surface shader (the whitewater check above left its own file set: the v3 frame was black)
+set EMU_PS_FILE=src/shaders/custom/river3_surface_ps.hlsl
 set EMU_PS_DEFS=MGSVCS_RIVER_RIPPLE=1;MGSVCS_RIVER_V3=1
 set EMU_TESS=0.12
 set EMU_RIVER3=%DUMP%
