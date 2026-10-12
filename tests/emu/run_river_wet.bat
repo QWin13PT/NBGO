@@ -26,7 +26,8 @@ set EMU_FLOW=0
 set EMU_TIME=10
 set EMU_RIVER3=%DUMP%
 set EMU_R3_DISP=0
-set EMU_R3_FOAM=1
+REM the foam (steady state on the dump) and the river surface map run only with the overlay switch
+set EMU_R3_OVERLAY=1
 set EMU_R3_WET=0
 set EMU_TAG=_wet0
 "%OUT%\water_emu.exe" %CAP% "%OUT%"

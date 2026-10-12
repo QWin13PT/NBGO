@@ -39,7 +39,8 @@ static int g_river3HideFoxSpray = 1;        // hide Fox's own liquid particles (
 static int g_river3SprayFoxLook = 1;        // river drops drawn with Fox's own liquid shader and texture (once Fox has drawn one of its own)
 static float g_river3Ripples = 1.0f;        // tilt of the waves from bodies and wakes, its own strength (the deformation gain is for rocks / legs)
 static float g_river3FineRipples = 6.0f;    // fine ripples (4 cm grid round the camera: rings when wading, the V behind a leg in a current); 0 = off
-static float g_river3FineSource = 1.0f;     // how strongly legs make those ripples (x 12 mm of water level per full change of contact)
+static float g_river3FineSource = 1.0f;
+static float g_river3Eddies = 1.0f;         // eddies behind rocks: the ripples and foam swirl in the dead water (0 = off)     // how strongly legs make those ripples (x 12 mm of water level per full change of contact)
 static int g_river3Profile = 1;             // GPU timestamps around river v3's own work, in the log (river3_profile)
 static int g_river3Debug = 0;               // 0 = the look (foam, streaks), 1 depth, 2 speed, 3 Froude, 4 kind, 5 Bernoulli, 6 authored flow, 12 foam
 static float g_river3Foam = 0.8f;           // foam / whitewater drawn (0 = none, 1 = strong)
@@ -667,7 +668,7 @@ static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
     c[40] = g_river3Spray;
     c[41] = g_river3Ripples;
     c[42] = 1.5e-4f;                    // fine ripples: extra damping of short waves (m^2/s, like a viscosity): x k^2
-    c[43] = 0.0f;
+    c[43] = g_river3Eddies;             // r10.w: eddies behind obstacles (river_common.hlsli R3EddyVel)
     c[44] = river3_ripples_on() ? g_river3FineRipples : 0.0f;   // 0: obs_main marks no ripple contact, the surface shader reads none
     c[45] = 0.3f;                       // water depth for the dispersion (m): ripples are deep-water waves at river depths anyway
     c[46] = 0.2f;                       // damping (1/s): rings last a few seconds in calm water
@@ -1686,6 +1687,7 @@ static int river3_ini_line(const char* line, const char* val)
     else if (strstr(line, "river3_wave_source")) g_river3WaveSource = water_clampf(val, 0.0f, 0.6f);
     else if (strstr(line, "river3_wave_damp")) g_river3WaveDamp = water_clampf(val, 0.3f, 4.0f);
     else if (strstr(line, "river3_wet")) g_river3Wet = water_clampf(val, 0.0f, 2.0f);
+    else if (strstr(line, "river3_eddies")) g_river3Eddies = water_clampf(val, 0.0f, 3.0f);
     else if (strstr(line, "river3_debug")) { int n = atoi(val); g_river3Debug = n < 0 ? 0 : (n > 12 ? 12 : n); }   // 1-6 and 12 views, 7-11 developer tests
     return 1;
 }

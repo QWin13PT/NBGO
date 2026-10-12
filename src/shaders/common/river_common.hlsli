@@ -99,6 +99,59 @@ float4 RiverCell(int2 c)
 }
 #endif
 
+// ---- eddies (water review 2026-10-12, visual item F; ADR-0037 amendment 12). Behind a rock the solved current is dead water
+// (the solver's wake term), but real water there swirls: vortices shed by the obstacle drift downstream and slowly turn. The swirl
+// is the curl of a smooth noise stream function (divergence free, so it moves ripples and foam around without piling them up),
+// drifting with the free stream, scaled by how much slower the solved flow is than the authored one (the wake) and by the free
+// stream speed. Used by river3_surface_ps.hlsl (the flow-following ripples) and river_foam_cs.hlsl (foam advection), identically.
+// r10.w = strength (0 = off).
+float R3Hash3(float3 p)
+{
+    p = frac(p * 0.1031);
+    p += dot(p, p.zyx + 31.32);
+    return frac((p.x + p.y) * p.z);
+}
+
+float R3Noise3(float3 p)
+{
+    float3 i = floor(p);
+    float3 f = p - i;
+    f = f * f * (3.0 - 2.0 * f);
+    float a = lerp(lerp(R3Hash3(i), R3Hash3(i + float3(1, 0, 0)), f.x), lerp(R3Hash3(i + float3(0, 1, 0)), R3Hash3(i + float3(1, 1, 0)), f.x), f.y);
+    float b = lerp(lerp(R3Hash3(i + float3(0, 0, 1)), R3Hash3(i + float3(1, 0, 1)), f.x),
+                   lerp(R3Hash3(i + float3(0, 1, 1)), R3Hash3(i + float3(1, 1, 1)), f.x), f.y);
+    return lerp(a, b, f.z);
+}
+
+float R3EddyPsi(float2 p, float t)
+{
+    return R3Noise3(float3(p * 0.9, t * 0.35)) + 0.5 * R3Noise3(float3(p * 2.1 + 7.3, t * 0.6 + 3.1));
+}
+
+// How dead the water is here (0 = free stream, 1 = still behind an obstacle), from the solved (v) and authored (a) flow.
+float R3Wake(float2 v, float2 a)
+{
+    float sa = length(a);
+    float w = saturate(1.0 - length(v) / max(sa, 1e-3));
+    return w * w * saturate((sa - 0.2) / 0.3);
+}
+
+// Swirl velocity (m/s, world xz) to add to the solved flow at xz.
+float2 R3EddyVel(float2 xz, float2 v, float2 a, float time)
+{
+    float wake = R3Wake(v, a) * r10.w;
+    if (wake < 0.01)
+    {
+        return 0.0;
+    }
+    float2 p = xz - a * (time * 0.5);    // shed vortices drift downstream at about half the free stream
+    const float e = 0.12;
+    float psi = R3EddyPsi(p, time);
+    float dx = (R3EddyPsi(p + float2(e, 0.0), time) - psi) / e;
+    float dz = (R3EddyPsi(p + float2(0.0, e), time) - psi) / e;
+    return float2(dz, -dx) * (length(a) * 0.45 * wake);
+}
+
 // Cell kinds in geom.y
 #define KIND_NONE 0.0       // no river mesh here
 #define KIND_WATER 1.0

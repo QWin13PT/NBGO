@@ -464,7 +464,8 @@ int main(int argc, char** argv)
                 getenv("EMU_R3_WW") ? (float)atof(getenv("EMU_R3_WW")) : 1.0f,
                 getenv("EMU_R3_SKY") ? (float)atof(getenv("EMU_R3_SKY")) : 0.35f, foamAmt,
                 getenv("EMU_R3_SSR") ? (float)atof(getenv("EMU_R3_SSR")) : 0.8f,   // r9: Fox whitewater, sky share of the reflection, amount, reflections
-                1.0f, getenv("EMU_R3_RIPPLES") ? (float)atof(getenv("EMU_R3_RIPPLES")) : 1.0f, 0.0f, 0.0f,   // r10: spray, ripples
+                1.0f, getenv("EMU_R3_RIPPLES") ? (float)atof(getenv("EMU_R3_RIPPLES")) : 1.0f, 0.0f,
+                getenv("EMU_R3_EDDY") ? (float)atof(getenv("EMU_R3_EDDY")) : 0.0f,   // r10: spray, ripples, -, eddies (EMU_R3_EDDY)
                 getenv("EMU_R3_RIP") ? (getenv("EMU_R3_RIPGAIN") ? (float)atof(getenv("EMU_R3_RIPGAIN")) : 6.0f) : 0.0f,
                 0.35f, 0.35f, 0.012f };   // r11: fine ripples (normal gain only matters here: the field is loaded, not simulated)
             if (getenv("EMU_R3_RIP"))

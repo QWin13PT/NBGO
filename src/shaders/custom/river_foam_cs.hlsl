@@ -43,6 +43,9 @@ void main(uint3 id : SV_DispatchThreadID)
     float4 f = g_flowIn.Load(int3(t, 0));
     float dt = r5.y;
     float speed = length(f.xy);
+    // eddies behind obstacles (river_common.hlsli): the foam swirls in the dead water and lingers there, as it does behind real rocks
+    float wake = R3Wake(f.xy, G.zw) * r10.w;
+    f.xy += R3EddyVel(CellCentre(c), f.xy, G.zw, r4.w);
     // Cells within 3 of the window border were not in last frame's window (the camera moved): their texel holds foam from
     // 256 cells away. They start empty.
     int2 d = c - lo;
@@ -53,7 +56,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float2 fr = p - float2(i0);
     float a = lerp(FoamAt(i0, lo), FoamAt(i0 + int2(1, 0), lo), fr.x);
     float b = lerp(FoamAt(i0 + int2(0, 1), lo), FoamAt(i0 + int2(1, 1), lo), fr.x);
-    float tau = min(max(r6.y, 0.1), 3.0 / max(speed, 0.25));
+    float tau = min(max(r6.y, 0.1), 3.0 / max(speed, 0.25)) * (1.0 + 1.5 * saturate(wake));
     float F = fresh ? 0.0 : lerp(a, b, fr.y) * exp(-dt / tau);
 
     // impact on a static obstacle

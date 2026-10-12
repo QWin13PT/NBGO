@@ -711,6 +711,14 @@ Constant-buffer sizes cb0/cb2/cb5 match the Nexus 2615 source exactly. Render si
 
 **VERIFIED (fxc, same load):** the GI combine compiles in 65 s without the wet branch and 67 s with it; alone it takes ~40 s (the combine is already the slowest shader the plugin compiles at start).
 
+### River eddies (2026-10-12)
+
+**VERIFIED (river dump of the Africa walking capture):** authored speed on the water cells p50 1.0 m/s (p95 1.5), solved speed p50 0.94 (p5 0.08); the wake indicator `(1 - |v|/|a|)^2` is above 0.2 on 1 862 of 12 094 water cells: behind the boulders, along the banks (bank taper) and behind Snake (counted as an obstacle in the dump).
+
+**VERIFIED (emulator):** the frame emulator builds river v3's surface map (water fraction, tilt, foam) only with `EMU_R3_OVERLAY` set; without it the surface shader's flow-following, deformation and foam are all off (`surf.z` = 0). `EMU_R3_FOAM` is not a switch (the foam runs with the overlay unless `EMU_R3_NOFOAM`). With it: eddies change 11.6 % of the still frame. The wet-bank test (`tests/emu/run_river_wet.bat`) had run without foam for this reason; rerun with it: 8.7 % of the frame changes with the water hidden (was 6.4 %), wet top median 11 cm, p95 15 cm, max 52 cm (the boulders the current throws foam at).
+
+
+
 
 
 

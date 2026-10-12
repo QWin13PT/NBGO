@@ -41,6 +41,7 @@ Texture2D g_fxDepth : register(t13);
 Texture2D g_fxShadow : register(t14);
 #if MGSVCS_RIVER_V3
 Texture2D<float4> g_r3Flow : register(t16);
+Texture2D<float4> g_r3Geom : register(t18);   // x depth, y kind, zw authored flow (for the eddies' wake)
 Texture2D<float4> g_r3Surf : register(t20);
 Texture2D<float4> g_r3Rip : register(t21);    // fine ripples (river_ripple_cs): x height (m; z 0), 4 cm texels, 20.48 m toroidal
 // The sun pass's shadow filter on the water (b9 = the sun settings; unbound = Fox's one tap, so the port check stays exact)
@@ -168,10 +169,24 @@ float4 main(RiverIn i) : SV_Target0
     float flowFollow = saturate(r7.z * waterFrac * 1.5);
     float det = dPdx.x * dPdy.z - dPdy.x * dPdx.z;
     flowFollow *= abs(det) > 1e-9 ? 1.0 : 0.0;
+#if MGSVCS_R3_EDDY_DEBUG
+    {
+        // debug: r = eddy speed (m/s, x 2), g = wake (dead water), b = flow-following weight
+        float2 authD = g_r3Geom.SampleLevel(g_samplerLinearWrap, wuv, 0).zw;
+        return float4(saturate(length(R3EddyVel(xzw, solved.xy, authD, r4.w)) * 2.0), R3Wake(solved.xy, authD), flowFollow, 1.0);
+    }
+#endif
     if (flowFollow > 0.0)
     {
+        // eddies behind obstacles (river_common.hlsli R3EddyVel): the ripples swirl in the dead water instead of standing still
+        float2 vEff = solved.xy;
+        if (r10.w > 0.0)
+        {
+            float2 auth = g_r3Geom.SampleLevel(g_samplerLinearWrap, wuv, 0).zw;
+            vEff += R3EddyVel(xzw, solved.xy, auth, r4.w);
+        }
         // the solved velocity in uv units: pattern coordinates move by J^-1 v, J = d world / d uv from the screen derivatives
-        float2 ab = float2(solved.x * dPdy.z - dPdy.x * solved.y, dPdx.x * solved.y - dPdx.z * solved.x) / det;
+        float2 ab = float2(vEff.x * dPdy.z - dPdy.x * vEff.y, dPdx.x * vEff.y - dPdx.z * vEff.x) / det;
         float2 uvVel = clamp(dUdx * ab.x + dUdy * ab.y, -4.0, 4.0);   // uv units per second (the clamp only guards degenerate derivatives)
         const float period = 2.0;
         float ph0 = frac(r4.w / period);
