@@ -78,6 +78,8 @@ class Scene:
         self.rts = {}       # eid -> (rid, fmt, w, h, file)
         self.geom = []      # dicts
         self.main_depth = self.sun_atlas = 0
+        self.mod_active = False   # capture taken with our plugin active (ADR-0040 U2)
+        self.mode = "fox"
         for line in open(os.path.join(folder, "scene.txt")):
             f = line.split()
             if not f:
@@ -94,6 +96,10 @@ class Scene:
                 self.srvs.setdefault(int(f[1]), {})[int(f[2])] = (f[3], int(f[4]), f[5], int(f[6]))
             elif k == "RT":
                 self.rts[int(f[1])] = (int(f[2]), f[3], int(f[4]), int(f[5]), f[6])
+            elif k == "MODE":
+                self.mode = f[1]   # fox / legacy / unified (ADR-0040 U2 capture cycle)
+            elif k == "MOD_ACTIVE":
+                self.mod_active = int(f[1]) != 0
             elif k == "MAIN_DEPTH":
                 self.main_depth = int(f[1])
             elif k == "SUN_ATLAS":

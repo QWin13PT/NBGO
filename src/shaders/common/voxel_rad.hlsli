@@ -4,9 +4,10 @@
 // Three buffers (raw):
 //   accum   (per frame, cleared): 10 uints per cell = lit r,g,b, count, albedo r,g,b, normal+1 x,y,z (all fixed point x256)
 //           from this frame's visible pixels (voxel_rad_inject_cs.hlsl).
-//   surface (persistent, world-locked): uint4 per SLOT = albedo rgb8, octahedral normal 2 x 16 bit, world tag, valid.
+//   surface (persistent, world-locked): 32 bytes per SLOT = uint4 albedo rgb8, octahedral normal 2 x 16 bit, world tag, valid;
+//           uint4 remembered ambient (f16 rgb: Fox's light minus our direct part, measured on screen), -, -, known.
 //           Slots are addressed toroidally (world cell mod grid size) and tagged with the world "lap", so moving the window
-//           never needs a copy and a stale slot is recognised. Surface data only (colour, direction), never light.
+//           never needs a copy and a stale slot is recognised. Surface data plus the slowly varying ambient; direct light is never stored.
 //   lit     (per frame): uint2 per cell = light leaving the surface (f16 rgb) computed by voxel_light_cs.hlsl.
 #define VR_DX 64
 #define VR_DY 32

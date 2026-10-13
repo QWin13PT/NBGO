@@ -149,6 +149,9 @@ public:
     // 0..1: how strongly DLAA trusts the current frame on Fox's moving-object pixels
     // (object velocity r > 0). Hides smear from 8-bit object motion; costs some smoothing there.
     void SetObjectBias(float v) { object_bias_ = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
+    // DLSS model for DLAA: 0 = NVIDIA's default (K), 11 = K, 12 = L, 13 = M (DLSS 4.5, FP8: RTX 40+).
+    // pt-pc (P.T. port, MIT, docs/upscaling.md) measured M trailing a moving light far less than K in DLAA.
+    void SetPreset(unsigned v) { preset_ = v; }
 
     bool Failed() const { return failed_; }
     unsigned long long Evaluations() const { return evaluations_; }
@@ -314,9 +317,14 @@ public:
         cb[22] = jitterObjectFix ? 1.0f : 0.0f;
         if (jittered != last_jittered_)
         {
-            reset = true;
+            // No reset: a frame at jitter (0,0) is one more valid sample. Resetting here wiped the history on
+            // every hitch (2026-10-11: 21 flips in 60 s).
             last_jittered_ = jittered;
-            Log(jittered ? "mgsvcs_core: dlaa jitter on" : "mgsvcs_core: dlaa jitter off");
+            ++flips_;
+            if (flips_ <= 20)
+            {
+                Log(jittered ? "mgsvcs_core: dlaa jitter on" : "mgsvcs_core: dlaa jitter off");
+            }
         }
         if (precise)
         {
@@ -354,6 +362,7 @@ public:
 
         if (!feature_)
         {
+            NVSDK_NGX_Parameter_SetUI(params_, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA, preset_);
             NVSDK_NGX_DLSS_Create_Params cp = {};
             cp.Feature.InWidth = w_;
             cp.Feature.InHeight = h_;
@@ -366,7 +375,10 @@ public:
             {
                 return NgxFail("create DLAA feature", r);
             }
-            Log("mgsvcs_core: dlaa feature created");
+            char pl[96];
+            sprintf_s(pl, sizeof(pl), "mgsvcs_core: dlaa feature created (preset %s)",
+                preset_ == 11 ? "K" : preset_ == 12 ? "L" : preset_ == 13 ? "M" : "default");
+            Log(pl);
             reset = true;
         }
         NVSDK_NGX_D3D11_DLSS_Eval_Params ep = {};
@@ -638,6 +650,7 @@ private:
     }
 
     LogFn log_;
+    unsigned preset_ = 0;
     bool motion_deadzone_ = true;
     bool failed_ = false;
     unsigned long long evaluations_ = 0;
@@ -650,6 +663,7 @@ private:
     bool last_precise_ = false;
     int last_exact_ = -1;
     bool last_jittered_ = false;
+    unsigned flips_ = 0;
     ID3D11VertexShader* blit_vs_ = nullptr;
     ID3D11PixelShader* blit_ps_ = nullptr;
     UINT w_ = 0, h_ = 0;

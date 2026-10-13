@@ -1,0 +1,253 @@
+rdc_find_ground capture=C:\Users\Miguel\Desktop\MGSV Modding\captures\inbox\materials-frame3483.rdc
+draws=1964 full_width=1920
+
+=== PASS TIMELINE (consecutive draws with the same targets), up to the combine ===
+EID     66-    66 draws=    1      rt=[1710:512x256:R16G16B16A16_TYPELESS] ds=-
+                     VS=d031b60858aca055 VolFog_TppVolFog_vs.hlsl           PS=55224d23bf5545d7 VolFog_TppVolFog_ps.hlsl                 n=1 idx=768 blend=0 zwrite=True
+        first EID 66
+        views=R16G16B16A16_FLOAT  
+EID    127- 10406 draws= 1217 FULL rt=[2268:1920x1080:B8G8R8A8_TYPELESS, 2271:1920x1080:B8G8R8A8_TYPELESS, 2274:1920x1080:B8G8R8A8_TYPELESS] ds=2253:1920x1080:D32S8_TYPELESS
+    terrain depth    VS=d5c49820e663fd0e NewTerrain_Depth_vs.hlsl           PS=f8cd8ae4c72bd212 NewTerrain_Depth_ps.hlsl                 n=132 idx=153576 blend=0 zwrite=True
+        first EID 127
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  
+                     VS=a2e70cc2c615ba22 fox3ddf_blin_vs.hlsl               PS=216ecb4da0982682 fox3ddf_blin_ps.hlsl                     n=93 idx=26340 blend=0 zwrite=True
+        first EID 720
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=5cd3d33a63de9060 fox3ddf_blin_ly_sbl_2snm_nu_vs.hls PS=709aad56cac3109a fox3ddf_blin_ly_sbl_2snm_nu_ps.hlsl      n=10 idx=4539 blend=0 zwrite=True
+        first EID 734
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=34744691a6784f25 tpp3ddf_MetalicBacteria_vr_vs.hlsl PS=a7a8dc1baf0f5760 tpp3ddf_MetalicBacteria_vr_ps.hlsl       n=1 idx=10128 blend=0 zwrite=True
+        first EID 754
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=403727cbed769beb fox3ddf_blin_layer_mul_vs.hlsl     PS=e5b3cfd062f48714 fox3ddf_blin_layer_mul_ps.hlsl           n=3 idx=3051 blend=0 zwrite=True
+        first EID 772
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=144eeb48ca194209 fox3ddf_blin_2mt_vs.hlsl           PS=201cb0130c9882f8 fox3ddf_blin_2mt_ps.hlsl                 n=1 idx=858 blend=0 zwrite=True
+        first EID 790
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=4a96768bb7628d63 fox3ddf_blin_2mt_vr_vs.hlsl        PS=f421f5c5bce62fb3 fox3ddf_blin_2mt_vr_ps.hlsl              n=6 idx=1836 blend=0 zwrite=True
+        first EID 848
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=1d35782b04341897 fox3ddf_blin_2mt_layerm_vr_vs.hlsl PS=915d8372cc5772b9 fox3ddf_blin_2mt_layerm_vr_ps.hlsl       n=1 idx=336 blend=0 zwrite=True
+        first EID 873
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=655afa06095c6a5d fox3ddf_blin_2mt_layerm_vs.hlsl    PS=10cb6cbe6d7ea296 fox3ddf_blin_2mt_layerm_ps.hlsl          n=2 idx=1689 blend=0 zwrite=True
+        first EID 891
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=9e23b39845513726 fox3ddf_blin_4mt_vr_vs.hlsl        PS=4f6b2adf6660bc06 fox3ddf_blin_4mt_vr_ps.hlsl              n=4 idx=3042 blend=0 zwrite=True
+        first EID 941
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=18d0a0d76dc5b137 fox3ddf_skin_tension_dirty_vs.hlsl PS=383dea6b53d9bf9b fox3ddf_skin_tension_dirty_ps.hlsl       n=13 idx=11826 blend=0 zwrite=True
+        first EID 993
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=49c95a90ea5ce059 fox3ddf_blin_dirty_vs.hlsl         PS=0d1b1fe1299cf4a7 fox3ddf_blin_dirty_ps.hlsl               n=7 idx=4197 blend=0 zwrite=True
+        first EID 1047
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=e9eb2d84fc805a18 fox3ddf_skin_vs.hlsl               PS=f584c2d64814d826 fox3ddf_skin_ps.hlsl                     n=2 idx=1686 blend=0 zwrite=True
+        first EID 1064
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=7616cf2cb31c8ea3 fox3ddf_eye_vr_vs.hlsl             PS=d0d56994bd2ac2ef fox3ddf_eye_vr_ps.hlsl                   n=1 idx=540 blend=0 zwrite=True
+        first EID 1077
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=721c1351632f4ebc fox3ddf_blin_incidence_vs.hlsl     PS=b8c2be8faec8e647 fox3ddf_blin_incidence_ps.hlsl           n=3 idx=2514 blend=0 zwrite=True
+        first EID 1189
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=d5818dec35a9ca03 fox3ddf_skin_vr_vs.hlsl            PS=087e8d5322d850be fox3ddf_skin_vr_ps.hlsl                  n=1 idx=144 blend=0 zwrite=True
+        first EID 1206
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=5fd2b66168115f4d fox3ddf_blin_3mt_dirty_vr_vs.hlsl  PS=04ebc51f10641a30 fox3ddf_blin_3mt_dirty_vr_ps.hlsl        n=2 idx=6648 blend=0 zwrite=True
+        first EID 1267
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=bb1e3bb2c9e1fa95 fox3ddf_blin_ic_lyb_tn_3mt_dt_vr_v PS=27fd1aa6e5146a68 fox3ddf_blin_ic_lyb_tn_3mt_dt_vr_ps.hlsl n=7 idx=4833 blend=0 zwrite=True
+        first EID 1285
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=d2ba051243e94b9c fox3ddf_blin_2mt_dirty_vr_vs.hlsl  PS=c5047dc27ee752f3 fox3ddf_blin_2mt_dirty_vr_ps.hlsl        n=1 idx=321 blend=0 zwrite=True
+        first EID 1359
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=f5a7d8bc6c2a66b8 fox3ddf_skin_dirty_vs.hlsl         PS=0e90a20170ae1c35 fox3ddf_skin_dirty_ps.hlsl               n=7 idx=8352 blend=0 zwrite=True
+        first EID 1377
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=2c3c90fe16eebe64 fox3ddf_blin_3mt_vr_vs.hlsl        PS=ace87975f2009d61 fox3ddf_blin_3mt_vr_ps.hlsl              n=6 idx=2718 blend=0 zwrite=True
+        first EID 1451
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=137b180ce1d232e3 fox3ddf_blin_subnorm_vs.hlsl       PS=3e68e4739c410e76 fox3ddf_blin_subnorm_ps.hlsl             n=49 idx=21627 blend=0 zwrite=True
+        first EID 1524
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=02767a37e7adbe98 fox3ddf_blin_4mt_layerm_vr_vs.hlsl PS=00d934df0abd4bbd fox3ddf_blin_4mt_layerm_vr_ps.hlsl       n=1 idx=2745 blend=0 zwrite=True
+        first EID 1566
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=786ce7427fe64628 fox3ddf_blin_ic_lym_sbn_dirty_vs.h PS=323ad89588cd9f94 fox3ddf_blin_ic_lym_sbn_dirty_ps.hlsl    n=19 idx=13164 blend=0 zwrite=True
+        first EID 1585
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=5e910fce4db16d49 fox3ddf_blin_layersb_subnm_mu_vs.h PS=31eb7258b444c0bd fox3ddf_blin_layersb_subnm_mu_ps.hlsl    n=22 idx=19032 blend=0 zwrite=True
+        first EID 1824
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=514254a96f693e71 fox3ddf_blin_layer_bl_2snm_vs.hlsl PS=7bd4efcca6a78e9e fox3ddf_blin_layer_bl_2snm_ps.hlsl       n=10 idx=4203 blend=0 zwrite=True
+        first EID 1960
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=6adc103e1abced74 fox3ddf_blin_layer_sbl_mu_vs.hlsl  PS=ec485e607e11735b fox3ddf_blin_layer_sbl_mu_ps.hlsl        n=1 idx=84 blend=0 zwrite=True
+        first EID 2056
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=7bb2fe7dbf8320cd fox3ddf_blin_lym_subnm_nu_vs.hlsl  PS=9eb0160f77826c1a fox3ddf_blin_lym_subnm_nu_ps.hlsl        n=163 idx=107724 blend=0 zwrite=True
+        first EID 2158
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=8563cee2f2564647 fox3ddf_blin_subnorm_nmu_vs.hlsl   PS=25d6456f87b7799f fox3ddf_blin_subnorm_nmu_ps.hlsl         n=24 idx=10122 blend=0 zwrite=True
+        first EID 2616
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=1cbc193dc28f7f74 fox3ddf_blin_layer_bl_2snm_nu_vs.h PS=e90051490ece2088 fox3ddf_blin_layer_bl_2snm_nu_ps.hlsl    n=71 idx=40875 blend=0 zwrite=True
+        first EID 3030
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=d3e3ba8a427317b8 fox3ddf_blin_subnorm_nu_vs.hlsl    PS=47a3710029508468 fox3ddf_blin_subnorm_nu_ps.hlsl          n=34 idx=6717 blend=0 zwrite=True
+        first EID 3460
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=78089ab6ff998de9 fox3ddf_blin_lym_subnm_dirty_vs.hl PS=ebcfd0e10163faed fox3ddf_blin_lym_subnm_dirty_ps.hlsl     n=4 idx=2628 blend=0 zwrite=True
+        first EID 5220
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=bff45c9a67e171ab fox3ddf_blin_layer_mul_dirty_vs.hl PS=e6fb7e8d720cfbc6 fox3ddf_blin_layer_mul_dirty_ps.hlsl     n=4 idx=2442 blend=0 zwrite=True
+        first EID 5318
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=428cf96d78d52022 fox3ddf_hair_vs.hlsl               PS=d5e8cbe4ed6207cf fox3ddf_hair_ps.hlsl                     n=3 idx=3438 blend=0 zwrite=True
+        first EID 5372
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=408396549f17e07a fox3ddf_blin_4mt_vs.hlsl           PS=7843d0b728e22f5c fox3ddf_blin_4mt_ps.hlsl                 n=1 idx=2817 blend=0 zwrite=True
+        first EID 5431
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=85c239c8fa1955d6 fox3ddf_blin_nc_vs.hlsl            PS=dcf053eddda7772b fox3ddf_blin_nc_ps.hlsl                  n=2 idx=60 blend=0 zwrite=True
+        first EID 5467
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=004ca9c1b2e89882 fox3ddf_fast_nrm_leaf_diralp_vs.hl PS=563260f391c79db0 fox3ddf_fast_nrm_leaf_diralp_ps.hlsl     n=5 idx=1566 blend=0 zwrite=True
+        first EID 5493
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=f05325bb1405a6c7 fox3ddf_translucent_diralp_nc_vs.h PS=e184a05dc6395b65 fox3ddf_translucent_diralp_nc_ps.hlsl    n=6 idx=72 blend=0 zwrite=True
+        first EID 5668
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=8a36e7a1846eff6b fox3ddf_translucent_nc_vs.hlsl     PS=1f8345d5773de1c5 fox3ddf_translucent_nc_ps.hlsl           n=20 idx=27972 blend=0 zwrite=True
+        first EID 5734
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=1bd79dceb3e4db32 fox3ddf_fast_wave2_clone_vs.hlsl   PS=6910aa19d4de79af fox3ddf_fast_wave2_clone_ps.hlsl         n=81 idx=3219 blend=0 zwrite=True
+        first EID 6013
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=889002aae6efa3cb fox3ddf_translucent_clone_vs.hlsl  PS=35cd4989ab754e69 fox3ddf_translucent_clone_ps.hlsl        n=28 idx=720 blend=0 zwrite=True
+        first EID 6030
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=f04c2b66085063ad fox3ddf_blin_clone_vs.hlsl         PS=221ccccf39f95d84 fox3ddf_blin_clone_ps.hlsl               n=6 idx=3420 blend=0 zwrite=True
+        first EID 6159
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+                     VS=73749412b5e35c99 fox3ddf_translucent_nc_clone_vs.hl PS=db78ef9aa4212dab fox3ddf_translucent_nc_clone_ps.hlsl     n=2 idx=24 blend=0 zwrite=True
+        first EID 7062
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+    terrain base     VS=63e7f14d2ee6a980 NewTerrain_PackedMaterial_vs.hlsl  PS=4ee9adc038d68116 NewTerrain_PackedMaterial_ps.hlsl        n=125 idx=110568 blend=0 zwrite=True
+        first EID 7530
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  
+    terrain base     VS=71a334cc21c89253 NewTerrain_PackedMaterial_Near_vs. PS=b712a123bdfffa62 NewTerrain_PackedMaterial_Near_ps.hlsl   n=7 idx=43008 blend=0 zwrite=True
+        first EID 7569
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  
+    DECAL            VS=b1e09acf1af0d60e fox3ddf_blin_decal_vs.hlsl         PS=f35dbee02ba20683 fox3ddf_blin_decal_ps.hlsl               n=42 idx=14418 blend=1 zwrite=False
+        first EID 8141  rt0:on/SrcAlpha>InvSrcAlpha,m7 rt1:on/SrcAlpha>InvSrcAlpha,m7 rt2:on/SrcAlpha>InvSrcAlpha,m3
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  
+    DECAL            VS=4d8a8d95c459c391 NewTerrain_Decal_vs.hlsl           PS=c0083949156c6f00 NewTerrain_Decal_ps.hlsl                 n=169 idx=13443 blend=1 zwrite=True
+        first EID 8533  rt0:on/SrcAlpha>InvSrcAlpha,m7 rt1:on/SrcAlpha>InvSrcAlpha,m7 rt2:on/SrcAlpha>InvSrcAlpha,m3
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  
+    DECAL            VS=465dbfe32c4ef407 NewTerrain_DecalOrthogonal_vs.hlsl PS=375663097f33f17b NewTerrain_DecalOrthogonal_ps.hlsl       n=7 idx=1488 blend=1 zwrite=True
+        first EID 9699  rt0:on/SrcAlpha>InvSrcAlpha,m7 rt1:on/SrcAlpha>InvSrcAlpha,m7 rt2:on/SrcAlpha>InvSrcAlpha,m3
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  
+    DECAL            VS=6b2ea949f51f48ff DecalOnModel_vs.hlsl               PS=b604358c817c57bd DecalOnModel_ps.hlsl                     n=8 idx=993 blend=1 zwrite=False
+        first EID 10346  rt0:on/SrcAlpha>InvSrcAlpha,m7 rt1:on/SrcAlpha>InvSrcAlpha,m7 rt2:on/SrcAlpha>InvSrcAlpha,m3
+        views=B8G8R8A8_UNORM,B8G8R8A8_UNORM,B8G8R8A8_UNORM  
+EID  10459- 10459 draws=    1      rt=[2298:960x540:B8G8R8A8_TYPELESS] ds=2257:960x540:D32S8_TYPELESS
+                     VS=fc6b95adc6dd8f16 DownSampleDepth_vs.hlsl            PS=865a6180420c2892 DownSampleDepth_ps.hlsl                  n=1 idx=3 blend=0 zwrite=True
+        first EID 10459
+        views=B8G8R8A8_UNORM  
+EID  10518- 11490 draws=   67 FULL rt=[2277:1920x1080:B8G8R8A8_TYPELESS] ds=2253:1920x1080:D32S8_TYPELESS
+    object velocity  VS=e2ecdca3ad9fbcda GBufferVelocity_vs.hlsl            PS=2816917a8a906472 GBufferVelocity_ps.hlsl                  n=59 idx=60366 blend=0 zwrite=False
+        first EID 10518
+        views=B8G8R8A8_UNORM  stencil ref=1 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+    object velocity  VS=54e130fd55ad719f GBufferMaskedVelocity_vs.hlsl      PS=af584845482421e8 GBufferMaskedVelocity_ps.hlsl            n=8 idx=4440 blend=0 zwrite=False
+        first EID 11383
+        views=B8G8R8A8_UNORM  stencil ref=1 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+EID  11543- 11543 draws=    1 FULL rt=[2280:1920x1080:B8G8R8A8_TYPELESS] ds=2253:1920x1080:D32S8_TYPELESS
+    camera velocity (fullscreen) VS=0872262bca57a511 MotionBlurCameraVelocity_vs.hlsl   PS=6c3754e98c3381c0 MotionBlurCameraVelocity_ps.hlsl         n=1 idx=3 blend=0 zwrite=True
+        first EID 11543
+        views=B8G8R8A8_UNORM  
+EID  11564- 11564 draws=    1      rt=[2360:960x540:B8G8R8A8_TYPELESS] ds=-
+    ao               VS=9ec1e2e2ce9f7ba2 SSAOLineIntegrals_vs.hlsl          PS=5c363c3d0a383466 SSAOLineIntegrals_ps.hlsl                n=1 idx=3 blend=0 zwrite=True
+        first EID 11564
+        views=B8G8R8A8_UNORM  
+EID  11583- 11583 draws=    1      rt=[2363:960x540:B8G8R8A8_TYPELESS] ds=-
+                     VS=05902cb138d0eb48 blur_Gaussian1D_Bilateral_X_vs.hls PS=3b519cd2a5d05a13 blur_Gaussian1D_Bilateral_X_ps.hlsl      n=1 idx=3 blend=0 zwrite=True
+        first EID 11583
+        views=B8G8R8A8_UNORM  
+EID  11596- 11596 draws=    1      rt=[2360:960x540:B8G8R8A8_TYPELESS] ds=-
+                     VS=09465f6e1b258da5 blur_Gaussian1D_Bilateral_Y_vs.hls PS=32da32effb4b8362 blur_Gaussian1D_Bilateral_Y_ps.hlsl      n=1 idx=3 blend=0 zwrite=True
+        first EID 11596
+        views=B8G8R8A8_UNORM  
+EID  11614- 11614 draws=    1 FULL rt=[2582:1920x1080:B8G8R8A8_TYPELESS] ds=-
+    ao               VS=99a43a08f0472093 SSAOAlphaToRGB_vs.hlsl             PS=5c6a1e771eacf073 SSAOAlphaToRGB_ps.hlsl                   n=1 idx=3 blend=0 zwrite=True
+        first EID 11614
+        views=B8G8R8A8_UNORM  
+EID  11675- 11774 draws=   12      rt=[1627:128x512:R16G16B16A16_TYPELESS] ds=-
+                     VS=98bd5f5122e34de3 SH_SphereMap_vs.hlsl               PS=53695f14e265f8db SH_SphereMap_ps.hlsl                     n=12 idx=36 blend=0 zwrite=True
+        first EID 11675
+        views=R16G16B16A16_FLOAT  
+EID  11828- 11828 draws=    1      rt=[1624:128x512:R16G16B16A16_TYPELESS] ds=-
+                     VS=89e0f6baa7d6c9df CopyRenderBuffer_vs.hlsl           PS=15ec856fdd2eaa32 CopyRenderBuffer_ps.hlsl                 n=1 idx=3 blend=0 zwrite=True
+        first EID 11828
+        views=R16G16B16A16_FLOAT  
+EID  11891- 12148 draws=   22      rt=[2306:960x540:R16G16B16A16_TYPELESS] ds=2257:960x540:D32S8_TYPELESS
+                     VS=bc6e225d879747d7 Stencil_Dummy_vs.hlsl              PS=27d495d68ff52a38 Stencil_Dummy_ps.hlsl                    n=11 idx=396 blend=0 zwrite=False
+        first EID 11891
+        views=R16G16B16A16_FLOAT  stencil ref=0 rmask=4 wmask=2 func=Equal pass=Keep
+                     VS=a2265ac45ec29f74 SSLighting2_SH_MultiBlend_vs.hlsl  PS=fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl        n=11 idx=396 blend=1 zwrite=True
+        first EID 11898  rt0:on/DstAlpha>One,mf
+        views=R16G16B16A16_FLOAT  stencil ref=0 rmask=2 wmask=6 func=NotEqual pass=Replace
+EID  12209- 12209 draws=    1      rt=[2568:960x540:R16G16B16A16_TYPELESS] ds=-
+                     VS=89e0f6baa7d6c9df CopyRenderBuffer_vs.hlsl           PS=15ec856fdd2eaa32 CopyRenderBuffer_ps.hlsl                 n=1 idx=3 blend=0 zwrite=True
+        first EID 12209
+        views=R16G16B16A16_FLOAT  stencil ref=0 rmask=1 wmask=1 func=AlwaysTrue pass=Replace
+EID  12226- 12226 draws=    1      rt=[2306:960x540:R16G16B16A16_TYPELESS] ds=2257:960x540:D32S8_TYPELESS
+                     VS=f101eff1f089555c SSLighting2_SH_SkyLight_Encode_vs. PS=0e9ee951836c5a19 SSLighting2_SH_SkyLight_Encode_ps.hlsl   n=1 idx=3 blend=0 zwrite=True
+        first EID 12226
+        views=R16G16B16A16_FLOAT  
+EID  12246- 12246 draws=    1 FULL rt=[2283:1920x1080:R16G16B16A16_TYPELESS, 2286:1920x1080:R16G16B16A16_TYPELESS] ds=2253:1920x1080:D32S8_TYPELESS
+                     VS=25f918031e933325 BilateralUpscale2x2_vs.hlsl        PS=21753ba508632260 BilateralUpscale2x2_ps.hlsl              n=1 idx=3 blend=0 zwrite=True
+        first EID 12246
+        views=R16G16B16A16_FLOAT,R16G16B16A16_FLOAT  
+EID  12306- 16883 draws=  468      rt=[] ds=251:2048x2048:D24S8_TYPELESS
+                     VS=24b482c10e0536eb ModelForward_ShadowOpaqueRigid_vs. PS=e32814c9a94af525 ModelForward_ShadowOpaqueRigid_ps.hlsl   n=264 idx=166173 blend=0 zwrite=True
+        first EID 12306
+        views=  
+                     VS=b79424af62b7135e ModelForward_ShadowOpaque_vs.hlsl  PS=29e94a77eb1318c0 ModelForward_ShadowOpaque_ps.hlsl        n=162 idx=161532 blend=0 zwrite=True
+        first EID 12329
+        views=  
+    terrain          VS=0ea35b0afe76650b NewTerrain_Shadow_vs.hlsl          PS=82d2e5555e600a59 NewTerrain_Shadow_ps.hlsl                n=18 idx=4536 blend=0 zwrite=True
+        first EID 12997
+        views=  
+                     VS=37ced5c3e30893f6 ModelForward_Shadow_vs.hlsl        PS=8265127419a061ee ModelForward_Shadow_ps.hlsl              n=24 idx=7350 blend=0 zwrite=True
+        first EID 13781
+        views=  
+EID  16937- 16956 draws=    3      rt=[155:128x256:R16G16B16A16_TYPELESS] ds=-
+    sun light        VS=188ed46862ef192f TPPSunLightReflectMap_vs.hlsl      PS=aa67a01aef7715ed TPPSunLightReflectMap_ps.hlsl            n=2 idx=6 blend=0 zwrite=True
+        first EID 16937
+        views=R16G16B16A16_FLOAT  
+                     VS=2703cc29fc908415 SH_FresnelMap_vs.hlsl              PS=40e08859fbe9f6bf SH_FresnelMap_ps.hlsl                    n=1 idx=3 blend=0 zwrite=True
+        first EID 16956
+        views=R16G16B16A16_FLOAT  
+EID  16980- 17005 draws=    4 FULL rt=[2283:1920x1080:R16G16B16A16_TYPELESS, 2286:1920x1080:R16G16B16A16_TYPELESS] ds=2253:1920x1080:D32S8_TYPELESS
+                     VS=fcae793172e8d21e SSLighting2_Stencil_vs.hlsl        PS=23acf2fe6df577f3 SSLighting2_Stencil_ps.hlsl              n=2 idx=39 blend=1 zwrite=False
+        first EID 16980  rt0:on/One>One,m0 rt1:on/One>One,m0
+        views=R16G16B16A16_FLOAT,R16G16B16A16_FLOAT  stencil ref=10 rmask=2 wmask=a func=NotEqual pass=Keep
+    sun light        VS=57ca6a0836f099f6 SunLight_DL_CS_ES_vs.hlsl          PS=94ebfbaef8847e35 SunLight_DL_CS_ES_ps.hlsl                n=1 idx=3 blend=1 zwrite=False
+        first EID 16989  rt0:on/One>One,mf rt1:on/One>One,mf
+        views=R16G16B16A16_FLOAT,R16G16B16A16_FLOAT  stencil ref=10 rmask=a wmask=8 func=Equal pass=Zero
+    sun light        VS=a1e8910183c6a4c7 SunLight_DL_ES_vs.hlsl             PS=ed19abbea3709f3e SunLight_DL_ES_ps.hlsl                   n=1 idx=3 blend=1 zwrite=False
+        first EID 17005  rt0:on/One>One,mf rt1:on/One>One,mf
+        views=R16G16B16A16_FLOAT,R16G16B16A16_FLOAT  stencil ref=10 rmask=a wmask=8 func=Equal pass=Zero
+EID  17026- 17026 draws=    1 FULL rt=[2574:1920x1080:R16G16B16A16_TYPELESS] ds=-
+                     VS=69e4ed98e4f3f061 CopyBuffer_vs.hlsl                 PS=6cb4a4283fde13de CopyBuffer_ps.hlsl                       n=1 idx=3 blend=0 zwrite=True
+        first EID 17026
+        views=R16G16B16A16_FLOAT  
+EID  17074- 17074 draws=    1 FULL rt=[2237:1920x1080:B8G8R8A8_TYPELESS] ds=2247:1920x1080:D32S8_TYPELESS
+    COMBINE          VS=f9766a0224a93e5e DR_VolFog_TppTonemap_vs.hlsl       PS=b94d5406d4afc98b DR_VolFog_TppTonemap_ps.hlsl             n=1 idx=3 blend=0 zwrite=True
+        first EID 17074
+        views=B8G8R8A8_SRGB  
+DONE_FIND_GROUND

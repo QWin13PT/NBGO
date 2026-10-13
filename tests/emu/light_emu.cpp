@@ -380,14 +380,18 @@ int main(int argc, char** argv)
     ID3D11PixelShader* ourPs = nullptr;
     { HRESULT hrp = g_dev->CreatePixelShader(ob->GetBufferPointer(), ob->GetBufferSize(), nullptr, &ourPs); printf("CreatePixelShader ours hr=%08lx ps=%p blob=%zu\n", hrp, (void*)ourPs, (size_t)ob->GetBufferSize()); }
 
-    float sp[8] = {
+    float sp[12] = {
         getenv("EMU_LL_STRENGTH") ? (float)atof(getenv("EMU_LL_STRENGTH")) : 0.0f,
         getenv("EMU_LL_RAY") ? (float)atof(getenv("EMU_LL_RAY")) : 6.0f,
         getenv("EMU_LL_THICK") ? (float)atof(getenv("EMU_LL_THICK")) : 0.3f,
         getenv("EMU_LL_STEPS") ? (float)atof(getenv("EMU_LL_STEPS")) : 16.0f,
         getenv("EMU_LL_BODY") ? (float)atof(getenv("EMU_LL_BODY")) : 0.3f,
         getenv("EMU_LL_BIAS") ? (float)atof(getenv("EMU_LL_BIAS")) : 0.03f,
-        getenv("EMU_LL_DEBUG") ? (float)atof(getenv("EMU_LL_DEBUG")) : 0.0f, 0.0f };
+        getenv("EMU_LL_DEBUG") ? (float)atof(getenv("EMU_LL_DEBUG")) : 0.0f, 0.0f,
+        getenv("EMU_BRDF") ? (float)atof(getenv("EMU_BRDF")) : 0.0f,
+        getenv("EMU_SKIN") ? (float)atof(getenv("EMU_SKIN")) : 0.0f,
+        getenv("EMU_BURLEY") ? (float)atof(getenv("EMU_BURLEY")) : 0.0f,
+        getenv("EMU_GRAZE") ? (float)atof(getenv("EMU_GRAZE")) : 0.0f };
     ID3D11Buffer* sunCb = MakeBuffer(std::vector<char>((char*)sp, (char*)sp + sizeof(sp)), D3D11_BIND_CONSTANT_BUFFER);
     printf("our settings: strength %.2f ray %.2f thick %.2f steps %.0f body %.2f bias %.3f\n", (double)sp[0], (double)sp[1], (double)sp[2], (double)sp[3], (double)sp[4], (double)sp[5]);
 

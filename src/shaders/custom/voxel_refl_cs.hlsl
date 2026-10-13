@@ -147,7 +147,7 @@ void main(uint3 id : SV_DispatchThreadID)
                 t += stepLen;
             }
             float3 delta = reflectance * (Lacc - (1.0 - T) * skyEst) * g_rf.x;
-            result = float4(delta, 1.0 - T);
+            result = all(delta == delta) && all(abs(delta) < 1e4) ? float4(delta, 1.0 - T) : float4(0.0, 0.0, 0.0, 0.0);   // never NaN / Inf
         }
     }
     g_out[id.xy] = result;

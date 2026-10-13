@@ -190,15 +190,20 @@ def prepare(folder, step=2):
 
     # Fox's light buffers. Each lighting event's change of the diffuse buffer, in draw order: lamps are often drawn BEFORE
     # the sun pass (night scenes), so "after the sun minus ambient" would count them as sunlight.
-    amb = s.rt(ae)[..., :3].astype(np.float64)
-    order = sorted((eid, tag) for tag, eid, _, _ in s.events if tag in ("SUN", "SUN_EXTRA", "LAMP") and eid in s.rts)
+    # with our mod in the capture (ADR-0040 U2) the ambient is the light buffer after OUR ambient passes (voxel band etc.)
+    ours_eid = s.event("AMB_OURS")
+    amb = s.rt(ours_eid if ours_eid is not None else ae)[..., :3].astype(np.float64)
+    if s.mod_active:
+        print("capture of OUR build: ambient taken after our ambient passes (event %s)" % ours_eid)
+    order = sorted((eid, tag) for tag, eid, _, _ in s.events if tag in ("SUN", "SUN_EXTRA", "LAMP", "LAMP_OURS")
+                   and eid in s.rts)
     prev = amb
     sun_d, lamp_d = np.zeros_like(amb), np.zeros_like(amb)
     lamp_delta = {}
     for eid, tag in order:
         cur = s.rt(eid)[..., :3].astype(np.float64)
         dlt = cur - prev
-        if tag == "LAMP":
+        if tag in ("LAMP", "LAMP_OURS"):
             lamp_d += dlt
             lamp_delta[eid] = float(np.abs(dlt).sum())
         else:
@@ -234,14 +239,20 @@ def prepare(folder, step=2):
 
     # lamps: every lamp draw's own constants (FINDINGS / ADR-0039 cPSLight decode), family from the shader's source name
     lamp_lines = []
+    seen_lamps = set()
     for tag, eid, psh, src in s.events:
-        if tag != "LAMP":
+        if tag not in ("LAMP", "LAMP_OURS"):
             continue
         # Fox draws each light volume twice with the same constants (a stencil-marking pass that writes no light, then the
         # lighting pass): keep only the draw that changed the light buffer
         if lamp_delta.get(eid, 1.0) <= 0.0:
             continue
         lt = s.cb(eid, "cPSLight").astype(np.float64)
+        # plugin snapshots have no light buffer per lamp: the stencil draw is dropped as an exact repeat of the lamp before it
+        key = lt[:9].tobytes()
+        if key in seen_lamps:
+            continue
+        seen_lamps.add(key)
         mat = s.cb(eid, "cPSMaterial").astype(np.float64) if "cPSMaterial" in s.cbs.get(eid, {}) else None
         if "SSLighting2_Point" in src:
             fam = 0
@@ -251,6 +262,9 @@ def prepare(folder, step=2):
             fam = 2
         elif src.startswith("Lighting_Spot"):
             fam = 3
+        elif tag == "LAMP_OURS":
+            # our local_light_ps copy (no debug names): Fox's no-shadow point lamp, or the spot (flashlight) when it has a cone
+            fam = 1 if lt.shape[0] > 7 and lt[7, 2] > 0.0 else 0
         else:
             print("lamp %d: unknown family (%s), skipped" % (eid, src))
             continue
@@ -304,6 +318,34 @@ def prepare(folder, step=2):
     sky.astype(np.float32).tofile(os.path.join(out, "sky.bin"))
     # Fox applies its AO (min(GTAO slot, line-integral AO), combine t13 .x) to all light in the combine
     fox_ao = s.srv_texture(ce, 13)[..., 0][py, px]
+    # ambient as the combine SHOWS it: Fox = ambient x AO; ours = the combine copy's own maths
+    # (b94d5406d4afc98b-ps_replace.hlsl: AO source / contact share / screen-space GI / ambient level)
+    if s.mod_active and 12 in s.cb_slots.get(ce, {}) and 14 in s.srvs.get(ce, {}):
+        P = s.cb_raw(s.cb_slots[ce][12]).astype(np.float64)   # giP0, giP1, giP2, giP3, toneP0, toneP1, shaftP0, shaftP1, vxP0
+        gi4 = s.srv_texture(ce, 14).astype(np.float64)
+        gh, gw = gi4.shape[:2]
+        g = gi4[np.minimum(py * gh // H, gh - 1), np.minimum(px * gw // W, gw - 1)]
+        gi = g[..., :3]
+        lum = gi @ np.array([0.2125, 0.7154, 0.0721])
+        gi = np.maximum(lum[..., None] + (gi - lum[..., None]) * P[2, 1], 0.0)
+        ao_bit = np.clip(1.0 - g[..., 3], 0, 1) ** P[2, 2]
+        ao_use = fox_ao if P[2, 3] < 0.5 else (ao_bit if P[2, 3] < 1.5 else fox_ao * ao_bit)
+        share = P[8, 0] if P[8, 0] > 0 else 1.0
+        ao_use = 1.0 + (ao_use - 1.0) * share
+        level = np.ones_like(ao_use)
+        if P[1, 3] > 0.5 and 16 in s.srvs.get(ce, {}):
+            dark = s.srv_texture(ce, 16)[..., 1][py, px]
+            level = np.where(dark > 0.5, P[3, 1], 1.0)
+        if P[8, 1] > 0.5:
+            gi = gi * ao_use[..., None]
+        amb_shown = ao_use[..., None] * level[..., None] * fox_amb + gi
+        print("ours as shown: AO source %d, contact share %.2f, GI mean %.4f, ambient level %.2f" % (
+            int(P[2, 3] + 0.5), share, gi[valid].sum(-1).mean(), P[3, 1]))
+    else:
+        amb_shown = fox_amb * fox_ao[..., None]
+    np.save(os.path.join(out, "amb_shown.npy"), amb_shown)
+    np.save(os.path.join(out, "mod_active.npy"), np.array([1 if s.mod_active else 0]))
+    open(os.path.join(out, "mode.txt"), "w").write(s.mode)
     for name, arr in (("fox_amb", fox_amb), ("fox_sun", fox_sun), ("fox_lamps", fox_lamps), ("valid", valid),
                       ("fox_ao", fox_ao),
                       ("px_alb", alb[py, px]), ("ndl", ndl), ("px_nrm", n), ("px_dist", np.linalg.norm(pos, axis=-1))):

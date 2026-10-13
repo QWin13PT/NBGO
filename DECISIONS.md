@@ -4,6 +4,132 @@ Architecture Decision Records. Newest first.
 
 ---
 
+## ADR-0044 — One lighting system: one owner per light term, an end-user menu, older layers archived (not removed)
+
+Date: 2026-10-13. Status: accepted (human 2026-10-13: "I don't want a raytraced + classic mode. I want to improve the lighting
+system"; on the retired layers: "Hide/archive, do not remove since we can use that info. Start step A").
+
+**Context.** By 2026-10-13 the light in a pixel could come from up to four of our layers per term (sky light: Fox x GTAO, the
+voxel AO, the voxel band, the ray sky light with takeover; bounce: SSGI, voxel RTGI, the light cache, ray bounce), each built to
+stay close to Fox so it never broke the picture, all in one ~230-control menu. Human test the same day: the ray-traced sun
+shadows and the voxel ambient tracing made the image worse.
+
+**Decision.**
+1. Five light terms, one owner each: sun (our sun pass: soft shadows, contact shadows, materials, sunlight colour from the
+   atmosphere), sky light (Fox's ambient x GTAO for now), bounce (screen-space GI; the voxel RTGI follows its switch), lamps
+   (Fox's + our lamp shadows), air (the atmosphere state: sky, fog, clouds). Reflections stay as they are (Fox + voxel
+   reflections, which the water also uses).
+2. Ray tracing is not a mode. It is evaluated per term against the current owner (offline reference + in-game A/B), sky light
+   first (step B), then bounce, then lamp shadows; a winner becomes that term's top quality level with a fallback for GPUs
+   without DXR, a loser is archived. Until then it lives only in the developer tools.
+3. Archived = off by default, still built, still in the developer tools (never deleted; the whole tree before this change is
+   tagged `archive/2026-10-13-before-menu-rework`): the voxel ambient tracing and the voxel band on it (`[voxel_gi] rt_ao = 0`),
+   the ray tracing test, the light cache, voxel path tracing, the ambient takeovers, the Unified / Legacy switch. The old
+   light shafts stay as the cheap "Sunbeams" level of Fog and sunbeams until the volumetric fog is validated.
+4. The menu a player sees is new (`src/plugin/mgsvcs_ui.h`): pages Light, Atmosphere, Water, Image, System in the game's
+   pause-menu style (photo panel colours, chromatic title, the game's font), one line of help and a cost per option, a
+   GAME / ENHANCED preset per page, an Advanced fold for strengths, Reset per page. Every row reads and writes the same live
+   switches as the old menu, which becomes the developer tools (opened from the menu when `[ui] developer_tools = 1`).
+   Choices are saved to `[ui]` as they are made and applied after the INI is read; tools/deploy.py keeps them.
+5. Two couplings fixed so a switch means what it says: the screen-space GI is capped to the contact band only while the voxel
+   band actually runs (`lm_gi_radius`), and Bounce light off also zeroes the voxel RTGI bounce (its gather keeps running for
+   the voxel reflections).
+
+**Consequences.** The visible default changes in one way: no voxel ambient tracing (the human's own finding), so the shade
+is Fox's ambient x GTAO + SSGI + voxel RTGI bounce, with the GI at its full radius. The ray-traced sky light needs the voxel
+band, so it stops too until step B decouples the ray triangle collection from the voxelizer. Water rows beyond the master
+switch and the water's own preset are for the water work to add (same table). Verified offline: build with /WX, and
+`tests\emu\run_ui_emu.bat` renders every page with the game's font (`captures/results/ui_*.png`). In game: UNVERIFIED.
+
+---
+
+## ADR-0043 — Footprints and tracks: a world contact map from Fox's motion pass, pressed into the G-buffer before lighting
+
+**Status:** accepted, step 1 built + deployed (human 2026-10-12: "start with the contact map and footprints"; not lighting work, so it stays clear of the DXR session)
+**Date:** 2026-10-12
+**Phase:** 8 (world extras), pulled forward by the human
+
+### Context
+
+Fox draws flat footprint decals only (`Primitive_TppFootPrint_ps` in water; none on dry ground in the desert capture). The frame recon (FINDINGS "Ground recon") gives one slot where everything needed exists and no light is computed yet: Fox's camera-velocity draw (`MotionBlurCameraVelocity_ps` 6c37…, EID 11543 in materials-frame3483). There the G-buffer (RT0 albedo, RT1 view normal, RT2 roughness/spec/material index) is complete including Fox's own decals, and the object-velocity pass has written r = 1 on every moving pixel (characters, animals, vehicles, wind-animated trees). The stencil does not mark terrain (0 everywhere at the end of the G-buffer); the material index does (ground 19 / 20 in the desert, 21 in the river captures).
+
+### Decision
+
+One new module (`mgsvcs_ground.h`, `ground_prints.hlsl`), hooked at that draw, before it runs:
+1. **Contact map**: a toroidal 2048² grid of 2.5 cm cells (51 m) round the camera. Static ground pixels (material in `[ground] materials`, not moving) record the ground height of their cell; moving pixels within `contact_height` above a known ground press it (print depth, atomic max). Prints recover slowly (`recover_seconds`).
+2. **"Seen free" rule** instead of a list of what may press: a cell takes prints only after its ground was seen two frames in a row with nothing moving below `block_height` on it. Wind-animated trees always stand on their cells (no prints round trunks); a step lands on ground the camera saw a moment earlier. A cell never seen free (under Snake at load) takes no print until it is.
+3. **Decal into the G-buffer** (RT0 / RT1, from copies): depression + raised rim from a smoothed print field, parallax march (the ground's own texture read where the pressed surface is seen), slopes added to Fox's detail normal, compacted (darker) albedo. Lighting, shadows, GI and the DXR work then light it like any ground. Depth is not changed (shadows inside a print come only from its normals).
+4. Toggles: `[ground] enable` (hooks, restart), menu switch + sliders (WORLD > Footprints and tracks), debug views (prints red; contact map; ground test).
+
+Rejected: tessellating Fox's terrain (2 m vertices, ADR-0037 lesson); replacing the terrain pixel shader (two large Fox shaders to port per map style, more fragile than a decal on its output); a CPU hook on character feet (reverse engineering per entity type, misses vehicles and bodies).
+
+### Consequences
+
+**Amendment 1 (2026-10-12, human: "check surface types first"):** the terrain writes the class of its top layer as the G-buffer index (FINDINGS "Terrain layers"), so softness is per class: sand / dusty dirt (20) 1.0, soil / earth (21) 0.8, grass (42) 0.4, rock / stones (19) 0.1, unknown ground (25) 0.5, everything else 0 (concrete, buildings, rock models: no prints). Stored per cell (3 bits) from the ground pixels, scales the press. Step 2 if mud must differ from dry soil: the dominant layer per pixel from Fox's select / weight maps (captured at the terrain draw) and a per-map 16-layer table; wetness from Fox's rain state.
+
+**Amendment 2 (2026-10-12, human: footprints on roads):** roads, paths and pads are Fox terrain decals that leave the ground's class in RT2 (FINDINGS "Road decals"). Each decal draw is replayed into a road mask (alpha written as max, depth writes off); softness there falls to `soft_road` (default 0, menu slider). Cost: one extra small draw per terrain decal (about 200 a frame in the desert).
+
+Needs Fox's Motion Blur on (same as DLAA). Rocks or props that share a ground material index can take prints where something moving stands on them (step 2: compare against Fox's terrain heightmap as river v3 does). Cost: one full-res compute pass, two 4M-cell passes, two G-buffer copies, one fullscreen pass that discards outside active 16x16-cell tiles (to be measured).
+
+---
+
+## ADR-0042 — Stage 1: hardware ray tracing (DXR) beside the game, starting with per-pixel sky light / AO
+
+**Status:** accepted, step 1 (offline prototype) done 2026-10-12 (human: "It still looks bad, nothing like the path tracing version", then "Yes" to starting the DXR test instead of polishing the voxel band)
+**Date:** 2026-10-12
+**Phase:** 5c (ADR-0040 Stage 1)
+
+### Context
+
+The voxel band is right on average after calibration (ADR-0040 U2c) but cannot look like path tracing where geometry is thin and dense (Mother Base: railings, pipes, grating): 0.25-2 m voxels, 6 cones per half-res pixel, and it reshapes Fox's ambient instead of replacing it. The snapshot system (ADR-0040 U2b) already extracts the frame's triangles (verified against Fox's depth), the main unknown of route 2.
+
+### Step 1 result (offline, `tests/rt/rt_proto.cpp` + `rt_sky_cs.hlsl`, `tools/rt_compare.py`)
+
+D3D12 device on the high-performance adapter (the default adapter on the laptop is the integrated GPU: tier 0), **RTX 4060 Laptop: DXR tier 1.2**. One snapshot (349 k triangles, 1280x720 half-res pixels): BLAS build 2.6 ms (23 MB), TLAS 0.03 ms; inline ray queries in a compute shader, sky light per pixel: 1 ray 0.5 ms, **4 rays 2.0 ms**, 16 rays 8.1 ms. Against the 64-ray reference (same quantity): **no bias (ratio 1.000)**; error after an edge-aware spatial blur (no history) 0.238 / **0.173** / 0.151 for 1 / 4 / 16 rays, vs about 0.25 for the calibrated voxel band on the same frame, with triangle-level detail.
+
+### Next steps
+
+1b. In game: D3D12 device on the game's adapter, a shared texture + shared fence with the game's D3D11 device (`ID3D11Device5::OpenSharedFence`, `OpenSharedResource1`), D3D11 signals after the G-buffer, D3D12 traces, D3D11 waits before the ambient apply. Test: a ray-traced sky-visibility debug view.
+1c. Triangles every frame: stream output folded into the voxelizer's single re-issue (one GS with a stream-output declaration and rasterized stream 0) into a buffer shared with D3D12; BLAS rebuilt per frame first (budget check: ~1 M triangles), static caching / refit later.
+1d. RT sky light / AO replaces the voxel band's sky term up close (voxel band keeps bounce + far field); scored with snapshots like U2. Then lamp and sun shadow rays, then bounce.
+
+---
+
+## ADR-0041 — Sun shadow range and resolution set natively (in memory), not by editing gr_init_dx11.lua
+
+**Status:** accepted, step 1 (log only) built (human 2026-10-11: "yes" to doing natively what Nexus mod 1011 "Beyond Ultra Settings" does)
+**Date:** 2026-10-11
+**Phase:** 5c
+
+### Context
+
+Beyond Ultra (Nexus 1011, read 2026-10-11) edits the game's `gr_init_dx11.lua` through SnakeBite: an extra shadow "cascade" (shadows further out), shadow resolution up to 16k, longer LOD / draw distance. It targets exactly the gap ADR-0040 measured (no sun shadows beyond ~100 m: 19-35 % of sunward far terrain unshadowed). We do not edit game files (rule 3), and our sun pass copy / shafts assume Fox's 4 cascades in a 2x2 atlas (VERIFIED from the disassembly), so the mod cannot simply be installed.
+
+Recon (static, exe 1.0.15.4, `mgsvtpp.exe` and `mgsvtpp_offline.exe` identical here): strings `DirectionalLightShadowResolution`, `CascadeShadowRangeScale`, `EnableCascadeShadowBlend` are referenced only inside one function at **RVA 0x1f07e0** (refs 0x1f0ad2 / 0x1f0b96 / 0x1f0bd8), whose 14-byte prologue is identical to the lamp-budget preset reader at 0x20bc00 (ADR-0035 B1, detour proven). Separately `shadowRange`, `shadowRangeExtra`, `shadowRangeHi`, `hiResShadowRange`, `isCascadeBlend` are referenced from entity-loading code (0x771506.., 0x1c46fc3..): **LIKELY** per-level sun-light entity properties (fox2), a second layer.
+
+### Decision
+
+Change the values where the game reads them, before the renderer sizes anything (overwriting lamp counts after the fact broke the game, ADR-0035 B1): (1) log-only detour on 0x1f07e0 (`[sun_shadow] preset_log`, `mgsvcs_sunpreset.h`) to find the shipped values and their layout; (2) overrides with menu values, off by default; (3) adapt the sun copy / shafts if the cascade layout changes; (4) measure the far-shadow gap and the frame cost. In memory only, bytes checked first, offline play only (rule 3b).
+
+---
+
+## ADR-0042 — Photo mode / trainer: IGCS-style code hooks in our plugin, menu in the game's own UI style
+
+Date: 2026-10-11. Status: accepted (human asked for it: photo mode with time of day, weather, DOF, free camera, in a menu styled like the game's).
+
+Options weighed: Infinite Heaven (Lua; not installed, its own menu); Zeta (an IH mod manager, no photo features); Otis_Inf's IGCS MGS5 camera (BSD-2, source public, but its menu uses a Present hook, which crashes with IHHook: ADR-0007/0008); our own.
+
+Decision:
+1. **Game controls by in-memory code hooks, the IGCS way, inside `mgsvcs_core`.** Byte-pattern scan (no fixed addresses), each site jumps to a small stub that records the game struct's address and, while ours is active, skips the game's write. Offsets and patterns from IGCS `Cameras/MGS5` (credited, BSD-2 notice kept). Memory only, offline only (rules 1, 3); the game's hook check looks at modules, not code (FINDINGS "Hook check"; the local-lights hook already patches code).
+2. **Menu: our ImGui menu, restyled after the game's.** Step 1 (done, untested look): MGSV's own font from the player's files (`mgsvcs_ffnt.h`, FINDINGS "UI files"). Next: colours / bars / layout read from the game's options-menu `.uif` (format per pt-pc, MIT), else measured from screenshots. Fox's own UI system (authoring `.uif` screens) rejected: no tooling, months of work.
+3. **Every hook toggleable** (`[photo] enable`), installed only if all its patterns match exactly once; any mismatch = that feature off + a log line, never a guess.
+
+Evidence: `tools/aob_scan.py` on the 1.0.15.4 exe (2026-10-11): all 12 IGCS sites found exactly once. 8 match the 1.0.12 bytes, 2 match once the rip-relative bytes are wildcarded, and 2 (time of day, timestop) differ only in instruction encoding (`48 8B CB` vs `48 89 D9`).
+
+Milestones: P1 game state without a free camera (pause, time of day, weather, Fox DOF, FOV), P2 free camera (keyboard / mouse / pad, cutscenes), P3 menu look (options-menu `.uif`), P4 photo extras on our passes (exposure, grading, letterbox, hide HUD, capture without the menu).
+
+---
+
 ## ADR-0040 — Unified lighting: one owner per light term, an offline reference renderer, then a DXR feasibility step
 
 **Status:** accepted, Stage 0 in progress (human 2026-10-10: "yes" to the staged plan; "don't remove the old work, just deactivate it in the menu with a deprecated note, and add the new one, so it's easier to test things out. Also take into account all other effects we built")
@@ -102,6 +228,32 @@ What the numbers say for U1:
 - Candidates for later stages, now measurable: far-field sun shadows (Fox has none beyond its cascades: 19-35 % of sunward far terrain should be shadowed), lamp shadows for no-shadow lamps (7-16 % of lamp-lit pixels lit through geometry; our `local_light_ps` shadows target exactly this).
 
 Next: U1 (unified mode + deprecated group in the menu), then U2 needs captures with the mod active (`[core] disable_in_renderdoc = 0`); and two new vanilla scenes the set lacks (daytime shelter at noon, a cave / interior).
+
+### U1 built (2026-10-10), deployed, human A/B pending
+
+Checked offline first: a blanket night correction (Fox's probes replaced by its live sky term = `ambient_takeover` 1 at night, night detected from the raw sun constant: day >= 7 773, night <= 21 in the 8 captures) scored campfire 1.80 -> 1.05 but camp lamps 1.21 -> 1.33, night field 1.22 -> 1.20 and every day scene slightly worse: **not adopted**. The campfire's 1.8x is more likely its probes baking the fire's glow on top of Fox's live fire light (HYPOTHESIS).
+
+Built (`src/plugin/mgsvcs_lightmodel.h`, `[lighting] model` / `contact_radius`, menu "Lighting model"): Unified (default) caps the screen-space GI / bitmask AO reach at the contact band (1 m), holds the deprecated paths without dependents off (path-traced pixels, ambient takeover, radiance cache + sky shadowing) and shows the voxel band (near-field) controls first; the voxel-world and light-cache sections sit in a collapsed "Older lighting experiments (deprecated)" group (still the voxel world's own switches). Legacy = the previous behaviour exactly. Everything else unchanged until U2 measures Unified vs Legacy.
+
+**White screen at start-up (human, first U1 launch), fixed:** not U1. `VgFreeLightPos` (ADR-0039 lamp housings, `voxel_trace.hlsli`, 11:19) ran a full 6-level `VgSample` for 5 taps x 7 heights, inlined into `voxel_lamps_cs`'s loops: fxc needed 223 s, the game ~6 min (log: 15:09 "gi compiled" -> 15:15 "light shafts compiled"), the screen white meanwhile. Now one level search at the lamp, then direct reads of that level: 9 s (2 s without the lift). Every custom shader time-compiled: none other above 7 s.
+
+### U2 prepared (2026-10-10)
+
+Human: "couldn't the too-bright-up-close issue be the auto exposure? should we remove it for now, so we have a standard?" Answer recorded: no for the measurement (Fox's sky, sun and lamps all carry the frame's exposure, the reference uses the same values, and near / far differ within one frame: 1.6x vs 1.04x), yes for testing (auto exposure re-adapts and hides an A/B change). Done: our eye adaptation `[exposure] enable` now 0 by default (code + menu kept); new **exposure lock** (`[lighting] exposure_lock`, menu toggle, never saved by the menu, off by default): Fox's exposure row `cPSScene[23]` captured from the first camera upload after locking and written into every later upload (the only place the plugin now edits Fox's uploads; risky kind of hook, ADR-0024 jitter v1).
+
+U2 tooling: the plugin sets RenderDoc markers when a capture tool listens (`lm_marker`: "mgsvcs:combine" after our combine draw, "mgsvcs:ambient" after our ambient passes). `rdc_export_scene.py` finds our copies by their constant buffers (cMgsvcsSun / cMgsvcsSky / cMgsvcsParams / cMgsvcsLocalLight) as well as Fox's hashes, exports `AMB_OURS` (light buffer after our ambient passes) and `MOD_ACTIVE`; `ref_prepare.py` rebuilds what our combine shows as ambient (AO source, contact share, bitmask AO, screen-space GI, ambient level) into `amb_shown.npy`; `ref_compare.py` scores that. Vanilla export re-checked (same draws and data). Protocol: per spot three captures, Fox (End key: all effects off), Legacy, Unified; game INI `[core] disable_in_renderdoc = 0` while capturing.
+
+**Under RenderDoc (human 2026-10-10, offline exe):** no menu, no beeps, no visible effects; two captures taken (`outside.rdc`, `inside.rdc`), not usable for U2 (mod only half active). Log of both RenderDoc sessions: plugin hooked, bind-time swaps active (AO, grade, combine), but every draw-time handler silent (no "menu ready", no GI, no "saw Fox's ambient upsample draw", no voxel world) while Steam sessions show all of them. **HYPOTHESIS:** a game call passes our hooks twice under RenderDoc (its wrapper context, then the real one), with different context / shader pointers, so the "this shader is bound on this context" tests fail. Fix built: re-entrancy guards on PSSetShader / VSSetShader / Draw / DrawIndexed / DrawIndexedInstanced hooks (the inner call goes straight to the original; never nested in normal play) + one log line the first time nesting happens. Capture cycle (`[lighting] capture_cycle`) added because the menu does not work there either: Fox / Legacy / Unified every N s with 1 / 2 / 3 beeps, mode stored as a "mgsvcs:mode=" marker per frame and read by the export.
+
+### U2b: the plugin's own snapshots instead of RenderDoc (2026-10-11)
+
+Second RenderDoc run with the guards: still no beeps and no draw-time effects, and **no nesting logged**: the hypothesis above is wrong (guards kept: harmless, never nested in normal play). Cause still unknown (the game binds far fewer shaders under RenderDoc). Human: "Is there a better way for you to work on this in an auto way?" -> "yes, build the snapshot system". **Decision:** the plugin records what the reference needs itself, during normal Steam play (`src/plugin/mgsvcs_snapshot.h`, `snap_so_gs.hlsl`): one request (menu button, `[lighting] snapshot_hotkey` = Home, or `auto_snapshot_minutes`) runs Fox (all off), Legacy, Unified for `snapshot_frames` (30) each and records the last frame of each into `<game>/mgsvcs_snapshots/<time>_<mode>/` in the RenderDoc export format: sky pass inputs, light buffer after Fox's ambient and after ours, sun / lamp constants, normals, combine inputs (incl. our GI / AO / params), and the frame's triangles by stream output from every depth-writing cVSScene draw (G-buffer + shadow passes; tessellated draws skipped as in the RenderDoc export). Staging copies during the frame, readback at the next combine on the immediate context, files written by a background thread. `tools/snap_import.py` copies them to `captures/emu/ref_snap_*` and runs the reference + summary. Differences from the RenderDoc path: no per-lamp / sun light buffers (sun and lamp gates skipped; lamps deduplicated by identical constants), card opacity pooled per bound pixel shader pointer. UNVERIFIED in game. First run (human, 2 snapshots): every frame recorded, all six dropped: **Fox records the lighting combine on a deferred context** (VERIFIED by the log: "combine never ran on the immediate context"). Readback moved to right after Fox's ExecuteCommandList on the immediate context, two frames after recording.
+
+### U2 results and U2c: voxel band calibrated offline (2026-10-11)
+
+U2 (3 spots x Fox / Legacy / Unified, plugin snapshots): Fox's ambient 1.45-3.74x the reference within 40 m; ours 0.15-0.56 (too dark); beyond 40 m all near 1. Split of ours (spot 1): the screen-space AO / GI on top change it by 5-15 %, the voxel band's factor R was 0.27-0.34 where the reference asks 0.48-0.60. Decision: replay the near-field pass offline. Snapshots now also save the density volume, the lit grid, the pass's parameters / scene constants and outputs; `tests/emu/nf_emu.cpp` replays `voxel_nf_cs.hlsl` on them (VERIFIED: matches the game's own output to 0.05 %); `tools/nf_compare.py` scores R and its parts (sky seen T, bounce H) against the reference. Measured: cones saw ~4x too little sky and up close brought back ~10x too much bounce (self-hits on the dilated voxels around the surface). Knobs added (`NF_START`, `NF_DCUT`, `NF_ABSORB`, `NF_HIT_GAIN`), swept on 2 snapshots, checked on 2 held out: **R error 1.37 -> 0.47 on the held-out pair** (0.59 -> 0.20 on the tuning pair); new defaults start 3 cells out, density < 0.3 empty, absorption 1.0, hit gain 0.75. Open: hit gain is a correction (lit voxels read too bright: find why), one held-out scene still 1.5-1.9 beyond 40 m.
+
+**Soft sun shadow fix (human, snapshot 20261011_215531: tree penumbra "like a negative" over Snake / tripod shadows):** the two-layer path's wide far layer skipped texels whose stored blocker was a near caster, so it read them as open sun and brightened around near shadows. Now the far layer counts every blocker and the layers combine by min. Sun emulator on materials-frame3483 (no near / far overlap): unchanged (0 pixels differ); the bug spot itself needs the in-game check (snapshots do not save the shadow atlas).
 
 ---
 
@@ -311,43 +463,6 @@ Decision: the water calls the sun pass's own filter with the sun pass's own sett
 
 Verified offline: fxc `/WX` on every variant (river 3.0 s, near ocean 22.3 s, far 5.9 s); `tests/emu/run_river3_surface.bat` port checks unchanged (Africa 0 / 518 400, Afghanistan 0 / 3 686 400 pixels off by more than 1/255); new shadow runs (`MGSVCS_R3_SHADOW_DEBUG=1`, `EMU_SUN`) on the Afghanistan pool, `tests/emu/shadow_diff.py`: the soft filter changes 0.47 % of the river pixels, mean shadow unchanged (shift 0.000), dark area within 1 %: Snake's shadow on the water goes from a stair-stepped edge (1 tap) to a smooth one (4 taps) to a penumbra widening with the distance from his legs (soft), `captures/results/emu_water_river_afegan_ours_shadow{1tap,fox,soft}.png`. UNVERIFIED in game (the ocean's soft path runs only there). Cost not measured yet (`river v3 gpu` before / after; the filter is the sun pass's: 12 blocker + up to 16 filter taps per water pixel).
 
-
-### Amendment 2026-10-11 (10) — the water's sun shadow is filtered like the ground (soft shadows on the river and the sea)
-
-Human (water review 2026-10-11, `~/.claude/plans/do-a-full-analysis-replicated-gosling.md`): "the current shadows are not being rendered correctly in the water", rivers, "edges differ from the ground". Cause (code): the river port takes Fox's river rule, ONE hardware comparison tap in the shadow atlas (`WFoxSunShadow`), and the ocean nine of them, while the ground beside the water is lit by our sun pass copy whose shadow is Fox's 4-tap dithered filter plus the contact-hardening filter (`sun_shadow_soft.hlsli`, ADR-0032). The same caster therefore had a soft edge on the bank and a jagged one on the water. The lighting work does not touch the atlas or `cPSLight`; it is a water-side gap.
-
-Decision: the water calls the sun pass's own filter with the sun pass's own settings, nothing new to tune. `src/shaders/common/water_shadow.hlsli` includes `sun_shadow_soft.hlsli` unchanged and supplies what it expects (the shader's t14 as `g_ShadowTexture`, s9 / s15, a static copy of cPSScene's shadow rows, Fox's 4-tap `FoxShadow` repeated from `sun_light_ps.hlsl` so that file stays untouched, and the settings as `cMgsvcsSunW` at **PS b9**: the plugin binds `sun_settings_cb` there for the river surface draw and the ocean draws; b9 is free at both, VERIFIED on the river_africa_walking_river / water_river_afegan / water_ocean_mb_oceanone exports). `WSunShadowSoft`: b9 unbound (zero blocker taps: emulator port check, `[sun_shadow] enable = 0`, sun pass failed) = Fox's one tap, so the exact port stays exact; Sun shadows "Fox" / "Copy of Fox" = Fox's 4-tap filter (what the ground gets); "Soft" = the contact-hardening filter, receiver plane = the flat water in view space (the ripples' tilt must not bias the depth test), sun disc radius = Fox's 0.0436 as a named constant (the river draw's `cPSLight` holds the hemisphere ambient, not the sun). Then Fox's range fade and offset as before. River: `river3_surface_ps.hlsl` (v3 builds only); ocean: `water_ocean.hlsli`, one filtered lookup at the rest position replaces the nine taps when settings are bound. No menu control: the water follows "Sun shadows".
-
-Verified offline: fxc `/WX` on every variant (river 3.0 s, near ocean 22.3 s, far 5.9 s); `tests/emu/run_river3_surface.bat` port checks unchanged (Africa 0 / 518 400, Afghanistan 0 / 3 686 400 pixels off by more than 1/255); new shadow runs (`MGSVCS_R3_SHADOW_DEBUG=1`, `EMU_SUN`) on the Afghanistan pool, `tests/emu/shadow_diff.py`: the soft filter changes 0.47 % of the river pixels, mean shadow unchanged (shift 0.000), dark area within 1 %: Snake's shadow on the water goes from a stair-stepped edge (1 tap) to a smooth one (4 taps) to a penumbra widening with the distance from his legs (soft), `captures/results/emu_water_river_afegan_ours_shadow{1tap,fox,soft}.png`. UNVERIFIED in game (the ocean's soft path runs only there). Cost not measured yet (`river v3 gpu` before / after; the filter is the sun pass's: 12 blocker + up to 16 filter taps per water pixel).
-
-
-### Amendment 2026-10-11 (10) — the water's sun shadow is filtered like the ground (soft shadows on the river and the sea)
-
-Human (water review 2026-10-11, `~/.claude/plans/do-a-full-analysis-replicated-gosling.md`): "the current shadows are not being rendered correctly in the water", rivers, "edges differ from the ground". Cause (code): the river port takes Fox's river rule, ONE hardware comparison tap in the shadow atlas (`WFoxSunShadow`), and the ocean nine of them, while the ground beside the water is lit by our sun pass copy whose shadow is Fox's 4-tap dithered filter plus the contact-hardening filter (`sun_shadow_soft.hlsli`, ADR-0032). The same caster therefore had a soft edge on the bank and a jagged one on the water. The lighting work does not touch the atlas or `cPSLight`; it is a water-side gap.
-
-Decision: the water calls the sun pass's own filter with the sun pass's own settings, nothing new to tune. `src/shaders/common/water_shadow.hlsli` includes `sun_shadow_soft.hlsli` unchanged and supplies what it expects (the shader's t14 as `g_ShadowTexture`, s9 / s15, a static copy of cPSScene's shadow rows, Fox's 4-tap `FoxShadow` repeated from `sun_light_ps.hlsl` so that file stays untouched, and the settings as `cMgsvcsSunW` at **PS b9**: the plugin binds `sun_settings_cb` there for the river surface draw and the ocean draws; b9 is free at both, VERIFIED on the river_africa_walking_river / water_river_afegan / water_ocean_mb_oceanone exports). `WSunShadowSoft`: b9 unbound (zero blocker taps: emulator port check, `[sun_shadow] enable = 0`, sun pass failed) = Fox's one tap, so the exact port stays exact; Sun shadows "Fox" / "Copy of Fox" = Fox's 4-tap filter (what the ground gets); "Soft" = the contact-hardening filter, receiver plane = the flat water in view space (the ripples' tilt must not bias the depth test), sun disc radius = Fox's 0.0436 as a named constant (the river draw's `cPSLight` holds the hemisphere ambient, not the sun). Then Fox's range fade and offset as before. River: `river3_surface_ps.hlsl` (v3 builds only); ocean: `water_ocean.hlsli`, one filtered lookup at the rest position replaces the nine taps when settings are bound. No menu control: the water follows "Sun shadows".
-
-Verified offline: fxc `/WX` on every variant (river 3.0 s, near ocean 22.3 s, far 5.9 s); `tests/emu/run_river3_surface.bat` port checks unchanged (Africa 0 / 518 400, Afghanistan 0 / 3 686 400 pixels off by more than 1/255); new shadow runs (`MGSVCS_R3_SHADOW_DEBUG=1`, `EMU_SUN`) on the Afghanistan pool, `tests/emu/shadow_diff.py`: the soft filter changes 0.47 % of the river pixels, mean shadow unchanged (shift 0.000), dark area within 1 %: Snake's shadow on the water goes from a stair-stepped edge (1 tap) to a smooth one (4 taps) to a penumbra widening with the distance from his legs (soft), `captures/results/emu_water_river_afegan_ours_shadow{1tap,fox,soft}.png`. UNVERIFIED in game (the ocean's soft path runs only there). Cost not measured yet (`river v3 gpu` before / after; the filter is the sun pass's: 12 blocker + up to 16 filter taps per water pixel).
-
-
-### Amendment 2026-10-11 (10) — the water's sun shadow is filtered like the ground (soft shadows on the river and the sea)
-
-Human (water review 2026-10-11, `~/.claude/plans/do-a-full-analysis-replicated-gosling.md`): "the current shadows are not being rendered correctly in the water", rivers, "edges differ from the ground". Cause (code): the river port takes Fox's river rule, ONE hardware comparison tap in the shadow atlas (`WFoxSunShadow`), and the ocean nine of them, while the ground beside the water is lit by our sun pass copy whose shadow is Fox's 4-tap dithered filter plus the contact-hardening filter (`sun_shadow_soft.hlsli`, ADR-0032). The same caster therefore had a soft edge on the bank and a jagged one on the water. The lighting work does not touch the atlas or `cPSLight`; it is a water-side gap.
-
-Decision: the water calls the sun pass's own filter with the sun pass's own settings, nothing new to tune. `src/shaders/common/water_shadow.hlsli` includes `sun_shadow_soft.hlsli` unchanged and supplies what it expects (the shader's t14 as `g_ShadowTexture`, s9 / s15, a static copy of cPSScene's shadow rows, Fox's 4-tap `FoxShadow` repeated from `sun_light_ps.hlsl` so that file stays untouched, and the settings as `cMgsvcsSunW` at **PS b9**: the plugin binds `sun_settings_cb` there for the river surface draw and the ocean draws; b9 is free at both, VERIFIED on the river_africa_walking_river / water_river_afegan / water_ocean_mb_oceanone exports). `WSunShadowSoft`: b9 unbound (zero blocker taps: emulator port check, `[sun_shadow] enable = 0`, sun pass failed) = Fox's one tap, so the exact port stays exact; Sun shadows "Fox" / "Copy of Fox" = Fox's 4-tap filter (what the ground gets); "Soft" = the contact-hardening filter, receiver plane = the flat water in view space (the ripples' tilt must not bias the depth test), sun disc radius = Fox's 0.0436 as a named constant (the river draw's `cPSLight` holds the hemisphere ambient, not the sun). Then Fox's range fade and offset as before. River: `river3_surface_ps.hlsl` (v3 builds only); ocean: `water_ocean.hlsli`, one filtered lookup at the rest position replaces the nine taps when settings are bound. No menu control: the water follows "Sun shadows".
-
-Verified offline: fxc `/WX` on every variant (river 3.0 s, near ocean 22.3 s, far 5.9 s); `tests/emu/run_river3_surface.bat` port checks unchanged (Africa 0 / 518 400, Afghanistan 0 / 3 686 400 pixels off by more than 1/255); new shadow runs (`MGSVCS_R3_SHADOW_DEBUG=1`, `EMU_SUN`) on the Afghanistan pool, `tests/emu/shadow_diff.py`: the soft filter changes 0.47 % of the river pixels, mean shadow unchanged (shift 0.000), dark area within 1 %: Snake's shadow on the water goes from a stair-stepped edge (1 tap) to a smooth one (4 taps) to a penumbra widening with the distance from his legs (soft), `captures/results/emu_water_river_afegan_ours_shadow{1tap,fox,soft}.png`. UNVERIFIED in game (the ocean's soft path runs only there). Cost not measured yet (`river v3 gpu` before / after; the filter is the sun pass's: 12 blocker + up to 16 filter taps per water pixel).
-
-
-### Amendment 2026-10-11 (10) — the water's sun shadow is filtered like the ground (soft shadows on the river and the sea)
-
-Human (water review 2026-10-11, `~/.claude/plans/do-a-full-analysis-replicated-gosling.md`): "the current shadows are not being rendered correctly in the water", rivers, "edges differ from the ground". Cause (code): the river port takes Fox's river rule, ONE hardware comparison tap in the shadow atlas (`WFoxSunShadow`), and the ocean nine of them, while the ground beside the water is lit by our sun pass copy whose shadow is Fox's 4-tap dithered filter plus the contact-hardening filter (`sun_shadow_soft.hlsli`, ADR-0032). The same caster therefore had a soft edge on the bank and a jagged one on the water. The lighting work does not touch the atlas or `cPSLight`; it is a water-side gap.
-
-Decision: the water calls the sun pass's own filter with the sun pass's own settings, nothing new to tune. `src/shaders/common/water_shadow.hlsli` includes `sun_shadow_soft.hlsli` unchanged and supplies what it expects (the shader's t14 as `g_ShadowTexture`, s9 / s15, a static copy of cPSScene's shadow rows, Fox's 4-tap `FoxShadow` repeated from `sun_light_ps.hlsl` so that file stays untouched, and the settings as `cMgsvcsSunW` at **PS b9**: the plugin binds `sun_settings_cb` there for the river surface draw and the ocean draws; b9 is free at both, VERIFIED on the river_africa_walking_river / water_river_afegan / water_ocean_mb_oceanone exports). `WSunShadowSoft`: b9 unbound (zero blocker taps: emulator port check, `[sun_shadow] enable = 0`, sun pass failed) = Fox's one tap, so the exact port stays exact; Sun shadows "Fox" / "Copy of Fox" = Fox's 4-tap filter (what the ground gets); "Soft" = the contact-hardening filter, receiver plane = the flat water in view space (the ripples' tilt must not bias the depth test), sun disc radius = Fox's 0.0436 as a named constant (the river draw's `cPSLight` holds the hemisphere ambient, not the sun). Then Fox's range fade and offset as before. River: `river3_surface_ps.hlsl` (v3 builds only); ocean: `water_ocean.hlsli`, one filtered lookup at the rest position replaces the nine taps when settings are bound. No menu control: the water follows "Sun shadows".
-
-Verified offline: fxc `/WX` on every variant (river 3.0 s, near ocean 22.3 s, far 5.9 s); `tests/emu/run_river3_surface.bat` port checks unchanged (Africa 0 / 518 400, Afghanistan 0 / 3 686 400 pixels off by more than 1/255); new shadow runs (`MGSVCS_R3_SHADOW_DEBUG=1`, `EMU_SUN`) on the Afghanistan pool, `tests/emu/shadow_diff.py`: the soft filter changes 0.47 % of the river pixels, mean shadow unchanged (shift 0.000), dark area within 1 %: Snake's shadow on the water goes from a stair-stepped edge (1 tap) to a smooth one (4 taps) to a penumbra widening with the distance from his legs (soft), `captures/results/emu_water_river_afegan_ours_shadow{1tap,fox,soft}.png`. UNVERIFIED in game (the ocean's soft path runs only there). Cost not measured yet (`river v3 gpu` before / after; the filter is the sun pass's: 12 blocker + up to 16 filter taps per water pixel).
-
-
 ---
 
 ## ADR-0039 — RT-style lighting on the voxel world: nested levels + distance field first, then surface data, RTGI, reflections
@@ -405,6 +520,53 @@ Decoded from the disassembly (`analysis/raw/mgsvcs_asm_fd5e07cb10796392.txt` Lig
 ### RTGI v2: cone tracing (2026-10-09), test pending
 
 Human screenshot: a dark room lit by a small sun patch came out blown-out orange and blotchy ("do we need a better denoiser?"). Causes: 8 random rays per pixel cannot sample a small very bright source (variance far beyond what a 5x5 blur hides), and three bounce sources stacked (Fox ambient + screen-space GI at intensity 6 + voxel RTGI + second bounce). Fix: the gather is now **voxel cone tracing** (6 cones of 60 degrees, VXGI weights, front-to-back compositing, coarser level as the cone widens, light read with `VrLitSmooth`: trilinear over the 8 nearest cells that hold a surface): deterministic, no grain, no history. Reflections and the second bounce read the same smooth lookup. While RTGI runs the screen-space bounce is scaled by `rt_gi_ss_share` (default 0.35) instead of added in full.
+
+
+### Stability pass (2026-10-09): persistent static voxels, consistent voxel light, test pending
+
+Human: "when it works it works great", but lighting changes rapidly while looking around, the background gets no light, light flickers. The log only showed a clean start (all passes compiled, 32 lamp shader variants classified), so causes came from the code: (1) the voxel world was rebuilt every frame from Fox's draws, and **Fox frustum-culls**: everything behind or beside the camera vanished from occlusion and bounce as the view turned. Now the static layer is **persistent and world-locked** (toroidal slots; PS gets origin cells in b11) and `voxel_carve_cs.hlsl` erases only (a) voxels the camera sees through (centre on screen, in front of the visible depth by > 1.5 cells + 2 %) and (b) slots re-used since the window moved; skinned meshes (BLENDINDICES / BLENDWEIGHT inputs) go to a per-frame dynamic layer. (2) Cells on screen used Fox's light, off-screen ones our computed light: the light jumped whenever a surface crossed the screen edge. Now always computed. (3) The screen-space GI share (0.35) applied at every distance, darkening the background beyond the RTGI reach: it now fades back to 1 beyond half the reach. (4) Lamp memory dropped on-screen lamps after one missed frame: now after 0.5 s. (5) `Lighting_Point_NA*` lamps used the SSLighting2 falloff: own list with the NA falloff.
+
+### Watertight voxels, calmer carving, night limit (2026-10-09), test pending
+
+Human screenshots (debug view in the normal image, then in the F3 view): vertical yellow stripes on a bridge wall and yellow triangles on slopes, flashing, red grass; bright nights "with light from nowhere" (also with all effects off: vanilla exposure). Findings: (1) stripes / triangles = a surface tilted against the grid crosses two voxel layers per pixel and the PS marked only the layer at the pixel-centre depth; now it marks every layer within depth +- half its change across the pixel (ddx/ddy) + 0.25 (max 4): watertight surfaces, fewer leaks. (2) Flashing = carving fought the voxelizer at silhouettes (the voxel centre projected onto the background); carving now needs the nearest of 5 depth taps over the voxel's screen footprint to lie 2.5 cells + 3 % behind it; a menu switch turns carving off (old per-frame layer). (3) Debug view only in the bounce-only view. (4) Red grass = grass is drawn outside the hooked G-buffer draws; not voxelized (harmless). (5) Eye adaptation never brightens (factor capped at 1), plus a night limit: darken once Fox's exposure exceeds `night_allow` (3) x the daytime exposure (lowest seen this session, or `day_exposure`), strength `night_strength` (0.5).
+
+### Consistency pass + water reflections (2026-10-10, overnight, test pending)
+
+Human: "do 1 and 2" (consistency pass, water reflection fallback). (1) **AO overlap:** the combine b12 grew to 144 bytes (`g_vxP0`); while the voxel AO runs, the screen-space AO (GTAO / GI bitmask) is kept at `contact_ao` (0.5): contact detail only, corners no longer darkened two or three times. (2) **Bounce overlap:** with RTGI + voxel lighting on, the ambient apply pass keeps `ambient_keep` (0.85) of Fox's probe ambient (it contains baked bounce). (3) **Surface memory:** the voxel light pass forgets a remembered surface whose cell has no geometry any more (density < 0.05: carved, moved, destroyed) and the inject pass skips pixels that sit in a dynamic voxel with no static one (characters): no more "light from nowhere" from ghosts. (4) **Sky term:** four rays instead of one. (5) **Flashlight:** `SSLighting2_Spot_NoShadow_ps` is recognised by source name at creation and replaced by `local_light_ps.hlsl` with `LL_SPOT` (attenuation `1/len^2 - len^2 x [6].w` clamped to maxAttenuate, cone cut from [5] / [7], from the disassembly of the shadowed twin 9cc3e1a202c8a662), so it gets the screen-space + voxel cone shadows; not verified against Fox's output (no capture of that shader). (6) **Water:** `voxel_water.hlsli` (t40 density, t41 lit grid, s14) traces a cone along the reflected ray; ocean (`water_ocean.hlsli`): the voxel hit is composited in front of the sky before the SSR; river v3 (`river3_surface_ps.hlsl`): same behind its SSR, with a soft shoulder `1 - exp(-x)` because the river works after the tone curve. The plugin binds the data right before our ocean and river surface draws (`vxw_bind`, two call lines in `mgsvcs_water.h`, the water session's file). Not done: bloom vs eye adaptation (bloom and Fox's exposure meter read the same alpha luminance, so darkening it would make Fox push the exposure back up; needs a hook in the bloom extract).
+
+### Bounce restored: remembered ambient per surface (2026-10-10), test pending
+
+Human (Afghanistan): debug view mostly green (watertight voxels worked, scattered yellow specks remain); but RTGI / RTAO looked worse than in the Africa tests: under a bridge in daylight mostly dark, sides of the bridge not lit by bounce. Cause: the stability pass made every voxel use only our computed light (sun + lamps + a rough sky term). Under a bridge every surface around is in shade, where Fox's light is almost all ambient (probes, sky, baked bounce), which our computed light lacks; plus Fox ambient was cut to 85 % and the screen-space bounce to 35 %. Fix: direct light (sun, lamps) is always ours (no switching at the screen edge); the remainder `max(Fox light - our direct, 0)` is measured whenever the surface is on screen and **remembered with the surface** (surface slots now 32 bytes; updated with a 0.25 blend); surfaces never measured use the sky estimate. Defaults back: `ambient_keep` 1.0, `rt_gi_ss_share` 0.6 (game INI set too).
+
+### Over-darkening found (2026-10-10), test pending
+
+Human (Afghanistan, 12 screenshots, day clear / overcast): shadows all the same dark tone, cliffs patchy, distant hills black; asked whether the goal is to remove Fox's ambient. Answer recorded: no; Fox's ambient (sky + probes) stays the base, RTAO only removes it where geometry blocks the sky, RTGI only adds bounce. Causes: (1) the eye-adaptation night limit learned the "daytime exposure" from the brightest sunny moment; overcast or a shaded view raised Fox's exposure past 3x that and the whole image was darkened as if night: `night_strength` now 0 by default (game INI too) until night is detected from the sun's elevation instead of exposure. (2) Voxel AO far away: the 2-8 m voxels are as big as the 8 m reach, every distant surface found its own neighbouring cells as blockers: AO now fades out as the cell exceeds ~1/3 of the reach. (3) The F3 validate view showed NaN / Inf specks on sunlit ground: guards on every voxel output (AO, lit grid, RTGI merge, reflections).
+### Ambient takeover (2026-10-10), test pending
+
+Human: "Why do we need fox ambient lighting as a base and not work around it?", then "Yes" to a takeover. Recon (FINDINGS, sky ambient): Fox's half-res ambient is written by `SSLighting2_SH_SkyLight_Encode_ps` (`0e9ee951836c5a19`) as `(1 - shMask) x (w x sky(N) + (1 - w) x probes)`: `sky(N)` = `g_sphericalMaps` (Fox's live sky irradiance for the time of day and weather, looked up by the view-space normal), `probes` = the baked SH probe sum (`inDiffuseAccBuf` rgb), `w` = its alpha (1 = open sky). **Decision:** our copy of that pass (`sky_light_ps.hlsl`, Fox-exact at 0) is swapped in at draw time with a slider `ambient_takeover` (0..1, default 0): the probe part blends toward Fox's sky term. Open sky is unchanged; indoors / sheltered places get the live sky light, darkened by the voxel AO (applied right after, at the upsample) and lit by RTGI, instead of Fox's baked values. Probes stay as they are at 0, so it is fully reversible. **Known risk:** the voxel AO reach (12 m, distance falloff) is now the only thing keeping big interiors and caves dark; if they glow, the next step is a long-range sky-visibility trace inside this pass. Not yet: feeding `g_sphericalMaps` to the voxel lighting (its sky fallback still uses Fox's sky tint).
+
+### Voxel path tracing (2026-10-10), test pending
+
+Human (Afghanistan, sunset, 4 screenshots, takeover about 0.1): sunlit places good, shade and overcast "look awful" (near black), a barrel fire under a tent lit nothing; "I want something like pathtracing". Answer recorded: triangle path tracing needs DXR (D3D12) or a software BVH, and 1-2 rays per pixel need a screen-space temporal denoiser (the smear the human rejects). **Decision:** world-space voxel path tracing (Teardown / Lumen surface-cache style). The human accepted a short catch-up time for bounce light ("its acceptable"). In `voxel_light_cs.hlsl` (`path_traced = 1`):
+- every remembered surface shoots 6 cosine rays (new rotation each frame);
+- a hit reads LAST frame's lit grid (lit2, looked up with last frame's eye), which already contains the bounce, so the feedback gives unlimited bounces;
+- an escape (or 40 m `pt_reach`) reads Fox's live sky irradiance map (`g_sphericalMaps` + its cPSObject, captured at SkyLight_Encode, view-space lookup);
+- the incoming light is averaged per surface slot in world space (`pt_blend` 0.15, about 0.1 s; plain average for the first frames), stored where the remembered Fox ambient was (flag 2);
+- `lit = albedo x (direct + traced)`; Fox's ambient is no longer read for voxels; the separate bounce pass only copies.
+Pixels: Fox's sky x voxel AO (with `ambient_takeover = 1`, set in the game INI) + RTGI gather of the path-traced voxels. **Lamp housings:** shadow rays now aim at `VgFreeLightPos` (light lifted up to 75 cm while inside a filled voxel or walled in on 3+ sides within 40 cm): pixels (`local_light_ps`, screen-space and voxel tests) and voxels (lamp memory +80). **HYPOTHESIS:** the fire's light sits inside its barrel; not verified. Known limits: geometry never seen on screen has no colour (rays hitting it bring back nothing); one frame of lit-grid shift is avoided by the previous-eye lookup.
+
+### Path-traced ambient on screen (2026-10-10), test pending
+
+Human A/B at a desert camp (Fox left, ours right): ours has strong contrast, but the shade under a tent and on the shaded cliff is far too dark (should get a lot of bounce from the bright sand and the sky). Cause (reasoning, not measured): on screen the ambient was still Fox's sky x voxel AO (strength, power 1.5, distance falloff: an artistic darkening, not physics) + the RTGI bounce, so what the AO took away was not given back by the same rays. **Decision (`pt_ambient = 1`):** while the voxel lighting, path tracing and RTGI all ran in the last 0.5 s, our SkyLight pass outputs 0 (Fox's ambient off) and the RTGI cone gather is the whole ambient: each cone composites the lit (path-traced) voxels it hits, and its remaining transmittance sees Fox's sky for its direction (escape or reach = max(rt_gi_reach, pt_reach)). The combine applies the contact AO share to this gi term. Otherwise Fox's ambient stays (no black frames if a pass stalls).
+
+### Near traced, far Fox (2026-10-10), test pending
+
+Human A/B (desert camp noon + sunset, river bridge): with Fox's ambient replaced (pt_ambient) shade was near black under the tent and on the shaded bridge face; Fox's own image is bright and flat (no sky occlusion at all, artist probes). Cause found in `voxel_dens_cs.hlsl` (VERIFIED by reading): every level is filled on/off on its own and spread +0.25 into face neighbours, so a 2 - 8 m cell touching any surface is solid and the cells beside it a quarter solid; long rays switch to those levels and are stopped near the ground or by their own wall ("fat" voxels). Options laid out for the human (A Fox + short RTAO, B near traced + Fox far, B2 Fox x traced ratio, C full takeover, D screen space, E triangle RT); human: "Yes" to B + B2 with a slider. **Decision:**
+- `voxel_nf_cs.hlsl` replaces the AO rays at Fox's ambient upsample: 6 cones (VXGI layout), fine levels only (`VgSampleMax`, levels <= 3, cell <= 0.3 x distance so a cone never reads its start surface's cell), up to `near_field_reach` (12 m). Per pixel: H = light of the voxels hit (last frame's lit grid, last frame's eye), T = remaining transmittance, R = (H + sum T_i sky(dir_i)) / sky(N) with Fox's sky map.
+- Apply (`voxel_ao_apply_ps` AMB_NF_MUL then AMB_NF_ADD): ambient = Fox x lerp(R, T, mix) + mix x H, faded to Fox 40 - 64 m from the camera. mix 0 = B2 (default), 1 = B. Specular ambient x T (share 0.7).
+- While it runs the RTGI gather adds nothing (no double bounce); the screen-space bounce keeps its share. Path-traced pixels stay off.
+- Coarse fix: no face spread on levels >= 2 (1 m and up keep the plain on/off cell).
+- Defaults: path_traced 0 (its hit light still comes through the coarse levels), pt_ambient 0.
 
 ---
 
@@ -764,9 +926,6 @@ Three SSR implementations (ocean `TraceSsr`: screen-space steps with a thickness
 
 Verified: fxc `/WX` on the three shaders (the near ocean PS now compiles in 5 s instead of 22 s); river v3 bit-identical in the emulator (SSR debug view on both captures and the full v3 frame: 0 pixels differ); ocean preview (`tests/run_water_preview.bat`, synthetic strut): 0.22-0.28 % of the pixels change in the two frames where SSR runs, max 90 / 255, the other four frames identical. UNVERIFIED in game (Mother Base: the struts and the platform in the sea).
 
-
-
-
 ---
 
 
@@ -816,6 +975,31 @@ As realistic as possible while keeping MGSV's look. Fox's own stated aim was pho
 
 - Clouds: upgrade Fox's layer in place, or add ours above and fade Fox's out?
 - Order: sky highlights → clouds → shafts (recommended) or clouds first?
+
+### Amendment 2026-10-13 — 6.4 clouds: our own volumetric layer (atmosphere stage 5), RDR2 look
+
+**Human (2026-10-13):** "RDR2 look, start C0 recon and the offline preview now." Clouds become stage 5 of the atmosphere system (one weather/air state drives sun, shadows, sky, fog, clouds; memory `project-atmosphere`).
+
+**What we replace (C0, FINDINGS "Clouds"):** Fox's `generativeClouds` is a 4-step march of 3D noise faked from slices of a 2D 512² texture, on a 2 km × 500 m dome around the camera; `constant_sky` is a painted 2048² texture (loaded from disk) on a 3.8 km dome plus a horizon band. Neither has real height, neither is lit by our sky model, and Fox's cloud-shadow texture in the sun pass is a 1×1 white texture in all 7 captures (clear, overcast, rain, twilight, night): Fox draws no cloud shadows.
+
+**Decision (answers the open question):** add ours and fade Fox's out (Fox's draws stay as a deprecated option, per the keep-old-work rule), not an in-place upgrade: Fox's layer has no 3D data to upgrade.
+
+**Model** (`src/shaders/common/cloud_common.hlsli`, `custom/cloud_noise_cs.hlsl`, `custom/cloud_march_cs.hlsl`; written from Schneider 2015/2017 (Nubis), Wrenninge 2013 / Hillaire 2016, no code copied):
+- Noise generated at start-up: base 128³ (Perlin-Worley + Worley fbm, stretched to 0..1 after measuring), detail 32³, a 512² weather map (regional coverage / type / wetness / cirrus variation around 0.5, so a weather change only moves thresholds, no map rebuild).
+- Shape: the weather map sets *how cloudy a region is*; single clouds come from the 3D noise; coverage is the noise threshold and the threshold rises with height (each puff rounds into a dome); flat bases; type sets thickness (stratus 0.5 km, cumulus 1.6 km, cumulonimbus to the layer top). Rejected along the way (preview): drawing single clouds into the 2D map (extruded walls / spires), multiplying the height profile before the threshold (cones).
+- Light: sun through the sky model's transmittance LUT (sunset colour for free) and the earth's shadow; three scattering octaves (a = b = c = 0.5) with a two-lobe phase (g 0.8 / −0.3); a two-stream diffuse floor 1 / (1 + 0.15 τ) (without it rain decks render blue); powder darkening away from the sun; sky light from the sky view LUT (top) and the ground (bottom); rain darkens (albedo, ambient). Air in front of the clouds from the sky model; under an overcast that air turns grey.
+- Cirrus: a single-scattering sheet at 9 km from the same noise.
+- Fox weather ids → cloud weather (`tests/cloud_preview.cpp` kWx): clear 0.32 cover cumulus + cirrus, cloudy 0.62 towering, rain 0.97 low dark deck, sandstorm 0.35, fog 0.75 low stratus. Starting values, to be tuned in game.
+
+**C1 result (offline, `tests\run_cloud_preview.bat` → `captures/results/clouds/`):** cumulus fields, silver linings toward the sun, orange-lit sunset cumulus, dark grey rain deck, cloud shadows on the ground. Full-resolution march 8-17 ms at 1280×720 on the RTX 4060 laptop, white-noise grain without averaging (the preview averages 8 frames): the in-game path cannot be a full-resolution per-pixel march.
+
+**Next (C2, in game), open for the human:** how to make it affordable without the smear the human dislikes: (a) a world-space sky panorama refreshed a slice per frame (no smear when turning; blurrier near clouds; parallax lag when flying), or (b) quarter-resolution march + reprojection by the clouds' own depth (sharper; the usual game approach, Nubis / RDR2). Composite on far pixels in place of Fox's `generativeClouds` / `constant_sky`, with the sky draw's own tone curve. Then C3 cloud shadows from the same field (sun pass `g_CloudTexture` slot / our sun copy, the fog pass), C4 sky light and reflections.
+
+**C2 (human 2026-10-13: "b, go ahead with the in-game version"), built + deployed 2026-10-13, UNVERIFIED — needs human test.** `src/plugin/mgsvcs_clouds.h` + `cloud_march_cs.hlsl` passes 0-3 (`CLOUD_GAME`):
+- At Fox's sky draw (our `sky_dome_ps.hlsl` copy is bound whenever clouds are on, also with the visible-sky blend at 0, where it is Fox-exact): ambient → march one pixel of every 2×2 block of a half-resolution image (rotating over 4 frames) → rebuild the image (last frame's, reprojected through the distance to the cloud base, × (1 − 0.35) + this frame's sample; unmarched pixels drift 6 %/frame toward the quarter image) → store the camera. Camera from that draw's cPSScene on the GPU (rows 8..10 view axes, 20 eye, 21 inverse projection; view +x points left, Fox's negative x scale), sun / moon from the atmosphere state, weather from `g_atmo` (per-weather table, blended).
+- The sky copy composites the image (t5) before Fox's tint, height fog, tone curve and sRGB, in Fox's units via the same three-direction match as the model sky (× sun intensity), and writes the cloud opacity to alpha. Fox's `constant_sky` / `generativeClouds` draws are skipped while ours drew within 250 ms ("Game's clouds too" keeps them); Fox's stars get blend INV_DEST_ALPHA (× cloud transmittance).
+- Offline check of the game path (`tests\run_cloud_preview.bat temporal`: Fox-style camera rows, 24 frames turning 1.5°/frame): matches the full-resolution reference, mean |Δ| 1.1/255, no misregistration or smear; softer fine detail (half resolution).
+- Menu "Volumetric clouds" (off by default, per the one-layer-at-a-time rule), INI `[clouds]`. Needs the physical sky model (atmo pass) running. Cost not measured in game; the march is ~1/4 of the preview's full-resolution cost at the game's half resolution.
 
 ---
 

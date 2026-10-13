@@ -27,6 +27,8 @@ def parse(text):
     r["sun"] = grab(r"Fox sun / reference sun where both lit: median ([\d.]+)", text)
     r["shadow"] = grab(r"shadow agreement ([\d.]+) %", text)
     r["lamp"] = grab(r"R3 lamp gate: \d+ pixels lit by both; Fox / reference median ([\d.]+)", text)
+    m = re.search(r"build in the capture: [^,]*, mode (\w+)", text)
+    r["mode"] = m.group(1) if m else "fox"
     r["conv"] = grab(r"convergence \(seed A vs B, ambient\): median ratio ([\d.]+)", text)
     shown = text.split("Fox ambient x Fox AO (as shown)")[-1] if "as shown" in text else ""
     for lo in ("0-10", "10-40", "40-150", "150-inf"):
@@ -41,13 +43,13 @@ def main():
     names = sys.argv[1:] or sorted(d[4:] for d in os.listdir(EMU)
                                    if d.startswith("ref_") and os.path.exists(os.path.join(EMU, d, "ref_report.txt")))
     f = lambda v, fmt="%.2f": "-" if v is None else fmt % v
-    print("| Scene | sky gate | sun gate | sun shadow agree | lamp gate | 0-10 m | 10-40 m | 40-150 m | 150 m+ | all |")
-    print("|---|---|---|---|---|---|---|---|---|---|")
+    print("| Scene | mode | sky gate | sun gate | sun shadow agree | lamp gate | 0-10 m | 10-40 m | 40-150 m | 150 m+ | all |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|")
     for n in names:
         r = parse(open(os.path.join(EMU, "ref_" + n, "ref_report.txt"), encoding="utf-8").read())
         band = lambda k: "-" if not r[k] else "%.2f (%.0f %%)" % (r[k][1], r[k][2])
-        print("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
-            n, f(r["sky"], "%.3f"), f(r["sun"], "%.3f"), f(r["shadow"], "%.0f %%"), f(r["lamp"], "%.2f"),
+        print("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+            n, r["mode"], f(r["sky"], "%.3f"), f(r["sun"], "%.3f"), f(r["shadow"], "%.0f %%"), f(r["lamp"], "%.2f"),
             band("0-10"), band("10-40"), band("40-150"), band("150-inf"),
             "-" if not r["all"] else "%.2f (%.0f %%)" % r["all"]))
 

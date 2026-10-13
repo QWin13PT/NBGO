@@ -2,12 +2,15 @@
 // lantern behind the camera would stop lighting the voxel world. This keeps a world-space table of lamps:
 //  - every lamp Fox drew this frame (three lists of cPSLight copies, view space) updates the entry of the same type within 2 m with
 //    similar colour (moving lights such as the flashlight update one entry, they do not leave a trail) or takes a free / oldest slot;
-//  - an entry not drawn this frame whose position is in front of the camera and on screen is dropped at once (switched off, destroyed);
+//  - an entry not drawn for 0.5 s whose position is in front of the camera and on screen is dropped (switched off, destroyed);
 //  - other entries stay for 'memory' seconds, then expire.
 // Only light SOURCES are remembered (position, colour, cone), never light on surfaces.
 //
-// t7 this frame's lists (3 x 32 x 176 bytes), u0 table (TABLE x 96 bytes: pos+type, colour+rate, spot dir+lastSeen, p6, p7, pad),
-// b2 cPSScene (deferred style), b12 (x now in seconds, y memory seconds).
+// t7 this frame's lists (4 x 32 x 176 bytes: SS points, SS spots, NA spots, NA points), u0 table (TABLE x 96 bytes: pos+type, colour+rate, spot dir+lastSeen, p6, p7, pad),
+// t5 density + s0 linear clamp (lamp shadow target at +80, VgFreeLightPos), b2 cPSScene (deferred style), b12 (x now in seconds, y memory seconds).
+#include "voxel_gi.hlsli"
+#include "voxel_trace.hlsli"
+
 #define LIST_SLOTS 32
 #define LIST_BYTES 176
 #define TABLE 128
@@ -23,6 +26,8 @@ cbuffer cMgsvcsLampMem : register(b12)
 };
 
 ByteAddressBuffer g_lists : register(t7);
+Texture3D<float> g_dens : register(t5);
+SamplerState g_lin : register(s0);
 RWByteAddressBuffer g_table : register(u0);
 
 float3 ToWorldDir(float3 v)
@@ -61,7 +66,7 @@ void main()
     }
     // 1) merge this frame's lamps
     [loop]
-    for (int i = 0; i < LIST_SLOTS * 3; ++i)
+    for (int i = 0; i < LIST_SLOTS * 4; ++i)
     {
         uint b = (uint)i * LIST_BYTES;
         float3 col = asfloat(g_lists.Load3(b + 64));
@@ -121,6 +126,7 @@ void main()
         g_table.Store4(a + 32, asuint(float4(wdir, now)));
         g_table.Store4(a + 48, asuint(p6));
         g_table.Store4(a + 64, asuint(p7));
+        g_table.Store4(a + 80, asuint(float4(VgFreeLightPos(g_dens, g_lin, g_scene[20].xyz, wpos), 1.0)));   // shadow target (lifted out of its housing)
         seenMask[slot >> 5] |= 1u << (slot & 31);
     }
     // 2) expire: on screen but not drawn -> gone now; elsewhere after the memory time
@@ -139,7 +145,7 @@ void main()
         }
         float3 wpos = asfloat(g_table.Load3(a));
         float last = asfloat(g_table.Load(a + 44));
-        if (OnScreen(ToViewPos(wpos)) || now - last > g_lm.y || now < last)
+        if ((OnScreen(ToViewPos(wpos)) && now - last > 0.5) || now - last > g_lm.y || now < last)
         {
             g_table.Store4(a + 16, uint4(0u, 0u, 0u, 0u));
         }

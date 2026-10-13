@@ -6,7 +6,10 @@
 // Result = incoming light in Fox's diffuse-light units (E / pi) x intensity.
 //
 // t0 depth, t1 Fox G-buffer normal, t5 density (3D, stacked), t6 lit grid (raw), s0 linear clamp, u0 half-res RGBA16F,
-// b2 cPSScene (deferred style), b12 (x intensity, y reach m, z unused, w screen-space GI share used by the merge), b13 sizes.
+// b2 cPSScene (deferred style), b12 (x intensity, y reach m, z path-traced ambient flag, w screen-space GI share used by the merge), b13 sizes.
+// PATH-TRACED AMBIENT (g_vgi.z > 0.5, ADR-0039 voxel path tracing): Fox's ambient is switched off at its sky light pass and this gather
+// is the whole ambient: what a cone does not hit (escape, or the reach) is Fox's sky light for that direction (t9 sky map, b10 its
+// cPSObject), weighted by the cone's remaining transmittance.
 #include "voxel_gi.hlsli"
 #include "voxel_trace.hlsli"
 #include "voxel_rad.hlsli"
@@ -19,6 +22,11 @@ cbuffer cMgsvcsVgi : register(b12)
 {
     float4 g_vgi;   // x intensity, y reach (m), w screen-space GI share
 };
+cbuffer cSkyObject : register(b10)
+{
+    float4 g_skyObj[13];   // Fox's cPSObject at SkyLight_Encode: [9].zw sky map rect scale
+};
+Texture2D g_skyMap : register(t9);
 cbuffer cMgsvcsGi : register(b13)
 {
     float4 g_size;   // x,y half-res size, z,w full-res size
@@ -33,6 +41,19 @@ RWTexture2D<float4> g_out : register(u0);
 
 static const float kPi = 3.14159265;
 static const float kConeTan = 0.577;   // tan(30 deg): 60 degree cones
+
+// Fox's sky light for a surface facing world direction d (its SkyLight_Encode lookup takes a view-space normal)
+float3 FoxSky(float3 d)
+{
+    float3 v = float3(g_scene[8].x * d.x + g_scene[9].x * d.y + g_scene[10].x * d.z,
+        g_scene[8].y * d.x + g_scene[9].y * d.y + g_scene[10].y * d.z,
+        g_scene[8].z * d.x + g_scene[9].z * d.y + g_scene[10].z * d.z);
+    float r = sqrt(saturate(0.5 * v.z + 0.5));
+    float l = length(v.xy);
+    float2 dir = l > 1e-6 ? v.xy / l : float2(1.0, 0.0);
+    float2 uv = (-dir * r * 0.40625 + 0.5) * g_skyObj[9].zw;
+    return g_skyMap.SampleLevel(g_lin, uv, 0).xyz;
+}
 
 float3 TraceCone(float3 eye, float3 p0, float3 dir, float reach, float startCell)
 {
@@ -61,6 +82,10 @@ float3 TraceCone(float3 eye, float3 p0, float3 dir, float reach, float startCell
             T *= 1.0 - a;
         }
         t += ds;
+    }
+    if (g_vgi.z > 0.5)
+    {
+        L += T * FoxSky(dir);   // the rest of the cone sees the sky
     }
     return L;
 }

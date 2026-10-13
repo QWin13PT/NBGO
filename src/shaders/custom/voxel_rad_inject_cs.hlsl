@@ -21,6 +21,8 @@ Texture2D<float> g_depth : register(t0);
 Texture2D g_normal : register(t1);
 Texture2D g_diffuse : register(t2);
 Texture2D g_albedo : register(t3);
+ByteAddressBuffer g_occStatic : register(t4);   // voxel occupancy, static layer
+ByteAddressBuffer g_occDyn : register(t5);      // voxel occupancy, dynamic layer (skinned meshes)
 RWByteAddressBuffer g_acc : register(u0);
 
 [numthreads(8, 8, 1)]
@@ -56,6 +58,25 @@ void main(uint3 id : SV_DispatchThreadID)
     uint3 qa = (uint3)(albedo * 256.0);
     uint3 qn = (uint3)((N + 1.0) * 256.0);
     float3 eye = g_scene[20].xyz;
+    // a character (dynamic voxel without static geometry at this point): not remembered as a surface
+    {
+        uint wDyn;
+        g_occDyn.GetDimensions(wDyn);
+        [unroll]
+        for (int lv = 0; lv < VG_LEVELS; ++lv)
+        {
+            int3 vc = int3(floor((world - VgOrigin(eye, lv)) / kVgCell[lv]));
+            if (VgInside(vc))
+            {
+                uint vi = VgSlotIndex(vc, lv, VgOriginCell(eye, lv));
+                if (wDyn > 0u && VgBit(g_occDyn, vi) && !VgBit(g_occStatic, vi))
+                {
+                    return;
+                }
+                break;
+            }
+        }
+    }
     [unroll]
     for (int level = 0; level < VG_LEVELS; ++level)
     {

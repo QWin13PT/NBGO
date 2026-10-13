@@ -419,6 +419,31 @@ float4 WSsrTrace(Texture2D depthTex, Texture2D sceneTex, float2 texScale, float3
     return float4(0.0, 0.0, 0.0, 0.0);
 }
 
+// ---------------------------------------------------------------- the sky as the water sees it (water review item A)
+// A persistent map of the upper hemisphere (512 x 128, water_skypano_cs.hlsl) filled from the sky pixels of the frame copy the
+// sea takes before it draws (Fox draws its sky and clouds right after the lighting combine, before the sea: FINDINGS "Real sky in
+// the reflections"). Azimuth along u, elevation along v with more texels near the horizon (where a calm sea reflects):
+// v = 1 - sqrt(elevation / 90 deg), v = 0 zenith, v = 1 horizon. rgb = the frame's encoded colour (tonemap + gamma, decode like the
+// scene copy), a = how recently / how surely this direction was seen (0 = never: the caller keeps its own sky).
+static const float W_SKYPANO_W = 512.0;
+static const float W_SKYPANO_H = 128.0;
+
+float3 WSkyPanoDir(float2 uv)
+{
+    float az = (uv.x - 0.5) * 2.0 * W_PI;
+    float t = saturate(1.0 - uv.y);
+    float el = t * t * 0.5 * W_PI;
+    float ce = cos(el);
+    return float3(ce * cos(az), sin(el), ce * sin(az));
+}
+
+float2 WSkyPanoUv(float3 d)
+{
+    float el = asin(saturate(d.y));
+    float az = atan2(d.z, d.x);
+    return float2(az / (2.0 * W_PI) + 0.5, 1.0 - sqrt(el / (0.5 * W_PI)));
+}
+
 // Caustic focusing from the convergence of refracted sun rays (Jacobian of the ray map):
 // a ray through a surface with slope s lands displaced by depth * k * s (k ~ 1 - 1/1.33), so light
 // is concentrated by 1 / det(I + depth * k * dS/dx). dsdx = (dsx/dx, dsz/dz, dsx/dz).

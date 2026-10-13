@@ -1,0 +1,74 @@
+=== EID 7530
+b0 res=2647 off=0
+b1 res=2648 off=0
+b2 res=2649 off=0 [8]=(0.56083 2.0685e-05 0.82793 -72.705)
+b3 res=2650 off=0 [8]=(0.041667 -165.59 1.5679 0)
+b4 res=2652 off=0
+b5 res=2653 off=0 [8]=(0 0 2.0186e-39 0)
+b6 res=2655 off=0 [8]=(0 0 1.4938e-42 8.4078e-43)
+b7 res=2656 off=0 [8]=(0.56082 -0.0092895 -0.82789 -1299.7)
+t0 res=36407 off=0
+t1 res=36409 off=0
+t2 res=36411 off=0
+t4 res=35086 off=0
+t5 res=35083 off=0
+t6 res=35080 off=0
+t7 res=35089 off=0
+t8 res=35092 off=0
+t9 res=92410 off=0
+t10 res=5099 off=0
+t11 res=35292 off=0
+t12 res=103 off=0
+t15 res=119 off=0
+s0 cmp=Never filter=Normal
+s1 cmp=Never filter=Normal
+s2 cmp=Never filter=Normal
+s4 cmp=Never filter=Normal
+s5 cmp=Never filter=Normal
+s6 cmp=Never filter=Normal
+s7 cmp=Never filter=Normal
+s8 cmp=Never filter=Normal
+s9 cmp=Never filter=Normal
+s10 cmp=Never filter=Normal
+s11 cmp=Never filter=Normal
+s12 cmp=Never filter=Normal
+s13 cmp=Never filter=Normal
+s14 cmp=Less filter=Comparison
+s15 cmp=Less filter=Comparison
+=== EID 7569
+b0 res=2647 off=0
+b1 res=2648 off=0
+b2 res=2649 off=0 [8]=(0.56083 2.0685e-05 0.82793 -72.705)
+b3 res=2650 off=0 [8]=(0.041667 -165.59 1.5679 0)
+b4 res=2652 off=0
+b5 res=2653 off=0 [8]=(0 0 2.0186e-39 0)
+b6 res=2655 off=0 [8]=(0 0 1.4938e-42 8.4078e-43)
+b7 res=2656 off=0 [8]=(0.56082 -0.0092895 -0.82789 -1299.7)
+t0 res=36407 off=0
+t1 res=36409 off=0
+t2 res=36411 off=0
+t4 res=35086 off=0
+t5 res=35083 off=0
+t6 res=35080 off=0
+t7 res=35089 off=0
+t8 res=35092 off=0
+t9 res=92410 off=0
+t10 res=5099 off=0
+t11 res=35292 off=0
+t12 res=103 off=0
+t15 res=119 off=0
+s0 cmp=Never filter=Normal
+s1 cmp=Never filter=Normal
+s2 cmp=Never filter=Normal
+s4 cmp=Never filter=Normal
+s5 cmp=Never filter=Normal
+s6 cmp=Never filter=Normal
+s7 cmp=Never filter=Normal
+s8 cmp=Never filter=Normal
+s9 cmp=Never filter=Normal
+s10 cmp=Never filter=Normal
+s11 cmp=Never filter=Normal
+s12 cmp=Never filter=Normal
+s13 cmp=Never filter=Normal
+s14 cmp=Less filter=Comparison
+s15 cmp=Less filter=Comparison

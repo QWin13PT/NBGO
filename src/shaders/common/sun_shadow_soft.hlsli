@@ -164,11 +164,15 @@ float SoftSunShadow(float2 atlasUv, float4 cas, float3 N, float3 L, float discRa
         int nfl = clamp((int)g_sunP1.y, 4, 48);
         float litN = LayerLit(atlasUv, zRef, biasDepth, nS, shadowDepth, depthPerMetre, radN, 0.0, split, max(nfl >> 1, 4), rot,
             lo, hi, planeSign);
-        float litF = LayerLit(atlasUv, zRef, biasDepth, nS, shadowDepth, depthPerMetre, radF, split, 1e9, nfl, rot * 1.7, lo,
+        // The wide far layer counts EVERY blocker (from 0 m): texels where a near caster is the stored depth must not read as
+        // open sun for it, or the far penumbra brightens around near shadows (human 2026-10-11: tree penumbra "like a negative"
+        // where it overlaps Snake's / the tripod's shadow; snapshot 20261011_215531). The two layers then combine by min: the
+        // near layer keeps its sharp core, nothing around it gets lighter.
+        float litF = LayerLit(atlasUv, zRef, biasDepth, nS, shadowDepth, depthPerMetre, radF, 0.0, 1e9, nfl, rot * 1.7, lo,
             hi, planeSign);
         dbg.yzw = float3(nearSum / max(nearN, 1.0), penF, max(radF.x, radF.y) * res);
         float mixW = saturate((max(radF.x, radF.y) * res - 1.5) / 3.0);
-        return lerp(foxLit, pow(max(litN * litF, 0.0), g_sunP0.w), mixW);
+        return lerp(foxLit, pow(max(min(litN, litF), 0.0), g_sunP0.w), mixW);
     }
 
     // ---- 2. penumbra (diameter, metres) and its width in texels

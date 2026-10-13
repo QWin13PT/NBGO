@@ -10,7 +10,8 @@
 // Bindings (VERIFIED, FINDINGS Lighting): t0 view normal, t1 specular/material, t2 depth, t3 shadow atlas
 // (8192^2, 4 cascades in a 2x2 layout), t4 cloud shadow, t8 specular-power 3D LUT, t9 fresnel LUT,
 // t10 material table, t12 random, t15 sky reflection; s8..s11 samplers, s15 comparison; cb2 cPSScene,
-// cb3 cPSLight, cb5 cPSObject. Ours: b12 = settings.
+// cb3 cPSLight, cb5 cPSObject. Ours: b12 = settings; ray-traced sun shadows (ADR-0042): t13 ray result, t14 its positions (t5..t7 belong to the contact-shadow composite),
+// b13 their origin and switches.
 
 #ifndef MGSVCS_SUN_ES
 #define MGSVCS_SUN_ES 1
@@ -35,6 +36,17 @@ cbuffer cMgsvcsSun : register(b12)
     float4 g_sunP0;       // x shadow mode (0 Fox, 1 soft), y softness (x the sun disc radius), z max penumbra (m),
                           // w edge contrast (Fox squares: 2)
     float4 g_sunP1;       // x blocker taps, y filter taps, z bias (m), w debug view (0 off, 1 penumbra, 2 blocker distance)
+    float4 g_sunP2;       // BRDF (sun_brdf.hlsli): x mode (0 Fox LUT, 1 GGX matched to Fox), y skin dual-lobe amount,
+                          // z Burley diffuse amount, w grazing (Smith visibility) amount
+    float4 g_sunP3;       // atmosphere (ADR-0030 extended, mgsvcs_atmo.h): x = shadow fade (0 = full shadows; overcast / fog
+                          // spread the sun's light over the sky, so its shadows weaken), y = sunlight colour through the
+                          // model's air (0 = Fox's colour; 0 at night: the pass draws the moon), z = haze of the air (1 = clear)
+};
+
+cbuffer cMgsvcsRtSun : register(b13)
+{
+    float4 g_rtSunE;      // xyz origin of the ray result's positions (world - E), w = 1 when valid
+    float4 g_rtSunP;      // x = 1 ray sun shadows on, y,z half-res size of the ray result
 };
 
 SamplerState g_samplerPoint_Wrap : register(s8);
@@ -52,6 +64,9 @@ Texture3D g_lut2 : register(t8);
 Texture2D g_lut1 : register(t9);
 Texture2D g_MaterialTexture : register(t10);
 Texture2D g_RandomTexture : register(t12);
+Texture2D<float4> g_atmoTrans : register(t11);   // the model's transmittance (atmo_sky_cs.hlsl pass 1)
+Texture2D<uint4> g_rtOut : register(t13);   // ray pass, packed (rt_vis_cs.hlsl): y high half = sun visibility (-1 = not traced)
+Texture2D<float4> g_rtPos : register(t14);   // ray pass: world - E of each half-res pixel, w = distance (0 = sky)
 Texture2D g_SkyReflectTexture : register(t15);
 
 // Fox's cascade pick for a view-space position (shadow_pos = cascade 0 clip position). Returns the cascade
@@ -127,6 +142,8 @@ float FoxShadow(float2 uv, float z, float2 pxy, float res)
 }
 
 #include "sun_shadow_soft.hlsli"
+#include "sun_brdf.hlsli"
+#include "atmo_sky.hlsli"
 
 struct Output
 {
@@ -165,6 +182,22 @@ Output main(float4 position : SV_Position, float4 clipPos : TEXCOORD0, float4 sa
 
     float3 L = g_light[0].xyz;
     float3 lightColor = g_scene[23].z * g_light[1].xyz;
+    if (g_sunP3.y > 0.0)
+    {
+        // ADR-0030 extended (B): the sun's colour = what reaches the ground through the model's air (more air at a low sun ->
+        // orange-red); brightness = Fox's, dimmed by the extra haze of bad weather (vertical Mie depth ~0.0106 per haze unit,
+        // x the air mass of the sun's path, Kasten-Young)
+        float3 Lw = normalize(float3(dot(g_scene[8].xyz, L), dot(g_scene[9].xyz, L), dot(g_scene[10].xyz, L)));
+        float muS = Lw.y;
+        float3 T = g_atmoTrans.SampleLevel(g_samplerLinear_Clamp, AtmoTransUv(kAtmoRg + ATMO_CAM_H, muS), 0).rgb;
+        float lumT = dot(T, float3(0.2126, 0.7152, 0.0722));
+        float lumF = dot(lightColor, float3(0.2126, 0.7152, 0.0722));
+        float elevDeg = degrees(asin(clamp(muS, -1.0, 1.0)));
+        float airMass = 1.0 / (max(muS, 0.0) + 0.50572 * pow(max(elevDeg + 6.07995, 0.01), -1.6364));
+        float dim = exp(-(max(g_sunP3.z, 1.0) - 1.0) * 0.0106 * min(airMass, 40.0));
+        float3 phys = lumT > 1e-6 ? T * (lumF / lumT) * dim : lightColor;
+        lightColor = lerp(lightColor, all(phys == phys) ? phys : lightColor, saturate(g_sunP3.y));
+    }
     float discRadius = g_light[1].w;
 
     // ---- shadow ----
@@ -207,6 +240,46 @@ Output main(float4 position : SV_Position, float4 clipPos : TEXCOORD0, float4 sa
     float outShadow = shadow + (1.0 - shadow) * range;
     outShadow = saturate(outShadow - g_light[6].w);
 
+    // ---- ray-traced sun shadow (ADR-0042): static one-sided geometry (buildings, rocks, terrain) traced toward the sun, at any
+    // distance. The darker of the two wins: the shadow maps keep leaves, grass, characters and off-screen casters; the rays add
+    // what the maps miss (beyond their range, and contact detail). The ray result is a few frames old: only stored points that
+    // are still this pixel's surface (a few cm) are averaged over the 3x3 half-res neighbourhood; none = shadow maps only.
+    if (g_rtSunP.x > 0.5 && g_rtSunE.w > 0.5)
+    {
+        float3 pw = float3(dot(g_scene[8].xyz, viewPos), dot(g_scene[9].xyz, viewPos), dot(g_scene[10].xyz, viewPos)) +
+            (float3(g_scene[8].w, g_scene[9].w, g_scene[10].w) - g_rtSunE.xyz);
+        float dist = length(viewPos);
+        float tol = 0.05 + 0.004 * dist;
+        int2 q0 = int2(pxy * 0.5);
+        int2 qmax = int2(g_rtSunP.yz) - 1;
+        float sum = 0.0;
+        float wsum = 0.0;
+        [unroll]
+        for (int oy = -1; oy <= 1; ++oy)
+        {
+            [unroll]
+            for (int ox = -1; ox <= 1; ++ox)
+            {
+                int2 q = clamp(q0 + int2(ox, oy), int2(0, 0), qmax);
+                float4 P = g_rtPos.Load(int3(q, 0));
+                if (P.w > 0.0 && length(P.xyz - pw) < tol)
+                {
+                    float sv = f16tof32(g_rtOut.Load(int3(q, 0)).y >> 16);
+                    if (sv >= 0.0)
+                    {
+                        sum += sv;
+                        wsum += 1.0;
+                    }
+                }
+            }
+        }
+        if (wsum > 0.0)
+        {
+            outShadow = min(outShadow, sum / wsum);
+        }
+    }
+    outShadow = lerp(outShadow, 1.0, saturate(g_sunP3.x));   // atmosphere: diffuse sky -> weaker sun shadows
+
     float2 cloudPos = float2(dot(g_obj[9], vp4), dot(g_obj[10], vp4));
     float cloudTex = g_CloudTexture.Sample(g_samplerLinear_Wrap, cloudPos).x;
     float cs = saturate((1.0 / g_obj[12].z) * cloudTex);
@@ -238,14 +311,25 @@ Output main(float4 position : SV_Position, float4 clipPos : TEXCOORD0, float4 sa
     float LNtrans = saturate(max(translucent * material1.w, LN + translucent * (1.0 - LN * LN)));
     float3 Ks = specularMap * specColor;
 
+    float NV = saturate(dot(N, -E));
     float3 pv = float3(HN, roughness, anisoRoughness);
     pv = pv * pv;
     pv = pv * float3(0.984375, 0.9375, 0.9375) + float3(0.0078125, 0.03125, 0.03125);
     float2 lut = g_lut2.Sample(g_samplerLinear_Clamp, pv).xy;
     lut = lut * lut;
-    float specPower = (lut.x / lut.y) * Fs;
+    float lobe = lut.x / lut.y;
+    // Our BRDF: GGX with Fox's width and energy (hair / anisotropic materials keep Fox's lobe), dual lobe on skin.
+    if (g_sunP2.x > 0.5 && anisoRoughness < 0.02)
+    {
+        lobe = SunSpecLobe(HN, LN, NV, roughness, round(materialIndex * 255.0), g_sunP2.y, g_sunP2.w);
+    }
+    float specPower = lobe * Fs;
     float specErrorMask = saturate(LN * 4.0);
     float3 specular = lightColor * Ks * (specErrorMask * specPower);
+    if (g_sunP2.z > 0.0)
+    {
+        LNtrans *= SunBurleyRatio(LN, NV, LH, roughness, g_sunP2.z);
+    }
     float3 diffuse = lightColor * LNtrans;
 
     float3 outDiffuse = outShadow * diffuse;

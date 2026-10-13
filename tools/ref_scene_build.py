@@ -35,7 +35,10 @@ def strip_to_list(idx):
 def build(folder):
     s = Scene(folder)
     main_depth = s.srv("COMBINE", 11)
-    sun_atlas = s.srv("SUN", 3) if s.event("SUN") else -1
+    try:
+        sun_atlas = s.srv("SUN", 3)   # plugin snapshots do not copy the shadow atlas: categories only, not needed
+    except (KeyError, TypeError):
+        sun_atlas = -1
     geom = open(os.path.join(folder, "geom.bin"), "rb")
     all_t, all_c, all_e, all_a = [], [], [], []
     # pixel shaders that cut out alpha (tools/rdc_ps_alpha_flags.py): leaf cards, grass, fences

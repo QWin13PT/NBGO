@@ -80,7 +80,11 @@ void main(uint3 id : SV_DispatchThreadID)
             sum += VgTransmittance(g_dens, g_lin, eye, start, dir, reach, frac(jitter * 7.0 + i * 0.37), g_ao.w, true);
         }
         vis = sum / AO_RAYS;
-        vis = lerp(1.0, pow(saturate(vis), g_ao.z), saturate(g_ao.x));
+        // far away the voxels (2 .. 8 m) are as big as the reach itself: every surface finds a "blocker" in its own neighbouring
+        // cells and distant cliffs went black. Fade the AO out as the cell grows past ~1/3 of the reach.
+        float cellHere = VgCellAt(eye, world);
+        float fade = saturate((reach * 0.375 - cellHere) / (reach * 0.25));
+        vis = lerp(1.0, pow(saturate(vis), g_ao.z), saturate(g_ao.x) * fade);
     }
-    g_out[id.xy] = vis;
+    g_out[id.xy] = (vis >= 0.0 && vis <= 1.0) ? vis : 1.0;   // never NaN / Inf
 }

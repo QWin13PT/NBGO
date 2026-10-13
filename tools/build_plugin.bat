@@ -24,6 +24,7 @@ call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
 if errorlevel 1 exit /b 1
 
 if not exist "%OUTDIR%" mkdir "%OUTDIR%"
+if not exist "%ROOT%\build" mkdir "%ROOT%\build"
 pushd "%OUTDIR%"
 REM DLAA (ADR-0024) is compiled in only when the NVIDIA SDK was fetched (python tools\fetch_dlss_sdk.py).
 set "SDK=%ROOT%\third_party\dlss-sdk"
@@ -47,7 +48,7 @@ if errorlevel 1 (
   popd
   exit /b 1
 )
-cl /nologo /LD /O2 /W3 /WX /EHsc /MD %DLAA_FLAGS% /I"%IMGUI%" "%SRC%" imgui.obj imgui_draw.obj imgui_tables.obj imgui_widgets.obj imgui_impl_win32.obj mgsvcs_imgui_dx11.obj /Fe:"mgsvcs_core.asi" /link /DLL d3d11.lib
+cl /nologo /LD /O2 /W3 /WX /EHsc /MD %DLAA_FLAGS% /I"%IMGUI%" "%SRC%" imgui.obj imgui_draw.obj imgui_tables.obj imgui_widgets.obj imgui_impl_win32.obj mgsvcs_imgui_dx11.obj /Fe:"mgsvcs_core.asi" /link /DLL d3d11.lib /MAP:"%ROOT%\build\mgsvcs_core.map"
 set ERR=%ERRORLEVEL%
 del /q mgsvcs_core.obj mgsvcs_core.lib mgsvcs_core.exp imgui*.obj mgsvcs_imgui_dx11.obj 2>nul
 popd
@@ -59,6 +60,8 @@ copy /Y "%ROOT%\src\shaders\replacements\5d24a5d512d7ed88-ps_replace.hlsl" "%ROO
 copy /Y "%ROOT%\src\shaders\replacements\4ec0a8a72d2b4f2c-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\replacements\c852433179703ced-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\bloom_separable_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\photo_focus.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\ground_prints.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\replacements\47d41359f6b415ce-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\replacements\b94d5406d4afc98b-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\smaa_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
@@ -66,19 +69,47 @@ copy /Y "%ROOT%\src\shaders\common\SMAA.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nu
 copy /Y "%ROOT%\src\shaders\custom\contact_shadows_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\sun_light_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\sun_shadow_soft.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\common\sun_brdf.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\sun_shafts_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\local_light_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\radiance_cache_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\sky_vis_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\voxel_occ_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\voxel_debug_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\voxel_carve_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\sky_light_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\voxel_nf_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\voxel_nf_blur_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\voxel_ao_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\voxel_dens_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\voxel_ao_blur_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\voxel_ao_apply_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\voxel_gi.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\voxel_trace.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\common\voxel_water.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\voxel_vox_gs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\snap_so_gs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+REM ADR-0042 1b hardware ray tracing test: D3D11 helpers compiled in game; the DXR ray pass (cs_6_5) only by dxc, here.
+copy /Y "%ROOT%\src\shaders\custom\rt_prep_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\rt_pack_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\rt_view.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\rt_resolve_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\rt_so_gs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\rt_rad_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\atmo_sky_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\atmo_view.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\sky_dome_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\atmo_fog_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\common\atmo_sky.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\common\cloud_common.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\cloud_noise_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\cloud_march_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+dxc -nologo -T cs_6_5 -E main -O3 "%ROOT%\src\shaders\custom\rt_vis_cs.hlsl" -Fo "%ROOT%\dist\mgsvcs_shaders\rt_vis_cs.cso" >nul
+if errorlevel 1 echo dxc failed: rt_vis_cs.cso not built (the ray tracing test reports it missing)
+dxc -nologo -T cs_6_5 -E main -O3 "%ROOT%\src\shaders\custom\rt_denoise_cs.hlsl" -Fo "%ROOT%\dist\mgsvcs_shaders\rt_denoise_cs.cso" >nul
+if errorlevel 1 echo dxc failed: rt_denoise_cs.cso not built (the ray results stay raw)
+dxc -nologo -T cs_6_5 -E main -O3 "%ROOT%\src\shaders\custom\rt_world_cs.hlsl" -Fo "%ROOT%\dist\mgsvcs_shaders\rt_world_cs.cso" >nul
+if errorlevel 1 echo dxc failed: rt_world_cs.cso not built (rays see this frame's triangles only)
 copy /Y "%ROOT%\src\shaders\custom\voxel_rad_inject_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\voxel_gi_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\voxel_gi_blur_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
@@ -138,6 +169,7 @@ copy /Y "%ROOT%\src\shaders\custom\river_scroll_rec_cs.hlsl" "%ROOT%\dist\mgsvcs
 copy /Y "%ROOT%\src\shaders\custom\river3_surface_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\river_lace.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\water_surface_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\water_skypano_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\water_spray.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\water_spray_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\water_spray_emit_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul

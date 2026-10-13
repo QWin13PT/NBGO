@@ -67,7 +67,7 @@ void main(uint3 id : SV_DispatchThreadID)
     uint idx = VrIndex(c, level);
     float3 direct = LoadLit(idx);
     int3 w = VrWorldCell(eye, c, level);
-    uint4 s = g_surf.Load4(VrIndex(VrWrap(w), level) * 16u);
+    uint4 s = g_surf.Load4(VrIndex(VrWrap(w), level) * 32u);   // 32-byte slots (surface + remembered ambient)
     if (g_mb.x <= 0.0 || s.w != 1u || s.z != VrTag(w))
     {
         StoreLit2(idx, direct);

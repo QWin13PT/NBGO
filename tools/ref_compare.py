@@ -119,6 +119,12 @@ def main():
     # R4: Fox ambient vs reference
     fox_ao = np.load(os.path.join(ri, "fox_ao.npy"))
     fox_shown = fox_amb * fox_ao[..., None]
+    if os.path.exists(os.path.join(ri, "amb_shown.npy")):
+        fox_shown = np.load(os.path.join(ri, "amb_shown.npy"))   # ours: the combine copy's AO / GI maths (ref_prepare.py)
+    mod = os.path.exists(os.path.join(ri, "mod_active.npy")) and int(np.load(os.path.join(ri, "mod_active.npy"))[0]) == 1
+    mode_f = os.path.join(ri, "mode.txt")
+    mode = open(mode_f).read().strip() if os.path.exists(mode_f) else "fox"
+    print("build in the capture: %s, mode %s" % ("OURS (mod active)" if mod else "Fox (vanilla)", mode))
     rows = []
     for label, fox in (("Fox ambient (light buffer, before AO)", fox_amb), ("Fox ambient x Fox AO (as shown)", fox_shown)):
         print("R4 %s / reference (sky + bounce):" % label)

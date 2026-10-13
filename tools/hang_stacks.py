@@ -1,18 +1,22 @@
-"""Where is the game stuck? Dump a hung mgsvtpp.exe and print every thread's stack frames.
+r"""Where is the game stuck? Dump a hung mgsvtpp.exe and print every thread's stack frames.
 
-Usage (leave the hung game running, do not close it):
+Usage: in the game press PageUp while it is stuck ([core] hang_dump_hotkey): the plugin writes
+%LOCALAPPDATA%\CrashDumps\mgsvcs_hang_<tick>.dmp; then  python tools\hang_stacks.py <that file>.
+Or, from outside (leave the hung game running, do not close it):
   python tools\\hang_stacks.py            # dumps the running mgsvtpp.exe, then prints stacks
   python tools\\hang_stacks.py some.dmp   # parse an existing minidump instead
 
 The dump (about 1-2 GB) goes to the system temp folder and is deleted afterwards unless --keep.
 Uses only Windows' own comsvcs.dll MiniDump; no downloads, nothing is written to the game folder.
 Frames are 'module+offset' (stack scan, so a few are stale). mgsvcs_core.asi frames are marked <<<.
-Offsets can be matched to our code with a linker map (build with /MAP) if one is needed.
+Plugin frames are named from build/mgsvcs_core.map (written by tools/build_plugin.bat) when it matches the build.
 """
 
 from __future__ import annotations
 
+import bisect
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -20,13 +24,18 @@ import tempfile
 
 
 def find_pid() -> int:
+    best = None
     out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq mgsvtpp.exe", "/FO", "CSV", "/NH"],
                          capture_output=True, text=True).stdout
     for line in out.splitlines():
         parts = [p.strip('"') for p in line.split('","')]
-        if len(parts) > 1 and parts[0].lower().startswith("mgsvtpp"):
-            return int(parts[1])
-    sys.exit("mgsvtpp.exe is not running")
+        if len(parts) > 4 and parts[0].lower().startswith("mgsvtpp"):
+            mem = int("".join(ch for ch in parts[4] if ch.isdigit()) or 0)  # largest = the game, not a stub
+            if best is None or mem > best[0]:
+                best = (mem, int(parts[1]))
+    if best is None:
+        sys.exit("mgsvtpp.exe is not running")
+    return best[1]
 
 
 def make_dump() -> str:
@@ -39,6 +48,21 @@ def make_dump() -> str:
     if not os.path.exists(path):
         sys.exit("dump failed (try an elevated terminal)")
     return path
+
+
+def load_map():
+    """(rva, name) of every function in build/mgsvcs_core.map (tools/build_plugin.bat /MAP), sorted."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build", "mgsvcs_core.map")
+    out = []
+    if not os.path.exists(path):
+        return out
+    pat = re.compile(r"^\s*[0-9a-fA-F]{4}:[0-9a-fA-F]{8}\s+(\S+)\s+([0-9a-fA-F]{16})\s+f ")
+    for line in open(path, encoding="latin-1"):
+        m = pat.match(line)
+        if m:
+            out.append((int(m.group(2), 16) - 0x180000000, m.group(1)))
+    out.sort()
+    return out
 
 
 def parse(path: str) -> None:
@@ -60,9 +84,15 @@ def parse(path: str) -> None:
         name = d[namerva + 4:namerva + 4 + nl].decode("utf-16le").split(chr(92))[-1]
         mods.append((base, msize, name))
 
+    syms = load_map()
+
     def mod(a: int):
         for b, s, nm in mods:
             if b <= a < b + s:
+                if nm.lower() == "mgsvcs_core.asi" and syms:
+                    i = bisect.bisect_right(syms, (a - b, chr(0x10FFFF))) - 1
+                    if i >= 0:
+                        return "%s+0x%x (%s+0x%x)" % (nm, a - b, syms[i][1], a - b - syms[i][0])
                 return "%s+0x%x" % (nm, a - b)
         return None
 

@@ -481,3 +481,36 @@ The soft edge of a shadow: the band where only part of the sun is hidden by the 
 ## Contact-hardening shadow (PCSS)
 
 A shadow filter that measures, in the shadow map, how far the caster is above each pixel and blurs the shadow edge by that distance: sharp where things touch, soft far from them. Our sun pass does this for the ground; since 2026-10-11 the water uses the same filter, so a shadow edge looks the same on the bank and on the river.
+
+## Decal (deferred decal)
+
+A picture pressed onto surfaces that are already drawn, by changing the G-buffer (colour, normal) of the pixels under it instead of drawing new geometry. Fox draws its road marks and dirt this way; our footprints (ADR-0043) are a decal written into the G-buffer before any light is computed, so every lighting effect treats them as ground.
+
+## Stencil
+
+A small number (8 bits) stored per pixel next to the depth. Passes can write it and later passes can test it, to tag pixels ("this one moved"). In MGSV the motion pass sets it to 1 on moving pixels; it does not tag terrain.
+
+## Contact map
+
+Our world-anchored grid round the camera (2.5 cm cells) that remembers where the ground is and where something moving pressed it. It moves with you like a window over the world; what leaves the window is forgotten.
+
+## Parallax (occlusion) mapping
+
+Faking depth on a flat surface per pixel: walk the view ray into a height field until it hits it, then show the texture from that spot. A 3 cm footprint seen at a low angle then hides its far wall and shows its near one, without new geometry.
+
+
+## Ray marching
+
+Walking along a ray in small steps and adding up what you pass through (fog, cloud density) at each step. It is how volumetric effects are drawn: the cloud is not a surface, so there is nothing to "hit"; you sample it many times along the way.
+
+## Phase function
+
+How much light a particle of cloud or fog scatters in each direction. Cloud droplets throw most light forwards, which is why a cloud edge glows when the sun is behind it ("silver lining"). Henyey-Greenstein is the usual formula; two lobes (one forward, one backward) look more real than one.
+
+## Perlin-Worley noise
+
+A 3D pattern made by mixing smooth noise (Perlin) with cell-shaped noise (Worley). It gives billowy, cauliflower-like shapes, so it is the standard "material" volumetric clouds are carved from. We generate it at startup, no game asset needed.
+
+## Weather map
+
+A 2D top-down texture over the world that says, per place, how much cloud there is, what type (flat stratus or tall cumulus) and whether it rains. The 3D cloud shape is built from it, and it is also what makes cloud shadows on the ground match the clouds in the sky.

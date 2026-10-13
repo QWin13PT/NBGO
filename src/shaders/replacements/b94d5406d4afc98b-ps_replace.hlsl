@@ -183,6 +183,8 @@ cbuffer cMgsvcsParams : register(b12)
     float4 g_toneP1; // GT curve: x black tightness c, y pedestal b; z eye-adaptation factor (0 = off); w curve (0 = Fox TppTonemap, 1 = GT)
     float4 g_shaftP0; // light shafts: x intensity (0 = off / pass did not run), y haze extinction sigma (1/m)
     float4 g_shaftP1; // light shafts: x steps (CS), y fraction of the haze's own extinction applied to the scene
+    float4 g_vxP0;    // voxel lighting: x screen-space AO kept while the voxel AO runs (0 = not running: all of it), y 1 = path-traced ambient (gi holds the ambient)
+                      // z 1 = t22 holds the atmosphere's fog (atmo_fog_cs.hlsl: hdr x a + rgb), w how much of Fox's own fog stays then
 };
 
 // Gran Turismo tone curve, H. Uchimura (Polyphony Digital), "HDR Theory and Practice", CEDEC 2017.
@@ -260,6 +262,13 @@ float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Targ
     // AO source: 0 = Fox's/our GTAO input, 1 = visibility bitmask from the GI pass, 2 = both.
     float aoBit = pow(saturate(1.0 - giAo.a), g_giP2.z);
     float aoUse = g_giP2.w < 0.5 ? ao : (g_giP2.w < 1.5 ? aoBit : ao * aoBit);
+    // the voxel AO already darkened the ambient (large scale): keep only part of the screen-space AO (contact detail), so
+    // corners are not darkened two or three times over
+    aoUse = lerp(1.0, aoUse, g_vxP0.x > 0.0 ? g_vxP0.x : 1.0);
+    if (g_vxP0.y > 0.5)
+    {
+        gi *= aoUse;   // path-traced ambient: the voxel gather replaced Fox's ambient, so the contact AO darkens it instead
+    }
 
     // The bounce is already visibility-weighted by the bitmask, so AO does not darken it again
     // (as in Community Shaders' SSGI); AO darkens ambient + lamps (+ sun only if not split off).
@@ -304,7 +313,10 @@ float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Targ
         // Light shafts (sun_shafts_cs.hlsl): sunlight scattered toward the camera by thin haze, added before
         // Fox's fog; the haze also dims what is behind it by a fraction of its own extinction.
         float4 shaft = shaft_upsample(uv, viewZ);
-        hdr = hdr * lerp(1.0, exp(-g_shaftP0.y * viewZ), g_shaftP1.y) + shaft.rgb;
+        // g_vxP0.z = 1: t22 is the atmosphere's fog (ADR-0030 extended stage 4: a = transmittance), else the light shafts.
+        // One blend, no branch (a branch here doubled this shader's compile time)
+        float fogMode = step(0.5, g_vxP0.z);
+        hdr = hdr * lerp(lerp(1.0, exp(-g_shaftP0.y * viewZ), g_shaftP1.y), shaft.a, fogMode) + shaft.rgb;
     }
     if (g_giP2.x > 2.5)
     {
@@ -331,6 +343,13 @@ float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Targ
     float4 f1 = g_tex_fog.Sample(g_samplerLinear_Clamp, fuv.zw);
     float4 fog = f0 * (1.0 - zBlend) + f1 * zBlend;
     fog.rgb *= g_scene[25].y;
+#if MGSVCS_TONE_GI
+    {
+        float keep = lerp(1.0, saturate(g_vxP0.w), step(0.5, g_vxP0.z));   // our fog replaces part of Fox's
+        fog.a = lerp(1.0, fog.a, keep);
+        fog.rgb *= keep;
+    }
+#endif
 #if MGSVCS_TONE_GI
     hdr = g_giP2.x > 0.5 ? hdr * fog.a : hdr * fog.a + fog.rgb;   // view: no fog in-scatter
 #else

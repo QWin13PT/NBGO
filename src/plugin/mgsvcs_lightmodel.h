@@ -1,0 +1,303 @@
+// Lighting model switch (ADR-0040 U1): Unified = one owner per light term, split by distance band; Legacy = the
+// ADR-0029..0039 stack exactly as before (kept for A/B, its extra controls sit in the menu's deprecated group).
+//
+// Unified, as far as it is measured today (FINDINGS "Light transport vs an offline reference"):
+//   contact band (0 .. contact_radius): screen-space GI bounce + bitmask AO (SSILVB), GTAO at its contact share
+//   voxel band (contact .. near_field_reach): near-field traced ambient (sky visibility + bounce of the lit voxels)
+//   far band: Fox's ambient
+// Deprecated paths that have no dependents are held off in Unified: path-traced ambient on screen (pt_ambient), ambient
+// takeover (a blanket night takeover was scored offline: campfire 1.80 -> 1.05 but camp lamps 1.21 -> 1.33 and every
+// day scene worse, so it is not part of the model), the radiance cache and its sky shadowing.
+// Everything else keeps its own switch; U2 scores Unified against Legacy on captures with the mod active.
+#pragma once
+
+static void log_core(const char* line);
+
+// Re-entrancy guards for our context hooks (ADR-0040 U2). HYPOTHESIS (RenderDoc sessions 2026-10-10: every draw-time effect
+// failed - menu, GI, ambient, voxels - while bind-time swaps worked): under a capture tool one game call reaches our hook twice,
+// on the tool's wrapper context and again on the real context it forwards to, with different context / shader pointers, so the
+// "shader bound on this context" checks never match. Only the outer call is handled; the inner one goes straight to the
+// original. Calls are never nested in normal play, so nothing changes there. The first nesting seen is logged once.
+static __declspec(thread) int t_nestPs = 0;
+static __declspec(thread) int t_nestVs = 0;
+static __declspec(thread) int t_nestDraw = 0;
+static volatile LONG g_nestLogged = 0;
+
+struct NestScope
+{
+    int* depth;
+    explicit NestScope(int* d) : depth(d)
+    {
+        ++*depth;
+    }
+    ~NestScope()
+    {
+        --*depth;
+    }
+};
+
+static void lm_note_nested(const char* which)
+{
+    if (InterlockedCompareExchange(&g_nestLogged, 1, 0) == 0)
+    {
+        char line[160];
+        sprintf_s(line, sizeof(line), "mgsvcs_core: nested %s hook (a capture tool forwards to a hooked inner context): inner call passed through", which);
+        log_core(line);
+    }
+}
+
+static int g_lightModel = 1;            // [lighting] model: 1 = Unified (ADR-0040), 0 = Legacy stack (deprecated)
+static float g_lmContactRadius = 1.0f;  // [lighting] contact_radius (m): reach of the screen-space GI / bitmask AO in Unified
+
+// Hardware ray tracing test (ADR-0042 step 1b, mgsvcs_rt.h): a D3D12 device beside the game's, sharing textures and a fence,
+// tracing this frame's triangles. Debug view only; nothing in the lighting reads it yet.
+static volatile int g_rtLive = 0;       // [lighting] rt_test (menu, not saved)
+static int g_rtSplit = 1;               // debug view on the left half only
+static int g_rtRays = 8;                // [lighting] rt_rays: rays per half-res pixel
+static int g_rtFastBuild = 0;           // BLAS built for fast building instead of fast tracing
+static int g_rtPause = 0;               // cost probe: triangles still collected, no ray pass
+static int g_rtLight = 1;               // 1d-a: the rays replace the voxel band's sky part (needs the voxel band running)
+static int g_rtView = 0;                // grey test view over the image
+static float g_rtReach = 2000.0f;       // metres from the camera the ray light reaches (fades out over the last quarter)
+static int g_rtSun = 0;                 // ray-traced sun / moon shadows (static one-sided casters), combined with the maps
+static int g_rtSunRays = 4;             // sun rays per half-res pixel
+static float g_rtSunCone = 0.01f;       // half angle of the sun cone (radians): larger = softer edges
+static int g_rtViewSun = 0;             // test view: 0 sky visibility, 1 sun visibility, 2 ambient factor (Fox -> ours)
+static float g_rtAmbStats[4] = { 0.0f, 0.0f, 0.0f, 0.0f };   // ambient factor p10, median, p90, share of pixels covered
+static int g_rtBounce = 0;              // ray bounce light: rays that land on a visible surface bring its light
+static float g_rtBounceGain = 1.0f;     // bounce strength
+static int g_rtWorld = 0;               // persistent ray world: static triangles kept while off screen (step 1c)
+static float g_rtWorldRadius = 800.0f;  // kept within this distance of the camera (m)
+static float g_rtWorldAgeSec = 120.0f;  // an entry not seen for this long is dropped
+static int g_rtWorldRebuild = 10;       // its BLAS is rebuilt every N passes
+static float g_rtLeaf = 1.0f;           // leaf / grass cards block this share of the rays that cross them
+static int g_rtSameFrame = 0;           // trace this frame's rays before the shadow passes (no lag; the GPUs take turns: slower)
+static int g_rtCharCast = 1;            // with same-frame tracing, characters also cast ray sun / lamp shadows
+static int g_rtDenoise = 0;
+
+// Atmosphere state (ADR-0030 extended, mgsvcs_atmo.h): one description of the air per frame from the game's weather.
+struct AtmoState
+{
+    int known;          // the weather struct was readable this frame
+    int weather[3];     // current, transition, target (0 clear, 1 cloudy, 2 rain, 3 sandstorm, 4 fog)
+    float blend;        // 0..1 from current to target
+    float todHours;     // time of day, hours (-1 unknown)
+    float diffuse;      // d: 0 clear .. 1 fully diffuse
+    float cone;         // ray sun cone half angle (radians)
+    float softMul;      // shadow-map softness multiplier
+    float fade;         // shadow strength reduction (0 = full shadows)
+    float haze;         // haze (Mie) multiplier of the air now (1 = clear)
+    float day;          // 1 = the light pass draws the sun, 0 = the moon (from the time of day, 30-minute ramps)
+};
+
+static AtmoState g_atmo = { 0, { 0, 0, 0 }, 0.0f, -1.0f, 0.0f, 0.01f, 1.0f, 0.0f, 1.0f, 1.0f };
+static int g_atmoOn = 0;                                                   // weather-aware shadows
+static float g_atmoDiffuseOf[5] = { 0.0f, 0.55f, 0.85f, 0.9f, 0.8f };      // d per weather id (clear, cloudy, rain, sand, fog)
+static float g_atmoConeMax = 0.25f;                                        // ray sun cone at d = 1 (radians, ~14 degrees)
+static float g_atmoSoftMax = 6.0f;                                         // shadow-map softness multiplier at d = 1
+static float g_atmoFadeMax = 0.6f;                                         // shadow strength lost at d = 1
+// stage 3: the Hillaire sky model (atmo_sky_cs.hlsl), matched to Fox's sky map level
+static int g_atmoSkyOn = 1;                                                // compute the model sky every frame
+static int g_atmoSkyLight = 0;                                             // sky light (voxel band, rays) reads the model sky
+static int g_atmoSkyView = 0;                                              // comparison discs (model | Fox) over the image
+static float g_atmoHazeOf[5] = { 1.0f, 2.0f, 3.0f, 8.0f, 12.0f };          // haze (Mie) multiplier per weather id
+static float g_atmoMatchRate = 0.05f;                                      // share of the new match taken per frame
+static float g_atmoDome = 0.0f;                                            // visible sky: 0 Fox's, 1 the model's scattering
+static float g_atmoColour = 0.5f;                                          // 0 Fox's sky colour .. 1 the model's (sky + sky light)
+static float g_atmoSun = 0.0f;                                             // sunlight colour: 0 Fox's .. 1 through the model's air
+static float g_atmoSunrise = 6.0f;                                         // the light pass switches moon -> sun around here (h)
+static float g_atmoSunset = 18.5f;                                         // and sun -> moon around here (h)
+// stage 4: volumetric fog + distance haze (atmo_fog_cs.hlsl) from the same air
+static int g_atmoFogOn = 0;                                                // our fog in the combine (replaces the light shafts)
+static float g_atmoFogHaze = 3.0f;                                         // clear haze near the ground (x 1e-5 / m)
+static float g_atmoFogGround[5] = { 0.0f, 0.3f, 2.0f, 10.0f, 20.0f };      // ground fog per weather (x 1e-3 / m)
+static float g_atmoFogHeight[5] = { 50.0f, 60.0f, 40.0f, 80.0f, 40.0f };   // its height per weather (m)
+static float g_atmoFogDist = 1000.0f;                                      // marched distance (m; steps widen with distance)
+static int g_atmoFogSteps = 24;
+static float g_atmoFogLamps = 1.0f;                                        // lamps light the fog
+static float g_atmoFogSky = 1.0f;                                          // the sky lights the fog
+static float g_atmoFogStrength = 1.0f;                                     // overall
+static float g_atmoFoxFogKeep = 0.2f;                                      // how much of Fox's own fog stays (1 = all of it)
+static float g_atmoFogEye = 1.7f;                                          // eye height above the ground (m)
+static float g_atmoFogG = 0.7f;                                            // forward scattering of the haze (glow toward the sun)
+static DWORD g_atmoFogTick = 0;
+// physical mode: the light itself, not a reshaping of Fox's
+static float g_atmoTakeover = 0.0f;     // ambient: 0 = Fox's ambient reshaped by the rays, 1 = ours (ray bounce + physical sky)
+static float g_atmoBalance = 0.0f;      // sky level: 0 = matched to Fox's sky, 1 = from the sun's real strength (physical)
+static float g_atmoPhysMul = 1.0f;      // correction on the physical sky level (calibration)
+static DWORD g_atmoDomeTick = 0;                                           // last time our sky dome was drawn
+static DWORD g_atmoSkyTick = 0;                                            // last frame the model sky was computed
+static float g_atmoGain[4] = { 0.0f, 0.0f, 0.0f, 0.0f };                   // read back for the menu (not needed by the GPU)
+
+static const char* atmo_weather_name(int id)
+{
+    static const char* names[5] = { "clear", "cloudy", "rain", "sandstorm", "fog" };
+    return id >= 0 && id < 5 ? names[id] : "?";
+}
+             // edge-aware denoiser on the ray results (per frame, no history)
+static int g_rtLamp = 0;                // ray-traced lamp shadows (lamps Fox draws without a shadow map: our lamp PS)
+static int g_rtLampRays = 2;            // shadow rays per lamp, for the 4 strongest lamps of each pixel
+static DWORD g_rtResolveTick = 0;      // last time the ray light was applied (menu status)
+static int g_rtFailed = 0;
+static char g_rtStatus[256] = "off";
+
+static inline int lm_unified(void)
+{
+    return g_lightModel == 1;
+}
+
+// Screen-space GI gather radius actually used: capped to the contact band in Unified while the voxel band runs (it owns the
+// rest). ADR-0044: the voxel band is archived (off by default), and without it the screen-space GI keeps its full radius,
+// so switching the band off never leaves shade with bounce only within the contact band.
+static inline float lm_gi_radius(float userRadius, int bandRunning)
+{
+    return (lm_unified() && bandRunning && userRadius > g_lmContactRadius) ? g_lmContactRadius : userRadius;
+}
+
+// Deprecated paths (no dependents) run only in Legacy.
+static inline int lm_deprecated_allowed(void)
+{
+    return !lm_unified();
+}
+
+// Exposure lock (ADR-0040 A/B baseline, live toggle, default off): Fox's exposure row cPSScene[23] is captured from the first
+// camera upload after locking and written into every later cPSScene upload, so all exposure-scaled light (sun, lamps, sky)
+// keeps one scale while comparing lighting models; Fox's meter still runs, its result just never reaches the shaders.
+// Off: uploads are never touched. (Editing uploads is the risky kind of hook: jitter v1 hung a level load, ADR-0024.)
+static int g_expLock = 0;                // [lighting] exposure_lock
+static float g_expLockRow[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+static volatile LONG g_expLockHave = 0;
+static float g_expLiveZ = 0.0f;          // Fox's own exposure (row 23 z) of the latest upload, before any lock
+
+// RenderDoc capture cycle (ADR-0040 U2): our menu / hotkeys do not reach the game under RenderDoc, so while a capture tool is
+// attached the plugin itself cycles Fox (all effects off) -> Legacy -> Unified, capture_cycle seconds each, beeping 1 / 2 / 3
+// times at each switch; a "mgsvcs:mode=..." marker in every frame tells the scene export which mode a capture holds.
+static int g_capCycle = 0;               // [lighting] capture_cycle (seconds per mode; 0 = off)
+static volatile LONG g_rdAttached = 0;   // a capture tool listens (seen at the last marker)
+
+// Plugin snapshots for the offline reference (ADR-0040 U2b, mgsvcs_snapshot.h): settings + state the menu shows.
+static int g_snapHotkey = VK_HOME;     // [lighting] snapshot_hotkey
+static int g_snapAutoMin = 0;          // [lighting] auto_snapshot_minutes (0 = off)
+static int g_snapFrames = 30;          // [lighting] snapshot_frames: frames each mode runs before it is recorded
+static volatile LONG g_snapRequest = 0;
+static volatile LONG g_snapBusy = 0;   // a Fox / Legacy / Unified sequence is running
+static char g_snapStatus[200] = "none yet";
+
+// data = a 480-byte cPSScene upload about to reach the GPU; patched in place while locked.
+static void lm_exposure_patch(void* data)
+{
+    float* row = static_cast<float*>(data) + 23 * 4;
+    if (row[2] > 0.0f)
+    {
+        g_expLiveZ = row[2];
+    }
+    if (!g_expLock)
+    {
+        InterlockedExchange(&g_expLockHave, 0);
+        return;
+    }
+    if (!g_expLockHave)
+    {
+        if (!(row[2] > 0.0f))
+        {
+            return;   // not the camera's upload: wait for one that carries an exposure
+        }
+        memcpy(g_expLockRow, row, sizeof(g_expLockRow));
+        InterlockedExchange(&g_expLockHave, 1);
+        return;
+    }
+    memcpy(row, g_expLockRow, sizeof(g_expLockRow));
+}
+
+// Named marker in the frame for RenderDoc (ADR-0040 U2: the scene export finds our passes by name). Emitted only while a
+// capture tool listens (GetStatus), so normal play pays one QueryInterface at two places per frame.
+static void lm_marker(ID3D11DeviceContext* ctx, const wchar_t* name)
+{
+    ID3DUserDefinedAnnotation* a = NULL;
+    if (ctx != NULL && SUCCEEDED(ctx->QueryInterface(__uuidof(ID3DUserDefinedAnnotation), reinterpret_cast<void**>(&a))) &&
+        a != NULL)
+    {
+        int on = a->GetStatus() ? 1 : 0;
+        InterlockedExchange(&g_rdAttached, on);
+        if (on)
+        {
+            a->SetMarker(name);
+        }
+        a->Release();
+    }
+}
+
+// [lighting] keys; returns 1 when the line was one of them.
+static int lm_parse_key(const char* section, const char* line, const char* eq)
+{
+    if (_stricmp(section, "lighting") != 0)
+    {
+        return 0;
+    }
+    if (strstr(line, "capture_cycle"))
+    {
+        g_capCycle = atoi(eq + 1);
+        g_capCycle = g_capCycle < 0 ? 0 : (g_capCycle > 120 ? 120 : g_capCycle);
+    }
+    else if (strstr(line, "exposure_lock"))
+    {
+        g_expLock = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "rt_test"))
+    {
+        g_rtLive = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "rt_rays"))
+    {
+        g_rtRays = atoi(eq + 1);
+        g_rtRays = g_rtRays < 1 ? 1 : (g_rtRays > 64 ? 64 : g_rtRays);
+    }
+    else if (strstr(line, "model"))
+    {
+        g_lightModel = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "contact_radius"))
+    {
+        g_lmContactRadius = (float)atof(eq + 1);
+        g_lmContactRadius = g_lmContactRadius < 0.25f ? 0.25f : (g_lmContactRadius > 5.0f ? 5.0f : g_lmContactRadius);
+    }
+    else if (strstr(line, "auto_snapshot_minutes"))
+    {
+        g_snapAutoMin = atoi(eq + 1);
+        g_snapAutoMin = g_snapAutoMin < 0 ? 0 : g_snapAutoMin;
+    }
+    else if (strstr(line, "snapshot_frames"))
+    {
+        g_snapFrames = atoi(eq + 1);
+        g_snapFrames = g_snapFrames < 4 ? 4 : (g_snapFrames > 600 ? 600 : g_snapFrames);
+    }
+    else
+    {
+        return 0;   // e.g. snapshot_hotkey: parsed by snap_parse_key (needs parse_hotkey)
+    }
+    return 1;
+}
+
+// "Reset to safe defaults" (menu): every layer added after the ray sky light of 2026-10-12 off, so it looks like that version
+// again; switch the new layers back on one at a time to compare (feedback: one layer at a time).
+static void lm_safe_defaults(void)
+{
+    g_rtSun = 0;
+    g_rtBounce = 0;
+    g_rtLamp = 0;
+    g_rtWorld = 0;
+    g_rtDenoise = 0;
+    g_rtLeaf = 1.0f;
+    g_rtSameFrame = 0;
+    g_rtRays = 8;
+    g_rtLight = 1;
+    g_atmoOn = 0;
+    g_atmoSkyLight = 0;
+    g_atmoDome = 0.0f;
+    g_atmoColour = 0.5f;
+    g_atmoSun = 0.0f;
+    g_atmoFogOn = 0;
+    g_atmoTakeover = 0.0f;
+    g_atmoBalance = 0.0f;
+    g_atmoPhysMul = 1.0f;
+}

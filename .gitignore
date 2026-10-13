@@ -73,3 +73,7 @@ reference/smaa/AreaTex.h
 
 # Frame-emulator exports: game textures, shaders and buffers (never commit)
 captures/emu/
+# linker map of the plugin (tools/build_plugin.bat), for tools/hang_stacks.py
+build/
+# Cygwin / MSYS crash dumps of command-line tools
+*.stackdump

@@ -28,6 +28,7 @@
 #include "water_common.hlsli"
 #include "river_common.hlsli"
 #include "river_lace.hlsli"
+#include "voxel_water.hlsli"   // lighting session (ADR-0039): voxel reflections behind the SSR
 
 Texture2D g_fxBase : register(t0);       // inBaseTexture
 Texture2D g_fxNormal : register(t1);     // inNormalTexture (wy = normal xy)
@@ -496,9 +497,14 @@ float4 main(RiverIn i) : SV_Target0
         float wRef = saturate(Fp - reflectionRate * fresnel) * saturate(1.0 - mr * 2.5) * r9.w * saturate((150.0 - viewZ) / 50.0) * saturate((Ng.y - 0.85) * 10.0);
         if (wRef > 0.01)
         {
-            float4 ssr = R3Ssr(i.world, E - 2.0 * dot(E, Nr) * Nr, 0.5 + 0.35 * (WIgn(pixel) - 0.5));
-            float w = wRef * (ssr.a + (1.0 - ssr.a) * r9.y);
-            float3 refl = lerp(shadowFactor * cube, ssr.rgb, ssr.a);
+            float3 Rr = E - 2.0 * dot(E, Nr) * Nr;
+            float4 ssr = R3Ssr(i.world, Rr, 0.5 + 0.35 * (WIgn(pixel) - 0.5));
+            // voxel world behind the SSR (lighting session, ADR-0039): banks and bridges off screen. The river works after
+            // the tone curve, the voxel light is HDR: a soft shoulder brings it close (0 when the voxel lighting is off).
+            float4 vr = ssr.a < 0.99 ? VxWaterReflect(i.world, Rr, g_eyepos.xyz, 0.05, 60.0) : float4(0.0, 0.0, 0.0, 0.0);
+            float3 behind = (1.0 - exp(-vr.rgb)) + (1.0 - vr.a) * shadowFactor * cube;
+            float w = wRef * (ssr.a + (1.0 - ssr.a) * (vr.a + (1.0 - vr.a) * r9.y));
+            float3 refl = lerp(behind, ssr.rgb, ssr.a);
             col = lerp(col, refl, w) + sunSpec * w;   // the sun's glint stays whole
 #if MGSVCS_R3_SSR_DEBUG
             ssrDbg.xy = float2(ssr.a, wRef);

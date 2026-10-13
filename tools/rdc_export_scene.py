@@ -74,6 +74,23 @@ def run(c):
         log.write("draws %d\n" % len(draws))
 
         sh_cache = {}
+        cb_cache = {}
+
+        def ps_cbs(p):
+            try:
+                key = int(p.GetShader(rd.ShaderStage.Pixel))
+            except Exception:
+                return ()
+            if key not in cb_cache:
+                names = ()
+                try:
+                    refl = p.GetShaderReflection(rd.ShaderStage.Pixel)
+                    if refl is not None:
+                        names = tuple((cb.name, cb.byteSize) for cb in refl.constantBlocks)
+                except Exception:
+                    pass
+                cb_cache[key] = names
+            return cb_cache[key]
 
         def ps_hash(p, stage):
             try:
@@ -114,13 +131,24 @@ def run(c):
                 "ps": ps_hash(p, rd.ShaderStage.Pixel), "vs": ps_hash(p, rd.ShaderStage.Vertex),
                 "dsv": int(om.depthTarget.resource), "dwrite": bool(ds.depthWrites) and bool(ds.depthEnable),
                 "rt0": int(om.renderTargets[0].resource) if len(om.renderTargets) else 0,
+                "cbs": ps_cbs(p),
                 "nvb": len(vbs), "vs_cb2": vs_cb2,
                 "topo": enum_name(p.GetPrimitiveTopology()),
             })
         by_ps = lambda hs: [x for x in info if x["ps"] in hs]
-        combine = by_ps(COMBINE_PS)
-        sun = by_ps(SUN_PS)
-        sky = by_ps(SKY_ENCODE_PS)
+        has_cb = lambda x, name: any(n == name for n, _ in x["cbs"])
+        combine = [x for x in info if x["ps"] in COMBINE_PS or has_cb(x, "cMgsvcsParams")]
+        sun = [x for x in info if x["ps"] in SUN_PS or has_cb(x, "cMgsvcsSun")]
+        sky = [x for x in info if x["ps"] in SKY_ENCODE_PS or has_cb(x, "cMgsvcsSky")]
+        ours = any(any(n.startswith("cMgsvcs") for n, _ in x["cbs"]) for x in info)
+        sc.write("MOD_ACTIVE %d\n" % (1 if ours else 0))
+        # our markers (mgsvcs_lightmodel.h lm_marker): the draw right before "mgsvcs:ambient" ends our ambient passes
+        marker_flag = int(getattr(rd.ActionFlags, "SetMarker", 0))
+        sfile = c.GetStructuredFile()
+        act_name = lambda a: a.GetName(sfile) if hasattr(a, "GetName") else getattr(a, "customName", "")
+        amb_marks = [a.eventId for a in acts if (int(a.flags) & marker_flag) and "mgsvcs:ambient" in act_name(a)]
+        modes = [act_name(a).split("=", 1)[1] for a in acts if (int(a.flags) & marker_flag) and "mgsvcs:mode=" in act_name(a)]
+        sc.write("MODE %s\n" % (modes[0] if modes else ("fox" if not ours else "unknown")))
         ups = by_ps(UPSAMPLE_PS)
         mb = by_ps(MULTIBLEND_PS)
         log.write("combine %s sun %s sky %s upsample %s multiblend %d\n" % (
@@ -199,6 +227,11 @@ def run(c):
             dump_event(x, "SKY_ENCODE")
         for x in ups[:1]:
             dump_event(x, "UPSAMPLE")
+        if amb_marks and ups:
+            before = [x for x in info if ups[0]["eid"] <= x["eid"] < amb_marks[0]]
+            if before and before[-1]["eid"] != ups[0]["eid"]:
+                dump_event(before[-1], "AMB_OURS")   # light buffer after our ambient passes (voxel band, takeover...)
+        log.write("markers mgsvcs:ambient %s, mod active %d\n" % (amb_marks[:2], 1 if ours else 0))
         for x in sun:
             dump_event(x, "SUN")
         # lamps: draws after the ambient upsample and before the combine whose PS has a 176-byte cPSLight
@@ -210,7 +243,8 @@ def run(c):
             p = c.GetPipelineState()
             try:
                 refl = p.GetShaderReflection(rd.ShaderStage.Pixel)
-                is_lamp = any(cb.name == "cPSLight" and cb.byteSize == 176 for cb in refl.constantBlocks)
+                is_lamp = any(cb.name == "cPSLight" and cb.byteSize == 176 for cb in refl.constantBlocks) or (
+                    has_cb(x, "cPSLight") and has_cb(x, "cMgsvcsLocalLight"))
             except Exception:
                 is_lamp = False
             if is_lamp:
@@ -221,7 +255,9 @@ def run(c):
                 except Exception:
                     pass
                 # Fox draws extra sun passes for other stencil groups (e.g. SunLight_DL_ES_ps): not a lamp
-                dump_event(x, "SUN_EXTRA" if "SunLight" in src else "LAMP")
+                if has_cb(x, "cMgsvcsSun"):
+                    continue   # our sun copy (already exported as SUN)
+                dump_event(x, "SUN_EXTRA" if "SunLight" in src else ("LAMP_OURS" if has_cb(x, "cMgsvcsLocalLight") else "LAMP"))
                 nl += 1
         log.write("lamps %d\n" % nl)
         dump_event(combine[0], "COMBINE")

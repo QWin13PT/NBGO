@@ -9,6 +9,7 @@
 #include "imgui.h"
 #include "backends/imgui_impl_win32.h"
 #include "backends/imgui_impl_dx11.h"
+#include "mgsvcs_ffnt.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 void mgsvcs_imgui_dx11_set_context(ID3D11DeviceContext* ctx);  // mgsvcs_imgui_dx11.cpp
@@ -47,7 +48,7 @@ static int is_menu_input_msg(UINT msg)
 
 static LRESULT CALLBACK menu_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
-    if (g_menuVisible && g_menuReady)
+    if ((g_menuVisible || photo_needs_frame()) && g_menuReady)
     {
         EnterCriticalSection(&g_menuLock);
         ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp);
@@ -147,6 +148,10 @@ static int menu_init_locked(ID3D11DeviceContext* ctx, UINT height)
     io.IniFilename = NULL;  // window layout is not saved; settings go to mgsvcs.ini
     io.LogFilename = NULL;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    if (g_menuGameFont[0] != 0)
+    {
+        ffnt_add_menu_font(g_menuGameFont, g_menuGameFontSize > 6.0f ? g_menuGameFontSize : 17.0f);
+    }
     ImGui::StyleColorsDark();
     g_menuScale = height > 0 ? (float)height / 1080.0f : 1.0f;
     if (g_menuScale < 1.0f)
@@ -278,6 +283,33 @@ struct MenuIntSetting
 };
 
 static MenuFloatSetting g_menuFloats[] = {
+    { "ground", "print_depth", &g_gDepth, 0.0f },
+    { "clouds", "cover", &g_cloudsCover, 0.0f },
+    { "clouds", "base_offset", &g_cloudsBase, 0.0f },
+    { "clouds", "wind", &g_cloudsWind, 0.0f },
+    { "clouds", "wind_dir", &g_cloudsWindDir, 0.0f },
+    { "clouds", "density", &g_cloudsDensity, 0.0f },
+    { "clouds", "erosion", &g_cloudsErosion, 0.0f },
+    { "clouds", "ambient", &g_cloudsAmbient, 0.0f },
+    { "clouds", "powder", &g_cloudsPowder, 0.0f },
+    { "clouds", "brightness", &g_cloudsBright, 0.0f },
+    { "clouds", "step", &g_cloudsStep, 0.0f },
+    { "clouds", "fresh", &g_cloudsFresh, 0.0f },
+    { "ground", "rim", &g_gRim, 0.0f },
+    { "ground", "compact", &g_gCompact, 0.0f },
+    { "ground", "recover_seconds", &g_gFade, 0.0f },
+    { "ground", "contact_height", &g_gContactH, 0.0f },
+    { "ground", "below_ground", &g_gBelow, 0.0f },
+    { "ground", "bump", &g_gBump, 0.0f },
+    { "ground", "range", &g_gRange, 0.0f },
+    { "ground", "block_height", &g_gBlockH, 0.0f },
+    { "ground", "soft_sand", &g_gSoftSand, 0.0f },
+    { "ground", "soft_soil", &g_gSoftSoil, 0.0f },
+    { "ground", "soft_rock", &g_gSoftRock, 0.0f },
+    { "ground", "soft_grass", &g_gSoftGrass, 0.0f },
+    { "ground", "soft_other", &g_gSoftOther, 0.0f },
+    { "ground", "soft_road", &g_gSoftRoad, 0.0f },
+    { "lighting", "contact_radius", &g_lmContactRadius, 1.0f },
     { "ao", "intensity", &g_aoIntensity, 0.0f },
     { "ao", "radius", &g_aoRadius, 0.0f },
     { "contact_shadows", "strength", &g_csStrength, 0.0f },
@@ -285,6 +317,9 @@ static MenuFloatSetting g_menuFloats[] = {
     { "sun_shadow", "max_penumbra", &g_sunMaxPen, 0.5f },
     { "sun_shadow", "edge_contrast", &g_sunContrast, 2.0f },
     { "sun_shadow", "bias", &g_sunBias, 0.01f },
+    { "sun_brdf", "skin_dual_lobe", &g_brdfSkin, 1.0f },
+    { "sun_brdf", "burley_diffuse", &g_brdfBurley, 0.0f },
+    { "sun_brdf", "grazing", &g_brdfGrazing, 0.0f },
     { "local_light_shadows", "strength", &g_llsStrength, 1.0f },
     { "local_light_shadows", "voxel_shadows", &g_llsVoxel, 1.0f },
     { "voxel_gi", "rt_ao_strength", &g_vxAoStrength, 1.0f },
@@ -294,10 +329,19 @@ static MenuFloatSetting g_menuFloats[] = {
     { "voxel_gi", "rt_gi_reach", &g_vxGiReach, 20.0f },
     { "voxel_gi", "rt_sun_scale", &g_vxSunScale, 1.0f },
     { "voxel_gi", "lamp_memory", &g_lampMemSec, 8.0f },
+    { "voxel_gi", "contact_ao", &g_vxAoContact, 0.5f },
+    { "voxel_gi", "ambient_keep", &g_vxAmbKeep, 1.0f },
+    { "voxel_gi", "ambient_takeover", &g_skyTakeover, 0.0f },
+    { "voxel_gi", "pt_blend", &g_vxPtBlend, 0.15f },
+    { "voxel_gi", "near_field_mix", &g_nfMix, 0.0f },
+    { "voxel_gi", "near_field_reach", &g_nfReach, 12.0f },
+    { "voxel_gi", "pt_reach", &g_vxPtReach, 40.0f },
     { "exposure", "strength", &g_expStrength, 0.6f },
     { "exposure", "adapt_seconds", &g_expSeconds, 45.0f },
     { "exposure", "max_darken", &g_expMinK, 0.15f },
-    { "voxel_gi", "rt_gi_ss_share", &g_vxSsShare, 0.35f },
+    { "exposure", "night_strength", &g_expNight, 0.0f },
+    { "exposure", "night_allow", &g_expNightAllow, 3.0f },
+    { "voxel_gi", "rt_gi_ss_share", &g_vxSsShare, 0.6f },
     { "voxel_gi", "multi_bounce", &g_vxMultiBounce, 0.6f },
     { "voxel_gi", "rt_refl_strength", &g_vxReflStrength, 1.0f },
     { "voxel_gi", "rt_refl_max_rough", &g_vxReflMaxRough, 0.7f },
@@ -410,9 +454,18 @@ static MenuFloatSetting g_menuFloats[] = {
 };
 
 static MenuIntSetting g_menuInts[] = {
+    { "ground", "footprints", &g_groundOn, 0 },
+    { "clouds", "clouds_on", &g_cloudsOn, 0 },
+    { "clouds", "fox_too", &g_cloudsFoxToo, 0 },
+    { "clouds", "stars", &g_cloudsStars, 0 },
+    { "ground", "parallax_steps", &g_gSteps, 0 },
+    { "ground", "ground_test", &g_gTest, 0 },
+    { "ground", "debug", &g_gDebug, 0 },
+    { "lighting", "model", &g_lightModel, 1 },
     { "contact_shadows", "samples", &g_csSamples, 0 },
     { "sun_shadow", "blocker_taps", &g_sunBlockerTaps, 12 },
     { "sun_shadow", "filter_taps", &g_sunFilterTaps, 16 },
+    { "sun_brdf", "ggx", &g_brdfGgx, 1 },
     { "shafts", "steps", &g_shaftSteps, 16 },
     { "local_light_shadows", "steps", &g_llsSteps, 24 },
     { "gi", "steps", &g_giSteps, 0 },
@@ -427,6 +480,7 @@ static MenuIntSetting g_menuInts[] = {
     { "water", "reflection_occlusion", &g_waterReflOcclusion, 0 },
     { "water", "body_physical", &g_waterPhysBody, 0 },
     { "water", "ssr", &g_waterSsr, 0 },
+    { "water", "sky_reflection", &g_waterSkyRefl, 0 },
     { "water", "river", &g_waterRiver, 0 },
     { "water", "river_3d", &g_waterRiver3d, 0 },
     { "water", "river_interact", &g_waterRiverInteract, 0 },
@@ -619,6 +673,46 @@ static void menu_set_all_off(int off)
     g_menuAllOff = off;
 }
 
+// RenderDoc capture cycle (ADR-0040 U2, mgsvcs_lightmodel.h): called by the feature thread every 50 ms.
+static int g_capPhase = -1;
+static DWORD g_capNext = 0;
+static void menu_capture_cycle_tick(void)
+{
+    if (g_capCycle <= 0 || !g_rdAttached)
+    {
+        return;
+    }
+    DWORD now = GetTickCount();
+    if (g_capPhase >= 0 && (LONG)(now - g_capNext) < 0)
+    {
+        return;
+    }
+    g_capPhase = (g_capPhase + 1) % 3;
+    g_capNext = now + (DWORD)g_capCycle * 1000u;
+    if (g_capPhase == 0)
+    {
+        menu_set_all_off(1);
+    }
+    else
+    {
+        menu_set_all_off(0);
+        g_lightModel = g_capPhase == 1 ? 0 : 1;
+    }
+    log_core(g_capPhase == 0 ? "mgsvcs_core: capture cycle -> Fox (all effects off), 1 beep" :
+        (g_capPhase == 1 ? "mgsvcs_core: capture cycle -> Legacy, 2 beeps" : "mgsvcs_core: capture cycle -> Unified, 3 beeps"));
+    for (int i = 0; i <= g_capPhase; ++i)
+    {
+        MessageBeep(MB_OK);
+        Sleep(350);
+    }
+}
+
+// Once per frame (at Fox's ambient upsample draw): which mode this frame was drawn in, for the scene export.
+static void menu_mode_marker(ID3D11DeviceContext* ctx)
+{
+    lm_marker(ctx, g_menuAllOff ? L"mgsvcs:mode=fox" : (lm_unified() ? L"mgsvcs:mode=unified" : L"mgsvcs:mode=legacy"));
+}
+
 // ---- UI ----
 
 static void menu_help(const char* text)
@@ -664,9 +758,11 @@ static void menu_restart_tag(void)
 
 static void menu_draw_ui(void)
 {
-    ImGui::SetNextWindowPos(ImVec2(40.0f * g_menuScale, 40.0f * g_menuScale), ImGuiCond_FirstUseEver);
+    // ADR-0044: this window is the developer tools, opened beside the end-user menu (mgsvcs_ui.h), on the right
+    ImGui::SetNextWindowPos(ImVec2(ImGui::GetIO().DisplaySize.x - 600.0f * g_menuScale, 40.0f * g_menuScale),
+        ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(560.0f * g_menuScale, 640.0f * g_menuScale), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("MGSV-CS", NULL, ImGuiWindowFlags_NoCollapse))
+    if (!ImGui::Begin("MGSV-CS developer tools", NULL, ImGuiWindowFlags_NoCollapse))
     {
         ImGui::End();
         return;
@@ -700,6 +796,11 @@ static void menu_draw_ui(void)
         }
     }
     ImGui::Separator();
+
+    if (ImGui::CollapsingHeader("Photo mode", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        photo_menu_section();
+    }
 
     if (ImGui::CollapsingHeader("Performance (GPU time per pass)"))
     {
@@ -736,6 +837,456 @@ static void menu_draw_ui(void)
     }
 
     ImGui::SeparatorText("LIGHTING AND SHADOWS");
+
+    if (ImGui::CollapsingHeader("Lighting model", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        menu_about("Unified (ADR-0040): every kind of light has one owner, split by distance: screen-space effects only for "
+            "contact detail, the traced voxel world for the rest up close, Fox's ambient far away. Legacy: the older stack of "
+            "effects as before (kept to compare; its extra controls are in 'Older lighting experiments').",
+            "Unified avoids corners and bounce being counted two or three times. Switch and compare in the same spot.");
+        int model = g_lightModel;
+        ImGui::Combo("Lighting model##lm", &model, "Legacy stack (deprecated)\0Unified (ADR-0040)\0");
+        g_lightModel = model;
+        {
+            bool lock = g_expLock != 0;
+            if (ImGui::Checkbox("Lock exposure (for A/B tests)##lm", &lock))
+            {
+                g_expLock = lock ? 1 : 0;
+            }
+            if (g_expLock)
+            {
+                ImGui::Text("Locked at %.3g (Fox's own now %.3g)", (double)(g_expLockHave ? g_expLockRow[2] : 0.0f),
+                    (double)g_expLiveZ);
+            }
+            menu_help("Freezes the brightness the game picked (Fox's auto exposure) at this moment, so switching the lighting "
+                "model or a slider does not get evened out by the eyes adapting. For comparisons only: unlock before moving "
+                "somewhere much brighter or darker (night / day / indoors), or it stays too dark or too bright there.");
+        }
+        {
+            if (g_snapBusy)
+            {
+                ImGui::TextDisabled("Snapshot running (Fox, Legacy, Unified)...");
+            }
+            else if (ImGui::Button("Take snapshot (Fox / Legacy / Unified)##snap"))
+            {
+                InterlockedExchange(&g_snapRequest, 1);
+            }
+            ImGui::TextWrapped("Last snapshot: %s", g_snapStatus);
+            menu_help("Records this spot three times (all effects off, Legacy, Unified; about half a second each, the image "
+                "flickers and the game stutters for a moment) into mgsvcs_snapshots in the game folder, for the offline "
+                "light reference. Stand still while it runs. Hotkey: [lighting] snapshot_hotkey (Home); automatic every N "
+                "minutes: [lighting] auto_snapshot_minutes.");
+        }
+        {
+            bool rt = g_rtLive != 0;
+            if (ImGui::Checkbox("Hardware ray tracing test (debug view)##rt", &rt))
+            {
+                g_rtLive = rt ? 1 : 0;
+            }
+            if (g_rtLive)
+            {
+                bool lt = g_rtLight != 0;
+                if (ImGui::Checkbox("Use the rays as sky light (voxel band)##rt", &lt))
+                {
+                    g_rtLight = lt ? 1 : 0;
+                }
+                ImGui::SliderFloat("Ray light reach (m)##rt", &g_rtReach, 10.0f, 5000.0f, "%.0f");
+                ImGui::Text("Ray light applied: %s", GetTickCount() - g_rtResolveTick < 500 ? "yes" :
+                    "no (needs the voxel band: near-field traced ambient on)");
+                ImGui::Text("Ambient factor vs Fox: median %.2f (10%%: %.2f, 90%%: %.2f) over %.0f%% of the screen",
+                    (double)g_rtAmbStats[1], (double)g_rtAmbStats[0], (double)g_rtAmbStats[2], (double)(g_rtAmbStats[3] * 100.0f));
+                menu_help("How much the ambient light is multiplied compared with the game's own (1 = unchanged). With physical "
+                    "ambient at 0 it is the rays' reshaping (near 1, lower in corners); at 1 it is ours / Fox's. Far from 1 "
+                    "everywhere = a scale problem (calibration), not a shape problem.");
+                bool wo = g_rtWorld != 0;
+                if (ImGui::Checkbox("Remember off-screen geometry (persistent world)##rt", &wo))
+                {
+                    g_rtWorld = wo ? 1 : 0;
+                }
+                if (g_rtWorld)
+                {
+                    ImGui::SliderFloat("Remembered radius (m)##rt", &g_rtWorldRadius, 50.0f, 1500.0f, "%.0f");
+                    ImGui::SliderInt("Rebuild every N frames##rt", &g_rtWorldRebuild, 1, 60);
+                    menu_help("Static geometry the camera has seen (buildings, rocks, terrain, trees) stays in the ray tracer "
+                        "while it is off screen, so things behind you still cast shadows and block light. Forgotten when its "
+                        "place is in view again and something else is there (it moved or broke), when far away, or after 2 "
+                        "minutes unseen. Look around once after arriving somewhere so it learns the area.");
+                }
+                ImGui::SliderFloat("Foliage density for rays##rt", &g_rtLeaf, 0.0f, 1.0f, "%.2f");
+                menu_help("Leaves and grass are flat cards whose holes the rays cannot see yet: each card stops this share of "
+                    "the rays that cross it, so trees cast a soft partial shade (0 = rays ignore foliage, 1 = solid cards).");
+                bool sf = g_rtSameFrame != 0;
+                if (ImGui::Checkbox("Same-frame rays (no lag; slower)##rt", &sf))
+                {
+                    g_rtSameFrame = sf ? 1 : 0;
+                }
+                if (g_rtSameFrame)
+                {
+                    bool cc = g_rtCharCast != 0;
+                    if (ImGui::Checkbox("Characters cast ray shadows##rt", &cc))
+                    {
+                        g_rtCharCast = cc ? 1 : 0;
+                    }
+                }
+                menu_help("Off: the rays use a frame from a moment ago (checked point by point; nothing visible lags, but "
+                    "characters cannot cast ray shadows). On: sun and lamp shadows wait for this frame's rays, so characters "
+                    "can cast them too; the game's GPU work waits for the rays, so it costs frame rate. The status line says "
+                    "whether it is working here.");
+                bool dn = g_rtDenoise != 0;
+                if (ImGui::Checkbox("Denoise the ray results##rt", &dn))
+                {
+                    g_rtDenoise = dn ? 1 : 0;
+                }
+                menu_help("Smooths the grain of the rays over neighbouring pixels of the same surface (never across edges), in the "
+                    "same frame: no smearing when things move.");
+                bool bounce = g_rtBounce != 0;
+                if (ImGui::Checkbox("Ray-traced bounce light##rt", &bounce))
+                {
+                    g_rtBounce = bounce ? 1 : 0;
+                }
+                if (g_rtBounce)
+                {
+                    ImGui::SliderFloat("Bounce strength##rt", &g_rtBounceGain, 0.0f, 3.0f, "%.2f");
+                    menu_help("Light bouncing off lit surfaces: a ray that lands on a surface the camera sees brings back the "
+                        "light leaving it (its colour x the sun, lamps and sky on it). Where it lands out of view, the voxel "
+                        "band's bounce is used for that share.");
+                }
+                bool lampOn = g_rtLamp != 0;
+                if (ImGui::Checkbox("Ray-traced lamp shadows##rt", &lampOn))
+                {
+                    g_rtLamp = lampOn ? 1 : 0;
+                }
+                if (g_rtLamp)
+                {
+                    ImGui::SliderInt("Rays per lamp##rt", &g_rtLampRays, 1, 8);
+                    menu_help("Lamps, fires and the flashlight (the ones the game draws without its own shadow map): every pixel "
+                        "traces toward the 4 lamps that light it most; buildings, rocks and terrain block them. Combined with the "
+                        "existing lamp shadows (the darker wins). Needs the lamp shadows (Lighting > Lamp shadows) and the voxel "
+                        "world (its lamp memory).");
+                }
+                bool sun = g_rtSun != 0;
+                if (ImGui::Checkbox("Ray-traced sun shadows##rt", &sun))
+                {
+                    g_rtSun = sun ? 1 : 0;
+                }
+                if (g_rtSun)
+                {
+                    ImGui::SliderInt("Sun rays per pixel##rt", &g_rtSunRays, 1, 16);
+                    ImGui::SliderFloat("Sun shadow softness##rt", &g_rtSunCone, 0.002f, 0.05f, "%.3f");
+                    menu_help("Shadows of buildings, rocks and terrain traced toward the sun (or moon) at any distance, combined "
+                        "with the game's shadow maps (the darker wins). Leaves, grass and characters keep the shadow-map shadows. "
+                        "Softness = the size of the sun as the rays see it.");
+                }
+                bool view = g_rtView != 0;
+                if (ImGui::Checkbox("Show the grey test view##rt", &view))
+                {
+                    g_rtView = view ? 1 : 0;
+                }
+                if (g_rtView)
+                {
+                    ImGui::Combo("Test view shows##rt", &g_rtViewSun,
+                        "Sky visibility (grey)\0Sun visibility (grey)\0Ambient factor (blue darker / red brighter than Fox)\0");
+                }
+                bool split = g_rtSplit != 0;
+                if (ImGui::Checkbox("Left half only (compare with the game)##rt", &split))
+                {
+                    g_rtSplit = split ? 1 : 0;
+                }
+                ImGui::SliderInt("Rays per pixel##rt", &g_rtRays, 1, 32);
+                bool pause = g_rtPause != 0;
+                if (ImGui::Checkbox("Pause the ray pass (measure the triangle collection alone)##rt", &pause))
+                {
+                    g_rtPause = pause ? 1 : 0;
+                }
+                bool fb = g_rtFastBuild != 0;
+                if (ImGui::Checkbox("Build for speed of building (not of tracing)##rt", &fb))
+                {
+                    g_rtFastBuild = fb ? 1 : 0;
+                }
+            }
+            if (ImGui::Button("Reset ray tracing + atmosphere to safe defaults##rt"))
+            {
+                lm_safe_defaults();
+            }
+            menu_help("Turns every newer layer off (ray sun / lamp shadows, bounce, persistent world, denoiser, leaf share, "
+                "same-frame, weather shadows, physical sky / sunlight / fog / ambient) so the ray tracing looks like the version "
+                "of 12 October. Then switch them on one at a time to see what each does.");
+            if (g_rtFailed)
+            {
+                ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.3f, 1.0f), "RAY TRACING FAILED - nothing ray-traced is running. Restart the "
+                    "game to retry; details below.");
+            }
+            if (g_rtLive && strcmp(g_rtStatus, "off") == 0 && !g_rtFailed && (g_vxFailed || !g_vxLive || !g_vxEnable))
+            {
+                ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "Ray tracing is WAITING: it needs the voxel world, which is %s.",
+                    g_vxFailed ? "disabled (its buffers could not be created; see the log; restart the game)" :
+                    (!g_vxEnable ? "off in the INI ([voxel_gi] enable = 1)" : "switched off (Lighting model > Voxel world)"));
+            }
+            ImGui::TextWrapped("Ray tracing: %s", g_rtStatus);
+            if (g_rtLive && g_rtLight)
+            {
+                menu_help("Sky light from the rays: each point gets the share of Fox's sky it really sees through the scene's "
+                    "triangles, from the direction it sees it, plus the voxel band's bounce light. Where the ray result does not "
+                    "belong to the point any more (fast turns, moving things), the voxel band's own value is used for that pixel.");
+            }
+            menu_help("ADR-0042 step 1b. Real hardware ray tracing (DXR) on the RTX, beside the game's own renderer: every frame "
+                "the scene's triangles go into a ray tracing structure and rays look for open sky from every pixel. Shown in "
+                "grey (white = open sky, black = covered; blue = sky) over the image. Test only: the lighting does not use it "
+                "yet. Needs the voxel world on. The first switch-on stutters once; the timing line shows its cost.");
+        }
+        if (lm_unified())
+        {
+            ImGui::SliderFloat("Contact band (m)##lm", &g_lmContactRadius, 0.25f, 5.0f, "%.2f");
+            ImGui::Text("Screen-space GI reach used: %.2f m (your GI radius %.1f m)",
+                (double)lm_gi_radius(g_giRadius, GetTickCount() - g_nfRanTick < 500),
+                (double)g_giRadius);
+            menu_help("Screen-space GI bounce and its AO only reach this far; beyond it the voxel band below owns ambient "
+                "light and bounce. Smaller = less double counting, larger = more screen-space detail.");
+            if (g_vxEnable && !g_vxFailed)
+            {
+                menu_live_toggle("Voxel world (needed by the voxel band)##lm", &g_vxLive);
+                menu_live_toggle("Voxel ambient tracing (needed by the voxel band)##lm", &g_vxAoLive);
+                menu_live_toggle("Voxel band: near-field traced ambient##lm", &g_nfLive);
+                ImGui::SliderFloat("Voxel band reach (m)##lm", &g_nfReach, 2.0f, 32.0f, "%.1f");
+                ImGui::SliderFloat("Voxel band mix (0 = Fox shaped, 1 = traced light)##lm", &g_nfMix, 0.0f, 1.0f, "%.2f");
+                int nfOn = GetTickCount() - g_nfRanTick < 500;
+                ImGui::Text("Voxel band running: %s", nfOn ? "yes" : "no");
+                if (!nfOn)
+                {
+                    menu_help("Not running: it needs the voxel world and its ray-traced ambient on (Older lighting "
+                        "experiments > Voxel world probe: 'On' and 'Ray-traced shadowing of ambient light').");
+                }
+            }
+            else
+            {
+                menu_off_note("[voxel_gi] enable = 1 (voxel band)");
+            }
+            menu_help("Held off in Unified (deprecated): path-traced ambient on screen, ambient takeover, the world light "
+                "cache and its sky shadowing. They still work in Legacy.");
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Weather and atmosphere", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        menu_about("One description of the air, from the game's own weather (clear, cloudy, rain, sandstorm, fog) and time of "
+            "day, that every light effect follows. Now: how spread the sun's light is (diffuseness) softens and weakens the sun "
+            "shadows, ray-traced and shadow-map alike. Later: the sky, fog and clouds from the same state.",
+            "Overcast, rain and fog no longer cast clear-day shadows; weather changes blend smoothly.");
+        bool on = g_atmoOn != 0;
+        if (ImGui::Checkbox("Weather-aware shadows##atmo", &on))
+        {
+            g_atmoOn = on ? 1 : 0;
+        }
+        if (g_atmo.known)
+        {
+            ImGui::Text("Weather: %s -> %s (%.0f %%), time %.1f h, diffuseness %.2f", atmo_weather_name(g_atmo.weather[0]),
+                atmo_weather_name(g_atmo.weather[2]), (double)(g_atmo.blend * 100.0f), (double)g_atmo.todHours,
+                (double)g_atmo.diffuse);
+        }
+        else
+        {
+            ImGui::TextDisabled("Weather: not read (the photo-mode hooks are off or not found)");
+        }
+        if (g_atmoOn)
+        {
+            ImGui::SliderFloat("Diffuseness: cloudy##atmo", &g_atmoDiffuseOf[1], 0.0f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Diffuseness: rain##atmo", &g_atmoDiffuseOf[2], 0.0f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Diffuseness: sandstorm##atmo", &g_atmoDiffuseOf[3], 0.0f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Diffuseness: fog##atmo", &g_atmoDiffuseOf[4], 0.0f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Softest ray sun size (rad)##atmo", &g_atmoConeMax, 0.02f, 0.6f, "%.2f");
+            ImGui::SliderFloat("Softest shadow-map blur (x)##atmo", &g_atmoSoftMax, 1.0f, 12.0f, "%.1f");
+            ImGui::SliderFloat("Shadow fade when fully diffuse##atmo", &g_atmoFadeMax, 0.0f, 1.0f, "%.2f");
+            menu_help("Diffuseness: 0 = the sun is a sharp disc (crisp shadows), 1 = its light is spread over the whole sky. "
+                "Each weather has its own value; during a weather change they blend. At full diffuseness the sun looks as "
+                "large as 'softest ray sun size', the shadow-map blur is multiplied by its slider, and shadows lose 'shadow "
+                "fade' of their strength. Clear weather is always 0.");
+        }
+        ImGui::SeparatorText("Physical sky (stage 3)");
+        {
+            bool sk = g_atmoSkyOn != 0;
+            if (ImGui::Checkbox("Compute the physical sky model##atmo", &sk))
+            {
+                g_atmoSkyOn = sk ? 1 : 0;
+            }
+            if (g_atmoSkyOn)
+            {
+                bool sl = g_atmoSkyLight != 0;
+                if (ImGui::Checkbox("Use it for sky light (voxel band and rays)##atmo", &sl))
+                {
+                    g_atmoSkyLight = sl ? 1 : 0;
+                }
+                bool sv = g_atmoSkyView != 0;
+                if (ImGui::Checkbox("Show the model sky next to Fox's (top right)##atmo", &sv))
+                {
+                    g_atmoSkyView = sv ? 1 : 0;
+                }
+                ImGui::SeparatorText("Physical mode");
+                ImGui::SliderFloat("Ambient: Fox reshaped (0) .. physical (1)##atmo", &g_atmoTakeover, 0.0f, 1.0f, "%.2f");
+                {
+                    const int rtOn = g_rtLive && !g_rtFailed && GetTickCount() - g_rtResolveTick < 500;
+                    if (rtOn)
+                    {
+                        ImGui::Text("Physical ambient: running (ray traced)");
+                    }
+                    else
+                    {
+                        ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "Physical ambient: NOT running - %s",
+                            g_rtFailed ? "ray tracing failed (see Lighting model)" :
+                            (!g_rtLive ? "turn on Lighting model > Hardware ray tracing test" : "waiting for the ray pass"));
+                    }
+                }
+                ImGui::SliderFloat("Sky level: Fox's (0) .. from the sun (1)##atmo", &g_atmoBalance, 0.0f, 1.0f, "%.2f");
+                ImGui::SliderFloat("Physical sky level correction##atmo", &g_atmoPhysMul, 0.05f, 4.0f, "%.2f");
+                menu_help("Ambient 1: the light in shade is ours (ray-traced bounce + the physical sky seen through the rays), "
+                    "not the game's ambient reshaped; needs the hardware ray tracing test on (otherwise the game's stays). Sky "
+                    "level 1: the sky's brightness follows the sun's real strength (the physical sun-to-sky balance: deep "
+                    "contrast on clear days, soft light in overcast), not the game's sky brightness. The correction factor is "
+                    "there until the offline reference calibrates it: raise it if shade looks too dark, lower if too bright.");
+                ImGui::SeparatorText("Sky and sunlight");
+                ImGui::SliderFloat("Visible sky: Fox (0) .. physical (1)##atmo", &g_atmoDome, 0.0f, 1.0f, "%.2f");
+                ImGui::SliderFloat("Sky colour: Fox (0) .. physical (1)##atmo", &g_atmoColour, 0.0f, 1.0f, "%.2f");
+                ImGui::SliderFloat("Sunlight colour: Fox (0) .. physical (1)##atmo", &g_atmoSun, 0.0f, 1.0f, "%.2f");
+                menu_help("Sunlight colour: the sun's light as it reaches the ground through the model's air: orange-red when "
+                    "low, near white when high, dimmer in haze, sandstorm and fog. Brightness stays the game's (except the "
+                    "extra haze of bad weather). Applies only while the sun is up (the moon keeps the game's colour); the "
+                    "switch uses the time of day.");
+                ImGui::Text("Visible sky: %s", g_skyDomeOurPs == NULL ? "Fox's sky shader not captured yet (restart or load an area)" :
+                    (GetTickCount() - g_atmoDomeTick < 500 ? "physical model drawn" :
+                    (g_skyDomeSeen ? "Fox's (blend 0, or no sky in view)" : "Fox has not drawn its sky yet")));
+                menu_help("Visible sky: how much of the sky you see comes from the physical model (0 = the game's own sky). Moon, "
+                    "stars, fog and the game's colour grading stay. Sky colour: 0 keeps the game's sky colour (only the shape "
+                    "changes), 1 takes the physical colour (bluer shade under a clear sky, warm glow toward a low sun, cooler "
+                    "on the other side); it applies to the visible sky and to the sky light alike, so they always agree. "
+                    "Brightness stays matched to the game's.");
+                ImGui::SliderFloat("Haze: cloudy##atmo", &g_atmoHazeOf[1], 1.0f, 20.0f, "%.1f");
+                ImGui::SliderFloat("Haze: rain##atmo", &g_atmoHazeOf[2], 1.0f, 20.0f, "%.1f");
+                ImGui::SliderFloat("Haze: sandstorm##atmo", &g_atmoHazeOf[3], 1.0f, 30.0f, "%.1f");
+                ImGui::SliderFloat("Haze: fog##atmo", &g_atmoHazeOf[4], 1.0f, 30.0f, "%.1f");
+                ImGui::Text("Model sky: %s, matched to Fox x (%.3g, %.3g, %.3g)",
+                    g_atmoReady && GetTickCount() - g_atmoSkyTick < 500 ? "running" : (g_atmoFailed ? "failed" : "waiting"),
+                    (double)g_atmoGain[0], (double)g_atmoGain[1], (double)g_atmoGain[2]);
+                menu_help("A physical sky (air, haze, ozone, light scattered many times; Hillaire 2020) computed every frame "
+                    "from the real sun direction, with more haze in bad weather. It is scaled to the same overall brightness "
+                    "and tint as the game's own sky, so only its SHAPE is new: brighter toward the sun, the glow at the "
+                    "horizon, the darker side away from the sun. With 'use it for sky light' the ambient light follows that "
+                    "shape. The discs show it (left) next to the game's sky (right), seen from below, straight up in the "
+                    "centre.");
+            }
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Volumetric fog and haze", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        menu_about("Fog and distance haze from the same air as the sky (stage 4 of the atmosphere): haze everywhere, thicker with "
+            "bad weather, ground fog in fog / rain, dust in sandstorms. Lit by the sun with real shadows (sunbeams appear by "
+            "themselves), by the sky and by lamps (fog glows around them). Replaces the light shafts while on.",
+            "Distance fades into the sky's colour, sunbeams through trees, glowing fog around lamps at night.");
+        bool fo = g_atmoFogOn != 0;
+        if (ImGui::Checkbox("Volumetric fog (replaces the light shafts)##fog", &fo))
+        {
+            g_atmoFogOn = fo ? 1 : 0;
+        }
+        if (g_atmoFogOn)
+        {
+            ImGui::Text("Fog: %s", GetTickCount() - g_atmoFogTick < 500 ? "running" :
+                "not running (needs the lighting combine extras, the physical sky and the sun's shadows)");
+            ImGui::SliderFloat("Strength##fog", &g_atmoFogStrength, 0.0f, 3.0f, "%.2f");
+            ImGui::SliderFloat("Clear-air haze##fog", &g_atmoFogHaze, 0.0f, 30.0f, "%.1f");
+            ImGui::SliderFloat("Game's own fog kept##fog", &g_atmoFoxFogKeep, 0.0f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Ground fog: cloudy##fog", &g_atmoFogGround[1], 0.0f, 30.0f, "%.1f");
+            ImGui::SliderFloat("Ground fog: rain##fog", &g_atmoFogGround[2], 0.0f, 30.0f, "%.1f");
+            ImGui::SliderFloat("Ground fog: sandstorm##fog", &g_atmoFogGround[3], 0.0f, 50.0f, "%.1f");
+            ImGui::SliderFloat("Ground fog: fog##fog", &g_atmoFogGround[4], 0.0f, 50.0f, "%.1f");
+            ImGui::SliderFloat("Sun glow (forward scattering)##fog", &g_atmoFogG, 0.0f, 0.95f, "%.2f");
+            ImGui::SliderFloat("Lamps in fog##fog", &g_atmoFogLamps, 0.0f, 3.0f, "%.2f");
+            ImGui::SliderFloat("Sky light in fog##fog", &g_atmoFogSky, 0.0f, 3.0f, "%.2f");
+            ImGui::SliderFloat("Traced distance (m)##fog", &g_atmoFogDist, 30.0f, 3000.0f, "%.0f");
+            ImGui::SliderInt("Steps##fog", &g_atmoFogSteps, 8, 64);
+            menu_help("Clear-air haze: how hazy the air is in clear weather (more = far mountains fade more). Game's own fog "
+                "kept: 1 = the game's fog stays on top of ours, 0 = only ours. Ground fog per weather: thickness of the low "
+                "fog. Sun glow: how much brighter the haze is toward the sun. Traced distance: how far the shadowed fog "
+                "(sunbeams) is computed; beyond it the haze is smooth.");
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Volumetric clouds", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        menu_about("Real 3D clouds (stage 5 of the atmosphere, RDR2 look) in place of the game's flat cloud layers: cumulus with "
+            "flat bases and sunlit tops, dark rain decks, thin cirrus high up. Lit by the same sun and sky as everything else, "
+            "the weather sets how cloudy it is. Drawn at a quarter of the pixels each frame and carried over between frames.",
+            "Puffy clouds with depth, glowing edges toward the sun, orange-lit clouds at sunset, grey overcast in rain.");
+        if (!g_cloudsEnable)
+        {
+            menu_off_note("[clouds] enable = 1");
+        }
+        else
+        {
+            bool co = g_cloudsOn != 0;
+            if (ImGui::Checkbox("Volumetric clouds (replace the game's)##clouds", &co))
+            {
+                g_cloudsOn = co ? 1 : 0;
+            }
+            if (g_cloudsOn)
+            {
+                DWORD now = GetTickCount();
+                ImGui::Text("Clouds: %s", g_cloudFailed ? "FAILED (see mgsvcs_core.log)" :
+                    (now - g_cloudTick < 500 ? "drawing" :
+                    (g_skyDomeOurPs == NULL ? "waiting for the game's sky shader (load an area)" :
+                    (now - g_atmoSkyTick > 500 ? "not drawing: the physical sky model is off" : "waiting for the sky to be drawn"))));
+                if (now - g_cloudTick < 500)
+                {
+                    ImGui::Text("Image %ux%u, game's cloud layers %s", g_cloudW, g_cloudH,
+                        g_cloudFoxPsN > 0 ? (g_cloudsFoxToo ? "also drawn" : "hidden") : "not seen yet");
+                }
+                bool ft = g_cloudsFoxToo != 0;
+                if (ImGui::Checkbox("Game's clouds too (old, for comparison)##clouds", &ft))
+                {
+                    g_cloudsFoxToo = ft ? 1 : 0;
+                }
+                bool st = g_cloudsStars != 0;
+                if (ImGui::Checkbox("Stars hidden behind clouds##clouds", &st))
+                {
+                    g_cloudsStars = st ? 1 : 0;
+                }
+                ImGui::SliderFloat("Amount of cloud (x weather)##clouds", &g_cloudsCover, 0.0f, 2.0f, "%.2f");
+                ImGui::SliderFloat("Cloud base height (+ m)##clouds", &g_cloudsBase, -1000.0f, 3000.0f, "%.0f");
+                ImGui::SliderFloat("Brightness##clouds", &g_cloudsBright, 0.2f, 3.0f, "%.2f");
+                ImGui::SliderFloat("Density##clouds", &g_cloudsDensity, 0.2f, 3.0f, "%.2f");
+                ImGui::SliderFloat("Wispy edges##clouds", &g_cloudsErosion, 0.0f, 1.0f, "%.2f");
+                ImGui::SliderFloat("Sky light on clouds##clouds", &g_cloudsAmbient, 0.0f, 2.0f, "%.2f");
+                ImGui::SliderFloat("Dark rims (powder)##clouds", &g_cloudsPowder, 0.0f, 2.0f, "%.2f");
+                ImGui::SliderFloat("Wind (m/s)##clouds", &g_cloudsWind, 0.0f, 60.0f, "%.1f");
+                ImGui::SliderFloat("Wind direction (deg)##clouds", &g_cloudsWindDir, 0.0f, 360.0f, "%.0f");
+                ImGui::SliderFloat("Step length (m)##clouds", &g_cloudsStep, 50.0f, 600.0f, "%.0f");
+                ImGui::SliderFloat("New-sample share##clouds", &g_cloudsFresh, 0.05f, 1.0f, "%.2f");
+                if (ImGui::TreeNode("Per weather##clouds"))
+                {
+                    static const char* names[5] = { "Clear", "Cloudy", "Rain", "Sandstorm", "Fog" };
+                    for (int k = 0; k < 5; ++k)
+                    {
+                        char lab[64];
+                        ImGui::Text("%s", names[k]);
+                        sprintf_s(lab, sizeof(lab), "Coverage##cw%d", k);
+                        ImGui::SliderFloat(lab, &g_cloudsWx[k][0], 0.0f, 1.0f, "%.2f");
+                        sprintf_s(lab, sizeof(lab), "Type (flat .. towering)##cw%d", k);
+                        ImGui::SliderFloat(lab, &g_cloudsWx[k][1], 0.0f, 1.0f, "%.2f");
+                        sprintf_s(lab, sizeof(lab), "Rain darkness##cw%d", k);
+                        ImGui::SliderFloat(lab, &g_cloudsWx[k][2], 0.0f, 1.0f, "%.2f");
+                        sprintf_s(lab, sizeof(lab), "Cirrus##cw%d", k);
+                        ImGui::SliderFloat(lab, &g_cloudsWx[k][3], 0.0f, 1.0f, "%.2f");
+                        sprintf_s(lab, sizeof(lab), "Base height (m)##cw%d", k);
+                        ImGui::SliderFloat(lab, &g_cloudsWx[k][4], 200.0f, 4000.0f, "%.0f");
+                    }
+                    ImGui::TreePop();
+                }
+                menu_help("Amount of cloud: scales the weather's cloud cover (1 = as the weather says). Cloud base height: "
+                    "raise it if clouds sit on mountain tops. Brightness / density: overall look. Wispy edges: how much fine "
+                    "detail eats into the cloud edges. Step length: smaller = finer clouds far away, but slower. New-sample "
+                    "share: lower = smoother but slower to follow fast camera turns. Needs the physical sky model "
+                    "(Weather and atmosphere) running.");
+            }
+        }
+    }
 
     if (ImGui::CollapsingHeader("Ambient occlusion (GTAO)", ImGuiTreeNodeFlags_DefaultOpen))
     {
@@ -823,6 +1374,28 @@ static void menu_draw_ui(void)
         }
     }
 
+    if (ImGui::CollapsingHeader("Sun materials (BRDF)", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        menu_reset_button("sun_brdf");
+        menu_about("Specular and diffuse model of the sun pass and of the lamps we draw ([local_light_shadows]). GGX is matched to Fox's own lobe (same width and energy) with a longer tail; skin gets a second, sharper lobe for an oily sheen; Burley adds retro-reflective rim light on rough surfaces. Hair and metals with Fox's anisotropy keep Fox's lobe. Needs Soft mode above (the A/B copy stays exact).",
+            "Faces, hands, leather and wet surfaces get a more natural highlight; dry ground and foliage look the same as before.");
+        if (g_sunEnable && !g_sunFailed && g_sunOurPs[0] != NULL && g_sunLive == 1)
+        {
+            bool ggx = g_brdfGgx != 0;
+            ImGui::Checkbox("GGX specular (matched to Fox)##brdf", &ggx);
+            g_brdfGgx = ggx ? 1 : 0;
+            ImGui::SliderFloat("Skin dual lobe##brdf", &g_brdfSkin, 0.0f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Burley diffuse##brdf", &g_brdfBurley, 0.0f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Grazing highlights##brdf", &g_brdfGrazing, 0.0f, 1.0f, "%.2f");
+            menu_help("Grazing highlights: 0 keeps Fox's view-independent look; higher brightens highlights seen at a shallow angle "
+                "(rough ground gets up to 2x brighter at 1). Burley 0 = Fox's Lambert.");
+        }
+        else
+        {
+            menu_off_note("[sun_shadow] enable = 1 and Soft mode");
+        }
+    }
+
     if (ImGui::CollapsingHeader("Lantern and lamp shadows", ImGuiTreeNodeFlags_DefaultOpen))
     {
         menu_reset_button("local_light_shadows");
@@ -834,6 +1407,13 @@ static void menu_draw_ui(void)
             ImGui::SliderFloat("Darkness##lls", &g_llsStrength, 0.0f, 1.0f, "%.2f");
             ImGui::SliderFloat("Voxel shadows (needs Voxel world probe)##lls", &g_llsVoxel, 0.0f, 1.0f, "%.2f");
             ImGui::SliderFloat("Flame size (m)##lls", &g_llsLightSize, 0.0f, 1.0f, "%.2f");
+            {
+                bool sp = g_llsSpot != 0;
+                if (ImGui::Checkbox("Spot lights too (flashlight; restart)##lls", &sp))
+                {
+                    g_llsSpot = sp ? 1 : 0;
+                }
+            }
             menu_help("Also traces each lamp's shadow through the voxelized world, so things off screen and characters walking past the light cast shadows too (resolution 0.5 m: thin objects become soft blobs, the screen-space part keeps fine detail). 0 = screen-space only.");
             if (ImGui::TreeNode("Advanced##lls"))
             {
@@ -864,11 +1444,22 @@ static void menu_draw_ui(void)
         ImGui::SliderFloat("Strength##exp", &g_expStrength, 0.0f, 1.0f, "%.2f");
         ImGui::SliderFloat("Adaptation time (s)##exp", &g_expSeconds, 1.0f, 600.0f, "%.0f");
         ImGui::SliderFloat("Darkest factor##exp", &g_expMinK, 0.02f, 1.0f, "%.2f");
-        ImGui::Text("Fox exposure %.3f, darkening x%.2f", g_expFox, g_expK > 0.0f ? g_expK : 1.0f);
-        menu_help("Strength 0 = Fox's behaviour, 1 = no instant adaptation at all. Adaptation time = how long the eyes take to settle. Darkest factor = the most it may darken (0.15 = down to 15 %).");
+        ImGui::SliderFloat("Night darkness##exp", &g_expNight, 0.0f, 1.0f, "%.2f");
+        ImGui::SliderFloat("Night allowance (x daytime)##exp", &g_expNightAllow, 1.0f, 50.0f, "%.1f");
+        ImGui::Text("Fox exposure %.3f (daytime %.3f), darkening x%.2f", g_expFox, g_expDay, g_expK > 0.0f ? g_expK : 1.0f);
+        menu_help("Strength 0 = Fox's behaviour, 1 = no instant adaptation at all. Adaptation time = how long the eyes take to settle. Darkest factor = the most it may darken (0.15 = down to 15 %). Night darkness: Fox lifts night to almost day brightness; this darkens once its exposure goes past the allowance (x the daytime exposure, learned as the lowest seen this session, or [exposure] day_exposure).");
     }
 
-    if (ImGui::CollapsingHeader("Voxel world probe (experimental, ADR-0038)"))
+    bool lmOld = !lm_unified() || ImGui::CollapsingHeader("Older lighting experiments (deprecated)##lm");
+    if (lm_unified() && lmOld)
+    {
+        ImGui::Indent();
+        menu_help("Deprecated by the Unified lighting model (ADR-0040), kept to compare. Still running in Unified because the "
+            "voxel band uses them: the voxel world, its ambient tracing, lighting the voxels (lamp memory, second bounce) and "
+            "voxel reflections; the RTGI gather adds nothing while the voxel band runs. Marked '(held off in Unified)': "
+            "path-traced pixels, ambient takeover, the world light cache and its sky shadowing.");
+    }
+    if (lmOld && ImGui::CollapsingHeader("Voxel world probe (experimental, ADR-0038)"))
     {
         menu_about("Feasibility test for ray-traced-style lighting: re-draws the static world (walls, floors, terrain, props) into a 3D grid so light can later be traced against geometry that is off screen or behind other things. Nothing is lit with it yet.",
             "Not visible by itself. The debug view shows how complete the voxelized world is.");
@@ -880,11 +1471,39 @@ static void menu_draw_ui(void)
             ImGui::SliderFloat("Reach (m)##vxao", &g_vxAoRadius, 1.0f, 60.0f, "%.1f");
             ImGui::SliderFloat("Contrast##vxao", &g_vxAoPower, 0.5f, 4.0f, "%.2f");
             ImGui::Text("Ambient passes run: %ld, skipped: %ld", (long)g_ambRuns, (long)g_ambMiss);
+            ImGui::SliderFloat("Screen-space AO kept (contact)##vxao", &g_vxAoContact, 0.0f, 1.0f, "%.2f");
+            menu_help("While the voxel AO runs it already darkens the ambient light at large scale; the screen-space AO (GTAO / GI bitmask) then only adds this much, for contact detail. 1 = both in full (corners darkened twice).");
+            menu_live_toggle("Near-field traced ambient##vxnf", &g_nfLive);
+            menu_help("Replaces the voxel AO: cones traced through the fine voxels (up to the reach) decide how much of Fox's ambient a spot gets, and bring back the bounce of what they hit. Beyond the reach and far from the camera Fox's ambient is kept. Needs the voxel AO on.");
+            ImGui::SliderFloat("Near-field mix (0 = Fox shaped, 1 = traced light)##vxnf", &g_nfMix, 0.0f, 1.0f, "%.2f");
+            menu_help("0: Fox's ambient, made darker or brighter by how much light the traced cones say reaches the spot (keeps Fox's colours). 1: the traced light itself up close (sky blocked, bounce of what the cones hit), Fox's ambient only for what lies beyond.");
+            ImGui::SliderFloat("Near-field reach (m)##vxnf", &g_nfReach, 2.0f, 32.0f, "%.1f");
             menu_live_toggle("Ray-traced bounce light (RTGI)##vxgi", &g_vxGiLive);
             ImGui::SliderFloat("Bounce intensity##vxgi", &g_vxGiIntensity, 0.0f, 8.0f, "%.2f");
             ImGui::SliderFloat("Bounce reach (m)##vxgi", &g_vxGiReach, 2.0f, 60.0f, "%.1f");
             ImGui::SliderFloat("Screen-space bounce kept##vxgi", &g_vxSsShare, 0.0f, 1.0f, "%.2f");
             menu_live_toggle("Light the voxel world (off-screen bounce)##vxl", &g_vxLightLive);
+            ImGui::SliderFloat("Fox ambient kept##vxl", &g_vxAmbKeep, 0.0f, 1.0f, "%.2f");
+            menu_help("Fox's baked ambient already contains bounce light. With the traced bounce on, this much of it is kept (needs the voxel AO on, which applies it).");
+            ImGui::SliderFloat("Fox ambient takeover##vxl", &g_skyTakeover, 0.0f, 1.0f, "%.2f");
+            if (lm_unified())
+            {
+                ImGui::SameLine();
+                ImGui::TextDisabled("(held off in Unified)");
+            }
+            menu_live_toggle("Path-traced voxel light##vxpt", &g_vxPathTrace);
+            menu_help("The voxel world is lit by rays: sky where they escape, the light of whatever they hit (which already holds its own bounce, so light bounces again and again). Fox's ambient is not used for it. Needs 'Light the voxel world'.");
+            menu_live_toggle("Path-traced ambient on screen##vxpt", &g_vxPtPixels);
+            if (lm_unified())
+            {
+                ImGui::SameLine();
+                ImGui::TextDisabled("(held off in Unified)");
+            }
+            menu_help("Fox's ambient light is switched off; every pixel's ambient comes from cones traced through the voxel world: the sky where they escape, the path-traced voxels where they hit. Needs the voxel world, its lighting with path tracing, and RTGI on (otherwise Fox's ambient stays).");
+            ImGui::SliderFloat("Path tracing response##vxpt", &g_vxPtBlend, 0.02f, 1.0f, "%.2f");
+            menu_help("Share of each new frame in the average kept on every surface in the world (not on screen: no trails). Higher = reacts faster to lights switching, more flicker. 0.15 = about 0.1 s.");
+            ImGui::SliderFloat("Path tracing ray length (m)##vxpt", &g_vxPtReach, 4.0f, 120.0f, "%.0f");
+            menu_help("0 = Fox's ambient as the game made it. 1 = Fox's baked indoor / sheltered ambient (light probes) is replaced by its live sky light; the voxel AO then decides how much sky reaches each place and the traced bounce (RTGI) adds the bounce. Outdoors in the open nothing changes.");
             ImGui::SliderFloat("Sun on voxels##vxl", &g_vxSunScale, 0.0f, 4.0f, "%.2f");
             ImGui::SliderFloat("Sky on voxels##vxl", &g_vxSkyScale, 0.0f, 4.0f, "%.2f");
             ImGui::SliderFloat("Lamps on voxels##vxl", &g_vxLampScale, 0.0f, 4.0f, "%.2f");
@@ -893,6 +1512,13 @@ static void menu_draw_ui(void)
             ImGui::SliderFloat("Second bounce##vxl", &g_vxMultiBounce, 0.0f, 1.0f, "%.2f");
             menu_help("Lamp memory: a lamp keeps lighting the voxel world this many seconds after it leaves the view (Fox stops drawing it). A remembered lamp that is on screen but not drawn is dropped at once (switched off). Second bounce: light that bounced once bounces again in the same frame (no history), so rooms lit only indirectly get brighter and more colourful.");
             menu_live_toggle("Ray-traced reflections (needs RTGI)##vxr", &g_vxReflLive);
+            {
+                bool wr = g_vxWaterRefl != 0;
+                if (ImGui::Checkbox("Also on water (behind the ocean / river SSR)##vxr", &wr))
+                {
+                    g_vxWaterRefl = wr ? 1 : 0;
+                }
+            }
             ImGui::SliderFloat("Reflection strength##vxr", &g_vxReflStrength, 0.0f, 2.0f, "%.2f");
             ImGui::SliderFloat("Roughest reflecting surface##vxr", &g_vxReflMaxRough, 0.05f, 1.0f, "%.2f");
             ImGui::SliderFloat("Reflection blur##vxr", &g_vxReflCone, 0.25f, 3.0f, "%.2f");
@@ -905,6 +1531,13 @@ static void menu_draw_ui(void)
             {
                 g_vxDebug = vdbg ? 1 : 0;
             }
+            {
+                bool carve = g_vxCarve != 0;
+                if (ImGui::Checkbox("Keep voxels behind the camera (carving)##vx", &carve))
+                {
+                    g_vxCarve = carve ? 1 : 0;
+                }
+            }
             ImGui::Text("Draws voxelized: %ld (instanced %ld, tessellated %ld), no camera copy: %ld, no GS: %ld", (long)g_vxDraws,
                 (long)g_vxInstanced, (long)g_vxTess, (long)g_vxMissNoUpload, (long)g_vxNoGs);
             menu_help("Needs Indirect light (GI) on. Press the GI hotkey (F3) until the view shows only the bounce light. Green = the visible surface sits in a filled voxel (good), yellow = a neighbouring voxel is filled (off by one), red = hole (the voxelizer missed it), black = sky or beyond 512 m. Brighter = finer level (0.25 m near you), darker = coarser (out to 8 m cells). Characters are not voxelized, so they show red. Walk around and turn: the colours must stay glued to the world.");
@@ -915,16 +1548,26 @@ static void menu_draw_ui(void)
         }
     }
 
-    if (ImGui::CollapsingHeader("World light cache (experimental)"))
+    if (lmOld && ImGui::CollapsingHeader("World light cache (experimental)"))
     {
         menu_about("A 3D map of the lit world around you that stays glued to the world (no history, no smear). This first step only fills it; later steps use it for sky shadowing under roofs and trees and for light bouncing from off screen.",
             "Not visible yet. Turn on the debug view to check it.");
         if (g_rcEnable && !g_rcFailed && g_rcInjectCs != NULL)
         {
             menu_live_toggle("On##rc", &g_rcLive);
+            if (lm_unified())
+            {
+                ImGui::SameLine();
+                ImGui::TextDisabled("(held off in Unified)");
+            }
             if (g_svEnable && !g_svFailed && g_svBuildCs != NULL)
             {
                 menu_live_toggle("Sky shadowing under roofs and trees##sv", &g_svLive);
+                if (lm_unified())
+                {
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("(held off in Unified)");
+                }
                 ImGui::SliderFloat("Sky shadowing strength##sv", &g_svStrength, 0.0f, 1.0f, "%.2f");
                 menu_help("Ground and walls under roofs, overhangs and tree canopy get darker ambient light because less sky reaches them (Fox's baked ambient does not follow them). Only surfaces visible on screen count (nothing is remembered), so a roof above the top of the screen is not seen. Use the GI hotkey AO-only view to see it.");
             }
@@ -939,6 +1582,10 @@ static void menu_draw_ui(void)
         {
             menu_off_note("[radiance_cache] enable = 1 (and [gi] enable = 1)");
         }
+    }
+    if (lm_unified() && lmOld)
+    {
+        ImGui::Unindent();
     }
 
     if (ImGui::CollapsingHeader("Light shafts", ImGuiTreeNodeFlags_DefaultOpen))
@@ -1029,6 +1676,13 @@ static void menu_draw_ui(void)
         }
     }
 
+    ImGui::SeparatorText("WORLD");
+
+    if (ImGui::CollapsingHeader("Footprints and tracks", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        ground_menu_section();   // ADR-0043
+    }
+
     ImGui::SeparatorText("WATER");
 
     if (ImGui::CollapsingHeader("Water", ImGuiTreeNodeFlags_DefaultOpen))
@@ -1098,6 +1752,13 @@ static void menu_draw_ui(void)
                 {
                     g_waterSsr = ssr ? 1 : 0;
                 }
+                bool skr = g_waterSkyRefl != 0;
+                if (ImGui::Checkbox("Reflect the real sky (sun glow, clouds, dusk)##water", &skr))
+                {
+                    g_waterSkyRefl = skr ? 1 : 0;
+                }
+                menu_help("The sea mirrors the sky the game drew (gathered from what you have looked at; directions never seen use the "
+                    "sea's own sky colours). Off: Fox's hand-tuned sky colours only.");
                 ImGui::SliderFloat("Refraction##water", &g_waterRefraction, 0.0f, 3.0f, "%.2f");
                 ImGui::SliderFloat("Clarity (m)##water", &g_waterClarity, 0.5f, 40.0f, "%.1f");
                 ImGui::SliderFloat("Depth exaggeration##water", &g_waterDepthScale, 1.0f, 6.0f, "%.1f");
@@ -1506,6 +2167,8 @@ static void menu_draw_ui(void)
     ImGui::End();
 }
 
+#include "mgsvcs_ui.h"   // ADR-0044: the end-user menu; the window above is its developer tools
+
 // Live AO recompile after a slider release. The old shader object is kept (not released): another
 // render thread may be between reading g_aoProbePs and binding it. A few KB per change.
 static void menu_apply_ao(ID3D11DeviceContext* ctx)
@@ -1535,7 +2198,7 @@ static void menu_after_blit(ID3D11DeviceContext* ctx)
 {
     UINT w = 0;
     UINT h = 0;
-    if (!g_menuEnable || !g_menuVisible || g_menuFailed || !menu_target_size(ctx, &w, &h))
+    if (!g_menuEnable || !(g_menuVisible || photo_needs_frame()) || g_menuFailed || !menu_target_size(ctx, &w, &h))
     {
         return;
     }
@@ -1562,7 +2225,7 @@ static void menu_after_blit(ID3D11DeviceContext* ctx)
         }
     }
     ImGuiIO& io = ImGui::GetIO();
-    io.MouseDrawCursor = true;  // the game hides the OS cursor
+    io.MouseDrawCursor = g_menuVisible || photo_wants_cursor();  // the game hides the OS cursor
     mgsvcs_imgui_dx11_set_context(ctx);
     ImGui_ImplDX11_NewFrame();
     ImGui_ImplWin32_NewFrame();
@@ -1571,7 +2234,11 @@ static void menu_after_blit(ID3D11DeviceContext* ctx)
     io.DisplaySize = ImVec2((float)w, (float)h);
     io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
     ImGui::NewFrame();
-    menu_draw_ui();
+    if (g_menuVisible)
+    {
+        ui_draw();   // ADR-0044 end-user menu (opens the developer tools, menu_draw_ui, beside it)
+    }
+    photo_draw();   // ADR-0042 photo mode window + free camera
     ImGui::Render();
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
     mgsvcs_imgui_dx11_set_context(g_menuImmediate);

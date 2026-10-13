@@ -36,3 +36,4 @@ Planned in later phases: `parse_frameanalysis.py`, `decompile_catalog.py`, `hash
 | `ref_compare.py` | R3 gates (sky, sun, lamps vs Fox) and R4 scores (Fox ambient vs reference per distance band), PNGs incl. a ratio map |
 | `ref_run.py` | All of the above + `tests/ref/ref_trace.cpp` (2 seeds) for one or more captures; report in `captures/emu/ref_<capture>/ref_report.txt` |
 | `ref_summary.py` | One markdown table (gates + Fox ambient vs reference per distance band) from every `ref_report.txt` → paste into `bench_report.md` |
+| `snap_import.py` | The plugin's own snapshots (ADR-0040 U2b, Home key in game): copies `<game>/mgsvcs_snapshots/*` to `captures/emu/ref_snap_*`, runs the reference and the summary table |

@@ -104,3 +104,79 @@ float VgConeTransmittance(Texture3D<float> dens, SamplerState smp, float3 eye, f
     }
     return exp(-k * absorb);
 }
+
+// Where a lamp's light really leaves from, for shadow rays only. Fox places some lights INSIDE their housing (a fire inside its
+// barrel, a bulb inside its cage): every ray toward that point crosses the housing's own walls and the lamp lit nothing (human
+// 2026-10-10: "even that fire is not casting light"). The point is lifted in 12.5 cm steps (up to 75 cm) while it sits in a filled
+// voxel or is walled in on 3 or 4 sides within 40 cm; the first free point is returned (the original when none is found).
+float3 VgFreeLightPos(Texture3D<float> dens, SamplerState smp, float3 eye, float3 lw)
+{
+    // One full level search at the lamp; every height and wall tap then reads that level directly (the lift is at most
+    // 75 cm). A full VgSample per tap (6 levels unrolled x 5 taps x 7 heights, inlined into the callers' loops) made
+    // voxel_lamps_cs take 4-6 minutes to compile: a white screen at start-up (2026-10-10).
+    float stepLen;
+    bool inside;
+    int lv;
+    VgSample(dens, smp, eye, lw, 0.0, stepLen, inside, lv);
+    if (!inside)
+    {
+        return lw;
+    }
+    float cell = kVgCell[lv];
+    float3 org = VgOrigin(eye, lv);
+    float3 hi = VgDims() - 0.5;
+    [loop]
+    for (int h = 0; h < 7; ++h)
+    {
+        float3 p = lw + float3(0.0, 0.125 * h, 0.0);
+        float3 g = (p - org) / cell;
+        if (any(g < 0.5) || any(g > hi))
+        {
+            return p;   // left the level's window: open
+        }
+        if (dens.SampleLevel(smp, VgDensUvw(g, lv), 0) > 0.3)
+        {
+            continue;   // inside a filled voxel: lift further
+        }
+        int walls = 0;
+        [loop]
+        for (int k = 0; k < 4; ++k)
+        {
+            float2 o = k == 0 ? float2(0.4, 0.0) : (k == 1 ? float2(-0.4, 0.0) : (k == 2 ? float2(0.0, 0.4) : float2(0.0, -0.4)));
+            float3 gw = clamp(g + float3(o.x, 0.0, o.y) / cell, 0.5, hi);
+            walls += dens.SampleLevel(smp, VgDensUvw(gw, lv), 0) > 0.3 ? 1 : 0;
+        }
+        if (walls < 3)
+        {
+            return p;
+        }
+    }
+    return lw;
+}
+
+// As VgSample, but only levels 0..maxLevel are used: a point outside them reads as open (inside = false). For the near-field trace,
+// which must never read the coarse levels (2 .. 8 m cells: a cell touching any surface is solid there, "fat" voxels).
+float VgSampleMax(Texture3D<float> dens, SamplerState smp, float3 eye, float3 p, float minCell, int maxLevel, out float stepLen,
+    out bool inside, out int usedLevel)
+{
+    inside = false;
+    stepLen = kVgCell[0];
+    usedLevel = 0;
+    float result = 0.0;
+    [unroll]
+    for (int level = 0; level < VG_LEVELS; ++level)
+    {
+        float cell = kVgCell[level];
+        float3 g = (p - VgOrigin(eye, level)) / cell;
+        bool usable = !inside && level <= maxLevel && (cell >= minCell || level == maxLevel) && all(g >= 0.5) &&
+            all(g <= VgDims() - 0.5);
+        if (usable)
+        {
+            inside = true;
+            stepLen = cell * 0.8;
+            usedLevel = level;
+            result = dens.SampleLevel(smp, VgDensUvw(g, level), 0);
+        }
+    }
+    return result;
+}

@@ -49,9 +49,12 @@ void main(uint3 id : SV_DispatchThreadID)
     int2 cpx = clamp(int2(id.xy) * 2 + 1, int2(0, 0), fmax);
     float dc = g_depth.Load(int3(cpx, 0));
     float3 bounce = 0.0;
+    float share = g_vgi.w;
     if (dc > 0.0)
     {
         float zc = ViewZ(dc);
+        // beyond the RTGI reach the voxel bounce does not cover: keep the screen-space bounce in full there
+        share = lerp(g_vgi.w, 1.0, saturate((zc - g_vgi.y * 0.5) / max(g_vgi.y * 0.5, 1.0)));
         float3 nc = Nrm(cpx);
         float3 sum = 0.0;
         float wsum = 0.0;
@@ -76,5 +79,6 @@ void main(uint3 id : SV_DispatchThreadID)
         }
         bounce = wsum > 1e-4 ? sum / wsum : g_in.Load(int3(id.xy, 0)).rgb;
     }
-    g_out[id.xy] = float4(base.rgb * g_vgi.w + bounce, base.a);
+    bounce = all(bounce == bounce) && all(abs(bounce) < 1e4) ? bounce : 0.0;   // never NaN / Inf
+    g_out[id.xy] = float4(base.rgb * share + bounce, base.a);
 }

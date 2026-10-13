@@ -229,7 +229,20 @@ int main(int argc, char** argv)
     if (getenv("WP_REFR")) wp[9] = (float)atof(getenv("WP_REFR"));
     ID3D11Buffer* waterCb = Cb(wp, sizeof(wp));
 
-    // Scene raycast: seabed y = -12 (sand), pillar radius 5 at (6, *, 45) from y=-12 to +14 (orange), sky grey.
+    // Synthetic sky (encoded 0..1, as Fox's LDR frame): gradient, a glow round the sun, cloud bands. The sky map pass
+    // (water_skypano_cs.hlsl) must reproduce it in every direction it sees; the ocean then reflects it (WP_SKY=0: unbound, palette).
+    auto skyColour = [&](V3 d) -> V3 {
+        float el = fmaxf(d.y, 0.0f), az = atan2f(d.z, d.x);
+        float t = sqrtf(el);
+        V3 c = V3{ 0.75f, 0.72f, 0.68f } * (1 - t) + V3{ 0.25f, 0.42f, 0.75f } * t;
+        float sd = fmaxf(Dot(d, sun), 0.0f);
+        c = c + V3{ 0.25f, 0.2f, 0.1f } * powf(sd, 64.0f);
+        float band = 0.5f + 0.5f * sinf(az * 7.0f) * sinf(el * 25.0f + 1.0f);
+        float cloud = fminf(fmaxf((band - 0.6f) / 0.15f, 0.0f), 1.0f);
+        c = c * (1 - cloud) + V3{ 0.92f, 0.92f, 0.94f } * cloud;
+        return c;
+    };
+    // Scene raycast: seabed y = -12 (sand), pillar radius 5 at (6, *, 45) from y=-12 to +14 (orange), sky = skyColour.
     std::vector<float> depth(W * H);
     std::vector<unsigned> color(W * H);
     for (UINT y = 0; y < H; ++y)
@@ -237,7 +250,7 @@ int main(int argc, char** argv)
         {
             float ndcX = (x + 0.5f) / W * 2 - 1, ndcY = 1 - (y + 0.5f) / H * 2;
             V3 dir = Norm(fwd + right * (ndcX / fx) + up * (ndcY / fy));
-            float tBest = 1e9f; V3 c = { 0.55f, 0.58f, 0.6f }; float dOut = 0;   // sky/clear: depth 0
+            float tBest = 1e9f; V3 c = skyColour(dir); float dOut = 0;   // sky/clear: depth 0
             if (dir.y < 0) { float t = (-12 - eye.y) / dir.y; if (t < tBest) { tBest = t; V3 p = eye + dir * t; float chk = (fmodf(fabsf(p.x * 0.5f), 2.0f) > 1.0f) ^ (fmodf(fabsf(p.z * 0.5f), 2.0f) > 1.0f) ? 0.05f : 0.0f; c = { 0.62f + chk, 0.55f + chk, 0.40f + chk }; } }
             // pillar
             float ox = eye.x - 6, oz = eye.z - 45;
@@ -316,11 +329,112 @@ int main(int argc, char** argv)
     ID3D11SamplerState* smp[16] = {}; smp[9] = sPoint; smp[10] = sLinWrap; smp[11] = sLinClamp; smp[12] = sAniso; smp[15] = sCmp;
     g_ctx->VSSetSamplers(0, 16, smp);
     g_ctx->PSSetSamplers(0, 16, smp);
-    ID3D11ShaderResourceView* psSrv[27] = {};
+    // the sky map from that frame (the plugin builds it at the sea's first draw, from the same frame copy)
+    ID3D11ShaderResourceView* panoSrv = nullptr;
+    ID3D11ShaderResourceView* rowsSrv = nullptr;
+    if (!getenv("WP_SKY") || atoi(getenv("WP_SKY")) != 0)
+    {
+        ID3DBlob* pb = Compile(L"dist\\mgsvcs_shaders\\water_skypano_cs.hlsl", "cs_5_0", nullptr);
+        if (!pb) return 1;
+        ID3D11ComputeShader* pcs = nullptr;
+        g_dev->CreateComputeShader(pb->GetBufferPointer(), pb->GetBufferSize(), nullptr, &pcs);
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = 512; td.Height = 128; td.MipLevels = td.ArraySize = 1; td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; td.SampleDesc.Count = 1;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        ID3D11Texture2D* pt[2] = {};
+        ID3D11ShaderResourceView* ps2[2] = {};
+        ID3D11UnorderedAccessView* pu = nullptr;
+        for (int i = 0; i < 2; ++i) { g_dev->CreateTexture2D(&td, nullptr, &pt[i]); g_dev->CreateShaderResourceView(pt[i], nullptr, &ps2[i]); }
+        g_dev->CreateUnorderedAccessView(pt[1], nullptr, &pu);
+        float pc[4] = { 0.25f, 1.0f / 3600.0f, 1.0f, 0.0f };
+        ID3D11Buffer* pcb = Cb(pc, sizeof(pc));
+        g_ctx->CSSetShader(pcs, nullptr, 0);
+        ID3D11Buffer* ccb[11] = {}; ccb[0] = sysCb; ccb[2] = sceneCb; ccb[10] = pcb;
+        g_ctx->CSSetConstantBuffers(0, 11, ccb);
+        ID3D11ShaderResourceView* cin[3] = { copySrv, depthSrv, ps2[0] };
+        g_ctx->CSSetShaderResources(0, 3, cin);
+        g_ctx->CSSetSamplers(0, 1, &sLinClamp);
+        g_ctx->CSSetUnorderedAccessViews(0, 1, &pu, nullptr);
+        g_ctx->Dispatch(64, 16, 1);
+        ID3D11ShaderResourceView* nsr[3] = {};
+        ID3D11UnorderedAccessView* nu = nullptr;
+        g_ctx->CSSetShaderResources(0, 3, nsr);
+        g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
+        panoSrv = ps2[1];
+        {
+            // rows_main: mean per elevation row, unseen rows filled from the nearest seen one
+            ID3DBlob* rb = nullptr;
+            ID3DBlob* re = nullptr;
+            if (FAILED(D3DCompileFromFile(L"dist\\mgsvcs_shaders\\water_skypano_cs.hlsl", nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "rows_main", "cs_5_0",
+                    D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &rb, &re)))
+            {
+                printf("rows_main compile failed: %s\n", re ? (const char*)re->GetBufferPointer() : "");
+                return 1;
+            }
+            ID3D11ComputeShader* rcs = nullptr;
+            g_dev->CreateComputeShader(rb->GetBufferPointer(), rb->GetBufferSize(), nullptr, &rcs);
+            D3D11_TEXTURE2D_DESC rd2 = {};
+            rd2.Width = 1; rd2.Height = 128; rd2.MipLevels = rd2.ArraySize = 1; rd2.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; rd2.SampleDesc.Count = 1;
+            rd2.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+            ID3D11Texture2D* rt2 = nullptr;
+            ID3D11UnorderedAccessView* ru = nullptr;
+            g_dev->CreateTexture2D(&rd2, nullptr, &rt2);
+            g_dev->CreateShaderResourceView(rt2, nullptr, &rowsSrv);
+            g_dev->CreateUnorderedAccessView(rt2, nullptr, &ru);
+            g_ctx->CSSetShader(rcs, nullptr, 0);
+            g_ctx->CSSetShaderResources(0, 1, &panoSrv);
+            g_ctx->CSSetUnorderedAccessViews(0, 1, &ru, nullptr);
+            g_ctx->Dispatch(1, 1, 1);
+            g_ctx->CSSetShaderResources(0, 3, nsr);
+            g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
+        }
+        // check: every texel the pass saw must hold the sky colour of its own direction (projection + mapping)
+        D3D11_TEXTURE2D_DESC sd2 = td; sd2.BindFlags = 0; sd2.Usage = D3D11_USAGE_STAGING; sd2.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ID3D11Texture2D* st = nullptr;
+        g_dev->CreateTexture2D(&sd2, nullptr, &st);
+        g_ctx->CopyResource(st, pt[1]);
+        D3D11_MAPPED_SUBRESOURCE m;
+        g_ctx->Map(st, 0, D3D11_MAP_READ, 0, &m);
+        int seen = 0;
+        double errSum = 0.0, errMax = 0.0;
+        for (int y = 0; y < 128; ++y)
+            for (int x = 0; x < 512; ++x)
+            {
+                const unsigned short* q = (const unsigned short*)((const char*)m.pData + y * m.RowPitch) + x * 4;
+                auto h2f = [](unsigned short h) { unsigned e = (h >> 10) & 31, f = h & 1023; float v = e == 0 ? f / 1024.0f * powf(2.0f, -14.0f) : (1 + f / 1024.0f) * powf(2.0f, (float)e - 15.0f); return (h & 0x8000) ? -v : v; };
+                if (h2f(q[3]) < 0.5f) continue;
+                float u = (x + 0.5f) / 512.0f, v = (y + 0.5f) / 128.0f;
+                float az = (u - 0.5f) * 2 * pi, tt = 1 - v, el = tt * tt * 0.5f * pi;
+                V3 d = { cosf(el) * cosf(az), sinf(el), cosf(el) * sinf(az) };
+                V3 ref = skyColour(d);
+                double e = fmax(fabs(h2f(q[0]) - fminf(ref.x, 1)), fmax(fabs(h2f(q[1]) - fminf(ref.y, 1)), fabs(h2f(q[2]) - fminf(ref.z, 1))));
+                errSum += e; errMax = fmax(errMax, e); ++seen;
+            }
+        g_ctx->Unmap(st, 0);
+        printf("sky map: %d of %d texels seen; colour error vs the sky function: mean %.4f, max %.4f\n", seen, 512 * 128, seen ? errSum / seen : 0.0, errMax);
+        // write it as a PNG source (raw bgra8) for a look
+        std::vector<unsigned> img(512 * 128);
+        g_ctx->Map(st, 0, D3D11_MAP_READ, 0, &m);
+        for (int y = 0; y < 128; ++y)
+            for (int x = 0; x < 512; ++x)
+            {
+                const unsigned short* q = (const unsigned short*)((const char*)m.pData + y * m.RowPitch) + x * 4;
+                auto h2f = [](unsigned short h) { unsigned e = (h >> 10) & 31, f = h & 1023; float v = e == 0 ? f / 1024.0f * powf(2.0f, -14.0f) : (1 + f / 1024.0f) * powf(2.0f, (float)e - 15.0f); return (h & 0x8000) ? -v : v; };
+                unsigned r = (unsigned)(fminf(fmaxf(h2f(q[0]), 0), 1) * 255), g = (unsigned)(fminf(fmaxf(h2f(q[1]), 0), 1) * 255), b = (unsigned)(fminf(fmaxf(h2f(q[2]), 0), 1) * 255);
+                img[y * 512 + x] = 0xff000000u | (r << 16) | (g << 8) | b;
+            }
+        g_ctx->Unmap(st, 0);
+        FILE* f = nullptr;
+        fopen_s(&f, (out + "\\skymap_512x128.bgra").c_str(), "wb");
+        if (f) { fwrite(img.data(), 4, img.size(), f); fclose(f); }
+    }
+    ID3D11ShaderResourceView* psSrv[29] = {};
     psSrv[1] = flatSrv; psSrv[2] = noiseSrv; psSrv[3] = noiseSrv; psSrv[4] = flatSrv; psSrv[5] = noiseSrv;
     psSrv[12] = fogSrv; psSrv[13] = depthSrv; psSrv[14] = shadowSrv;
     psSrv[20] = copySrv; psSrv[21] = disp.srv; psSrv[22] = slope.srv; psSrv[23] = foam[ping].srv; psSrv[24] = nullptr; psSrv[26] = deriv.srv;
-    g_ctx->PSSetShaderResources(0, 27, psSrv);
+    psSrv[27] = panoSrv;   // the real sky (WP_SKY=0: none, Fox's palette)
+    psSrv[28] = rowsSrv;   // its mean per elevation row
+    g_ctx->PSSetShaderResources(0, 29, psSrv);
     D3D11_VIEWPORT vp = { 0, 0, (float)W, (float)H, 0, 1 };
     g_ctx->RSSetViewports(1, &vp);
     g_ctx->RSSetState(rs);

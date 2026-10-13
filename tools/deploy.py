@@ -242,7 +242,17 @@ def copy_with_parents(src: Path, dest: Path, dry_run: bool) -> None:
 # Keys the in-game menu writes (src/plugin/mgsvcs_menu.h menu_save). On redeploy the player's
 # saved values win over the repo defaults; every other key, comment and new section comes from dist.
 MENU_SAVED_KEYS = {
+    # ADR-0044: the end-user menu's choices (src/plugin/mgsvcs_ui.h), saved as they are made
+    *{("ui", k) for k in (
+        "sun_shadows", "contact_shadows", "ambient_occlusion", "bounce_light", "lamp_shadows", "surface_highlights",
+        "eye_adaptation", "shadow_softness", "occlusion_strength", "bounce_strength", "lamp_shadow_darkness",
+        "adaptation_strength", "night_darkness", "weather_light", "sky", "sunlight_colour", "fog_and_sunbeams", "clouds",
+        "sky_colour", "fog_strength", "clear_air_haze", "game_fog_kept", "cloud_amount", "cloud_brightness", "water",
+        "tone_curve", "anti_aliasing", "colour_grade", "status_text",
+    )},
     ("core", "status_hud"),
+    ("lighting", "model"),
+    ("lighting", "contact_radius"),
     ("ao", "intensity"),
     ("ao", "radius"),
     ("contact_shadows", "samples"),
@@ -261,9 +271,13 @@ MENU_SAVED_KEYS = {
     ("voxel_gi", "rt_gi_reach"),
     ("voxel_gi", "rt_sun_scale"),
     ("voxel_gi", "lamp_memory"),
+    ("voxel_gi", "contact_ao"),
+    ("voxel_gi", "ambient_keep"),
     ("exposure", "strength"),
     ("exposure", "adapt_seconds"),
     ("exposure", "max_darken"),
+    ("exposure", "night_strength"),
+    ("exposure", "night_allow"),
     ("voxel_gi", "rt_gi_ss_share"),
     ("voxel_gi", "multi_bounce"),
     ("voxel_gi", "rt_refl_strength"),

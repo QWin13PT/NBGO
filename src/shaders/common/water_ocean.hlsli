@@ -11,6 +11,7 @@
 // then gamma), exactly like Fox's shader, so everything after the ocean is unchanged.
 
 #include "water_common.hlsli"
+#include "voxel_water.hlsli"   // lighting session (ADR-0039): voxel reflections behind the SSR
 
 #ifndef MGSVCS_OCEAN_SHADOW
 #define MGSVCS_OCEAN_SHADOW 1
@@ -34,6 +35,8 @@ Texture2DArray g_fftSlope : register(t22);
 Texture2DArray g_fftFoam : register(t23);    // x dDx/dz, y threshold term, zw remembered squeeze (assemble CS)
 Texture2D g_field : register(t24);
 Texture2DArray g_fftDeriv : register(t26);   // (dDy/dx, dDy/dz, dDx/dx, dDz/dz) per cascade
+Texture2D<float4> g_skyPano : register(t27);   // the real sky (water_skypano_cs.hlsl; unbound = Fox's palette sky)
+Texture2D<float4> g_skyRows : register(t28);   // its mean per elevation row, filled from the nearest seen row (rows_main)
 
 struct OceanIn
 {
@@ -168,7 +171,7 @@ float SunGlint(float3 wpos, float3 N, float3 V, float3 L, float slopeVar, float 
 // Sky seen in direction r. Fox draws its sky after the ocean (VERIFIED, water2_ocean_mb pre-ocean frame),
 // so the scene copy has no sky. Instead: Fox's own far fog in that screen direction (the haze the sky
 // fades into at the horizon) over Fox's hand-tuned sky reflection colours (palette kept).
-float3 SkyRadiance(float3 r, float3 foxSkyZenith, float3 foxSkyHorizon)
+float3 SkyRadiance(float3 r, float3 foxSkyZenith, float3 foxSkyHorizon, float3 tmParam)
 {
     float up = saturate(r.y);
     float3 sky = lerp(foxSkyHorizon, foxSkyZenith, sqrt(up));
@@ -178,7 +181,25 @@ float3 SkyRadiance(float3 r, float3 foxSkyZenith, float3 foxSkyHorizon)
     uv = clamp(uv, 0.002, 0.998);
     float4 fog = WFoxFog(g_foxFog, uv * g_renderInfo.xy, 20000.0);
     float haze = saturate(1.0 - up * 3.0);
-    return lerp(sky, fog.rgb + sky * fog.a, haze);
+    sky = lerp(sky, fog.rgb + sky * fog.a, haze);
+    // the real sky (sun glow, clouds, dusk colours) wherever the sky map has seen this direction (water_skypano_cs.hlsl)
+    uint pw, ph;
+    g_skyPano.GetDimensions(pw, ph);
+    if (pw > 0u)
+    {
+        float2 puv = WSkyPanoUv(normalize(float3(r.x, max(r.y, 0.0), r.z)));
+        float4 row = g_skyRows.SampleLevel(g_samplerLinearClamp, float2(0.5, puv.y), 0);   // what this elevation looks like
+        if (row.a > 0.0)
+        {
+            sky = lerp(sky, WTppTonemapInverse(WGammaDecode(row.rgb), tmParam), saturate(row.a));
+        }
+        float4 p = g_skyPano.SampleLevel(g_samplerLinearClamp, puv, 0);                     // this very direction, where seen
+        if (p.a > 0.0)
+        {
+            sky = lerp(sky, WTppTonemapInverse(WGammaDecode(p.rgb), tmParam), saturate(p.a));
+        }
+    }
+    return sky;
 }
 
 // ---------------------------------------------------------------- main
@@ -359,7 +380,7 @@ OceanOut OceanMain(OceanIn i)
     }
 
     // ---- reflection: SSR, then sky
-    float3 sky = SkyRadiance(R, skyZenith, skyHorizon);
+    float3 sky = SkyRadiance(R, skyZenith, skyHorizon, tmParam);
     float skyVis = 1.0;
 #if MGSVCS_OCEAN_SHADOW
     if (W_ONLINE && g_w11.z > 0.5)
@@ -376,6 +397,12 @@ OceanOut OceanMain(OceanIn i)
         sky = lerp(skyHorizon * 0.15, sky, skyVis);
     }
 #endif
+    // voxel world in front of the sky (lighting session, ADR-0039): cliffs, platforms and legs that are off screen or behind
+    // the camera, which screen-space reflection cannot see; 0 when the voxel lighting is off (unbound)
+    {
+        float4 vr = VxWaterReflect(wp, R, g_eyepos.xyz, 0.02 + sqrt(slopeVar) * 0.5, 120.0);
+        sky = vr.rgb + (1.0 - vr.a) * sky;
+    }
     float3 refl = sky;
     float ssrHit = 0.0;
     // SSR only where the reflection is strong enough to see (Fresnel): looking down at the sea the

@@ -380,7 +380,7 @@ int main(int argc, char** argv)
     ID3D11PixelShader* ourPs = nullptr;
     g_dev->CreatePixelShader(ob->GetBufferPointer(), ob->GetBufferSize(), nullptr, &ourPs);
 
-    float sp[8] = {
+    float sp[12] = {
         getenv("EMU_SUN_MODE") ? (float)atof(getenv("EMU_SUN_MODE")) : 0.0f,
         getenv("EMU_SUN_SOFT") ? (float)atof(getenv("EMU_SUN_SOFT")) : 0.6f,
         getenv("EMU_SUN_MAXPEN") ? (float)atof(getenv("EMU_SUN_MAXPEN")) : 1.0f,
@@ -388,7 +388,11 @@ int main(int argc, char** argv)
         getenv("EMU_SUN_NB") ? (float)atof(getenv("EMU_SUN_NB")) : 16.0f,
         getenv("EMU_SUN_NF") ? (float)atof(getenv("EMU_SUN_NF")) : 24.0f,
         getenv("EMU_SUN_BIAS") ? (float)atof(getenv("EMU_SUN_BIAS")) : 0.01f,
-        getenv("EMU_SUN_DEBUG") ? (float)atof(getenv("EMU_SUN_DEBUG")) : 0.0f };
+        getenv("EMU_SUN_DEBUG") ? (float)atof(getenv("EMU_SUN_DEBUG")) : 0.0f,
+        getenv("EMU_BRDF") ? (float)atof(getenv("EMU_BRDF")) : 0.0f,
+        getenv("EMU_SKIN") ? (float)atof(getenv("EMU_SKIN")) : 0.0f,
+        getenv("EMU_BURLEY") ? (float)atof(getenv("EMU_BURLEY")) : 0.0f,
+        getenv("EMU_GRAZE") ? (float)atof(getenv("EMU_GRAZE")) : 0.5f };
     ID3D11Buffer* sunCb = MakeBuffer(std::vector<char>((char*)sp, (char*)sp + sizeof(sp)), D3D11_BIND_CONSTANT_BUFFER);
     printf("our settings: mode %.0f softness %.2f maxPen %.2f m contrast %.2f blocker taps %.0f filter taps %.0f bias %.3f m\n",
         sp[0], sp[1], sp[2], sp[3], sp[4], sp[5], sp[6]);

@@ -13,7 +13,8 @@ cbuffer cMgsvcsGi : register(b13)
 };
 
 Texture2D<float> g_depth : register(t0);
-ByteAddressBuffer g_occ : register(t4);
+ByteAddressBuffer g_occ : register(t4);   // static layer
+ByteAddressBuffer g_dyn : register(t3);   // dynamic layer
 RWTexture2D<float4> g_out : register(u0);
 
 bool Bit(int3 c, int level)
@@ -22,8 +23,8 @@ bool Bit(int3 c, int level)
     {
         return false;
     }
-    uint idx = VgIndex(c, level);
-    return ((g_occ.Load((idx >> 5) * 4) >> (idx & 31)) & 1u) != 0u;
+    uint idx = VgSlotIndex(c, level, VgOriginCell(g_scene[20].xyz, level));
+    return VgBit(g_occ, idx) || VgBit(g_dyn, idx);
 }
 
 [numthreads(8, 8, 1)]
