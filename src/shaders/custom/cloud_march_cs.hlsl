@@ -1,11 +1,17 @@
-// Volumetric clouds (atmosphere stage 5): two passes chosen by CLOUD_PASS.
+// Volumetric clouds (atmosphere stage 5): passes chosen by CLOUD_PASS.
 //   0 AMBIENT 64 threads: the sky light the clouds receive, from the sky view LUT -> u0 [0] mean radiance of the upper hemisphere,
 //                         [1] mean radiance from below (ground, albedo 0.3, lit by the sun through the air + the sky)
-//   1 MARCH   8x8 tiles : per pixel, the cloud layer along the view ray -> u0 float4: rgb light the clouds send to the camera
-//                         (premultiplied, the air in front of them applied), a = transmittance (how much of what lies behind
-//                         shows through). Then the cirrus sheet above, behind the volumetric clouds.
-// Model and units: cloud_common.hlsli. No temporal accumulation: each frame stands alone (jitter only).
-#include "../common/cloud_common.hlsli"
+//   1 MARCH   8x8 tiles : the cloud layer along view rays -> float4: rgb light the clouds send to the camera (premultiplied, the
+//                         air in front applied), a = transmittance (how much of what lies behind shows through); then the cirrus
+//                         sheet behind. Preview: every pixel. Game (CLOUD_GAME): one pixel of every 2x2 block of the half-
+//                         resolution cloud image (which one: g_cGame.x, cycling over 4 frames) -> u0 at quarter resolution.
+//   2 REBUILD 8x8 tiles : game only: the half-resolution cloud image. Each pixel takes last frame's image where it was
+//                         (reprojected through the cloud's distance: camera turns and travel both handled), blended with this
+//                         frame's sample (marched pixel) or a little toward the coarse quarter image (the others).
+//                         t0 this frame's samples, t1 last frame's image, t2 last frame's camera; u0 the new image.
+//   3 CAMERA  1 thread  : game only: this frame's camera rows -> u0 (read as "last frame" by the next pass 2).
+// Model and units: cloud_common.hlsli. Quarter-resolution march + reprojection as Schneider 2015 / 2017 (Nubis) describe it.
+#include "cloud_common.hlsli"
 
 #ifndef CLOUD_PASS
 #define CLOUD_PASS 1
@@ -19,6 +25,7 @@ groupshared float3 gs_dn[64];
 [numthreads(64, 1, 1)]
 void main(uint gi : SV_GroupIndex)
 {
+    CloudInit();
     // 64 directions over the upper hemisphere (Fibonacci), uniform in solid angle
     float k = gi + 0.5;
     float cz = 1.0 - k / 64.0;
@@ -41,17 +48,15 @@ void main(uint gi : SV_GroupIndex)
     {
         float3 up = gs_up[0] / 64.0;
         float3 skyE = gs_dn[0] / 64.0 * 2.0 * kAtmoPi;   // irradiance on flat ground from the sky
-        float3 g = float3(0.0, 0.0, 0.0);
-        float3 sunE = CloudSunAt(float3(0.0, 1.0, 0.0)) * max(g_cSun.y, 0.0);
-        g = 0.3 / kAtmoPi * (sunE + skyE);
+        float3 sunE = CloudSunAt(float3(0.0, 1.0, 0.0)) * max(s_cloudSun.y, 0.0);
+        float3 g = 0.3 / kAtmoPi * (sunE + skyE);
         g_ambOut[0] = float4(up, 1.0);
         g_ambOut[1] = float4(g, 1.0);
     }
 }
 #else
-RWTexture2D<float4> g_out : register(u0);
 
-// white noise per pixel and frame (a structured pattern such as interleaved gradient noise shows as moire without a history)
+// white noise per pixel and frame (a structured pattern such as interleaved gradient noise shows as moire)
 float Rand(uint2 px, uint frame)
 {
     uint h = px.x * 1973u + px.y * 9277u + frame * 26699u;
@@ -63,18 +68,10 @@ float Rand(uint2 px, uint frame)
     return (h & 0xffffffu) / 16777216.0;
 }
 
-[numthreads(8, 8, 1)]
-void main(uint3 id : SV_DispatchThreadID)
+// the clouds along one view ray: rgb premultiplied light, a transmittance
+float4 CloudMarch(float3 cam, float3 dir, uint2 seedPx, uint frame)
 {
-    if (id.x >= (uint)g_cView.x || id.y >= (uint)g_cView.y)
-    {
-        return;
-    }
-    float2 ndc = (float2(id.xy) + 0.5) / g_cView.xy * 2.0 - 1.0;
-    float3 dir = normalize(g_cCamF.xyz + ndc.x * g_cCamR.xyz - ndc.y * g_cCamU.xyz);
-    float3 cam = g_cCamPos.xyz;
-
-    // opaque geometry: the ground sphere here; in the game the depth buffer
+    // opaque geometry: the ground sphere (in the game the clouds only land on sky pixels; the sky draw's depth test does that)
     float3 o = CloudPlanet(cam);
     float g0, g1;
     float tMax = (CloudSphere(o, dir, kCloudRg, g0, g1) && g0 > 0.0) ? g0 : 1e9;
@@ -84,20 +81,20 @@ void main(uint3 id : SV_DispatchThreadID)
     float depthW = 0.0;
     float wSum = 0.0;
     float tA, tB;
-    float cosT = dot(dir, g_cSun.xyz);
+    float cosT = dot(dir, s_cloudSun);
     float3 up = g_cloudAmb[0].rgb;
     float3 dn = g_cloudAmb[1].rgb;
     if (CloudSegment(cam, dir, tMax, tA, tB))
     {
         float len = min(tB - tA, g_cView.w);
-        // steps grow with distance (a cloud far away covers few pixels): 1.2 % of the distance, 40..g_cView.z m
         float ms = g_cPhase.w;
         // phase per scattering octave (Wrenninge: anisotropy x c^i)
         float ph0 = CloudPhase(cosT, 1.0);
         float ph1 = CloudPhase(cosT, ms);
         float ph2 = CloudPhase(cosT, ms * ms);
+        // steps grow with distance (a cloud far away covers few pixels): 1.2 % of the distance, 40..g_cView.z m
         float ds = clamp(tA * 0.012, 40.0, g_cView.z);
-        float t = tA + ds * Rand(id.xy, (uint)g_cCamPos.w);
+        float t = tA + ds * Rand(seedPx, frame);
         [loop]
         for (int i = 0; i < 400; ++i)
         {
@@ -180,6 +177,122 @@ void main(uint3 id : SV_DispatchThreadID)
             }
         }
     }
-    g_out[id.xy] = float4(max(L, 0.0), T);
+    float4 r = float4(max(L, 0.0), T);
+    return all(r == r) ? r : float4(0.0, 0.0, 0.0, 1.0);
 }
+
+// view ray through a position of an image of size sz (ndc y up)
+float3 CloudRay(float2 px, float2 sz, out float3 cam)
+{
+    float3 R, U, F;
+    CloudCamera(cam, R, U, F);
+    float2 ndc = px / sz * 2.0 - 1.0;
+    return normalize(F + ndc.x * R - ndc.y * U);
+}
+
+// which pixel of each 2x2 block of the cloud image is marched this frame
+uint2 CloudPattern()
+{
+    uint k = (uint)g_cGame.x & 3u;
+    return uint2(k & 1u, k >> 1u);
+}
+
+#if CLOUD_PASS == 1
+RWTexture2D<float4> g_out : register(u0);
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    CloudInit();
+#ifdef CLOUD_GAME
+    // g_cView.xy = the half-resolution cloud image; this frame marches pixel 2 id + pattern of it
+    uint2 qs = (uint2(g_cView.xy) + 1u) / 2u;
+    if (id.x >= qs.x || id.y >= qs.y)
+    {
+        return;
+    }
+    uint2 px = min(id.xy * 2u + CloudPattern(), uint2(g_cView.xy) - 1u);
+#else
+    if (id.x >= (uint)g_cView.x || id.y >= (uint)g_cView.y)
+    {
+        return;
+    }
+    uint2 px = id.xy;
+#endif
+    float3 cam;
+    float3 dir = CloudRay(float2(px) + 0.5, g_cView.xy, cam);
+    g_out[id.xy] = CloudMarch(cam, dir, px, (uint)g_cCamPos.w);
+}
+
+#elif CLOUD_PASS == 2
+Texture2D<float4> g_fresh : register(t0);
+Texture2D<float4> g_hist : register(t1);
+StructuredBuffer<float4> g_prevCam : register(t2);
+RWTexture2D<float4> g_out : register(u0);
+
+// distance used to reproject a direction: where the ray meets the cloud base (or top, from above / inside); the clouds are km
+// away, so this is close enough for both camera turns and travel
+float CloudReprojDist(float3 cam, float3 dir)
+{
+    float3 o = CloudPlanet(cam);
+    float r = length(o);
+    float b0, b1;
+    float R = kCloudRg + (r < kCloudRg + g_cLayer.x ? g_cLayer.x : g_cLayer.y);
+    float d = 20000.0;
+    if (CloudSphere(o, dir, R, b0, b1))
+    {
+        d = b0 > 0.0 ? b0 : (b1 > 0.0 ? b1 : d);
+    }
+    return clamp(d, 500.0, 60000.0);
+}
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    CloudInit();
+    uint2 sz = uint2(g_cView.xy);
+    if (id.x >= sz.x || id.y >= sz.y)
+    {
+        return;
+    }
+    float2 uv = (float2(id.xy) + 0.5) / g_cView.xy;
+    float3 cam;
+    float3 dir = CloudRay(float2(id.xy) + 0.5, g_cView.xy, cam);
+    float4 coarse = g_fresh.SampleLevel(g_cloudClamp, uv, 0);
+    bool marched = all((id.xy & 1u) == CloudPattern());
+    float4 fresh = marched ? g_fresh[id.xy >> 1] : coarse;
+    // where this direction was on last frame's screen
+    float3 X = cam + dir * CloudReprojDist(cam, dir);
+    float4 r8 = g_prevCam[0];
+    float4 r9 = g_prevCam[1];
+    float4 r10 = g_prevCam[2];
+    float4 r21 = g_prevCam[4];
+    float3 v = float3(dot(r8.xyz, X) + r8.w, dot(r9.xyz, X) + r9.w, dot(r10.xyz, X) + r10.w);
+    float2 pn = (v.z > 1e-3 && abs(r21.x) > 1e-6 && abs(r21.y) > 1e-6) ?
+        float2(v.x / (v.z * r21.x), v.y / (v.z * r21.y)) : float2(9.0, 9.0);
+    float2 puv = float2(pn.x * 0.5 + 0.5, 0.5 - pn.y * 0.5);
+    bool valid = g_cGame.y > 0.5 && r21.w > 0.5 && all(puv > 0.0) && all(puv < 1.0);
+    float4 hist = valid ? g_hist.SampleLevel(g_cloudClamp, puv, 0) : fresh;
+    // marched: take g_cGame.z of the new sample; not marched: drift g_cGame.w toward the coarse image so nothing goes stale
+    float4 o = valid ? lerp(hist, marched ? fresh : coarse, marched ? g_cGame.z : g_cGame.w) : fresh;
+    g_out[id.xy] = all(o == o) ? o : float4(0.0, 0.0, 0.0, 1.0);
+}
+
+#else
+RWStructuredBuffer<float4> g_camOut : register(u0);
+
+[numthreads(1, 1, 1)]
+void main()
+{
+#ifdef CLOUD_GAME
+    g_camOut[0] = g_scene[8];
+    g_camOut[1] = g_scene[9];
+    g_camOut[2] = g_scene[10];
+    g_camOut[3] = g_scene[20];
+    g_camOut[4] = float4(g_scene[21].xy, 0.0, 1.0);   // w = 1: written
+#else
+    g_camOut[4] = 0.0;
+#endif
+}
+#endif
 #endif

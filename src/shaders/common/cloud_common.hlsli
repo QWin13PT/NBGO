@@ -26,7 +26,19 @@ cbuffer cClouds : register(b4)
     float4 g_cCamU;    // xyz camera up x tan(half vertical fov)
     float4 g_cCamF;    // xyz camera forward
     float4 g_cView;    // xy output size (pixels), z longest step (m), w longest march (m)
+    float4 g_cGame;    // game only: x sample pattern 0..3 (which pixel of each 2x2 block is marched), y history valid,
+                       // z fresh-sample blend, w history fade toward the coarse image (pixels not marched this frame)
 };
+
+#ifdef CLOUD_GAME
+// In the game the camera and the sun come from the GPU: Fox's cPSScene (rows 8..10 view axes in world space with the view
+// translation in w, 20 eye position, 21 inverse projection x / y) and the atmosphere state (atmo_sky_cs pass 0: [0] sun / moon).
+cbuffer cPSScene : register(b2)
+{
+    float4 g_scene[30];
+};
+StructuredBuffer<float4> g_cloudAtmo : register(t26);
+#endif
 
 Texture3D<float4> g_cloudBase : register(t20);    // 128^3: r Perlin-Worley, gba Worley fbm at 3 frequencies
 Texture3D<float4> g_cloudDetail : register(t21);  // 32^3: rgb Worley fbm at 3 frequencies
@@ -38,6 +50,33 @@ SamplerState g_cloudWrap : register(s4);
 SamplerState g_cloudClamp : register(s5);
 
 static const float kCloudRg = kAtmoRg * 1000.0;   // ground radius (m)
+static float3 s_cloudSun = float3(0.0, 1.0, 0.0);   // world direction to the sun (or moon): CloudInit()
+
+void CloudInit()
+{
+#ifdef CLOUD_GAME
+    float4 st = g_cloudAtmo[0];
+    s_cloudSun = st.w > 0.5 ? normalize(st.xyz) : float3(0.0, 1.0, 0.0);
+#else
+    s_cloudSun = normalize(g_cSun.xyz);
+#endif
+}
+
+// the camera: position and the world vectors that turn a screen position (ndc x right, y UP) into a view ray F + x R + y U
+void CloudCamera(out float3 pos, out float3 R, out float3 U, out float3 F)
+{
+#ifdef CLOUD_GAME
+    pos = g_scene[20].xyz;
+    R = g_scene[8].xyz * g_scene[21].x;
+    U = g_scene[9].xyz * g_scene[21].y;
+    F = g_scene[10].xyz;
+#else
+    pos = g_cCamPos.xyz;
+    R = g_cCamR.xyz;
+    U = g_cCamU.xyz;
+    F = g_cCamF.xyz;
+#endif
+}
 
 float CloudRemap(float v, float lo, float hi, float nlo, float nhi)
 {
@@ -214,9 +253,9 @@ float3 CloudSunAt(float3 p)
 {
     float3 o = CloudPlanet(p);
     float r = length(o);
-    float mu = dot(o / r, g_cSun.xyz);
+    float mu = dot(o / r, s_cloudSun);
     float g0, g1;
-    if (CloudSphere(o, g_cSun.xyz, kCloudRg, g0, g1) && g0 > 0.0)
+    if (CloudSphere(o, s_cloudSun, kCloudRg, g0, g1) && g0 > 0.0)
     {
         return 0.0;
     }
@@ -232,7 +271,7 @@ float CloudSunDepth(float3 p)
     [loop]
     for (int i = 0; i < 6; ++i)
     {
-        float3 q = p + g_cSun.xyz * (t + 0.5 * ds);
+        float3 q = p + s_cloudSun * (t + 0.5 * ds);
         float alt = CloudAltitude(q);
         if (alt > g_cLayer.y)
         {
@@ -251,8 +290,8 @@ float CloudShadowT(float3 p)
 {
     float3 o = CloudPlanet(p);
     float b0, b1, u0, u1;
-    CloudSphere(o, g_cSun.xyz, kCloudRg + g_cLayer.x, b0, b1);
-    CloudSphere(o, g_cSun.xyz, kCloudRg + g_cLayer.y, u0, u1);
+    CloudSphere(o, s_cloudSun, kCloudRg + g_cLayer.x, b0, b1);
+    CloudSphere(o, s_cloudSun, kCloudRg + g_cLayer.y, u0, u1);
     float tA = max(b1, 0.0);
     float tB = u1;
     if (CloudAltitude(p) >= g_cLayer.x)
@@ -269,7 +308,7 @@ float CloudShadowT(float3 p)
     [loop]
     for (int i = 0; i < N; ++i)
     {
-        float3 q = p + g_cSun.xyz * (tA + (i + 0.5) * ds);
+        float3 q = p + s_cloudSun * (tA + (i + 0.5) * ds);
         tau += CloudDensity(q, CloudAltitude(q), CloudWeatherAt(q.xz), 0.0) * ds;
     }
     return exp(-tau * g_cShape.w);
@@ -295,7 +334,7 @@ float3 CloudAirT(float3 pos, float3 d, float t)
 
 float3 CloudSkyDir(float3 d)
 {
-    return AtmoSkyLut(g_cloudSky, g_cloudClamp, d, g_cSun.xyz) * g_cLight.z;
+    return AtmoSkyLut(g_cloudSky, g_cloudClamp, d, s_cloudSun) * g_cLight.z;
 }
 
 #endif

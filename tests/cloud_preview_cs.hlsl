@@ -13,7 +13,8 @@ cbuffer cPreview : register(b0)
 };
 
 Texture2D<float4> g_clouds : register(t0);
-#if CLOUD_VIEW == 9
+#if CLOUD_VIEW == 9 || CLOUD_VIEW == 8
+Texture2D<float4> g_half : register(t1);   // view 8: the game path's half-resolution cloud image
 RWTexture2D<unorm float4> g_ldr : register(u1);   // unused here
 RWTexture2D<float4> g_acc : register(u0);   // average of g_pv.y jittered frames (the preview judges the converged look)
 #else
@@ -44,6 +45,9 @@ void main(uint3 id : SV_DispatchThreadID)
 #if CLOUD_VIEW == 9
     g_acc[id.xy] = (g_pv.z > 0.5 ? g_acc[id.xy] : 0.0) + cl / g_pv.y;
     return;
+#elif CLOUD_VIEW == 8
+    g_acc[id.xy] = g_half.SampleLevel(g_cloudClamp, (float2(id.xy) + 0.5) / g_cView.xy, 0);
+    return;
 #elif CLOUD_VIEW == 1
     g_ldr[id.xy] = float4(cl.aaa, 1.0).bgra;
     return;
@@ -64,7 +68,7 @@ void main(uint3 id : SV_DispatchThreadID)
         // fields 400 m across, a little brightness variation so cloud shadows read against it
         float2 f = floor(pg.xz / 400.0);
         float alb = 0.18 + 0.06 * frac(sin(dot(f, float2(12.9898, 78.233))) * 43758.5453);
-        float3 E = CloudSunAt(pg + n * 2.0) * max(dot(n, g_cSun.xyz), 0.0) * CloudShadowT(pg + n * 2.0)
+        float3 E = CloudSunAt(pg + n * 2.0) * max(dot(n, s_cloudSun), 0.0) * CloudShadowT(pg + n * 2.0)
             + lerp(g_cloudAmb[0].rgb, dot(g_cloudAmb[0].rgb, 0.333), g_cWeather.x) * kAtmoPi * (1.0 - 0.6 * g_cWeather.x);
         float3 Ta = CloudAirT(cam, dir, g0);
         bg = lerp(bg, dot(bg, float3(0.2126, 0.7152, 0.0722)) * 0.7, ovc);
@@ -73,7 +77,7 @@ void main(uint3 id : SV_DispatchThreadID)
     else
     {
         // sun disc (0.53 deg), seen through the air
-        float c = dot(dir, g_cSun.xyz);
+        float c = dot(dir, s_cloudSun);
         float disc = smoothstep(cos(0.0046 * 1.15), cos(0.0046 * 0.85), c);
         bg += disc * CloudSunAt(cam) / (kAtmoPi * 0.0046 * 0.0046);
     }

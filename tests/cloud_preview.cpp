@@ -174,6 +174,11 @@ int main(int argc, char** argv)
 {
     const char* outDir = argc > 1 ? argv[1] : ".";
     const char* filter = argc > 2 ? argv[2] : "";
+    const bool temporal = strcmp(filter, "temporal") == 0;   // test the game path (reprojection) on one shot
+    if (temporal)
+    {
+        filter = "cloudy_afternoon";
+    }
     D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
     if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &g_dev, nullptr, &g_ctx)))
     {
@@ -271,7 +276,7 @@ int main(int argc, char** argv)
     Tex ldr = Tex2(W, H, DXGI_FORMAT_R8G8B8A8_UNORM);
     Tex amb = Structured(4, nullptr);
     ID3D11Buffer* atmoCb = Cb(64);
-    ID3D11Buffer* cloudCb = Cb(12 * 16);
+    ID3D11Buffer* cloudCb = Cb(13 * 16);
     ID3D11Buffer* prevCb = Cb(16);
     D3D11_TEXTURE2D_DESC rd = {};
     rd.Width = W; rd.Height = H; rd.MipLevels = 1; rd.ArraySize = 1; rd.Format = DXGI_FORMAT_R8G8B8A8_UNORM; rd.SampleDesc.Count = 1;
@@ -319,7 +324,7 @@ int main(int argc, char** argv)
         V3 r = Norm(Cross(Mk(0, 1, 0), f));
         V3 u = Cross(f, r);
         float tx = tanf(30.0f * kPi / 180.0f), ty = tx * H / W;
-        float cc[12][4] = {
+        float cc[13][4] = {
             { wx.base, 9000.0f, 32000.0f, 9000.0f },              // base, top, weather tile, cirrus altitude
             { 0.0f, 0.0f, 0.0f, 0.0f },                           // wind offsets
             { 7000.0f, 500.0f, 0.55f, 0.08f },                    // base tile, detail tile, erosion, extinction
@@ -332,6 +337,7 @@ int main(int argc, char** argv)
             { u.x * ty, u.y * ty, u.z * ty, 0.0f },
             { f.x, f.y, f.z, 0.0f },
             { (float)W, (float)H, 300.0f, 60000.0f },             // size, longest step (m), longest march
+            { 0.0f, 0.0f, 0.0f, 0.0f },                           // game only (sample pattern, history)
         };
         g_ctx->UpdateSubresource(cloudCb, 0, nullptr, cc, 0, 0);
         g_ctx->CSSetConstantBuffers(4, 1, &cloudCb);
@@ -405,6 +411,120 @@ int main(int argc, char** argv)
             }
             fclose(fo);
             g_ctx->Unmap(readback, 0);
+        }
+        if (temporal)
+        {
+            // The game path (CLOUD_GAME): Fox-style camera rows in a cPSScene buffer (rows 8..10 = view axes with -dot(axis, eye)
+            // in w, view +x pointing LEFT as Fox's negative x projection scale makes it; 20 eye; 21 = 1 / projection scale),
+            // the atmosphere state with the sun, a quarter of the half-resolution pixels marched per frame, rebuilt with
+            // reprojection while the camera turns 1.5 degrees per frame for 24 frames; it should end close to the reference above.
+            static ID3D11ComputeShader* gcs[4] = {};
+            if (gcs[0] == nullptr)
+            {
+                for (int p = 0; p < 4; ++p)
+                {
+                    char d[4];
+                    sprintf_s(d, sizeof(d), "%d", p);
+                    gcs[p] = Cs(march, "CLOUD_PASS", d, "CLOUD_GAME", "1");
+                }
+            }
+            ID3D11ComputeShader* upCs = Cs(prev, "CLOUD_VIEW", "8");
+            UINT cw = (W + 1) / 2, ch = (H + 1) / 2, qw = (cw + 1) / 2, qh = (ch + 1) / 2;
+            Tex fresh = Tex2(qw, qh, DXGI_FORMAT_R16G16B16A16_FLOAT);
+            Tex img[2] = { Tex2(cw, ch, DXGI_FORMAT_R16G16B16A16_FLOAT), Tex2(cw, ch, DXGI_FORMAT_R16G16B16A16_FLOAT) };
+            Tex camB = Structured(8, nullptr);
+            Tex ambG = Structured(4, nullptr);
+            float stG[24 * 4] = {};
+            stG[0] = sun.x; stG[1] = sun.y; stG[2] = sun.z; stG[3] = 1.0f;
+            Tex stB = Structured(24, stG);
+            ID3D11Buffer* sceneCb = Cb(30 * 16);
+            int cur = 0;
+            const int kTurnFrames = 24;
+            for (int fr = 0; fr < kTurnFrames; ++fr)
+            {
+                float yaw = s.camYaw - (kTurnFrames - 1 - fr) * 1.5f;
+                V3 f2 = Dir(yaw, s.camPitch);
+                V3 r2 = Norm(Cross(Mk(0, 1, 0), f2));
+                V3 u2 = Cross(f2, r2);
+                V3 eye = Mk(0.0f, s.camH, 0.0f);
+                auto dot3 = [](V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+                float sc[30][4] = {};
+                float r8[4] = { -r2.x, -r2.y, -r2.z, dot3(r2, eye) };
+                float r9[4] = { u2.x, u2.y, u2.z, -dot3(u2, eye) };
+                float r10[4] = { f2.x, f2.y, f2.z, -dot3(f2, eye) };
+                float r20[4] = { eye.x, eye.y, eye.z, 1.0f };
+                float r21[4] = { -tx, ty, 0.0f, 0.0f };
+                memcpy(sc[8], r8, 16); memcpy(sc[9], r9, 16); memcpy(sc[10], r10, 16); memcpy(sc[20], r20, 16); memcpy(sc[21], r21, 16);
+                g_ctx->UpdateSubresource(sceneCb, 0, nullptr, sc, 0, 0);
+                float gc[13][4];
+                memcpy(gc, cc, sizeof(gc));
+                gc[7][3] = (float)fr;
+                float v11[4] = { (float)cw, (float)ch, 300.0f, 60000.0f };
+                float v12[4] = { (float)(fr & 3), fr > 0 ? 1.0f : 0.0f, 0.35f, 0.06f };
+                memcpy(gc[11], v11, 16);
+                memcpy(gc[12], v12, 16);
+                g_ctx->UpdateSubresource(cloudCb, 0, nullptr, gc, 0, 0);
+                g_ctx->CSSetConstantBuffers(2, 1, &sceneCb);
+                g_ctx->CSSetConstantBuffers(4, 1, &cloudCb);
+                g_ctx->CSSetSamplers(4, 2, smp);
+                g_ctx->CSSetShaderResources(20, 5, in6);
+                g_ctx->CSSetShaderResources(26, 1, &stB.srv);
+                ID3D11ShaderResourceView* n25 = nullptr;
+                g_ctx->CSSetShaderResources(25, 1, &n25);
+                g_ctx->CSSetShader(gcs[0], nullptr, 0);
+                g_ctx->CSSetUnorderedAccessViews(0, 1, &ambG.uav, nullptr);
+                g_ctx->Dispatch(1, 1, 1);
+                g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
+                g_ctx->CSSetShaderResources(25, 1, &ambG.srv);
+                g_ctx->CSSetShader(gcs[1], nullptr, 0);
+                g_ctx->CSSetUnorderedAccessViews(0, 1, &fresh.uav, nullptr);
+                g_ctx->Dispatch((qw + 7) / 8, (qh + 7) / 8, 1);
+                g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
+                ID3D11ShaderResourceView* lo[3] = { fresh.srv, img[1 - cur].srv, camB.srv };
+                g_ctx->CSSetShaderResources(0, 3, lo);
+                g_ctx->CSSetShader(gcs[2], nullptr, 0);
+                g_ctx->CSSetUnorderedAccessViews(0, 1, &img[cur].uav, nullptr);
+                g_ctx->Dispatch((cw + 7) / 8, (ch + 7) / 8, 1);
+                g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
+                ID3D11ShaderResourceView* n3[3] = {};
+                g_ctx->CSSetShaderResources(0, 3, n3);
+                g_ctx->CSSetShader(gcs[3], nullptr, 0);
+                g_ctx->CSSetUnorderedAccessViews(0, 1, &camB.uav, nullptr);
+                g_ctx->Dispatch(1, 1, 1);
+                g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
+                cur = 1 - cur;
+            }
+            // upsample the last image into acc (full-resolution constants again), then the usual composite
+            g_ctx->UpdateSubresource(cloudCb, 0, nullptr, cc, 0, 0);
+            g_ctx->CSSetShaderResources(1, 1, &img[1 - cur].srv);
+            g_ctx->CSSetUnorderedAccessViews(0, 1, &acc.uav, nullptr);
+            g_ctx->CSSetShader(upCs, nullptr, 0);
+            g_ctx->Dispatch((W + 7) / 8, (H + 7) / 8, 1);
+            g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
+            ID3D11ShaderResourceView* n1 = nullptr;
+            g_ctx->CSSetShaderResources(1, 1, &n1);
+            float pv[4] = { s.exposure, 0, 0, 0 };
+            g_ctx->UpdateSubresource(prevCb, 0, nullptr, pv, 0, 0);
+            g_ctx->CSSetConstantBuffers(0, 1, &prevCb);
+            g_ctx->CSSetShaderResources(0, 1, &acc.srv);
+            g_ctx->CSSetUnorderedAccessViews(0, 1, &ldr.uav, nullptr);
+            g_ctx->CSSetShader(prevCs[0], nullptr, 0);
+            g_ctx->Dispatch((W + 7) / 8, (H + 7) / 8, 1);
+            g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
+            g_ctx->CSSetShaderResources(0, 1, &n1);
+            g_ctx->CopyResource(readback, ldr.res);
+            D3D11_MAPPED_SUBRESOURCE m = {};
+            g_ctx->Map(readback, 0, D3D11_MAP_READ, 0, &m);
+            std::string path = std::string(outDir) + "\\cloud_" + s.name + "_gamepath.bgra";
+            FILE* fo = nullptr;
+            fopen_s(&fo, path.c_str(), "wb");
+            for (UINT y = 0; y < H; ++y)
+            {
+                fwrite((const char*)m.pData + y * m.RowPitch, 4, W, fo);
+            }
+            fclose(fo);
+            g_ctx->Unmap(readback, 0);
+            printf("%-22s game path: %d frames, turning 1.5 deg/frame, image %ux%u\n", s.name, kTurnFrames, cw, ch);
         }
         D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj = {};
         UINT64 t0 = 0, t1 = 0;
