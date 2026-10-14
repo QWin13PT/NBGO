@@ -6,6 +6,9 @@
 //   c0 = image^2 ; c1 = min(bloom, 0.5) ; screen(c0, c1) ; sqrt ; FILTERLUT ; alpha = luma.
 // Fidelity VERIFIED identical to vanilla (human 2026-10-03).
 // Grade v1 on top: INI contrast/saturation (1.0 = vanilla) + dither before the 8-bit write.
+// MGSVCS_FILM = 1 (ADR-0047, the "80s movie print"): Fox's LUT kept as a colour grade only, the game's tone curve undone,
+// print timing, then the film LUT (5247-style negative -> Kodak 2383 print, baked by mgsvcs_film.h). Same maths as
+// tests/film_preview.py film_grade (offline reference).
 
 #ifndef MGSVCS_IMAGE_SLOT
 #define MGSVCS_IMAGE_SLOT 0
@@ -28,6 +31,9 @@
 #endif
 #ifndef MGSVCS_GRADE_DITHER
 #define MGSVCS_GRADE_DITHER 1
+#endif
+#ifndef MGSVCS_FILM
+#define MGSVCS_FILM 0
 #endif
 
 #define MGSVCS_TREG_I(n) t##n
@@ -55,6 +61,71 @@ float3 sample_filterlut(float3 rgb)
 }
 
 static const float3 kLumaWeights = float3(0.299, 0.587, 0.114);
+
+#if MGSVCS_FILM
+// Bound by mgsvcs_film.h film_bind while this shader is in use (Fox's own slots stay untouched).
+Texture3D<float4> g_filmLut : register(t20);     // n^3, x = red, y = green, z = blue on log2 exposure; output sRGB-encoded
+Texture2D<float> g_filmTables : register(t21);   // 3 rows; row 0: log2 scene light for the brightest display-linear channel
+Texture2D<float4> g_filmState : register(t22);   // x = print timing in stops (film_meter_cs.hlsl, smoothed)
+Texture2D<float> g_filmHal : register(t23);      // halation: blurred scene light, quarter res (film_hal_cs.hlsl)
+cbuffer FilmParams : register(b12)
+{
+    float4 g_film0;   // x strength (0..1), y exposure (stops), z Fox LUT contrast kept (0..1), w LUT size n
+    float4 g_film1;   // x LUT min stops, y LUT range in stops, z table size, w timing on (0 / 1)
+    float4 g_film2;   // x halation strength (0 = off), yzw unused
+};
+
+// Halation colour: light bounced off the film base comes back through the bottom, red-sensitive layer first.
+static const float3 kFilmHalRgb = float3(1.0, 0.35, 0.05);
+
+static const float kFilmGrey = 0.18;
+
+float3 film_srgb_decode(float3 v)
+{
+    v = saturate(v);
+    return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
+}
+
+// Fox's per-scene LUT = its tone curve (the grey axis) + colour moves. Keep the colour moves only: the difference to the
+// grey curve, scaled back by the grey curve's slope, added to the LUT's input. Grey stays grey; where Fox's curve clips
+// (slope 0) the input keeps its gradation.
+float3 film_fox_colour(float3 c, float3 fox)
+{
+    const float h = 1.0 / 30.0;
+    float3 n, k;
+    [unroll]
+    for (int ch = 0; ch < 3; ++ch)
+    {
+        float x = c[ch];
+        float lo = max(x - h, 0.0);
+        float hi = min(x + h, 1.0);
+        n[ch] = sample_filterlut(x.xxx)[ch];
+        k[ch] = (sample_filterlut(hi.xxx)[ch] - sample_filterlut(lo.xxx)[ch]) / max(hi - lo, 1e-4);
+    }
+    return saturate(c + (fox - n) / max(k, 0.5));
+}
+
+float3 film_print(float3 c, float3 fox, float2 uv)
+{
+    float3 v = lerp(film_fox_colour(c, fox), fox, g_film0.z);
+    float3 lin = film_srgb_decode(v);
+    // Brightness back to scene light on the brightest channel; the others keep their ratio to it.
+    float m = max(max(lin.r, lin.g), lin.b);
+    float tn = g_film1.z;
+    float l2 = g_filmTables.SampleLevel(inLinearClamp, float2((saturate(m) * (tn - 1.0) + 0.5) / tn, 0.5 / 3.0), 0);
+    float3 scene = lin * (exp2(l2) / max(m, 1e-6));
+    if (g_film2.x > 0.0)
+    {
+        scene += g_film2.x * g_filmHal.SampleLevel(inLinearClamp, uv, 0) * kFilmHalRgb;
+    }
+    float timing = g_film1.w > 0.5 ? g_filmState.Load(int3(0, 0, 0)).x : 0.0;
+    scene *= exp2(g_film0.y + timing);
+    float3 st = log2(max(scene, 1e-12) / kFilmGrey);
+    float n = g_film0.w;
+    float3 uvw = (saturate((st - g_film1.x) / g_film1.y) * (n - 1.0) + 0.5) / n;
+    return g_filmLut.SampleLevel(inLinearClamp, uvw, 0).rgb;
+}
+#endif
 
 // Interleaved gradient noise (Jimenez 2014): cheap, evenly spread per pixel.
 float ign(float2 p)
@@ -85,11 +156,16 @@ float4 main(float4 position : SV_Position) : SV_Target
     c = c * rsqrt(max(c, 1.0 / 512.0));
 
     float3 rgb = sample_filterlut(c);
+#if MGSVCS_FILM
+    rgb = lerp(rgb, film_print(c, rgb, position.xy / size), saturate(g_film0.x));
+#endif
 
+#if !MGSVCS_FILM
     // Saturation around Fox's own luma weights, then contrast around mid-grey (output encoding).
     float grey = dot(rgb, kLumaWeights);
     rgb = lerp(grey.xxx, rgb, MGSVCS_GRADE_SATURATION);
     rgb = saturate((rgb - 0.5) * MGSVCS_GRADE_CONTRAST + 0.5);
+#endif
 
     // Fox writes alpha = luma; later passes may read it. Keep it before dither.
     float lum = dot(rgb, kLumaWeights);

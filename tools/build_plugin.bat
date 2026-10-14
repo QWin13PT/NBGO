@@ -104,6 +104,10 @@ copy /Y "%ROOT%\src\shaders\common\atmo_sky.hlsli" "%ROOT%\dist\mgsvcs_shaders\"
 copy /Y "%ROOT%\src\shaders\common\cloud_common.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\cloud_noise_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\cloud_march_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+REM ADR-0047 film print: the print timing meter (mgsvcs_film.h); the film path lives in 47d41359f6b415ce-ps_replace.hlsl
+copy /Y "%ROOT%\src\shaders\custom\film_meter_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\film_hal_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\film_grain_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 dxc -nologo -T cs_6_5 -E main -O3 "%ROOT%\src\shaders\custom\rt_vis_cs.hlsl" -Fo "%ROOT%\dist\mgsvcs_shaders\rt_vis_cs.cso" >nul
 if errorlevel 1 echo dxc failed: rt_vis_cs.cso not built (the ray tracing test reports it missing)
 dxc -nologo -T cs_6_5 -E main -O3 "%ROOT%\src\shaders\custom\rt_denoise_cs.hlsl" -Fo "%ROOT%\dist\mgsvcs_shaders\rt_denoise_cs.cso" >nul

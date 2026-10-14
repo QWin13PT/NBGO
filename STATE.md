@@ -4,6 +4,8 @@ Last updated: 2026-10-13
 
 ## Current phase
 
+**Film look / "80s movie filter" (ADR-0047) — DONE (human 2026-10-14: "Done").** Image > Film print (5247-style negative -> measured Kodak 2383 print), Print timing, Halation, Film grain + Advanced sliders; old Colour grade archived (developer tools only). Offline: C++ model = Python, game shaders on GPU = reference. Open, separate: F4 damage burnt-film overlay (needs a capture while hurt); optional "Game colours kept" slider (offered, not asked for).
+
 **One lighting system (ADR-0044, human 2026-10-13: no ray-traced / classic modes; archive, do not remove; start step A).**
 Step A done 2026-10-13, deployed, UNVERIFIED in game: new end-user menu (`src/plugin/mgsvcs_ui.h`, Insert: pages Light /
 Atmosphere / Water / Image / System in the pause-menu style; the old menu = developer tools, D or System page), voxel ambient

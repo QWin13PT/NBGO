@@ -81,3 +81,12 @@
 - RenderDoc can replay a capture with our shader swapped in and save a picture: we could tune the river without the game running.
 - Distant detail must be smoothed on purpose, or it turns into speckle (river normals, ocean sun reflection via LEAN).
 
+
+## Film look / "80s movie filter" (ADR-0047, 2026-10-14)
+
+- Kojima's cut filter was an "80s *movie* filter": a film print look, not VHS. Apocalypse Now was shot on Kodak 5247.
+- Film = negative (low contrast, colour character) x print (high contrast); the print's measured curves come from Kodak.
+- A game image is already tone-mapped: undo the game's curve only where the 8-bit value still knows the brightness.
+- Fox's per-area LUT = a tone curve + colour moves; keep the colours, let the film make the contrast.
+- Grain goes after anti-aliasing, or AA smears it; the HUD comes after that, so grain sits between the two.
+- Verify each layer against a reference: Python model -> C++ port -> real shaders on captured frames.

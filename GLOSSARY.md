@@ -514,3 +514,36 @@ A 3D pattern made by mixing smooth noise (Perlin) with cell-shaped noise (Worley
 ## Weather map
 
 A 2D top-down texture over the world that says, per place, how much cloud there is, what type (flat stratus or tall cumulus) and whether it rains. The 3D cloud shape is built from it, and it is also what makes cloud shadows on the ground match the clouds in the sky.
+
+
+## Characteristic curve (H&D curve)
+
+A film's response graph: how dark the developed film gets (density) for each amount of light (log exposure). Flat "toe" at the dark-exposure end, straight middle, flat "shoulder" at the top. Its slope is the film's contrast (gamma).
+
+## Density (film)
+
+How much light a piece of developed film blocks, on a log scale: density 1 lets 1/10 of the light through, density 2 lets 1/100 through. A film negative is light where the scene was dark and dense where it was bright; the print reverses it again.
+
+## Negative and print
+
+Movies were shot on a low-contrast **negative**, then copied by light onto a high-contrast **print** that was projected. The look of a film comes from both stocks together. Apocalypse Now: Kodak 5247 negative; our measured print data is Kodak 2383.
+
+## Printer lights / printer points
+
+When a lab copies a negative onto a print, it sets the red, green and blue light strength. One "point" changes one colour by 0.025 log exposure. This is how film was colour-corrected before digital grading ("timing" a print).
+
+## LAD (Laboratory Aim Density)
+
+Kodak's target density for a grey card on the print (2383: 1.09 / 1.06 / 1.03 for red / green / blue). Labs time prints so grey lands there; our model does the same.
+
+## Halation
+
+A soft reddish glow around bright lights on film: light passes through the emulsion, bounces off the film base and exposes the bottom (red-sensitive) layer again. Old camera stocks like 5247 had a black backing (rem-jet) that kept it weak.
+
+## Film grain
+
+The random speckle of film: the image is made of tiny dye clouds, so even a flat grey has density noise. It shows most in the mid-tones and is part of each frame, so it moves every frame.
+
+## Flashing (film)
+
+Giving the negative a small, even exposure before or after shooting. It lifts the darkest shadows and lowers contrast there; 1970s cinematographers used it to soften the look.

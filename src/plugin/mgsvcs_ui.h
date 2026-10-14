@@ -77,6 +77,8 @@ static const char* const kUiAa[] = { "GAME", "SMAA", "DLAA" };
 static const char* const kUiGi[] = { "OFF", "SCREEN-SPACE", "RAY TRACED" };
 static const char* const kUiAction[] = { "PRESS" };
 static const char* const kUiPreset[] = { "GAME", "ENHANCED" };
+static const char* const kUiFilm[] = { "OFF", "80s MOVIE" };
+static const char* const kUiFixedAuto[] = { "FIXED", "AUTO" };
 
 static int ui_onoff(int live)
 {
@@ -275,7 +277,8 @@ static UiRow g_uiWaterRows[] = {
         NULL, NULL, NULL, 0 },
 };
 
-// ---- IMAGE: tone curve and edges ----
+// ---- IMAGE: tone curve, edges, the film print (ADR-0047) ----
+// The old "Colour grade" row (grade v1: extra contrast / saturation) was archived 2026-10-14 (human): developer tools only.
 
 static UiRow g_uiImageRows[] = {
     { "tone_curve", "Tone curve",
@@ -300,13 +303,70 @@ static UiRow g_uiImageRows[] = {
         NULL,
         [](int v) -> int { return v == 0 || (v == 1 && g_smaaEnable) || (v == 2 && g_dlaaEnable); },
         NULL, 0 },
-    { "colour_grade", "Colour grade",
-        "Adds the extra contrast and saturation of the developer tools on top of the game's own colour grade.", "none",
-        kUiGameImproved, 2, -1,
-        [](void) -> int { return grade_armed(); },
-        [](void) -> int { return ui_onoff(g_gradeLive); },
-        [](int v) { g_gradeLive = (v && grade_armed()) ? 1 : 0; },
+    { "film_print", "Film print",
+        "The look Kojima wanted for MGSV and had to cut in 2014: his \"80s movie filter\", which he also called the "
+        "\"Apocalypse Now filter\" (the game is set in 1984; the full-screen effect was too heavy for the consoles of the "
+        "time). This shows the game as if it were shot on Eastman Color Negative 5247, the film Vittorio Storaro shot "
+        "Apocalypse Now on, and projected from a Kodak 2383 cinema print. The print is built from Kodak's published "
+        "measurements; the negative is rebuilt from how 5247 is documented to behave (no data sheet survives online). "
+        "You get deep blacks, highlights that roll off softly, saturated reds and deeper greens. The game's own colour "
+        "grade for each area stays; the film supplies the contrast.", "low", kUiFilm, 2, -1,
+        [](void) -> int { return film_available(); },
+        [](void) -> int { return g_filmOn ? 1 : 0; },
+        [](int v) { g_filmOn = (v && film_available()) ? 1 : 0; },
         NULL, NULL, NULL, 0 },
+    { "print_timing", "Print timing",
+        "Film labs timed every scene of a print by hand. Auto does the same: each moment is printed about as bright as "
+        "the game shows it, so nights stay dark and bright days are not blown out. Fixed: one exposure for everything, "
+        "as the negative was shot (dark scenes get much darker). Needs Film print.", "none", kUiFixedAuto, 2, -1,
+        [](void) -> int { return film_available(); },
+        [](void) -> int { return g_filmTiming ? 1 : 0; },
+        [](int v) { g_filmTiming = v ? 1 : 0; },
+        NULL, NULL, NULL, 0 },
+    { "halation", "Halation",
+        "The soft red-orange glow film gives around bright lights, fire and the sun: light that passes the film, bounces "
+        "off its base and exposes the red layer a second time. 5247 had a black backing that kept it subtle. Needs Film "
+        "print.", "low", kUiOffOn, 2, -1,
+        [](void) -> int { return film_available(); },
+        [](void) -> int { return g_filmHalOn ? 1 : 0; },
+        [](int v) { g_filmHalOn = v ? 1 : 0; },
+        NULL, NULL, NULL, 0 },
+    { "film_grain", "Film grain",
+        "The fine moving texture of 35 mm film: the image is made of tiny dye clouds, strongest in the mid-tones. Drawn "
+        "after anti-aliasing so it stays sharp, and under the HUD. Changes 24 times a second, like film. Needs Film "
+        "print.", "low", kUiOffOn, 2, -1,
+        [](void) -> int { return film_available(); },
+        [](void) -> int { return g_filmGrainOn ? 1 : 0; },
+        [](int v) { g_filmGrainOn = v ? 1 : 0; },
+        NULL, NULL, NULL, 0 },
+};
+
+static UiSlider g_uiImageAdv[] = {
+    { "film_strength", "Film strength", "Film print: 0 shows the game's image, 1 the full film print.", &g_filmStrength,
+        0.0f, 1.0f, "%.2f", 0, 0.0f },
+    { "film_exposure", "Film exposure", "Film print: camera exposure on the negative, in stops. Higher is brighter.",
+        &g_filmExposure, -2.0f, 2.0f, "%+.2f", 0, 0.0f },
+    { "film_flash", "Shadow flashing", "Film print: a faint even exposure of the negative, as 1970s cinematographers did "
+        "to see into the shadows. 0 is the stock as it is; higher lifts the darkest parts.", &g_filmFlash, 0.0f, 0.4f, "%.2f",
+        0, 0.0f },
+    { "film_saturation", "Film saturation", "Film print: how strongly the negative's colour layers push each other apart. "
+        "0.22 is 5247-like; 0 is flat, higher is richer.", &g_filmInterlayer, 0.0f, 0.6f, "%.2f", 0, 0.0f },
+    { "print_contrast", "Print contrast", "Film print: 1 is Kodak 2383 as measured. Lower keeps more detail in the "
+        "shadows, higher is harder.", &g_filmPrintContrast, 0.6f, 1.3f, "%.2f", 0, 0.0f },
+    { "printer_red", "Printer light red", "Film print: the lab's red light, in printer points (as prints were colour "
+        "corrected). +1 point = a little less red on screen (more cyan).", &g_filmPointR, -12.0f, 12.0f, "%+.1f", 0, 0.0f },
+    { "printer_green", "Printer light green", "Film print: the lab's green light, in printer points. +1 point = a little "
+        "less green on screen (more magenta).", &g_filmPointG, -12.0f, 12.0f, "%+.1f", 0, 0.0f },
+    { "printer_blue", "Printer light blue", "Film print: the lab's blue light, in printer points. +1 point = a little less "
+        "blue on screen (more yellow, warmer); -1 = cooler.", &g_filmPointB, -12.0f, 12.0f, "%+.1f", 0, 0.0f },
+    { "halation_strength", "Halation strength", "Halation: how much light comes back as glow. 0.015 is a stock with an "
+        "anti-halation backing like 5247; 0.04 and up looks like film without one.", &g_filmHalStrength, 0.0f, 0.06f, "%.3f",
+        0, 0.0f },
+    { "grain_amount", "Grain amount", "Film grain: 1 is a fine 100-speed 35 mm stock like 5247; 2 to 3 looks like a fast "
+        "or pushed stock.", &g_filmGrainAmount, 0.0f, 3.0f, "%.2f", 0, 0.0f },
+    { "game_contrast_kept", "Game contrast kept", "Film print: 0 = only the game's colours are kept and the film makes all "
+        "the contrast (the accurate look); 1 = the game's own contrast curve is added on top (harder).", &g_filmFoxContrast,
+        0.0f, 1.0f, "%.2f", 0, 0.0f },
 };
 
 // ---- SYSTEM: compare, photo mode, reset, developer tools ----
@@ -364,7 +424,7 @@ static UiPage g_uiPages[] = {
     { "LIGHT", "LIGHTING", 1, 1, g_uiLightRows, UI_N(g_uiLightRows), g_uiLightAdv, UI_N(g_uiLightAdv) },
     { "ATMOSPHERE", "ATMOSPHERE", 1, 1, g_uiAtmoRows, UI_N(g_uiAtmoRows), g_uiAtmoAdv, UI_N(g_uiAtmoAdv) },
     { "WATER", "WATER", 0, 1, g_uiWaterRows, UI_N(g_uiWaterRows), NULL, 0 },
-    { "IMAGE", "IMAGE", 1, 1, g_uiImageRows, UI_N(g_uiImageRows), NULL, 0 },
+    { "IMAGE", "IMAGE", 1, 1, g_uiImageRows, UI_N(g_uiImageRows), g_uiImageAdv, UI_N(g_uiImageAdv) },
     { "SYSTEM", "SYSTEM", 0, 0, g_uiSystemRows, UI_N(g_uiSystemRows), NULL, 0 },
 };
 static const int kUiPageCount = UI_N(g_uiPages);

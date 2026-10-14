@@ -4,6 +4,100 @@ Architecture Decision Records. Newest first.
 
 ---
 
+## ADR-0047 — Film look ("80s movie filter"): 5247-style negative -> measured Kodak 2383 print, as one baked LUT plus halation and grain
+
+**Status:** accepted, done (human 2026-10-14: "Done", feature closed). F4 (damage burnt-film overlay) stays open as a separate item.
+**Date:** 2026-10-14
+**Phase:** 4 (post / grading, Tier 1)
+
+### Context
+
+Kojima's cut MGSV full-screen effect was the 「80年代映画フィルター」 ("80s movie filter"), also called the "Apocalypse Now
+filter" (his JP tweet 433937825684131841, 13 Feb 2014; cut for processing cost; the damage burnt-film overlay is the
+leftover). Human 2026-10-14: emulate it precisely, the way film-emulation plugins (Genesis, Filmbox, Dehancer) do,
+taking Fox's existing grade into account.
+
+Research (sources in the human report): Apocalypse Now (Storaro, 1976-77 shoot) was on Eastman Color Negative II 100T
+**5247** (35 mm, Technovision anamorphic), printed by Technicolor (dye-transfer only for Redux, 2001). 5247 has no data
+sheet online (the 1974 / 1980 sheets exist in Brian Pritchard's archive, on request). Documented traits: more contrast
+and less latitude than VISION3 (~7-8 stops), shadows that crush, saturated reds, deeper / cooler greens, blues lifting
+toward white / magenta, bronzed skin. Kodak's current print stock 2383 (descendant of the 1980s 5384) has a public data
+sheet (H-1-2383, 2022): characteristic curves, dye spectra, sensitivities. Genesis models the same stages we do
+(negative stock, development / push-pull, interlayer, printer points, print stock, halation, grain); its internals are
+not public, and spektrafilm (open spectral simulator) is GPL-3, so neither is copied.
+
+Recon (FINDINGS "Post chain and the film look"): grade `47d41359f6b415ce` -> FXAA `b728ad3b…` -> HUD (Draw2D) ->
+GammaControl blit `4ec0a8a7…`; the grade input has no HDR luminance left (alpha 0); Fox's per-scene LUT
+(`ColorCorrection_BlndLut_Tex_Tex_ps`, two 16³ LUTs blended) carries a strong S-curve plus colour moves; `inBloom` is
+read through an sRGB view.
+
+### Decision
+
+1. **Model** (`tools/film_model.py`, reference): scene light -> negative layer exposure (small spectral overlap) ->
+   5247-style negative curves (RECONSTRUCTED from the documented traits; toe -3.5 stops, shoulder +5, gamma
+   0.60/0.62/0.66) + inter-image saturation + flash -> printing density -> printer lights timed so grey lands on
+   Kodak's LAD and projects visually neutral -> **measured** 2383 curves (digitized, `tools/data/film/`) -> dye
+   amounts x **measured** 2383 dye spectra x xenon lamp x CIE 1931 -> D65 display. Display white = the brightest the
+   negative + print can project; 0.4 % projection flare.
+2. **Fox's grade is kept as a colour grade, not a tone curve:** delta = FoxLUT(v) - grey_curve(v), divided by the grey
+   curve's slope, added to the pre-LUT value. The film supplies the contrast. (`fox_contrast` blends back to Fox's LUT.)
+3. **Game -> scene light:** brightest channel through the inverse of the game curve, others scaled with it; toward
+   white the inverse hands over to the film's own inverse (8-bit near-white cannot say how bright the scene was; the
+   sky is drawn after the curve). This removed a hard sky contour seen in the first preview.
+4. **Lab timing** (on by default): the print exposure is chosen per frame so the frame's log-average brightness lands
+   where the game's curve put it (night stays night). In game: one tiny reduction pass + a smoothed value.
+5. **In game** (each step its own toggle, off by default, one at a time):
+   - F1 colour: compute pass bakes a **65³** LUT (stored sRGB-encoded: 0.3 mean / 2.8 p99 levels vs the direct model on
+     natural colours) whenever Fox's LUT strip or a setting changes; our grade copy samples it after the bloom.
+   - F2 halation: scene-light blur at quarter res, red-weighted (1 / 0.35 / 0.05), 1.5 %, ~18 px at 1080p
+     (5247 has a rem-jet backing: weak).
+   - F3 grain: **after AA, before the HUD** (FXAA / SMAA / DLAA would smear it): negative density noise (RMS 0.0045 at
+     48 µm, scaled to the pixel), carried by the film's own slope at that brightness, optional 24 fps cadence.
+   - F4: damage burnt-film overlay recon (needs a capture while hurt); gate weave / flicker only if asked.
+6. Menu: Image page, "Film print" group: on/off, timing, exposure, printer points (R/G/B, 0.025 log E each), flash,
+   interlayer, print contrast, Fox grade kept, halation, grain.
+
+### Consequences
+
+The print side is measured, the negative is a documented reconstruction (HYPOTHESIS until a 5247 sheet is found).
+Film contrast is much higher than the game's in the shadows (2 stops under grey -> ~1 % display, the same as the
+standard 2383 -> Rec.709 conversion): the MGS4 "Munich filter" lesson (crushed detail) is handled by flash, timing and
+the print-contrast control, judged in game. Rollback: the film switch; all steps are separate toggles.
+
+### Amendment 2026-10-14 — F1 built and deployed (human: "keep it, add it to the menu with an explanation")
+
+Look approved from the offline sheet. F1 = colour, contrast and print timing in game, **UNVERIFIED in game**:
+- `src/plugin/mgsvcs_film_model.h`: C++ port of the model (LUT + tables); `tests/emu/run_film_emu.bat`: equals
+  `tools/film_model.py` within 0.002 / 255 (65³ LUT), inverse table exact.
+- `src/plugin/mgsvcs_film.h`: worker-thread bake on any setting / tone-curve change, upload at the next grade bind,
+  `film_bind` swaps in the `MGSVCS_FILM` variant of our grade copy (t20 LUT, t21 tables, t22 timing, b12), restores at
+  the next PSSetShader and runs `film_meter_cs.hlsl` there (one 16x16 group, 64x48 samples, eased 0.04 / frame).
+- `tests/run_film_gpu_test.bat`: the real shaders on a GPU over the four dumped grade inputs vs the Python reference:
+  mean 0.26-0.29 / 255, max 3; the GPU meter's timing +0.18 / +0.07 / +1.26 / +1.77 stops vs the preview's
+  +0.13 / +0.11 / +1.25 / +1.75.
+- Menu Image page: **Film print** (OFF / 80s MOVIE, with the explanation of the stock and why), **Print timing**
+  (FIXED / AUTO), Advanced: strength, exposure, shadow flashing, saturation, print contrast, printer lights R/G/B,
+  game contrast kept. `[film]` in mgsvcs.ini; menu keys kept by deploy. Off by default; "Original game look" turns it off.
+- The Enhanced preset leaves it alone (a style, not an upgrade). Halation and grain stay offline until F2 / F3.
+
+### Amendment 2026-10-14 (2) — F2 halation + F3 grain in game, old colour grade archived (human: "looks great")
+
+Human: halation and grain as their own on/off options; remove the old colour grade that changed saturation.
+- **Halation** (Image > Halation, ON by default once Film print is on): `film_hal_cs.hlsl` at the grade bind turns the
+  grade's input (remembered at the previous restore; the same texture every frame) into scene light at quarter
+  resolution and blurs it (sigma = 18 / 2 px at 1080p); the film path adds 0.015 x (1, 0.35, 0.05) of it before the print.
+- **Grain** (Image > Film grain): after AA and before the HUD = at the first `Draw2D_*` / `GammaControl` shader bound after
+  a film grade on that context (works with FXAA, SMAA and DLAA, and in scenes without a HUD); the grade's target is
+  copied and redrawn by `film_grain_ps.hlsl`: per-layer Gaussian density noise (RMS 0.0045 at 48 µm, scaled to the pixel
+  width), 60 % shared between layers, clumped over ~0.5 px, carried by the film's slope (table row 2), 24 patterns a
+  second. Sliders: Halation strength, Grain amount.
+- Offline GPU test (`tests/run_film_gpu_test.bat`, the game's shaders on the four dumps): halation adds R > G > B
+  (mean 0.5-1.4 / 255, up to 90 at the campfire); grain std in mid-tones 1.03-1.07x the model's expectation.
+- **Grade v1 archived**: `g_gradeLive = 0` at start, the "Colour grade" row is gone from the end-user menu, `[grade]`
+  contrast / saturation defaults 1.0 (developer tools / F10 keep it).
+
+---
+
 ## ADR-0044 — One lighting system: one owner per light term, an end-user menu, older layers archived (not removed)
 
 Date: 2026-10-13. Status: accepted (human 2026-10-13: "I don't want a raytraced + classic mode. I want to improve the lighting

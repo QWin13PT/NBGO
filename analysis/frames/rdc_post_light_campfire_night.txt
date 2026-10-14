@@ -1,0 +1,114 @@
+rdc_find_post capture=C:\Users\Miguel\Desktop\MGSV Modding\captures/inbox/light_campfire_night.rdc
+draws+dispatches=1215
+grade EID=14769  FILTERLUT pack EID=14752
+
+=== pack EID 14752  ID3D11DeviceContext::Draw()
+    PS be56800959ea9697 src=ColorCorrection_BlndLut_Tex_Tex_ps.hlsl
+    b0                    res=2096 ?
+    b1                    res=2097 ?
+    b2                    res=2098 ?
+    b3                    res=2099 ?
+    b4                    res=2100 ?
+    b5                    res=2101 ?
+    b6                    res=2102 ?
+    b7                    res=2103 ?
+    t0   inBaseLut0       res=3392 16x16x16 a1 m1 B8G8R8A8_UNORM
+    t1   inBaseLut1       res=3489 16x16x16 a1 m1 B8G8R8A8_UNORM
+    t2                    res=2280 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+    t3                    res=2253 1920x1080x1 a1 m1 D32S8_TYPELESS
+    t4                    res=2550 60x34x1 a1 m1 B8G8R8A8_TYPELESS
+    t5                    res=2369 960x540x1 a1 m1 B8G8R8A8_TYPELESS
+    t6                    res=2274 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+    t7                    res=2436 480x270x1 a1 m1 B8G8R8A8_TYPELESS
+    t8                    res=251 2048x2048x1 a1 m1 D24S8_TYPELESS
+    t9                    res=2283 1920x1080x1 a1 m1 R16G16B16A16_TYPELESS
+    t10                   res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM
+    t11                   res=431444 64x64x1 a6 m5 BC1_SRGB
+    t12                   res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS
+    t13                   res=2253 1920x1080x1 a1 m1 D32S8_TYPELESS
+    t14                   res=2277 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+    t15                   res=123 8x8x1 a1 m1 B8G8R8A8_UNORM
+      cb4 'cPSMaterial' size=128
+        [ 0] 1  1.11  1.05  1
+        [ 1] 1  1  1  1
+        [ 2] 0.4  0.6  0.3  0.5
+        [ 3] 0.135701  0  0  0
+        [ 4] 386.889  286.942  134.094  1
+        [ 5] 0.2  0.2  0.2  1
+        [ 6] 1  -1.02041  420  1
+        [ 7] 0.438419  0.409578  -0.800021  0
+    OUT res=1578 256x16x1 a1 m1 B8G8R8A8_TYPELESS
+    raw lut3d     res=3392 16x16x16 a1 m1 B8G8R8A8_UNORM -> analysis\raw\post_light_campfire_night_lut3d.bin (16384 B)
+
+=== grade EID 14769  ID3D11DeviceContext::Draw()
+    PS 47d41359f6b415ce src=Tonemap_ps.hlsl
+    b0                    res=2096 ?
+    b1                    res=2097 ?
+    b2                    res=2098 ?
+    b3                    res=2099 ?
+    b4                    res=2100 ?
+    b5                    res=2101 ?
+    b6                    res=2102 ?
+    b7                    res=2103 ?
+    t0   inImage          res=2240 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+    t1                    res=3489 16x16x16 a1 m1 B8G8R8A8_UNORM
+    t2                    res=2280 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+    t3                    res=2253 1920x1080x1 a1 m1 D32S8_TYPELESS
+    t4                    res=2550 60x34x1 a1 m1 B8G8R8A8_TYPELESS
+    t5                    res=2369 960x540x1 a1 m1 B8G8R8A8_TYPELESS
+    t6   inColorLUT       res=1578 256x16x1 a1 m1 B8G8R8A8_TYPELESS
+    t7   inBloom          res=2436 480x270x1 a1 m1 B8G8R8A8_TYPELESS
+    t8                    res=251 2048x2048x1 a1 m1 D24S8_TYPELESS
+    t9                    res=2283 1920x1080x1 a1 m1 R16G16B16A16_TYPELESS
+    t10                   res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM
+    t11                   res=431444 64x64x1 a6 m5 BC1_SRGB
+    t12                   res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS
+    t13                   res=2253 1920x1080x1 a1 m1 D32S8_TYPELESS
+    t14                   res=2277 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+    t15                   res=123 8x8x1 a1 m1 B8G8R8A8_UNORM
+      cb0 'cPSSystem' size=64
+        [ 0] 0  0  0  0
+        [ 1] 1920  1080  0  0
+        [ 2] 1920  1080  0.000520833  0.000925926
+        [ 3] 0.280742  0.0164145  -0.959643  1
+    OUT res=2237 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+    raw image     res=2240 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS -> analysis\raw\post_light_campfire_night_image.bin (8294400 B)
+    raw lutstrip  res=1578 256x16x1 a1 m1 B8G8R8A8_TYPELESS -> analysis\raw\post_light_campfire_night_lutstrip.bin (16384 B)
+    raw bloom     res=2436 480x270x1 a1 m1 B8G8R8A8_TYPELESS -> analysis\raw\post_light_campfire_night_bloom.bin (518400 B)
+    raw graded    res=2237 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS -> analysis\raw\post_light_campfire_night_graded.bin (8294400 B)
+
+=== draws after the grade (runs of the same PS grouped)
+  EID 14776..14776  x1  PS b728ad3ba40157d9  Fxaa.hlsl  ID3D11DeviceContext::Draw()
+      in: b0  res=2096 buf, b1  res=2097 buf, b2  res=2098 buf, b3  res=2099 buf, b4  res=2100 buf, b5  res=2101 buf, b6  res=2102 buf, b7  res=2103 buf, t0 g_Image res=2240 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS, t1  res=3489 16x16x16 a1 m1 B8G8R8A8_UNORM, t2  res=2280 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS, t3  res=2253 1920x1080x1 a1 m1 D32S8_TYPELESS, t4  res=2550 60x34x1 a1 m1 B8G8R8A8_TYPELESS, t5  res=2369 960x540x1 a1 m1 B8G8R8A8_TYPELESS, t6  res=1578 256x16x1 a1 m1 B8G8R8A8_TYPELESS, t7  res=2436 480x270x1 a1 m1 B8G8R8A8_TYPELESS, t8  res=251 2048x2048x1 a1 m1 D24S8_TYPELESS, t9  res=2283 1920x1080x1 a1 m1 R16G16B16A16_TYPELESS, t10  res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM, t11  res=431444 64x64x1 a6 m5 BC1_SRGB, t12  res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS, t13  res=2253 1920x1080x1 a1 m1 D32S8_TYPELESS, t14  res=2277 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS, t15  res=123 8x8x1 a1 m1 B8G8R8A8_UNORM
+      out: res=2237 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+      blend en=False BlendMultiplier.One/BlendMultiplier.Zero
+  EID 14828..14888  x6  PS d7f0ff9cec9920e1  Draw2D_Ui2_BL_ps.hlsl  ID3D11DeviceContext::DrawIndexed()
+      in: b0  res=2140 buf, b1  res=2143 buf, b2  res=2147 buf, b3  res=2149 buf, b4  res=2151 buf, b5  res=2153 buf, b6  res=2154 buf, b7  res=2155 buf, t0 inBaseTexture res=2802 128x128x1 a1 m6 BC1_UNORM, t1 inLayerTexture res=109 1x1x1 a1 m1 B8G8R8A8_UNORM, t2 inMaskTexture res=151447 256x256x1 a1 m7 BC1_UNORM, t3 inScreenTexture res=2798 64x64x1 a1 m5 BC1_UNORM, t4  res=2550 60x34x1 a1 m1 B8G8R8A8_TYPELESS, t5  res=2369 960x540x1 a1 m1 B8G8R8A8_TYPELESS, t6  res=1578 256x16x1 a1 m1 B8G8R8A8_TYPELESS, t7  res=2436 480x270x1 a1 m1 B8G8R8A8_TYPELESS, t8  res=101 1x1x1 a1 m1 B8G8R8A8_UNORM, t9  res=2283 1920x1080x1 a1 m1 R16G16B16A16_TYPELESS, t10  res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM, t11  res=431444 64x64x1 a6 m5 BC1_SRGB, t12  res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS, t13  res=2253 1920x1080x1 a1 m1 D32S8_TYPELESS, t14  res=2277 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS, t15  res=123 8x8x1 a1 m1 B8G8R8A8_UNORM
+      out: res=2237 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+      blend en=True BlendMultiplier.SrcAlpha/BlendMultiplier.One
+  EID 14901..14970  x21  PS 194a8c02df0ee052  Draw2D_ps.hlsl  ID3D11DeviceContext::Draw()
+      in: b0  res=2140 buf, b1  res=2143 buf, b2  res=2147 buf, b3  res=2149 buf, b4  res=2151 buf, b5  res=2153 buf, b6  res=2154 buf, b7  res=2155 buf, t0  res=105 1x1x1 a1 m1 B8G8R8A8_UNORM, t1  res=109 1x1x1 a1 m1 B8G8R8A8_UNORM, t2  res=105 1x1x1 a1 m1 B8G8R8A8_UNORM, t3  res=2798 64x64x1 a1 m5 BC1_UNORM, t4  res=2550 60x34x1 a1 m1 B8G8R8A8_TYPELESS, t5  res=2369 960x540x1 a1 m1 B8G8R8A8_TYPELESS, t6  res=1578 256x16x1 a1 m1 B8G8R8A8_TYPELESS, t7  res=2436 480x270x1 a1 m1 B8G8R8A8_TYPELESS, t8 inTexture res=5447 256x256x1 a1 m7 BC3_UNORM, t9  res=2283 1920x1080x1 a1 m1 R16G16B16A16_TYPELESS, t10  res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM, t11  res=431444 64x64x1 a6 m5 BC1_SRGB, t12  res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS, t13  res=2253 1920x1080x1 a1 m1 D32S8_TYPELESS, t14  res=2277 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS, t15  res=123 8x8x1 a1 m1 B8G8R8A8_UNORM
+      out: res=2237 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+      blend en=True BlendMultiplier.SrcAlpha/BlendMultiplier.InvSrcAlpha
+  EID 14988..14988  x1  PS d7f0ff9cec9920e1  Draw2D_Ui2_BL_ps.hlsl  ID3D11DeviceContext::DrawIndexed()
+      in: b0  res=2140 buf, b1  res=2143 buf, b2  res=2147 buf, b3  res=2149 buf, b4  res=2151 buf, b5  res=2153 buf, b6  res=2154 buf, b7  res=2155 buf, t0 inBaseTexture res=62112 256x128x1 a1 m7 BC3_UNORM, t1 inLayerTexture res=109 1x1x1 a1 m1 B8G8R8A8_UNORM, t2 inMaskTexture res=105 1x1x1 a1 m1 B8G8R8A8_UNORM, t3 inScreenTexture res=2798 64x64x1 a1 m5 BC1_UNORM, t4  res=2550 60x34x1 a1 m1 B8G8R8A8_TYPELESS, t5  res=2369 960x540x1 a1 m1 B8G8R8A8_TYPELESS, t6  res=1578 256x16x1 a1 m1 B8G8R8A8_TYPELESS, t7  res=2436 480x270x1 a1 m1 B8G8R8A8_TYPELESS, t8  res=101 1x1x1 a1 m1 B8G8R8A8_UNORM, t9  res=2283 1920x1080x1 a1 m1 R16G16B16A16_TYPELESS, t10  res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM, t11  res=431444 64x64x1 a6 m5 BC1_SRGB, t12  res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS, t13  res=2253 1920x1080x1 a1 m1 D32S8_TYPELESS, t14  res=2277 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS, t15  res=123 8x8x1 a1 m1 B8G8R8A8_UNORM
+      out: res=2237 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+      blend en=True BlendMultiplier.SrcAlpha/BlendMultiplier.One
+  EID 15006..15006  x1  PS 194a8c02df0ee052  Draw2D_ps.hlsl  ID3D11DeviceContext::DrawIndexed()
+      in: b0  res=2140 buf, b1  res=2143 buf, b2  res=2147 buf, b3  res=2149 buf, b4  res=2151 buf, b5  res=2153 buf, b6  res=2154 buf, b7  res=2155 buf, t0  res=105 1x1x1 a1 m1 B8G8R8A8_UNORM, t1  res=109 1x1x1 a1 m1 B8G8R8A8_UNORM, t2  res=105 1x1x1 a1 m1 B8G8R8A8_UNORM, t3  res=2798 64x64x1 a1 m5 BC1_UNORM, t4  res=2550 60x34x1 a1 m1 B8G8R8A8_TYPELESS, t5  res=2369 960x540x1 a1 m1 B8G8R8A8_TYPELESS, t6  res=1578 256x16x1 a1 m1 B8G8R8A8_TYPELESS, t7  res=2436 480x270x1 a1 m1 B8G8R8A8_TYPELESS, t8 inTexture res=4549 64x64x1 a1 m5 BC1_UNORM, t9  res=2283 1920x1080x1 a1 m1 R16G16B16A16_TYPELESS, t10  res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM, t11  res=431444 64x64x1 a6 m5 BC1_SRGB, t12  res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS, t13  res=2253 1920x1080x1 a1 m1 D32S8_TYPELESS, t14  res=2277 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS, t15  res=123 8x8x1 a1 m1 B8G8R8A8_UNORM
+      out: res=2237 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+      blend en=False BlendMultiplier.One/BlendMultiplier.Zero
+  EID 15025..15041  x3  PS d7f0ff9cec9920e1  Draw2D_Ui2_BL_ps.hlsl  ID3D11DeviceContext::DrawIndexed()
+      in: b0  res=2140 buf, b1  res=2143 buf, b2  res=2147 buf, b3  res=2149 buf, b4  res=2151 buf, b5  res=2153 buf, b6  res=2154 buf, b7  res=2155 buf, t0 inBaseTexture res=61990 128x128x1 a1 m6 BC3_UNORM, t1 inLayerTexture res=109 1x1x1 a1 m1 B8G8R8A8_UNORM, t2 inMaskTexture res=105 1x1x1 a1 m1 B8G8R8A8_UNORM, t3 inScreenTexture res=2798 64x64x1 a1 m5 BC1_UNORM, t4  res=2550 60x34x1 a1 m1 B8G8R8A8_TYPELESS, t5  res=2369 960x540x1 a1 m1 B8G8R8A8_TYPELESS, t6  res=1578 256x16x1 a1 m1 B8G8R8A8_TYPELESS, t7  res=2436 480x270x1 a1 m1 B8G8R8A8_TYPELESS, t8  res=101 1x1x1 a1 m1 B8G8R8A8_UNORM, t9  res=2283 1920x1080x1 a1 m1 R16G16B16A16_TYPELESS, t10  res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM, t11  res=431444 64x64x1 a6 m5 BC1_SRGB, t12  res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS, t13  res=2253 1920x1080x1 a1 m1 D32S8_TYPELESS, t14  res=2277 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS, t15  res=123 8x8x1 a1 m1 B8G8R8A8_UNORM
+      out: res=2237 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+      blend en=True BlendMultiplier.SrcAlpha/BlendMultiplier.InvSrcAlpha
+  EID 15058..15058  x1  PS d3703b2da5510576  Draw2D_Border_ps.hlsl  ID3D11DeviceContext::Draw()
+      in: b0  res=2140 buf, b1  res=2143 buf, b2  res=2147 buf, b3  res=2149 buf, b4  res=2151 buf, b5  res=2153 buf, b6  res=2154 buf, b7  res=2155 buf, t0  res=105 1x1x1 a1 m1 B8G8R8A8_UNORM, t1  res=109 1x1x1 a1 m1 B8G8R8A8_UNORM, t2  res=105 1x1x1 a1 m1 B8G8R8A8_UNORM, t3  res=2798 64x64x1 a1 m5 BC1_UNORM, t4  res=2550 60x34x1 a1 m1 B8G8R8A8_TYPELESS, t5  res=2369 960x540x1 a1 m1 B8G8R8A8_TYPELESS, t6  res=1578 256x16x1 a1 m1 B8G8R8A8_TYPELESS, t7  res=2436 480x270x1 a1 m1 B8G8R8A8_TYPELESS, t8 inTexture res=1370 2048x1024x1 a1 m1 A8_UNORM, t9  res=2283 1920x1080x1 a1 m1 R16G16B16A16_TYPELESS, t10  res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM, t11  res=431444 64x64x1 a6 m5 BC1_SRGB, t12  res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS, t13  res=2253 1920x1080x1 a1 m1 D32S8_TYPELESS, t14  res=2277 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS, t15  res=123 8x8x1 a1 m1 B8G8R8A8_UNORM
+      out: res=2237 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS
+      blend en=True BlendMultiplier.SrcAlpha/BlendMultiplier.InvSrcAlpha
+  EID 15109..15109  x1  PS 4ec0a8a72d2b4f2c  GammaControl_ps.hlsl  ID3D11DeviceContext::Draw()
+      in: b0  res=2096 buf, b1  res=2097 buf, b2  res=2098 buf, b3  res=2099 buf, b4  res=2100 buf, b5  res=2101 buf, b6  res=2102 buf, b7  res=2103 buf, t0 inImage res=2237 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS, t1  res=3489 16x16x16 a1 m1 B8G8R8A8_UNORM, t2  res=2280 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS, t3  res=2253 1920x1080x1 a1 m1 D32S8_TYPELESS, t4  res=2550 60x34x1 a1 m1 B8G8R8A8_TYPELESS, t5  res=2369 960x540x1 a1 m1 B8G8R8A8_TYPELESS, t6  res=1578 256x16x1 a1 m1 B8G8R8A8_TYPELESS, t7  res=2436 480x270x1 a1 m1 B8G8R8A8_TYPELESS, t8  res=103 1x1x1 a1 m1 B8G8R8A8_UNORM, t9  res=2283 1920x1080x1 a1 m1 R16G16B16A16_TYPELESS, t10  res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM, t11  res=431444 64x64x1 a6 m5 BC1_SRGB, t12  res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS, t13  res=2253 1920x1080x1 a1 m1 D32S8_TYPELESS, t14  res=2277 1920x1080x1 a1 m1 B8G8R8A8_TYPELESS, t15  res=123 8x8x1 a1 m1 B8G8R8A8_UNORM
+      out: res=2606 1920x1080x1 a1 m1 R8G8B8A8_SRGB
+      blend en=False BlendMultiplier.One/BlendMultiplier.Zero
+
+DONE_POST

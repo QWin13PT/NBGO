@@ -58,6 +58,8 @@ static void atmo_readback(ID3D11DeviceContext* ctx);
 static void atmo_after_blit(ID3D11DeviceContext* ctx);
 static void skydome_classify(ID3D11Device* device, const void* bytes, SIZE_T size, void* ps);
 static ID3D11PixelShader* skydome_bind(ID3D11DeviceContext* ctx, ID3D11PixelShader* shader);
+static ID3D11PixelShader* film_bind(ID3D11DeviceContext* ctx, ID3D11PixelShader* shader);   // ADR-0047 (mgsvcs_film.h)
+static void film_on_create_ps(ID3D11PixelShader* ps, uint64_t hash);
 static int clouds_wanted(void);   // atmosphere stage 5 (mgsvcs_clouds.h)
 static void clouds_on_create_ps(const void* bytes, SIZE_T size, ID3D11PixelShader* ps, uint64_t hash);
 static int atmo_fog_wanted(void);
@@ -2496,6 +2498,7 @@ static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
         {
             skydome_classify(self, bytecode, length, *out_shader);   // ADR-0030 extended: Fox's visible sky
             clouds_on_create_ps(bytecode, length, *out_shader, fnv1a64(bytecode, (size_t)length));   // its clouds and stars
+            film_on_create_ps(*out_shader, fnv1a64(bytecode, (size_t)length));   // ADR-0047: HUD / blit = grain point
         }
         if (!g_inCreateMagenta && vx_armed() && bytecode != NULL && length != 0 && out_shader != NULL &&
             *out_shader != NULL && fnv1a64(bytecode, (size_t)length) == 0x21753ba508632260ull)
@@ -2875,6 +2878,14 @@ static void STDMETHODCALLTYPE HookPSSetShader(
                 g_blitPsBindLogged = 1;
                 log_core("mgsvcs_core: status hud bind-time swap active");
             }
+        }
+    }
+    {
+        // ADR-0047: the film print variant of our grade copy (and Fox's t20..t22 / b12 back after it)
+        ID3D11PixelShader* film = film_bind(self, shader);
+        if (film != NULL)
+        {
+            bind = film;
         }
     }
     {
@@ -9236,6 +9247,7 @@ static int ll_readable(const void* p, size_t n);
 static ID3D11ShaderResourceView* water_atmo_trans_srv(void) { return atmo_sky_for_light() ? g_atmoLutSrv[0] : NULL; }
 static const int g_waterAtmoTransReg = (g_waterAtmoTransFn = water_atmo_trans_srv, 0);
 #include "mgsvcs_clouds.h"  // atmosphere stage 5: volumetric clouds at Fox's sky draw
+#include "mgsvcs_film.h"   // ADR-0047 film print ("80s movie filter") at Fox's grade
 #include "mgsvcs_menu.h"
 
 static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UINT start)
@@ -12333,6 +12345,11 @@ static void read_ini(void)
                 clouds_ini_line(line, eq + 1);
                 continue;
             }
+            if (_stricmp(section, "film") == 0)
+            {
+                film_ini_line(line, eq + 1);
+                continue;
+            }
             if (_stricmp(section, "photo") == 0)
             {
                 if (strstr(line, "hotkey"))
@@ -12963,7 +12980,7 @@ static void read_ini(void)
     }
     g_aoLive = ao_armed();
     g_bloomLive = bloom_armed();
-    g_gradeLive = grade_armed();
+    g_gradeLive = 0;   // grade v1 (contrast / saturation) archived 2026-10-14 (human): developer tools / hotkey only; ADR-0047 film print replaces it
     g_toneLive = tone_armed();
     g_smaaLive = smaa_armed();
     g_csLive = cs_armed();
