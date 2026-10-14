@@ -66,11 +66,14 @@ static void menu_draw_ui(void) {}
 // ADR-0047 film print (mgsvcs_film.h) stand-ins, shipped defaults
 static volatile int g_filmOn = 1;
 static int g_filmTiming = 1;
-static float g_filmStrength = 1.0f, g_filmExposure = 0.0f, g_filmFoxContrast = 0.0f, g_filmFlash = 0.08f,
-    g_filmInterlayer = 0.22f, g_filmPrintContrast = 1.0f, g_filmPointR = 0.0f, g_filmPointG = 0.0f, g_filmPointB = 0.0f;
+static float g_filmStrength = 1.0f, g_filmExposure = 0.0f, g_filmFoxContrast = 0.0f, g_filmFlash = 0.15f,
+    g_filmInterlayer = 0.12f, g_filmPrintContrast = 0.85f, g_filmPointR = 0.0f, g_filmPointG = 0.0f, g_filmPointB = 0.0f;
 static int g_filmHalOn = 1, g_filmGrainOn = 1;
 static float g_filmHalStrength = 0.015f, g_filmGrainAmount = 1.0f;
 static int film_available(void) { return 1; }
+static float g_filmTimingStrength = 0.6f;
+static int film_look_get(void) { return g_filmOn ? 1 : 0; }   // stand-in: SUBTLE
+static void film_look_set(int v) { g_filmOn = v > 0; }
 #include "../../src/plugin/mgsvcs_ui.h"
 
 // ---- rasterizer: ImGui draw data -> RGB image (vertex colour x font atlas, alpha blend, clip rects) ----

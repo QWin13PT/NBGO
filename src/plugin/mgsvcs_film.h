@@ -8,11 +8,13 @@
 //     the render thread uploads the result the next time the grade is bound.
 //   - film_bind (HookPSSetShader): Fox binds its grade shader -> we bind the film variant of our grade copy plus t20..t22
 //     and b12, and restore Fox's bindings at the next PSSetShader on that context.
-//   - At that restore the grade draw has run: film_meter_cs.hlsl reads the grade's input image and eases the print
-//     timing toward the frame's brightness (used by the next frame).
-//   - Halation (step F2, its own switch): at the grade bind, film_hal_cs.hlsl turns the grade input (the same texture
-//     every frame, remembered from the last restore) into scene light at quarter resolution and blurs it; the film path
-//     adds it, red-weighted, before the print.
+//   - At the grade bind (Fox binds the grade's input BEFORE its shader; capture order 8552 < 8556), film_meter_cs.hlsl
+//     reads that input and eases the print timing toward the frame's brightness, used by this same draw. NOT at the
+//     restore: right after the grade draw Fox copies the graded image over the grade's input texture (CopyResource
+//     2221 -> 2224, EID 8562), so anything read there is the film's own output (fixed 2026-10-14: that feedback made
+//     the in-game print stronger than the reference).
+//   - Halation (step F2, its own switch): at the grade bind, film_hal_cs.hlsl turns the grade's input into scene light
+//     at quarter resolution and blurs it; the film path adds it, red-weighted, before the print.
 //   - Grain (step F3, its own switch): after anti-aliasing and before the HUD, i.e. at the first HUD / final-blit shader
 //     bound after a film grade on that context, film_grain_ps.hlsl redraws the graded target from a copy, with the
 //     negative's density noise carried by the film's slope (table row 2).
@@ -27,11 +29,11 @@ static int g_filmTiming = 1;              // live: Print timing AUTO (1) / FIXED
 static float g_filmStrength = 1.0f;
 static float g_filmExposure = 0.0f;       // stops
 static float g_filmFoxContrast = 0.0f;    // how much of Fox's LUT contrast is kept on top of the film's
-static float g_filmTimingStrength = 1.0f;
+static float g_filmTimingStrength = 0.6f;    // SUBTLE look (film_look_set)
 static float g_filmEase = 0.04f;          // per frame
-static float g_filmFlash = 0.08f;
-static float g_filmInterlayer = 0.22f;
-static float g_filmPrintContrast = 1.0f;
+static float g_filmFlash = 0.15f;
+static float g_filmInterlayer = 0.12f;
+static float g_filmPrintContrast = 0.85f;
 static float g_filmPointR = 0.0f;
 static float g_filmPointG = 0.0f;
 static float g_filmPointB = 0.0f;
@@ -77,6 +79,52 @@ static void film_ini_line(const char* line, const char* val)
 static int film_available(void)
 {
     return g_filmEnable && !g_filmFailed && grade_armed();
+}
+
+// The two looks of the menu's Film print row (2026-10-14, human: the full print was too strong in game).
+// SUBTLE (default): softer print contrast, more negative flashing, half the inter-image saturation, timing that lifts
+// dark scenes less. STRONG: the print as first shipped (5247-like inter-image, Kodak 2383 contrast as measured).
+struct FilmLook
+{
+    float interlayer;
+    float printContrast;
+    float flash;
+    float timingStrength;
+};
+static const FilmLook kFilmLooks[2] = { { 0.12f, 0.85f, 0.15f, 0.6f }, { 0.22f, 1.0f, 0.08f, 1.0f } };
+
+// 0 = off, 1 = SUBTLE, 2 = STRONG, -1 = on with other slider values (the menu shows CUSTOM)
+static int film_look_get(void)
+{
+    if (!g_filmOn)
+    {
+        return 0;
+    }
+    for (int i = 0; i < 2; ++i)
+    {
+        const FilmLook& l = kFilmLooks[i];
+        if (fabsf(g_filmInterlayer - l.interlayer) < 0.005f && fabsf(g_filmPrintContrast - l.printContrast) < 0.005f &&
+            fabsf(g_filmFlash - l.flash) < 0.005f && fabsf(g_filmTimingStrength - l.timingStrength) < 0.005f)
+        {
+            return i + 1;
+        }
+    }
+    return -1;
+}
+
+static void film_look_set(int v)
+{
+    if (v <= 0 || !film_available())
+    {
+        g_filmOn = 0;
+        return;
+    }
+    const FilmLook& l = kFilmLooks[v > 2 ? 1 : v - 1];
+    g_filmInterlayer = l.interlayer;
+    g_filmPrintContrast = l.printContrast;
+    g_filmFlash = l.flash;
+    g_filmTimingStrength = l.timingStrength;
+    g_filmOn = 1;
 }
 
 // ---- worker: bakes the LUT and tables off the render thread ----
@@ -460,11 +508,27 @@ static int film_halation(ID3D11DeviceContext* ctx)
         d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
         for (int i = 0; i < 2; ++i)
         {
-            if (FAILED(g_filmDevice->CreateTexture2D(&d, NULL, &g_filmHalTex[i])) ||
-                FAILED(g_filmDevice->CreateShaderResourceView(g_filmHalTex[i], NULL, &g_filmHalSrv[i])) ||
-                FAILED(g_filmDevice->CreateUnorderedAccessView(g_filmHalTex[i], NULL, &g_filmHalUav[i])))
+            HRESULT hr[3] = { E_FAIL, E_FAIL, E_FAIL };
+            for (int attempt = 0; attempt < 2; ++attempt)
             {
-                log_core("mgsvcs_core: film: halation textures failed; halation off");
+                d.Format = attempt == 0 ? DXGI_FORMAT_R16_FLOAT : DXGI_FORMAT_R32_FLOAT;
+                gi_release((IUnknown**)&g_filmHalUav[i]);
+                gi_release((IUnknown**)&g_filmHalSrv[i]);
+                gi_release((IUnknown**)&g_filmHalTex[i]);
+                hr[0] = g_filmDevice->CreateTexture2D(&d, NULL, &g_filmHalTex[i]);
+                hr[1] = SUCCEEDED(hr[0]) ? g_filmDevice->CreateShaderResourceView(g_filmHalTex[i], NULL, &g_filmHalSrv[i]) : E_FAIL;
+                hr[2] = SUCCEEDED(hr[1]) ? g_filmDevice->CreateUnorderedAccessView(g_filmHalTex[i], NULL, &g_filmHalUav[i]) : E_FAIL;
+                if (SUCCEEDED(hr[2]))
+                {
+                    break;
+                }
+            }
+            if (FAILED(hr[2]))
+            {
+                char line[192];
+                sprintf_s(line, sizeof(line), "mgsvcs_core: film: halation textures failed (%ux%u, texture 0x%08lx, view 0x%08lx, "
+                    "uav 0x%08lx); halation off", w, h, (unsigned long)hr[0], (unsigned long)hr[1], (unsigned long)hr[2]);
+                log_core(line);
                 g_filmHalOn = 0;
                 return 0;
             }
@@ -665,12 +729,10 @@ static __declspec(thread) int t_filmGrainArmed = 0;                        // a 
 static __declspec(thread) ID3D11DeviceContext* t_filmGrainCtx = NULL;
 static __declspec(thread) ID3D11RenderTargetView* t_filmGrainRtv = NULL;   // the grade's target
 
-// After Fox's grade draw (the next PSSetShader on that context): give Fox its bindings back, remember the grade's
-// input (halation at the next grade bind) and target (grain), meter the frame.
+// After Fox's grade draw (the next PSSetShader on that context): give Fox its bindings back and remember the grade's
+// target for the grain. Nothing is read here: Fox has already copied the graded image over the grade's input.
 static void film_after_grade(ID3D11DeviceContext* ctx)
 {
-    ID3D11ShaderResourceView* image = NULL;
-    ctx->PSGetShaderResources(g_bloomImageSlot, 1, &image);
     if (t_filmGrainArmed)
     {
         gi_release((IUnknown**)&t_filmGrainRtv);
@@ -685,12 +747,20 @@ static void film_after_grade(ID3D11DeviceContext* ctx)
     gi_release((IUnknown**)&t_filmOldCb);
     t_filmPending = 0;
     t_filmCtx = NULL;
+}
+
+// At the grade bind: the grade's input of THIS frame is already bound (Fox sets resources before the shader).
+// Meter it (print timing for this draw) and remember it for the halation.
+static void film_before_grade(ID3D11DeviceContext* ctx)
+{
+    ID3D11ShaderResourceView* image = NULL;
+    ctx->PSGetShaderResources(g_bloomImageSlot, 1, &image);
     if (image == NULL)
     {
         return;
     }
-    UINT w = 1920;
-    UINT h = 1080;
+    UINT w = 0;
+    UINT h = 0;
     film_srv_size(image, &w, &h);
     if (g_filmImageSrv != image)
     {
@@ -700,25 +770,23 @@ static void film_after_grade(ID3D11DeviceContext* ctx)
     }
     g_filmImageW = w;
     g_filmImageH = h;
-    if (!g_filmTiming || g_filmMeterCs == NULL)
+    if (g_filmTiming && g_filmMeterCs != NULL && w >= 8 && h >= 8)
     {
-        gi_release((IUnknown**)&image);
-        return;
+        const DWORD now = GetTickCount();
+        float mp[8] = { g_filmTimingStrength, g_filmEase, (float)kFilmTabN, (float)kFilmCubeMin,
+            (float)(kFilmCubeMax - kFilmCubeMin), (float)w, (float)h, (now - g_filmMeterTick > 1000) ? 1.0f : 0.0f };
+        g_filmMeterTick = now;
+        ctx->UpdateSubresource(g_filmMeterCb, 0, NULL, mp, 0, 0);
+        film_dispatch(ctx, g_filmMeterCs, image, g_filmTabSrv, g_filmStateUav, g_filmMeterCb, 1, 1);
+        if (g_filmLogged == 1)
+        {
+            g_filmLogged = 2;
+            char line[160];
+            sprintf_s(line, sizeof(line), "mgsvcs_core: film: timing meter ran (first) at the grade bind, on its %ux%u input", w, h);
+            log_core(line);
+        }
     }
-    const DWORD now = GetTickCount();
-    float mp[8] = { g_filmTimingStrength, g_filmEase, (float)kFilmTabN, (float)kFilmCubeMin,
-        (float)(kFilmCubeMax - kFilmCubeMin), (float)w, (float)h, (now - g_filmMeterTick > 1000) ? 1.0f : 0.0f };
-    g_filmMeterTick = now;
-    ctx->UpdateSubresource(g_filmMeterCb, 0, NULL, mp, 0, 0);
-    film_dispatch(ctx, g_filmMeterCs, image, g_filmTabSrv, g_filmStateUav, g_filmMeterCb, 1, 1);
     gi_release((IUnknown**)&image);
-    if (g_filmLogged == 1)
-    {
-        g_filmLogged = 2;
-        char line[128];
-        sprintf_s(line, sizeof(line), "mgsvcs_core: film: timing meter ran (first) on a %ux%u grade input", w, h);
-        log_core(line);
-    }
 }
 
 // HookPSSetShader, every bind: the restore after a film grade; the grain at the first HUD / blit shader after it;
@@ -764,6 +832,7 @@ static ID3D11PixelShader* film_bind(ID3D11DeviceContext* ctx, ID3D11PixelShader*
     {
         return NULL;   // first bake still running (a fraction of a second after switching on)
     }
+    film_before_grade(ctx);
     const int hal = film_halation(ctx);
     float p[12] = { g_filmStrength, g_filmExposure, g_filmFoxContrast, (float)kFilmLutN, (float)kFilmCubeMin,
         (float)(kFilmCubeMax - kFilmCubeMin), (float)kFilmTabN, g_filmTiming ? 1.0f : 0.0f, hal ? g_filmHalStrength : 0.0f,

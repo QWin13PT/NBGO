@@ -77,7 +77,7 @@ static const char* const kUiAa[] = { "GAME", "SMAA", "DLAA" };
 static const char* const kUiGi[] = { "OFF", "SCREEN-SPACE", "RAY TRACED" };
 static const char* const kUiAction[] = { "PRESS" };
 static const char* const kUiPreset[] = { "GAME", "ENHANCED" };
-static const char* const kUiFilm[] = { "OFF", "80s MOVIE" };
+static const char* const kUiFilm[] = { "OFF", "SUBTLE", "STRONG" };
 static const char* const kUiFixedAuto[] = { "FIXED", "AUTO" };
 
 static int ui_onoff(int live)
@@ -310,10 +310,11 @@ static UiRow g_uiImageRows[] = {
         "Apocalypse Now on, and projected from a Kodak 2383 cinema print. The print is built from Kodak's published "
         "measurements; the negative is rebuilt from how 5247 is documented to behave (no data sheet survives online). "
         "You get deep blacks, highlights that roll off softly, saturated reds and deeper greens. The game's own colour "
-        "grade for each area stays; the film supplies the contrast.", "low", kUiFilm, 2, -1,
+        "grade for each area stays; the film supplies the contrast. Subtle: softer contrast, open shadows and gentler "
+        "colour. Strong: the print as measured, with deep blacks and saturated reds.", "low", kUiFilm, 3, -1,
         [](void) -> int { return film_available(); },
-        [](void) -> int { return g_filmOn ? 1 : 0; },
-        [](int v) { g_filmOn = (v && film_available()) ? 1 : 0; },
+        [](void) -> int { return film_look_get(); },
+        [](int v) { film_look_set(v); },
         NULL, NULL, NULL, 0 },
     { "print_timing", "Print timing",
         "Film labs timed every scene of a print by hand. Auto does the same: each moment is printed about as bright as "

@@ -96,6 +96,14 @@ Human: halation and grain as their own on/off options; remove the old colour gra
 - **Grade v1 archived**: `g_gradeLive = 0` at start, the "Colour grade" row is gone from the end-user menu, `[grade]`
   contrast / saturation defaults 1.0 (developer tools / F10 keep it).
 
+### Amendment 2026-10-14 (3) — meter / halation read the film's own output (bug, fixed)
+
+Human: in game the print looks stronger than the offline sheet. Cause (VERIFIED, FINDINGS "Post chain"): Fox copies the graded image over the grade's input right after the grade draw, and the meter and halation read that slot at the next PSSetShader, i.e. the film's own output, a feedback loop the offline GPU test (which feeds the real input) could not see. Both now run at the grade bind, where the slot holds this frame's input (no frame of lag either). Also: the halation textures failed to create in game (unknown HRESULT); the error is now logged and R32_FLOAT is tried after R16_FLOAT.
+
+### Amendment 2026-10-14 (4) — SUBTLE look is the default (human: "a bit too strong", then "yes")
+
+Offline, the full print changes mean saturation by -36 % (clear day) to +109 % (campfire night) and lifts nights by up to 1.7 stops of print timing. Film print row is now OFF / SUBTLE / STRONG (`film_look_set`): SUBTLE = inter-image 0.12, print contrast 0.85, flash 0.15, timing strength 0.6 (default, [film] in mgsvcs.ini); STRONG = the first shipped values (0.22, 1.0, 0.08, 1.0). Moving a slider shows CUSTOM. The physical reference (film_defaults / tools/film_model.py) is unchanged.
+
 ---
 
 ## ADR-0044 — One lighting system: one owner per light term, an end-user menu, older layers archived (not removed)
