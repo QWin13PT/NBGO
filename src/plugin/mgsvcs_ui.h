@@ -74,6 +74,7 @@ static const char* const kUiBeams[] = { "OFF", "SUNBEAMS", "VOLUMETRIC" };
 static const char* const kUiWaterDetail[] = { "PERFORMANCE", "QUALITY" };
 static const char* const kUiGameFilmic[] = { "GAME", "FILMIC" };
 static const char* const kUiAa[] = { "GAME", "SMAA", "DLAA" };
+static const char* const kUiGi[] = { "OFF", "SCREEN-SPACE", "RAY TRACED" };
 static const char* const kUiAction[] = { "PRESS" };
 static const char* const kUiPreset[] = { "GAME", "ENHANCED" };
 
@@ -111,13 +112,40 @@ static UiRow g_uiLightRows[] = {
         [](void) -> int { return ui_onoff(g_aoLive); },
         [](int v) { g_aoLive = (v && g_aoEnable && !g_aoProbe) ? 1 : 0; },
         NULL, NULL, NULL, 0 },
-    { "bounce_light", "Bounce light",
-        "Sunlight and lamplight bounce off the ground and walls into the shade and carry their colour: a sunlit floor "
-        "warms the wall beside it.", "medium", kUiOffOn, 2, 1,
+    { "bounce_light", "Global illumination",
+        "How the shade is lit: light from the sky and light bounced off the ground and walls, carrying their colour. "
+        "Screen-space uses only what is on screen. Ray traced (a test, with the developer tools on) traces real rays through "
+        "the scene, so shade under roofs and inside buildings darkens correctly, even from things off screen.",
+        "medium; high when ray traced", kUiGi, 3, 1,
         [](void) -> int { return gi_armed(); },
-        [](void) -> int { return ui_onoff(g_giLive); },
-        [](int v) { g_giLive = (v && gi_armed()) ? 1 : 0; },
-        NULL, NULL, NULL, 0 },
+        [](void) -> int { return (g_rtLive && g_rtLight && !g_rtFailed) ? 2 : ui_onoff(g_giLive); },
+        [](int v) {
+            g_giLive = (v && gi_armed()) ? 1 : 0;   // with rays: the screen-space part keeps only the contact band
+            if (v == 2)
+            {
+                // ADR-0044 B1: sky light + bounce from the rays, no voxel band; the persistent world keeps what is off screen
+                g_rtLive = 1;
+                g_rtLight = 1;
+                g_rtBounce = 1;
+                g_rtWorld = 1;
+                g_rtDenoise = 1;   // few rays per pixel in dark places with small openings are noisy without it (B1 test)
+            }
+            else
+            {
+                g_rtLight = 0;   // the ray test (developer tools) may stay on for its views; it no longer lights
+            }
+        },
+        [](void) -> const char* {
+            if (!(g_rtLive && g_rtLight))
+            {
+                return nullptr;
+            }
+            return g_rtFailed ? "Ray tracing failed to start (see mgsvcs_core.log)." :
+                (GetTickCount() - g_rtResolveTick < 500 ? "Test running: sky light and bounce from the rays." :
+                "Test starting: waiting for the first ray results.");
+        },
+        [](int v) -> int { return v != 2 || (g_uiDeveloper && !g_rtFailed); },
+        NULL, 0 },
     { "lamp_shadows", "Lamp shadows",
         "Lanterns, lamps, campfires and the flashlight cast shadows. In the original game their light passes through "
         "solid objects.", "low", kUiOffOn, 2, 1,

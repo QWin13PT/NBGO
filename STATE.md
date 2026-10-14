@@ -9,8 +9,12 @@ Step A done 2026-10-13, deployed, UNVERIFIED in game: new end-user menu (`src/pl
 Atmosphere / Water / Image / System in the pause-menu style; the old menu = developer tools, D or System page), voxel ambient
 tracing archived (`[voxel_gi] rt_ao = 0`), GI cap and bounce switch fixed, whole tree tagged
 `archive/2026-10-13-before-menu-rework`. Offline preview: `tests\emu\run_ui_emu.bat` -> `captures/results/ui_*.png`.
-Committed 2026-10-13 as one combined commit of every session's working tree (human's choice). Next: human test of the menu; step B = ray sky light without the voxelizer, calibrated against the reference,
-then the A/B that decides whether rays own the sky light.
+Committed 2026-10-13 as one combined commit of every session's working tree (human's choice). Menu tested by the human
+(choices saved to [ui]; restart persistence shows in the next log). Step B = one physical chain, GI from rays (ADR-0044
+amendment): B1 built + deployed 2026-10-13, UNVERIFIED in game: Light > Global illumination: RAY TRACED (developer tools on)
+runs the ray sky light + bounce with no voxel band and collects triangles without the voxel world. Next: B2 clouds dim the
+sun + cloud light in the sky (needs the clouds session's sun transmittance), B3 brightness from the sun's real strength,
+calibrated against the reference (human snapshots: open area, under a roof, interior, night camp), B4 verdict A/B.
 
 **Unified lighting (ADR-0040, human 2026-10-10: "yes" to the staged plan; keep old work, deprecate it in the menu; account for every other effect).** Stage 0 R1-R4 DONE offline: scene export + reference path tracer + gates + scores on 8 vanilla captures (`python tools/ref_run.py <capture>`, table in `bench_report.md`, facts in FINDINGS "Light transport vs an offline reference"). Gates pass (sky 0.97-0.99, sun 0.995-0.999, lamps 1.00). Fox vs reference: distant daylight terrain within 3-15 %, near geometry / characters 1.2-2x too bright, nights under probes ~1.9x, no sun shadows beyond the cascades, no-shadow lamps light 7-16 % of pixels through geometry. **U1 built + deployed 2026-10-10** (menu "Lighting model", Unified default: screen-space GI capped to a 1 m contact band, deprecated paths held off, old voxel controls in a collapsed deprecated group; a blanket night correction was scored offline and rejected). Next: human A/B of Unified vs Legacy, then U2 (captures with the mod active), then Stage 1 DXR test. Captures still wanted: daytime shelter at noon, cave / interior.
 

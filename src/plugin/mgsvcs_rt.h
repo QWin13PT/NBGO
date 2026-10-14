@@ -49,6 +49,10 @@ static ID3D12Resource* g_rtOutL12[2] = { NULL, NULL };
 static ID3D12Resource* g_rtOutLBuf = NULL;
 static ID3D12Resource* g_rtOutBufB = NULL;              // denoiser ping-pong partners
 static ID3D12Resource* g_rtOutLBufB = NULL;
+// ADR-0044 B1 light memory (rt_vis_cs.hlsl u2): world-space hash grid of the light leaving surfaces seen recently, read by rays
+// that land off screen. Created zeroed (= empty), kept for the whole session, promoted to UAV implicitly (a buffer).
+static ID3D12Resource* g_rtCache = NULL;
+static const UINT kRtCacheCap = 1u << 20;   // entries x 16 bytes; rt_vis_cs.hlsl kCacheCap
 static ID3D12RootSignature* g_rtDnRs = NULL;            // rt_denoise_cs.cso
 static ID3D12PipelineState* g_rtDnPso = NULL;
 static ID3D11Texture2D* g_rtShowL11 = NULL;             // private copy the lamp pass reads
@@ -88,6 +92,14 @@ static int g_rtResStageFull = 0;
 static void* g_rtFoxAmbRes[4] = {};                     // Fox's light buffers seen at the resolve, and their SRVs
 static ID3D11ShaderResourceView* g_rtFoxAmbSrv[4] = {};
 static UINT g_rtFoxAmbNext = 0;
+// ADR-0044 B1 fix: Fox's ambient before our ambient pass and our change to it, half res (rt_rad_cs.hlsl AMB_CAP), so the bounce
+// reads each surface's light without our change (no feedback toward black in dark places)
+static ID3D11ComputeShader* g_rtAmbCapCs = NULL;
+static ID3D11Buffer* g_rtAmbCapCb = NULL;
+static ID3D11Texture2D* g_rtAmbCapTex[2] = { NULL, NULL };            // [0] before, [1] before - after
+static ID3D11UnorderedAccessView* g_rtAmbCapUav[2] = { NULL, NULL };
+static ID3D11ShaderResourceView* g_rtAmbCapSrv[2] = { NULL, NULL };
+static int g_rtAmbCapOk = 0;                                          // [1] holds this frame's change (until the radiance used it)
 static ID3D11Buffer* g_rtStateBuf = NULL;               // rt_prep_cs u2: last frame's camera rows (sun direction)
 static ID3D11UnorderedAccessView* g_rtStateUav = NULL;
 static ID3D11Buffer* g_rtDrawCb[4] = { NULL, NULL, NULL, NULL };   // rt_so_gs b13: x = 1 one-sided static, 2 two-sided, 3 skinned
@@ -514,6 +526,8 @@ static int rt_init(ID3D11DeviceContext* ctx)
             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
         g_rtOutBuf = rt_buf12(pxBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        g_rtCache = rt_buf12((UINT64)kRtCacheCap * 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
         // BLAS / TLAS sized for the largest frame, the larger of the two build modes
         D3D12_RAYTRACING_GEOMETRY_DESC geo = {};
         geo.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
@@ -606,22 +620,22 @@ static int rt_init(ID3D11DeviceContext* ctx)
             rt_fail("persistent ray world buffers (out of video memory?)");
             break;
         }
-        if (g_rtVb == NULL || g_rtPosBuf == NULL || g_rtNrmBuf == NULL || g_rtRadBuf == NULL || g_rtOutBuf == NULL ||
+        if (g_rtVb == NULL || g_rtPosBuf == NULL || g_rtNrmBuf == NULL || g_rtRadBuf == NULL || g_rtOutBuf == NULL || g_rtCache == NULL ||
             g_rtLampsBuf == NULL || g_rtOutLBuf == NULL || g_rtOutBufB == NULL || g_rtOutLBufB == NULL || g_rtBlas == NULL ||
             g_rtBlasScratch == NULL || g_rtInst == NULL || g_rtTlas == NULL || g_rtTlasScratch == NULL)
         {
             rt_fail("D3D12 buffers (out of video memory?)");
             break;
         }
-        // ray pass: t0 TLAS, t1 positions, t2 normals, t3 vertices (sun-shadow flags), u0 output, b0 constants (root
-        // descriptors, no heaps)
+        // ray pass: t0 TLAS, t1 positions, t2 normals, t3 vertices (sun-shadow flags), t4..t6, u0 output, u1 lamp output,
+        // u2 light memory, b0 constants (root descriptors, no heaps)
         std::vector<char> cso;
         if (!rt_read_binary("mgsvcs_shaders\\rt_vis_cs.cso", &cso))
         {
             rt_fail("mgsvcs_shaders\\rt_vis_cs.cso missing (built by tools\\build_plugin.bat with dxc)");
             break;
         }
-        D3D12_ROOT_PARAMETER rp[10] = {};
+        D3D12_ROOT_PARAMETER rp[11] = {};
         for (int i = 0; i < 7; ++i)
         {
             rp[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -632,8 +646,10 @@ static int rt_init(ID3D11DeviceContext* ctx)
         rp[8].Descriptor.ShaderRegister = 1;
         rp[9].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         rp[9].Constants.Num32BitValues = 16;
+        rp[10].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+        rp[10].Descriptor.ShaderRegister = 2;
         D3D12_ROOT_SIGNATURE_DESC rsd = {};
-        rsd.NumParameters = 10;
+        rsd.NumParameters = 11;
         rsd.pParameters = rp;
         ID3DBlob* rsBlob = NULL;
         ID3DBlob* rsErr = NULL;
@@ -774,8 +790,27 @@ static int rt_init(ID3D11DeviceContext* ctx)
                 SUCCEEDED(dev->CreateUnorderedAccessView(g_rtResTex[i], NULL, &g_rtResUav[i])) &&
                 SUCCEEDED(dev->CreateShaderResourceView(g_rtResTex[i], NULL, &g_rtResSrv[i]));
         }
+        for (int i = 0; i < 2 && resOk; ++i)
+        {
+            D3D11_TEXTURE2D_DESC td = {};
+            td.Width = g_rtHw;
+            td.Height = g_rtHh;
+            td.MipLevels = 1;
+            td.ArraySize = 1;
+            td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            td.SampleDesc.Count = 1;
+            td.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+            if (!(SUCCEEDED(dev->CreateTexture2D(&td, NULL, &g_rtAmbCapTex[i])) &&
+                SUCCEEDED(dev->CreateUnorderedAccessView(g_rtAmbCapTex[i], NULL, &g_rtAmbCapUav[i])) &&
+                SUCCEEDED(dev->CreateShaderResourceView(g_rtAmbCapTex[i], NULL, &g_rtAmbCapSrv[i]))))
+            {
+                g_rtAmbCapTex[0] = NULL;   // capture off: the bounce reads the light as before (no hard failure)
+            }
+        }
+        g_rtAmbCapCs = g_rtAmbCapTex[0] != NULL ? (ID3D11ComputeShader*)rt_compile11(dev, "rt_rad_cs.hlsl", "cs_5_0", "AMB_CAP") : NULL;
+        g_rtAmbCapCb = rt_cb11(dev, 16);
         g_rtResolveCs = resOk ? (ID3D11ComputeShader*)rt_compile11(dev, "rt_resolve_cs.hlsl", "cs_5_0", NULL) : NULL;
-        g_rtResolveCb = rt_cb11(dev, 32);
+        g_rtResolveCb = rt_cb11(dev, 48);
         g_rtPrepCs = (ID3D11ComputeShader*)rt_compile11(dev, "rt_prep_cs.hlsl", "cs_5_0", NULL);
         g_rtRadCs = (ID3D11ComputeShader*)rt_compile11(dev, "rt_rad_cs.hlsl", "cs_5_0", NULL);
         g_rtPackCs = (ID3D11ComputeShader*)rt_compile11(dev, "rt_pack_cs.hlsl", "cs_5_0", NULL);
@@ -1498,6 +1533,7 @@ static void rt_kick(ID3D11DeviceContext* ctx, LONG k, UINT bytes, int same)
         g_rtCl->SetComputeRootUnorderedAccessView(7, g_rtOutBuf->GetGPUVirtualAddress());
         g_rtCl->SetComputeRootUnorderedAccessView(8, g_rtOutLBuf->GetGPUVirtualAddress());
         g_rtCl->SetComputeRoot32BitConstants(9, 16, consts, 0);
+        g_rtCl->SetComputeRootUnorderedAccessView(10, g_rtCache->GetGPUVirtualAddress());
         g_rtCl->Dispatch((g_rtHw + 7) / 8, (g_rtHh + 7) / 8, 1);
         // edge-aware a-trous denoiser (rt_denoise_cs.hlsl): steps 1, 2, 4; shadows only in the first two (sharp edges)
         ID3D12Resource* finM = g_rtOutBuf;
@@ -1792,6 +1828,111 @@ static void rt_after_blit(ID3D11DeviceContext* ctx)
 
 // Near-field pass (amb_after_draw), after its CS and before its blur; b2 scene, b10 sky object, b13 sizes, s0 linear clamp are
 // bound by the caller. Writes g_rtResSrv (B, R) for the blur; returns 0 (the blur reads the near field's own) when it did not run.
+// An SRV of the resource behind a render target view (Fox's light buffers: a 4-entry cache), NULL when none.
+static ID3D11ShaderResourceView* rt_rtv_srv(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv)
+{
+    ID3D11ShaderResourceView* found = NULL;
+    if (rtv == NULL)
+    {
+        return NULL;
+    }
+    ID3D11Resource* res = NULL;
+    rtv->GetResource(&res);
+    for (int i = 0; i < 4 && res != NULL; ++i)
+    {
+        if (g_rtFoxAmbRes[i] == res)
+        {
+            found = g_rtFoxAmbSrv[i];
+            break;
+        }
+    }
+    if (found == NULL && res != NULL)
+    {
+        ID3D11Device* dev = NULL;
+        ctx->GetDevice(&dev);
+        ID3D11ShaderResourceView* srv = NULL;
+        if (dev != NULL && SUCCEEDED(dev->CreateShaderResourceView(res, NULL, &srv)))
+        {
+            int slot = (int)(g_rtFoxAmbNext++ % 4);
+            gi_release((IUnknown**)&g_rtFoxAmbSrv[slot]);
+            g_rtFoxAmbRes[slot] = res;   // identity only (the SRV holds the reference)
+            g_rtFoxAmbSrv[slot] = srv;
+            found = srv;
+        }
+        gi_release((IUnknown**)&dev);
+    }
+    gi_release((IUnknown**)&res);
+    return found;
+}
+
+// ADR-0044 B1 fix: at Fox's ambient upsample, phase 0 right before our ambient pass draws, phase 1 right after it: Fox's ambient
+// and our change to it at the ray pixels (rt_rad_cs.hlsl AMB_CAP), so rt_radiance can undo our change for the bounce. The light
+// buffer is unbound from the output merger while it is read and bound back after.
+static void rt_amb_cap(ID3D11DeviceContext* ctx, int phase)
+{
+    if (phase == 0)
+    {
+        g_rtAmbCapOk = 0;
+    }
+    if (!g_rtLive || !g_rtBounce || g_rtFailed || !g_rtReady || g_rtAmbCapCs == NULL || g_rtAmbCapCb == NULL ||
+        g_rtAmbCapTex[0] == NULL)
+    {
+        return;
+    }
+    ID3D11RenderTargetView* oldRtv[8] = {};
+    ID3D11DepthStencilView* oldDsv = NULL;
+    ctx->OMGetRenderTargets(8, oldRtv, &oldDsv);
+    ID3D11ShaderResourceView* light = rt_rtv_srv(ctx, oldRtv[0]);
+    if (light != NULL)
+    {
+        ID3D11ComputeShader* oldCs = NULL;
+        ID3D11ClassInstance* oldInst[16];
+        UINT oldInstN = 16;
+        ID3D11Buffer* oldCb[2] = { NULL, NULL };   // b12, b13
+        ID3D11ShaderResourceView* oldSrv[2] = { NULL, NULL };
+        ID3D11UnorderedAccessView* oldUav = NULL;
+        ID3D11ShaderResourceView* null2[2] = { NULL, NULL };
+        ID3D11UnorderedAccessView* nullUav = NULL;
+        ctx->CSGetShader(&oldCs, oldInst, &oldInstN);
+        ctx->CSGetConstantBuffers(12, 2, oldCb);
+        ctx->CSGetShaderResources(0, 2, oldSrv);
+        ctx->CSGetUnorderedAccessViews(0, 1, &oldUav);
+        ctx->OMSetRenderTargets(0, NULL, NULL);
+        float cb[4] = { (float)phase, 0.0f, 0.0f, 0.0f };
+        ctx->UpdateSubresource(g_rtAmbCapCb, 0, NULL, cb, 0, 0);
+        ID3D11Buffer* cbs[2] = { g_rtAmbCapCb, g_rtSizeCb };   // b12 phase, b13 sizes (first row)
+        ID3D11ShaderResourceView* in2[2] = { light, phase != 0 ? g_rtAmbCapSrv[0] : NULL };
+        ctx->CSSetShader(g_rtAmbCapCs, NULL, 0);
+        ctx->CSSetConstantBuffers(12, 2, cbs);
+        ctx->CSSetShaderResources(0, 2, in2);
+        ctx->CSSetUnorderedAccessViews(0, 1, &g_rtAmbCapUav[phase != 0 ? 1 : 0], NULL);
+        ctx->Dispatch((g_rtHw + 7) / 8, (g_rtHh + 7) / 8, 1);
+        ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
+        ctx->CSSetShaderResources(0, 2, null2);
+        ctx->CSSetShader(oldCs, oldInstN > 0 ? oldInst : NULL, oldInstN);
+        ctx->CSSetConstantBuffers(12, 2, oldCb);
+        ctx->CSSetShaderResources(0, 2, oldSrv);
+        ctx->CSSetUnorderedAccessViews(0, 1, &oldUav, NULL);
+        ctx->OMSetRenderTargets(8, oldRtv, oldDsv);
+        gi_release((IUnknown**)&oldCs);
+        for (UINT i = 0; i < oldInstN && i < 16; ++i)
+        {
+            gi_release((IUnknown**)&oldInst[i]);
+        }
+        gi_release((IUnknown**)&oldCb[0]);
+        gi_release((IUnknown**)&oldCb[1]);
+        gi_release((IUnknown**)&oldSrv[0]);
+        gi_release((IUnknown**)&oldSrv[1]);
+        gi_release((IUnknown**)&oldUav);
+        g_rtAmbCapOk = phase != 0;
+    }
+    for (int i = 0; i < 8; ++i)
+    {
+        gi_release((IUnknown**)&oldRtv[i]);
+    }
+    gi_release((IUnknown**)&oldDsv);
+}
+
 static int rt_resolve(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth, ID3D11ShaderResourceView* normal,
     ID3D11ShaderResourceView* nfB, ID3D11ShaderResourceView* nfR, ID3D11ShaderResourceView* skyMap, UINT hw, UINT hh, int atmoSky)
 {
@@ -1800,43 +1941,20 @@ static int rt_resolve(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth,
     {
         return 0;
     }
-    float cb[8] = { g_rtShowE[0], g_rtShowE[1], g_rtShowE[2], g_rtShowE[3], g_rtReach, skyMap != NULL ? 1.0f : 0.0f,
-        atmoSky ? 1.0f : 0.0f, atmoSky ? g_atmoTakeover : 0.0f };   // z: the model sky (t11), w: physical takeover
+    // nfB / nfR NULL: stand-alone (ADR-0044 B1), the ray-traced GI without the voxel band (rt_resolve_cs.hlsl g_rtP2.x)
+    // Stand-alone always takes over (ambient = the rays' bounce + the sky they see): multiplying Fox's ambient by a ratio
+    // against the open sky darkened shelters twice, since Fox's sheltered ambient (probes) is already darker (B1 test: dark
+    // places far too dark).
+    const int alone = nfB == NULL || nfR == NULL;
+    float cb[12] = { g_rtShowE[0], g_rtShowE[1], g_rtShowE[2], g_rtShowE[3], g_rtReach, skyMap != NULL ? 1.0f : 0.0f,
+        atmoSky ? 1.0f : 0.0f, alone ? 1.0f : (atmoSky ? g_atmoTakeover : 0.0f),   // z: the model sky (t11), w: takeover
+        alone ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f };
     // Fox's ambient for the takeover: the light buffer its ambient upsample just drew (render target 0). It is unbound from the
     // output merger while this pass reads it (a resource bound as a target cannot be read), and bound back after.
     ID3D11RenderTargetView* oldRtv[8] = {};
     ID3D11DepthStencilView* oldDsv = NULL;
     ctx->OMGetRenderTargets(8, oldRtv, &oldDsv);
-    ID3D11ShaderResourceView* foxAmb = NULL;
-    if (oldRtv[0] != NULL)
-    {
-        ID3D11Resource* res = NULL;
-        oldRtv[0]->GetResource(&res);
-        for (int i = 0; i < 4 && res != NULL; ++i)
-        {
-            if (g_rtFoxAmbRes[i] == res)
-            {
-                foxAmb = g_rtFoxAmbSrv[i];
-                break;
-            }
-        }
-        if (foxAmb == NULL && res != NULL)
-        {
-            ID3D11Device* dev = NULL;
-            ctx->GetDevice(&dev);
-            ID3D11ShaderResourceView* srv = NULL;
-            if (dev != NULL && SUCCEEDED(dev->CreateShaderResourceView(res, NULL, &srv)))
-            {
-                int slot = (int)(g_rtFoxAmbNext++ % 4);
-                gi_release((IUnknown**)&g_rtFoxAmbSrv[slot]);
-                g_rtFoxAmbRes[slot] = res;   // identity only (the SRV holds the reference)
-                g_rtFoxAmbSrv[slot] = srv;
-                foxAmb = srv;
-            }
-            gi_release((IUnknown**)&dev);
-        }
-        gi_release((IUnknown**)&res);
-    }
+    ID3D11ShaderResourceView* foxAmb = rt_rtv_srv(ctx, oldRtv[0]);
     if (foxAmb == NULL)
     {
         cb[7] = 0.0f;   // no Fox ambient to divide by: reshape only
@@ -1954,25 +2072,27 @@ static void rt_radiance(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* albe
     ID3D11ClassInstance* oldInst[16];
     UINT oldInstN = 16;
     ID3D11Buffer* oldCb = NULL;
-    ID3D11ShaderResourceView* oldSrv[2] = { NULL, NULL };
+    ID3D11ShaderResourceView* oldSrv[3] = { NULL, NULL, NULL };
     ID3D11UnorderedAccessView* oldUav = NULL;
-    ID3D11ShaderResourceView* in2[2] = { albedo, diffuse };
-    ID3D11ShaderResourceView* null2[2] = { NULL, NULL };
+    // t2: our ambient change of this frame undone (rt_amb_cap), so the bounce reads the light as the game made it
+    ID3D11ShaderResourceView* in2[3] = { albedo, diffuse, g_rtAmbCapOk ? g_rtAmbCapSrv[1] : NULL };
+    ID3D11ShaderResourceView* null2[3] = { NULL, NULL, NULL };
     ID3D11UnorderedAccessView* nullUav = NULL;
+    g_rtAmbCapOk = 0;
     ctx->CSGetShader(&oldCs, oldInst, &oldInstN);
     ctx->CSGetConstantBuffers(13, 1, &oldCb);
-    ctx->CSGetShaderResources(0, 2, oldSrv);
+    ctx->CSGetShaderResources(0, 3, oldSrv);
     ctx->CSGetUnorderedAccessViews(0, 1, &oldUav);
     ctx->CSSetShader(g_rtRadCs, NULL, 0);
     ctx->CSSetConstantBuffers(13, 1, &g_rtSizeCb);   // x,y half res, z,w full res (its first row)
-    ctx->CSSetShaderResources(0, 2, in2);
+    ctx->CSSetShaderResources(0, 3, in2);
     ctx->CSSetUnorderedAccessViews(0, 1, &g_rtInUav[s][2], NULL);
     ctx->Dispatch((g_rtHw + 7) / 8, (g_rtHh + 7) / 8, 1);
     ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
-    ctx->CSSetShaderResources(0, 2, null2);
+    ctx->CSSetShaderResources(0, 3, null2);
     ctx->CSSetShader(oldCs, oldInstN > 0 ? oldInst : NULL, oldInstN);
     ctx->CSSetConstantBuffers(13, 1, &oldCb);
-    ctx->CSSetShaderResources(0, 2, oldSrv);
+    ctx->CSSetShaderResources(0, 3, oldSrv);
     ctx->CSSetUnorderedAccessViews(0, 1, &oldUav, NULL);
     gi_release((IUnknown**)&oldCs);
     for (UINT i = 0; i < oldInstN && i < 16; ++i)
@@ -1982,6 +2102,7 @@ static void rt_radiance(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* albe
     gi_release((IUnknown**)&oldCb);
     gi_release((IUnknown**)&oldSrv[0]);
     gi_release((IUnknown**)&oldSrv[1]);
+    gi_release((IUnknown**)&oldSrv[2]);
     gi_release((IUnknown**)&oldUav);
 }
 

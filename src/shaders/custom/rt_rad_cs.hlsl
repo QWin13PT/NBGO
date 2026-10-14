@@ -2,15 +2,45 @@
 // pass to read where its rays land. Run at Fox's lighting combine (all of this frame's light is in the diffuse buffer then:
 // ambient, sun, moon, lamps): radiance = albedo x diffuse light, in Fox's diffuse-light units (the same units as the voxel
 // band's lit grid, voxel_light_cs.hlsl). Same pixel grid as rt_prep_cs.hlsl (half-res pixel id reads full-res id * 2 + 1).
-// t0 albedo, t1 diffuse light (Fox's combine inputs t8, t9); b13 sizes (x,y half res, z,w full res); u0 radiance.
+// t0 albedo, t1 diffuse light (Fox's combine inputs t8, t9), t2 our ambient change undone (AMB_CAP); b13 sizes (x,y half res,
+// z,w full res); u0 radiance.
 
 cbuffer cMgsvcsRt : register(b13)
 {
     float4 g_size;
 };
 
+#ifdef AMB_CAP
+// ADR-0044 B1 fix (black, blinking dark places): Fox's ambient light at the same half-res samples right before our ambient pass
+// changes it (phase 0, u0 = before) and the change itself right after (phase 1, t1 = before, u0 = before - after). The radiance
+// below adds it back, so the bounce reads every surface's light as the game lit it (sun, lamps, its own ambient) and not our
+// darkened shade: without this, each frame's darker shade darkened the next frame's bounce until dark places went black.
+// t0 the diffuse light buffer (render target 0 at Fox's ambient upsample), b12 x = phase.
+cbuffer cMgsvcsCap : register(b12)
+{
+    float4 g_cap;
+};
+Texture2D<float4> g_light : register(t0);
+Texture2D<float4> g_before : register(t1);
+RWTexture2D<float4> g_capOut : register(u0);
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= uint2(g_size.xy)))
+    {
+        return;
+    }
+    int2 px = clamp(int2(id.xy) * 2 + 1, int2(0, 0), int2(g_size.zw) - 1);
+    float3 L = g_light.Load(int3(px, 0)).rgb;
+    L = all(L == L) && all(abs(L) < 1e4) ? L : 0.0;
+    float3 o = g_cap.x < 0.5 ? L : g_before.Load(int3(id.xy, 0)).rgb - L;
+    g_capOut[id.xy] = float4(o, 1.0);
+}
+#else
 Texture2D<float4> g_albedo : register(t0);
 Texture2D<float4> g_diffuse : register(t1);
+Texture2D<float4> g_ambDelta : register(t2);   // AMB_CAP phase 1 of this frame (0 when not captured): our ambient change undone
 RWTexture2D<float4> g_out : register(u0);
 
 [numthreads(8, 8, 1)]
@@ -21,7 +51,8 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     }
     int2 px = clamp(int2(id.xy) * 2 + 1, int2(0, 0), int2(g_size.zw) - 1);
-    float3 r = g_albedo.Load(int3(px, 0)).rgb * g_diffuse.Load(int3(px, 0)).rgb;
+    float3 r = g_albedo.Load(int3(px, 0)).rgb * max(g_diffuse.Load(int3(px, 0)).rgb + g_ambDelta.Load(int3(id.xy, 0)).rgb, 0.0);
     r = all(r == r) && all(abs(r) < 1e4) ? max(r, 0.0) : 0.0;
     g_out[id.xy] = float4(r, 1.0);
 }
+#endif

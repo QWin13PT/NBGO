@@ -886,13 +886,13 @@ static void menu_draw_ui(void)
             if (g_rtLive)
             {
                 bool lt = g_rtLight != 0;
-                if (ImGui::Checkbox("Use the rays as sky light (voxel band)##rt", &lt))
+                if (ImGui::Checkbox("Use the rays as light (sky + bounce; voxel band optional)##rt", &lt))
                 {
                     g_rtLight = lt ? 1 : 0;
                 }
                 ImGui::SliderFloat("Ray light reach (m)##rt", &g_rtReach, 10.0f, 5000.0f, "%.0f");
                 ImGui::Text("Ray light applied: %s", GetTickCount() - g_rtResolveTick < 500 ? "yes" :
-                    "no (needs the voxel band: near-field traced ambient on)");
+                    "no (waiting for the first ray results)");
                 ImGui::Text("Ambient factor vs Fox: median %.2f (10%%: %.2f, 90%%: %.2f) over %.0f%% of the screen",
                     (double)g_rtAmbStats[1], (double)g_rtAmbStats[0], (double)g_rtAmbStats[2], (double)(g_rtAmbStats[3] * 100.0f));
                 menu_help("How much the ambient light is multiplied compared with the game's own (1 = unchanged). With physical "
@@ -1016,29 +1016,30 @@ static void menu_draw_ui(void)
                 ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.3f, 1.0f), "RAY TRACING FAILED - nothing ray-traced is running. Restart the "
                     "game to retry; details below.");
             }
-            if (g_rtLive && strcmp(g_rtStatus, "off") == 0 && !g_rtFailed && (g_vxFailed || !g_vxLive || !g_vxEnable))
+            if (g_rtLive && strcmp(g_rtStatus, "off") == 0 && !g_rtFailed && !g_vxEnable)
             {
-                ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "Ray tracing is WAITING: it needs the voxel world, which is %s.",
-                    g_vxFailed ? "disabled (its buffers could not be created; see the log; restart the game)" :
-                    (!g_vxEnable ? "off in the INI ([voxel_gi] enable = 1)" : "switched off (Lighting model > Voxel world)"));
+                // ADR-0044 B1: the voxel world itself is no longer needed, only its sorting of Fox's vertex shaders
+                ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "Ray tracing is WAITING: [voxel_gi] enable = 0 in the INI, "
+                    "and the ray triangles use the voxel code's sorting of the game's shaders. Set it to 1 and restart.");
             }
             ImGui::TextWrapped("Ray tracing: %s", g_rtStatus);
             if (g_rtLive && g_rtLight)
             {
-                menu_help("Sky light from the rays: each point gets the share of Fox's sky it really sees through the scene's "
-                    "triangles, from the direction it sees it, plus the voxel band's bounce light. Where the ray result does not "
-                    "belong to the point any more (fast turns, moving things), the voxel band's own value is used for that pixel.");
+                menu_help("Light from the rays: each point gets the share of the sky it really sees through the scene's "
+                    "triangles, from the direction it sees it, plus the light of the surfaces its rays land on (bounce). With the "
+                    "voxel band on, it fills pixels the rays have no result for; without it (ADR-0044 B1, the default) those pixels "
+                    "take their neighbours' result, or the game's ambient. Light > Global illumination: RAY TRACED sets this up.");
             }
             menu_help("ADR-0042 step 1b. Real hardware ray tracing (DXR) on the RTX, beside the game's own renderer: every frame "
                 "the scene's triangles go into a ray tracing structure and rays look for open sky from every pixel. Shown in "
-                "grey (white = open sky, black = covered; blue = sky) over the image. Test only: the lighting does not use it "
-                "yet. Needs the voxel world on. The first switch-on stutters once; the timing line shows its cost.");
+                "grey (white = open sky, black = covered; blue = sky) over the image. With 'use the rays as light' the shade "
+                "uses it. The first switch-on stutters once; the timing line shows its cost.");
         }
         if (lm_unified())
         {
             ImGui::SliderFloat("Contact band (m)##lm", &g_lmContactRadius, 0.25f, 5.0f, "%.2f");
             ImGui::Text("Screen-space GI reach used: %.2f m (your GI radius %.1f m)",
-                (double)lm_gi_radius(g_giRadius, GetTickCount() - g_nfRanTick < 500),
+                (double)lm_gi_radius(g_giRadius, GetTickCount() - g_nfRanTick < 500 || GetTickCount() - g_rtResolveTick < 500),
                 (double)g_giRadius);
             menu_help("Screen-space GI bounce and its AO only reach this far; beyond it the voxel band below owns ambient "
                 "light and bounce. Smaller = less double counting, larger = more screen-space detail.");

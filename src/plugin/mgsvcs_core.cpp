@@ -51,6 +51,7 @@ static void rt_sun_unbind(ID3D11DeviceContext* ctx);
 static void rt_lamp_bind(ID3D11DeviceContext* ctx);
 static void rt_lamp_unbind(ID3D11DeviceContext* ctx);
 static void rt_prep(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth, ID3D11ShaderResourceView* normal, UINT fw, UINT fh);
+static void rt_amb_cap(ID3D11DeviceContext* ctx, int phase);   // ADR-0044 B1: Fox's ambient around our ambient pass, for the bounce
 static void rt_after_execute(ID3D11DeviceContext* ctx);
 static void atmo_update(void);
 static void atmo_readback(ID3D11DeviceContext* ctx);
@@ -8359,8 +8360,9 @@ static void vg_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* const in4
     const UINT zero4[4] = { 0, 0, 0, 0 };
     int ptPix = pt_pixels_on();
     int nfOn = GetTickCount() - g_nfRanTick < 500;   // near-field ambient already holds the bounce up close
-    // ADR-0044: Bounce light off (GI off) means no bounce from either path; the gather still runs for the voxel reflections
-    int bounceOff = !g_giLive && !ptPix;
+    // ADR-0044: Bounce light off (GI off) means no bounce from either path; the gather still runs for the voxel reflections.
+    // B1: the ray-traced GI holds the bounce while it runs (no second bounce from the voxels)
+    int bounceOff = (!g_giLive && !ptPix) || GetTickCount() - g_rtResolveTick < 500;
     float p[4] = { (nfOn || bounceOff) ? 0.0f : g_vxGiIntensity,
         ptPix ? (g_vxPtReach > g_vxGiReach ? g_vxPtReach : g_vxGiReach) : g_vxGiReach,
         ptPix ? 1.0f : 0.0f, g_vxSsShare };
@@ -8795,7 +8797,9 @@ static int pt_pixels_on(void)
 
 static void combine_vx_params(float* params)
 {
-    params[32] = (g_vxLive && g_vxAoLive && GetTickCount() - g_densTick < 500) ? g_vxAoContact : 0.0f;
+    // screen-space AO kept as contact detail while a traced ambient runs: the voxel AO, or the ray-traced GI (ADR-0044 B1)
+    params[32] = ((g_vxLive && g_vxAoLive && GetTickCount() - g_densTick < 500) || GetTickCount() - g_rtResolveTick < 500) ?
+        g_vxAoContact : 0.0f;
     params[33] = pt_pixels_on() ? 1.0f : 0.0f;   // path-traced ambient: the gi term holds the ambient (contact AO applies to it)
     params[34] = 0.0f;
     params[35] = 0.0f;
@@ -8938,7 +8942,8 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         if (giRun)
         {
             params[0] = g_giIntensity;
-            params[1] = lm_gi_radius(g_giRadius, GetTickCount() - g_nfRanTick < 500);   // Unified: contact band while the voxel band runs
+            // Unified: contact band while a traced ambient (the voxel band, or the ray-traced GI, ADR-0044 B1) owns the rest
+            params[1] = lm_gi_radius(g_giRadius, GetTickCount() - g_nfRanTick < 500 || GetTickCount() - g_rtResolveTick < 500);
             params[2] = g_giThickness;
             params[3] = g_giExp;
             params[4] = g_giBackface;
@@ -9856,6 +9861,36 @@ static int vx_prepare(ID3D11Device* dev)
     return 1;
 }
 
+// ADR-0044 B1: the ray triangles of one G-buffer draw when the voxel world is off or not ready (its re-issue is where they are
+// normally streamed): Fox's VS once more with the private cVSScene that outputs world - E (vx_cam needs only Fox's camera upload,
+// not the voxel grid), streamed out, nothing rasterized. GS-less draws only, as in the voxel path.
+static void rt_only_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffer* foxVsCb, UINT count, UINT instances,
+    UINT start, INT base, UINT startInstance, void* issue, int instanced)
+{
+    VxCam* cam = foxVsCb != NULL ? vx_cam(ctx, foxVsCb) : NULL;
+    if (cam == NULL)
+    {
+        return;
+    }
+    ID3D11RasterizerState* rs = NULL;
+    ID3D11GeometryShader* oldGs = NULL;
+    D3D11_RASTERIZER_DESC rd = {};
+    rd.CullMode = D3D11_CULL_BACK;   // a NULL state is the default (back-face culling)
+    ctx->RSGetState(&rs);
+    if (rs != NULL)
+    {
+        rs->GetDesc(&rd);
+    }
+    ctx->GSGetShader(&oldGs, NULL, NULL);
+    const int kind = vx_vs_dynamic(t_lastVs) ? 3 : (rd.CullMode == D3D11_CULL_NONE ? 2 : 1);
+    ctx->VSSetConstantBuffers(2, 1, &cam->scene);
+    rt_stream_draw(ctx, dev, cam->E, kind, issue, instanced, count, instances, start, base, startInstance);
+    ctx->VSSetConstantBuffers(2, 1, &foxVsCb);
+    ctx->GSSetShader(oldGs, NULL, 0);
+    gi_release((IUnknown**)&oldGs);
+    gi_release((IUnknown**)&rs);
+}
+
 // Called after Fox's own DrawIndexed(Instanced). Cheap early outs first; the rest only for meshes of the G-buffer pass.
 static void vx_after_draw(ID3D11DeviceContext* ctx, UINT count, UINT instances, UINT start, INT base, UINT startInstance,
     void* issue, int instanced)
@@ -9865,7 +9900,9 @@ static void vx_after_draw(ID3D11DeviceContext* ctx, UINT count, UINT instances, 
     ID3D11Device* dev = NULL;
     ID3D11HullShader* hs = NULL;
     int nrt = 0;
-    if (!g_vxLive || g_vxFailed || issue == NULL || g_origPSSet == NULL || t_lastVsCtx != ctx || t_lastVs == NULL ||
+    const int vxOn = g_vxLive && !g_vxFailed;
+    const int rtTris = g_rtLive && !g_rtFailed;   // ADR-0044 B1: the ray triangles do not need the voxel world
+    if (!(vxOn || rtTris) || issue == NULL || g_origPSSet == NULL || t_lastVsCtx != ctx || t_lastVs == NULL ||
         t_lastPsCtx != ctx || t_lastPs == NULL || !vx_is_static_vs(t_lastVs))
     {
         return;
@@ -9881,7 +9918,11 @@ static void vx_after_draw(ID3D11DeviceContext* ctx, UINT count, UINT instances, 
         ctx->HSGetShader(&hs, NULL, NULL);
         ID3D11Buffer* oldVsCb = NULL;
         ctx->VSGetConstantBuffers(2, 1, &oldVsCb);
-        VxCam* cam = dev != NULL && vx_prepare(dev) && vx_ensure(dev) ? vx_cam(ctx, oldVsCb) : NULL;
+        VxCam* cam = vxOn && dev != NULL && vx_prepare(dev) && vx_ensure(dev) ? vx_cam(ctx, oldVsCb) : NULL;
+        if (cam == NULL && rtTris && hs == NULL && dev != NULL)
+        {
+            rt_only_draw(ctx, dev, oldVsCb, count, instances, start, base, startInstance, issue, instanced);
+        }
         ID3D11GeometryShader* gs = (cam != NULL && hs == NULL) ? vx_get_gs(dev, t_lastVs) : NULL;
         if (cam != NULL && hs == NULL && gs == NULL)
         {
@@ -10058,6 +10099,7 @@ static size_t g_ambSceneNext = 0;
 static __declspec(thread) int t_inAmb = 0;
 static ID3D11ComputeShader* g_nfCs = NULL;        // voxel_nf_cs.hlsl
 static ID3D11ComputeShader* g_nfBlurCs = NULL;    // voxel_nf_blur_cs.hlsl
+static ID3D11ComputeShader* g_rtFillBlurCs = NULL;   // voxel_nf_blur_cs.hlsl FILL_HOLES: the ray-traced GI on its own (ADR-0044 B1)
 static ID3D11PixelShader* g_ambNfMulPs = NULL;    // voxel_ao_apply_ps.hlsl AMB_NF_MUL
 static ID3D11PixelShader* g_ambNfAddPs = NULL;    // voxel_ao_apply_ps.hlsl AMB_NF_ADD
 static ID3D11BlendState* g_ambAddBlend = NULL;
@@ -10166,6 +10208,10 @@ static int amb_prepare(ID3D11Device* dev)
         D3D11_BLEND_DESC ad = {};
         g_nfCs = gi_compile_cs(dev, "voxel_nf_cs.hlsl", none);
         g_nfBlurCs = gi_compile_cs(dev, "voxel_nf_blur_cs.hlsl", none);
+        {
+            const D3D_SHADER_MACRO fill[2] = { { "FILL_HOLES", "1" }, { NULL, NULL } };
+            g_rtFillBlurCs = gi_compile_cs(dev, "voxel_nf_blur_cs.hlsl", fill);
+        }
         g_inCreateMagenta = 1;
         if (mb != NULL && g_origCreatePs != NULL)
         {
@@ -10551,8 +10597,12 @@ static void amb_after_draw(ID3D11DeviceContext* ctx)
         menu_mode_marker(ctx);   // ADR-0040 U2: every frame, all modes (the voxel passes below may be off)
         snap_light_buffer(ctx, "UPSAMPLE");   // ADR-0040 U2b: Fox's ambient, before our passes
     }
-    if (!g_vxLive || !(g_vxAoLive || g_vxGiLive || (g_llsLive > 0 && g_llsVoxel > 0.0f)) || g_ambFailed || t_inAmb || g_ambUpPs == NULL || t_lastPsCtx != ctx || t_lastPs != g_ambUpPs ||
-        g_vxSrv == NULL || g_origPSSet == NULL)
+    // the voxel passes, and / or the ray-traced GI on its own (ADR-0044 B1: no voxel band; rt_resolve stand-alone), and / or the
+    // atmosphere's sky model, which the sky dome, clouds, fog and sunlight colour read (it is computed here, nowhere else)
+    const int vxWork = g_vxLive && (g_vxAoLive || g_vxGiLive || (g_llsLive > 0 && g_llsVoxel > 0.0f)) && g_vxSrv != NULL;
+    const int rtWork = g_rtLive && g_rtLight && !g_rtFailed;
+    if (!(vxWork || rtWork || g_atmoSkyOn) || g_ambFailed || t_inAmb || g_ambUpPs == NULL || t_lastPsCtx != ctx ||
+        t_lastPs != g_ambUpPs || g_origPSSet == NULL)
     {
         return;
     }
@@ -10587,8 +10637,13 @@ static void amb_after_draw(ID3D11DeviceContext* ctx)
     ctx->GetDevice(&dev);
     if (depth != NULL && scene != NULL && dev != NULL && amb_prepare(dev) && amb_ensure_targets(dev, fw, fh))
     {
-        const int ao = g_vxAoLive && normal != NULL;
+        const int ao = vxWork && g_vxAoLive && normal != NULL;
         const int nf = ao && g_nfLive && !g_nfFailed && nf_ensure(dev, (fw + 1) / 2, (fh + 1) / 2);
+        // ADR-0044 B1: without the voxel band the ray result goes through its own resolve + hole-filling blur into the band's
+        // blurred targets, and the band's apply pass (mix 0: Fox's ambient x the ray ratio) puts it on the light buffer
+        const int rtOnly = !nf && rtWork && normal != NULL && !g_nfFailed && g_rtFillBlurCs != NULL &&
+            nf_ensure(dev, (fw + 1) / 2, (fh + 1) / 2);
+        int rtApplied = 0;
         ProfQuery apq;
         int apr = prof_begin(ctx, PROF_VXAO, &apq);
         // --- compute: density volume, rays, blur ---
@@ -10628,16 +10683,19 @@ static void amb_after_draw(ID3D11DeviceContext* ctx)
         {
             srv[i] = NULL;
         }
-        srv[3] = g_vxDynSrv;
-        srv[4] = g_vxSrv;
-        ctx->CSSetShaderResources(0, 6, srv);
-        ctx->CSSetConstantBuffers(2, 1, &scene);
-        ctx->CSSetShader(g_aoDensCs, NULL, 0);
-        ctx->CSSetUnorderedAccessViews(0, 1, &g_densUav, NULL);
-        ctx->Dispatch(128 / 4, 64 / 4, 768 / 4);
-        ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
-        ctx->CSSetShaderResources(0, 6, nullSrv);
-        g_densTick = GetTickCount();
+        if (vxWork)
+        {
+            srv[3] = g_vxDynSrv;
+            srv[4] = g_vxSrv;
+            ctx->CSSetShaderResources(0, 6, srv);
+            ctx->CSSetConstantBuffers(2, 1, &scene);
+            ctx->CSSetShader(g_aoDensCs, NULL, 0);
+            ctx->CSSetUnorderedAccessViews(0, 1, &g_densUav, NULL);
+            ctx->Dispatch(128 / 4, 64 / 4, 768 / 4);
+            ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
+            ctx->CSSetShaderResources(0, 6, nullSrv);
+            g_densTick = GetTickCount();
+        }
         // ADR-0030 extended stage 3: the model sky (Hillaire LUTs) matched to Fox's sky map, for the sky light below
         const int atmoSky = atmo_sky_run(ctx, (g_skyMapSrv != NULL && g_skyObjCopy != NULL &&
             GetTickCount() - g_skyCapTick < 500) ? g_skyMapSrv : NULL, g_aoSmp) && atmo_sky_for_light();
@@ -10719,6 +10777,49 @@ static void amb_after_draw(ID3D11DeviceContext* ctx)
                 log_core("mgsvcs_core: near-field ambient ran (first)");
             }
         }
+        else if (rtOnly)
+        {
+            // ADR-0044 B1: the ray-traced GI (sky + bounce) without the voxel band
+            ID3D11Buffer* oldCb10 = NULL;
+            ID3D11UnorderedAccessView* nullUav2[2] = { NULL, NULL };
+            ID3D11ShaderResourceView* oldHi[4] = { NULL, NULL, NULL, NULL };   // t6..t9 (the resolve uses t6 and t9)
+            ID3D11UnorderedAccessView* oldUav2 = NULL;                        // u1 (the caller saves u0 only)
+            const int skyOk = g_skyMapSrv != NULL && g_skyObjCopy != NULL && GetTickCount() - g_skyCapTick < 500;
+            ctx->CSGetConstantBuffers(10, 1, &oldCb10);
+            ctx->CSGetShaderResources(6, 4, oldHi);
+            ctx->CSGetUnorderedAccessViews(1, 1, &oldUav2);
+            ctx->CSSetConstantBuffers(2, 1, &scene);
+            ctx->CSSetConstantBuffers(10, 1, &g_skyObjCopy);
+            ctx->CSSetConstantBuffers(13, 1, &g_aoSizeCb);
+            ctx->CSSetSamplers(0, 1, &g_aoSmp);
+            if (rt_resolve(ctx, depth, normal, NULL, NULL, skyOk ? g_skyMapSrv : NULL, hw, hh, atmoSky))
+            {
+                srv[0] = depth;
+                srv[1] = normal;
+                srv[2] = g_rtResSrv[0];
+                srv[3] = g_rtResSrv[1];
+                srv[4] = NULL;
+                srv[5] = NULL;
+                ctx->CSSetConstantBuffers(2, 1, &scene);
+                ctx->CSSetConstantBuffers(13, 1, &g_aoSizeCb);
+                ctx->CSSetShaderResources(0, 6, srv);
+                ctx->CSSetShader(g_rtFillBlurCs, NULL, 0);
+                ctx->CSSetUnorderedAccessViews(0, 2, &g_nfUav[2], NULL);
+                ctx->Dispatch((hw + 7) / 8, (hh + 7) / 8, 1);
+                ctx->CSSetUnorderedAccessViews(0, 2, nullUav2, NULL);
+                ctx->CSSetShaderResources(0, 6, nullSrv);
+                rtApplied = 1;
+            }
+            ctx->CSSetConstantBuffers(10, 1, &oldCb10);
+            ctx->CSSetShaderResources(6, 4, oldHi);
+            ctx->CSSetUnorderedAccessViews(1, 1, &oldUav2, NULL);
+            gi_release((IUnknown**)&oldCb10);
+            for (int i = 0; i < 4; ++i)
+            {
+                gi_release((IUnknown**)&oldHi[i]);
+            }
+            gi_release((IUnknown**)&oldUav2);
+        }
         else if (ao)
         {
         // rays
@@ -10782,7 +10883,8 @@ static void amb_after_draw(ID3D11DeviceContext* ctx)
         gi_release((IUnknown**)&oldUav);
 
         // --- graphics: multiply the ambient in the two light buffers ---
-        if (ao)
+        const int nfApply = nf || rtApplied;   // the band's blurred targets hold the light to apply
+        if (ao || rtApplied)
         {
             ID3D11InputLayout* oldLayout = NULL;
             D3D_PRIMITIVE_TOPOLOGY oldTopo = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
@@ -10809,15 +10911,20 @@ static void amb_after_draw(ID3D11DeviceContext* ctx)
             ctx->PSGetShaderResources(0, 2, oldPsSrv);
             ctx->PSGetConstantBuffers(12, 1, &oldPsCb[0]);
             ctx->PSGetConstantBuffers(13, 1, &oldPsCb[1]);
-            psSrv[0] = nf ? g_nfSrv[2] : g_aoSrv[1];
+            psSrv[0] = nfApply ? g_nfSrv[2] : g_aoSrv[1];
             psSrv[1] = depth;
             ID3D11ShaderResourceView* oldPsSrv2 = NULL;
             ctx->PSGetShaderResources(2, 1, &oldPsSrv2);
-            if (nf)
+            if (nfApply)
             {
-                float na[8] = { r[86], r[87], 0.7f, 0.0f, g_nfMix, g_vxAoStrength, 0.0f, 0.0f };
+                // the stand-alone ray result is a ratio on Fox's ambient (mix 0, full strength)
+                float na[8] = { r[86], r[87], 0.7f, 0.0f, nf ? g_nfMix : 0.0f, nf ? g_vxAoStrength : 1.0f, 0.0f, 0.0f };
                 ctx->UpdateSubresource(g_nfApplyCb, 0, NULL, na, 0, 0);
                 newCb12 = g_nfApplyCb;
+            }
+            if (nfApply)
+            {
+                rt_amb_cap(ctx, 0);   // ADR-0044 B1: Fox's ambient before our change (the ray bounce reads the light without it)
             }
             ctx->IASetInputLayout(NULL);
             ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -10829,7 +10936,7 @@ static void amb_after_draw(ID3D11DeviceContext* ctx)
             ctx->PSSetShaderResources(0, 2, psSrv);
             ctx->PSSetConstantBuffers(12, 1, &newCb12);
             ctx->PSSetConstantBuffers(13, 1, &newCb13);
-            if (nf)
+            if (nfApply)
             {
                 // ambient = Fox x lerp(R, T, mix) [multiply]  +  mix x H [add]
                 ctx->PSSetShaderResources(2, 1, &g_nfSrv[3]);
@@ -10838,7 +10945,7 @@ static void amb_after_draw(ID3D11DeviceContext* ctx)
                 {
                     rawDraw(ctx, 3, 0);
                 }
-                if (g_nfMix > 0.0f)
+                if (nf && g_nfMix > 0.0f)
                 {
                     ctx->OMSetBlendState(g_ambAddBlend, NULL, 0xffffffff);
                     g_origPSSet(ctx, g_ambNfAddPs, NULL, 0);
@@ -10854,6 +10961,10 @@ static void amb_after_draw(ID3D11DeviceContext* ctx)
                 rawDraw(ctx, 3, 0);
             }
             gi_release((IUnknown**)&oldPsSrv2);
+            if (nfApply)
+            {
+                rt_amb_cap(ctx, 1);   // ... and our change, now that it is drawn
+            }
             ctx->PSSetConstantBuffers(12, 1, &oldPsCb[0]);
             ctx->PSSetConstantBuffers(13, 1, &oldPsCb[1]);
             ctx->PSSetShaderResources(0, 2, oldPsSrv);

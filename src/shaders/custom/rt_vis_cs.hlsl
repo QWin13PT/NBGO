@@ -3,7 +3,13 @@
 //   sky rays: cosine-weighted around the shading normal, mirrored above the geometric normal, closest hit; every triangle
 //             blocks. A ray that escapes brings sky (bent normal + visibility); a ray that lands on a surface visible in this
 //             frame brings the light leaving it (bounce: albedo x Fox's diffuse light, rt_rad_cs.hlsl); a ray that lands
-//             somewhere not visible is counted, and the resolve uses the voxel band's bounce for that share.
+//             somewhere not visible reads the light memory (below); only what was never seen is counted, and the resolve
+//             estimates that share.
+//   light memory (ADR-0044 B1 fix, after the human saw the tarp go dark when the sunlit ground left the screen): a world-space
+//             hash grid (u2) of the light leaving surfaces, written every pass by every visible pixel (cells 0.25 m near the
+//             camera, doubling with distance; one entry per cell and facing axis; blended 30 % per write) and read by rays
+//             that land off screen. Same idea as NVIDIA's spatially hashed radiance cache (SHaRC). Entries older than ~30 s
+//             are ignored.
 //   sun rays: toward the sun (or moon) inside a small cone (soft edges); only casters block (w = 1: static one-sided geometry).
 //             Leaves / grass cards and characters keep Fox's shadow-map shadows.
 //   lamp rays: the (up to) 4 lamps of the lamp memory (voxel_lamps_cs.hlsl) that light the point most, one shadow ray set each
@@ -11,7 +17,7 @@
 //             lamp among the 4 and keeps the darker of this and its screen-space / voxel shadow.
 // Compiled with dxc (cs_6_5) by tools/build_plugin.bat into mgsvcs_shaders/rt_vis_cs.cso; the root signature is built in code
 // (mgsvcs_rt.h): t0 TLAS, t1 positions, t2 normals, t3 vertices (flags), t4 radiance, t5 lamp memory, t6 persistent world
-// vertices, u0 output, u1 lamp output, b0 constants. TLAS instance 0 = this frame's triangles, instance 1 = the persistent world
+// vertices, u0 output, u1 lamp output, u2 light memory, b0 constants. TLAS instance 0 = this frame's triangles, instance 1 = the persistent world
 // (rt_world_cs.hlsl: static triangles kept while off screen). Vertex flag w: 1 one-sided static (blocks every ray), 2 two-sided
 // static (leaf / grass cards: each ray that crosses one is blocked with probability g_leaf, a stand-in for the texture cut-out
 // until the ray tracer reads Fox's leaf textures), 3 skinned characters (block sky rays; sun / lamp rays only with g_charCast).
@@ -29,6 +35,7 @@ StructuredBuffer<float4> g_lamps : register(t5); // lamp memory: 128 entries x 6
 StructuredBuffer<float4> g_tab : register(t6);   // persistent ray world vertices (rt_world_cs.hlsl): TLAS instance 1
 RWStructuredBuffer<uint4> g_out : register(u0);
 RWStructuredBuffer<uint4> g_outLamp : register(u1);   // xy used (zw 0: shareable format)
+RWStructuredBuffer<uint4> g_cache : register(u2);     // light memory: x key (0 = empty), y (r, g) half, z (b, 0) half, w pass
 
 cbuffer Params : register(b0)
 {
@@ -142,9 +149,11 @@ bool Caster(uint inst, uint prim, uint rayKey)
 //   leaves solid (g_leaf = 1), no bounce : stop at the first hit, everything opaque (the fast original query)
 //   leaves solid, bounce on             : nearest hit, everything opaque (bounce needs where the ray landed)
 //   leaves letting rays through         : every crossed triangle checked one by one (the slow one)
-bool SkyRayHit(RayDesc ray, uint rayKey, bool needT, out float tHit)
+bool SkyRayHit(RayDesc ray, uint rayKey, bool needT, out float tHit, out uint hitInst, out uint hitPrim)
 {
     tHit = 0.0;
+    hitInst = 0;
+    hitPrim = 0;
     if (g_leaf >= 0.999)
     {
         if (!needT)
@@ -162,6 +171,8 @@ bool SkyRayHit(RayDesc ray, uint rayKey, bool needT, out float tHit)
             return false;
         }
         tHit = qc.CommittedRayT();
+        hitInst = qc.CommittedInstanceIndex();
+        hitPrim = qc.CommittedPrimitiveIndex();
         return true;
     }
     RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> q;
@@ -183,6 +194,8 @@ bool SkyRayHit(RayDesc ray, uint rayKey, bool needT, out float tHit)
         return false;
     }
     tHit = q.CommittedRayT();
+    hitInst = q.CommittedInstanceIndex();
+    hitPrim = q.CommittedPrimitiveIndex();
     return true;
 }
 
@@ -190,6 +203,93 @@ uint Pack2(float a, float b)
 {
     return f32tof16(a) | (f32tof16(b) << 16);
 }
+
+// ---- light memory (u2) ----
+static const uint kCacheCap = 1u << 20;   // entries (16 MB); mgsvcs_rt.h kRtCacheCap
+static const uint kCacheProbe = 8u;
+static const uint kCacheMaxAge = 1800u;   // passes (~30 s)
+
+// Key of the cell holding world point pw (absolute) seen at distance dist, on a surface facing n.
+uint CacheKey(float3 pw, float3 n, float dist)
+{
+    uint level = (uint)clamp(ceil(log2(max(dist / 8.0, 1.0))), 0.0, 9.0);
+    float size = 0.25 * exp2((float)level);
+    int3 c = int3(floor(pw / size));
+    float3 an = abs(n);
+    uint axis = an.x >= an.y && an.x >= an.z ? 0u : (an.y >= an.z ? 1u : 2u);
+    float comp = axis == 0u ? n.x : (axis == 1u ? n.y : n.z);
+    uint face = axis * 2u + (comp < 0.0 ? 1u : 0u);
+    uint k = HashU((uint)c.x * 73856093u ^ HashU((uint)c.y * 19349663u ^ HashU((uint)c.z * 83492791u ^ (level * 8u + face))));
+    return k | 1u;   // never 0 (= empty)
+}
+
+void CacheWrite(uint key, float3 L)
+{
+    uint oldest = 0xffffffffu;
+    uint oldAge = 0u;
+    for (uint p = 0u; p < kCacheProbe; ++p)
+    {
+        uint slot = (key + p * 2654435761u) & (kCacheCap - 1u);
+        uint prev;
+        InterlockedCompareExchange(g_cache[slot].x, 0u, key, prev);
+        if (prev == 0u || prev == key)
+        {
+            uint4 e = g_cache[slot];
+            if (prev == key && g_seed - e.w < kCacheMaxAge)
+            {
+                L = lerp(float3(f16tof32(e.y & 0xffffu), f16tof32(e.y >> 16), f16tof32(e.z & 0xffffu)), L, 0.3);
+            }
+            g_cache[slot].yzw = uint3(Pack2(L.r, L.g), Pack2(L.b, 0.0), g_seed);
+            return;
+        }
+        uint age = g_seed - g_cache[slot].w;
+        if (age > oldAge)
+        {
+            oldAge = age;
+            oldest = slot;
+        }
+    }
+    if (oldest != 0xffffffffu && oldAge >= kCacheMaxAge)
+    {
+        g_cache[oldest] = uint4(key, Pack2(L.r, L.g), Pack2(L.b, 0.0), g_seed);   // reuse a stale entry
+    }
+}
+
+bool CacheRead(uint key, out float3 L)
+{
+    L = 0.0;
+    for (uint p = 0u; p < kCacheProbe; ++p)
+    {
+        uint4 e = g_cache[(key + p * 2654435761u) & (kCacheCap - 1u)];
+        if (e.x == key)
+        {
+            if (g_seed - e.w >= kCacheMaxAge)
+            {
+                return false;
+            }
+            L = float3(f16tof32(e.y & 0xffffu), f16tof32(e.y >> 16), f16tof32(e.z & 0xffffu));
+            return all(L == L);
+        }
+        if (e.x == 0u)
+        {
+            return false;
+        }
+    }
+    return false;
+}
+
+// Normal of the hit triangle (instance 0 = this frame's triangles, 1 = the persistent world), facing back along the ray.
+float3 HitNormal(uint inst, uint prim, float3 d)
+{
+    float3 a = inst == 0u ? g_vb[prim * 3u].xyz : g_tab[prim * 3u].xyz;
+    float3 b = inst == 0u ? g_vb[prim * 3u + 1u].xyz : g_tab[prim * 3u + 1u].xyz;
+    float3 c = inst == 0u ? g_vb[prim * 3u + 2u].xyz : g_tab[prim * 3u + 2u].xyz;
+    float3 n = cross(b - a, c - a);
+    float l = length(n);
+    n = l > 1e-12 ? n / l : -d;
+    return dot(n, d) > 0.0 ? -n : n;
+}
+
 
 void Frame(float3 n, out float3 t, out float3 b)
 {
@@ -263,6 +363,16 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 bent = 0.0;
     float3 H = 0.0;
     float unseen = 0.0;
+    // this pixel's light into the light memory (rays of later passes that land here while it is off screen read it)
+    float3 camW = camE.xyz + g_E;
+    if (camOk)
+    {
+        float3 L0 = g_rad[i].rgb;
+        if (all(L0 == L0) && all(L0 >= 0.0) && all(L0 < 6e4))
+        {
+            CacheWrite(CacheKey(P.xyz + g_E, gn, dist), L0);
+        }
+    }
     for (uint r = 0; r < g_rays; ++r)
     {
         float2 u = Sample2(id.xy, r);
@@ -280,7 +390,8 @@ void main(uint3 id : SV_DispatchThreadID)
         ray.TMax = 1e5;
         uint rayKey = HashU(i * 7919u + r * 104729u + g_seed * 15485863u);
         float tHit;
-        bool hit = SkyRayHit(ray, rayKey, camOk, tHit);
+        uint hitInst, hitPrim;
+        bool hit = SkyRayHit(ray, rayKey, camOk, tHit, hitInst, hitPrim);
         if (!hit)
         {
             vis += 1.0;
@@ -289,7 +400,18 @@ void main(uint3 id : SV_DispatchThreadID)
         else if (camOk)
         {
             bool seen;
-            float3 L = HitRadiance(o + d * tHit, rows0, rows1, rows2, proj, c28fs, camE.xyz, seen);
+            float3 hp = o + d * tHit;
+            float3 L = HitRadiance(hp, rows0, rows1, rows2, proj, c28fs, camE.xyz, seen);
+            if (!seen)
+            {
+                // off screen: the light memory, if this surface was seen in the last ~30 s
+                float3 Lc;
+                if (CacheRead(CacheKey(hp + g_E, HitNormal(hitInst, hitPrim, d), length(hp + g_E - camW)), Lc))
+                {
+                    L = Lc;
+                    seen = true;
+                }
+            }
             H += L;
             unseen += seen ? 0.0 : 1.0;
         }

@@ -41,6 +41,46 @@ band, so it stops too until step B decouples the ray triangle collection from th
 switch and the water's own preset are for the water work to add (same table). Verified offline: build with /WX, and
 `tests\emu\run_ui_emu.bat` renders every page with the game's font (`captures/results/ui_*.png`). In game: UNVERIFIED.
 
+**Amendment 2026-10-13, step B1 (human: "ok, start B1"): ray-traced GI without the voxels.** Step B tests one physical chain
+(sun / moon -> air -> clouds -> fog -> direct sun + GI, GI = sky light + bounce from the same rays). B1, built:
+- The ray result no longer needs the voxel band: with the band off, `rt_resolve` runs stand-alone (`rt_resolve_cs.hlsl`
+  g_rtP2.x): pixels without a matching ray result are neutral and a hole-filling variant of the band's blur
+  (`voxel_nf_blur_cs.hlsl` FILL_HOLES, weights x fade) fills them from valid neighbours; the band's apply pass puts
+  Fox's ambient x the ray ratio on the light buffer (mix 0). Bounce of rays that land off screen is estimated from the
+  on-screen hits of the same pixel (x (1 - vis) / seen-hit share, at most 4; HYPOTHESIS, checked in B3).
+- The ray triangles no longer need the voxel world: when it is off or its buffers are missing, `rt_only_draw` streams each
+  G-buffer draw on its own (only the voxel code's vertex-shader sorting, `[voxel_gi] enable = 1`, is still used).
+- While the ray GI runs: the screen-space GI keeps only the contact band, GTAO keeps its contact share, the voxel RTGI bounce
+  is zeroed (its gather still feeds the voxel reflections).
+- The atmosphere's sky model is computed in the ambient pass even with every voxel and ray layer off (before, it silently
+  stopped with them, and the sky dome, clouds, fog and sunlight colour with it).
+- Menu: Light > Global illumination OFF / SCREEN-SPACE / RAY TRACED (key `bounce_light`, 2 = rays). RAY TRACED turns on the
+  ray test, ray light, ray bounce and the persistent ray world; it is offered only with the developer tools on, and the page
+  preset never picks it, until the B4 verdict.
+Sky colour and brightness: unchanged in B1 (Fox's sky map, or the matched model sky with its own switch); clouds into the sky
+light and the sun's real strength are B2 / B3. Built with /WX, shaders checked with fxc, deployed; in game: UNVERIFIED.
+
+B1 human test 2026-10-13 (screenshots: a tarp shelter): darker under roofs as intended, but (1) the effect vanished while the
+camera turned or the player ran and came back when still, (2) tilting the camera up turned the tarp's underside nearly black
+("like it's screen-spaced"). Causes: (1) the 2-frame-old ray result was searched at the same screen position, so any camera
+motion broke the match; (2) the bounce of rays that land off screen was only estimated from on-screen hits, and looking up
+took the sunlit ground off screen. Fixes (built, not yet deployed): (1) the resolve reprojects each point with the ray frame's
+camera (the positions' extra row) before the 3x3 match; pixels still without a result (moving characters) take a wider,
+depth-agnostic average of their surroundings in the FILL_HOLES blur; (2) a world-space light memory in the ray pass
+(`rt_vis_cs.hlsl` u2, 16 MB, like NVIDIA's SHaRC): every visible pixel writes the light leaving it into a hashed cell
+(0.25 m near, doubling with distance, per facing axis, blended), rays that land off screen read it (30 s lifetime), so bounce
+no longer depends on what is on screen as long as the surface was seen recently.
+
+Second test 2026-10-14: turning was fixed except at the screen edges (distracting in dark places), and parts of the image went
+black and blinked. Log: the ray factor sometimes 0 over the whole screen. Causes: (a) feedback: the bounce read each surface's
+light after our ambient change, so a darker shade made the next frame's bounce darker, down to black in dark places (the
+light memory kept the darkened values); (b) the ratio on Fox's ambient darkened shelters twice (Fox's probe ambient is already
+darker there); (c) newly visible screen-edge strips had no result and fell back to Fox's brighter ambient. Fixes (deployed
+2026-10-14, untested): (a) Fox's ambient is captured right before and after our ambient pass (`rt_rad_cs.hlsl` AMB_CAP) and
+the bounce radiance adds our change back (the rays bring the light as the game made it: no feedback); (b) stand-alone mode
+always takes over (ambient = the rays' bounce + the sky they see, in Fox's units); (c) the FILL_HOLES blur searches rings
+16..128 half-res pixels out for pixels still without a result. RAY TRACED also turns on the denoiser.
+
 ---
 
 ## ADR-0043 — Footprints and tracks: a world contact map from Fox's motion pass, pressed into the G-buffer before lighting
@@ -113,7 +153,7 @@ Change the values where the game reads them, before the renderer sizes anything 
 
 ---
 
-## ADR-0042 — Photo mode / trainer: IGCS-style code hooks in our plugin, menu in the game's own UI style
+## ADR-0042 — Photo mode / trainer: IGCS-style code hooks in our plugin, menu in the game's own UI style
 
 Date: 2026-10-11. Status: accepted (human asked for it: photo mode with time of day, weather, DOF, free camera, in a menu styled like the game's).
 

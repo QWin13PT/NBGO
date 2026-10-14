@@ -5,8 +5,17 @@
 //   R = (H + S) / FoxSky(N)                same ratio as the near field, H = the near field's bounce from lit voxels
 //   T = vis                                what the apply pass uses for the specular share and the "mix" slider
 // The ray result is a few frames old (the D3D12 pass runs on a submitted frame): it is only used where it belongs to the same
-// surface point, found by comparing world positions over a 3x3 neighbourhood (a few cm, scaled with distance). Elsewhere
-// (fast turns, moving things, newly visible surfaces) the near-field values pass through unchanged. No history, no smear.
+// surface point, found by comparing world positions over a 3x3 neighbourhood (a few cm, scaled with distance) around where
+// the point was on screen in the frame the rays were traced for (reprojected with that frame's camera, the extra row of t5;
+// ADR-0044 B1 fix: without it every turn moved the points out of the window and the light vanished until the camera
+// stopped). Elsewhere (moving things, newly visible surfaces) the near-field values pass through unchanged. No history,
+// no smear.
+//
+// Stand-alone (ADR-0044 B1, g_rtP2.x = 1): the ray-traced GI without the voxel band. There are no near-field inputs: pixels
+// without a ray result are neutral (R = 1, fade 0: Fox's ambient), and the blur after this (FILL_HOLES) fills them from valid
+// neighbours. Rays that hit surfaces this frame does not see bring no light by themselves, so the bounce of those is estimated
+// from the ones it does see: H x (1 - vis) / (share of rays that hit a seen surface), at most x4 (HYPOTHESIS: off-screen
+// surfaces are lit about like the on-screen ones the same pixel's rays reach; to be checked against the offline reference, B3).
 //
 // t0 depth, t1 Fox G-buffer normal, t2 near-field B raw (H, T), t3 near-field R raw (R, fade), t4 ray result (bent normal
 // octahedral xy, sky visibility z (-1 = sky), sun visibility w), t5 the ray pass's positions (world - E_rt, distance), t9 Fox's sky map; s0 linear clamp;
@@ -26,6 +35,7 @@ cbuffer cMgsvcsRtResolve : register(b12)
     float4 g_rtE;
     float4 g_rtP;   // x reach (m), y sky map valid, z sky light from the model, w physical takeover (0 = Fox's ambient reshaped,
                     // 1 = ambient = our bounce + the physical sky through the rays; Fox's ambient only where there is no data)
+    float4 g_rtP2;  // x 1 = stand-alone (no near-field inputs, ADR-0044 B1), yzw unused
 };
 cbuffer cMgsvcsGi : register(b13)
 {
@@ -92,8 +102,9 @@ void main(uint3 id : SV_DispatchThreadID)
     {
         return;
     }
-    float4 B = g_nfB[id.xy];
-    float4 R = g_nfR[id.xy];
+    const bool alone = g_rtP2.x > 0.5;
+    float4 B = alone ? float4(0.0, 0.0, 0.0, 1.0) : g_nfB[id.xy];
+    float4 R = alone ? float4(1.0, 1.0, 1.0, 0.0) : g_nfR[id.xy];
     int2 px = clamp(int2(id.xy) * 2 + 1, int2(0, 0), int2(g_size.zw) - 1);
     float d = g_depth.Load(int3(px, 0));
     if (d > 0.0 && g_rtE.w > 0.5)
@@ -104,7 +115,30 @@ void main(uint3 id : SV_DispatchThreadID)
         float3 v = float3((clip - g_scene[28].xy) * proj.xy * vz, vz);
         float dist = length(v);
         float3 pnow = ToWorldDir(v) + (float3(g_scene[8].w, g_scene[9].w, g_scene[10].w) - g_rtE.xyz);
-        // the same surface point in the (older) ray result: nearest stored position in a 3x3 window
+        // where this point was in the frame the rays were traced for: its camera is the extra row of the positions (rt_prep_cs)
+        int2 c0 = int2(id.xy);
+        {
+            uint hr = (uint)g_size.y;
+            float4 r8 = g_rtPos[uint2(1, hr)];
+            float4 r9 = g_rtPos[uint2(2, hr)];
+            float4 r10 = g_rtPos[uint2(3, hr)];
+            float4 pj = g_rtPos[uint2(4, hr)];
+            float4 c28 = g_rtPos[uint2(5, hr)];
+            float4 ce = g_rtPos[uint2(6, hr)];
+            if (ce.w > 0.5 && c28.z > 0.0)
+            {
+                float3 dd = pnow - ce.xyz;
+                float3 vv = dd.x * r8.xyz + dd.y * r9.xyz + dd.z * r10.xyz;   // world -> that frame's view (orthonormal rows)
+                if (vv.z > 0.01)
+                {
+                    float2 cl = vv.xy / (pj.xy * vv.z) + c28.xy;
+                    float2 pf = float2((cl.x * 0.5 + 0.5) * c28.z, (0.5 - cl.y * 0.5) * c28.w);
+                    float2 hq = (pf - 1.0) * 0.5 + 0.5;
+                    c0 = all(abs(hq) < 1e6) ? int2(floor(hq)) : c0;
+                }
+            }
+        }
+        // the same surface point in the (older) ray result: nearest stored position in a 3x3 window around it
         float tol = 0.03 + 0.01 * dist;
         float best = tol;
         int2 bq = int2(-1, -1);
@@ -114,7 +148,11 @@ void main(uint3 id : SV_DispatchThreadID)
             [unroll]
             for (int ox = -1; ox <= 1; ++ox)
             {
-                int2 q = clamp(int2(id.xy) + int2(ox, oy), int2(0, 0), int2(g_size.xy) - 1);
+                int2 q = c0 + int2(ox, oy);
+                if (any(q < 0) || any(q >= int2(g_size.xy)))
+                {
+                    continue;
+                }
                 float4 P = g_rtPos[q];
                 float e = P.w > 0.0 ? length(P.xyz - pnow) : 1e9;
                 if (e < best)
@@ -148,6 +186,11 @@ void main(uint3 id : SV_DispatchThreadID)
                 float2 hrg = Unpack2(o.z);
                 float2 hbu = Unpack2(o.w);
                 float3 Hb = float3(hrg, hbu.x) + hbu.y * B.rgb / max(1.0 - B.a, 0.1);
+                if (alone)
+                {
+                    float seenHit = max(1.0 - vis - hbu.y, 0.0);
+                    Hb = float3(hrg, hbu.x) * (seenHit > 0.06 ? min((1.0 - vis) / seenHit, 4.0) : 1.0);
+                }
                 Hb = all(Hb == Hb) ? max(Hb, 0.0) : B.rgb;
                 float3 S = sky ? vis * SkyLight(OctDecode(Unpack2(o.x))) : 0.0;
                 float3 Rn = sky ? (Hb + S) / max(open, 1e-4) : vis.xxx;
