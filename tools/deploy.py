@@ -250,7 +250,7 @@ MENU_SAVED_KEYS = {
         "sky_colour", "fog_strength", "clear_air_haze", "game_fog_kept", "cloud_amount", "cloud_brightness", "water",
         "tone_curve", "anti_aliasing", "colour_grade", "status_text",
         # ADR-0047 film print
-        "film_print", "print_timing", "film_strength", "film_exposure", "film_flash", "film_saturation", "print_contrast",
+        "film_print", "filter_intensity", "print_timing", "film_strength", "film_exposure", "film_flash", "film_saturation", "print_contrast",
         "printer_red", "printer_green", "printer_blue", "game_contrast_kept", "halation", "film_grain", "halation_strength",
         "grain_amount",
     )},

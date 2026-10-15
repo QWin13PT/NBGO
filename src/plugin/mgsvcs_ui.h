@@ -38,6 +38,8 @@ struct UiRow
     int (*ok)(int);                // NULL, or whether a choice is possible here (e.g. DLAA off in the INI)
     const char* (*text)(void);     // NULL, or the value text of an action
     int def;                       // the choice at start-up before [ui] was applied (Reset page / Reset everything)
+    int (*shown)(void);            // NULL = always listed; else listed only while it returns 1 (e.g. a filter's Intensity)
+    float indent;                  // left indent of the label in pixels at 1080p (sub-options of the row above)
 };
 
 struct UiSlider
@@ -77,7 +79,9 @@ static const char* const kUiAa[] = { "GAME", "SMAA", "DLAA" };
 static const char* const kUiGi[] = { "OFF", "SCREEN-SPACE", "RAY TRACED" };
 static const char* const kUiAction[] = { "PRESS" };
 static const char* const kUiPreset[] = { "GAME", "ENHANCED" };
-static const char* const kUiFilm[] = { "OFF", "SUBTLE", "STRONG" };
+static const char* const kUiFilter[] = { "OFF", "80s MOVIE", "E3 2013" };
+static const char* const kUiIntensity[] = { "LOW", "MEDIUM", "HIGH" };
+static void ui_film_save_sliders(void);
 static const char* const kUiFixedAuto[] = { "FIXED", "AUTO" };
 
 static int ui_onoff(int live)
@@ -277,7 +281,7 @@ static UiRow g_uiWaterRows[] = {
         NULL, NULL, NULL, 0 },
 };
 
-// ---- IMAGE: tone curve, edges, the film print (ADR-0047) ----
+// ---- IMAGE: tone curve, edges, the filters (ADR-0047) ----
 // The old "Colour grade" row (grade v1: extra contrast / saturation) was archived 2026-10-14 (human): developer tools only.
 
 static UiRow g_uiImageRows[] = {
@@ -303,43 +307,52 @@ static UiRow g_uiImageRows[] = {
         NULL,
         [](int v) -> int { return v == 0 || (v == 1 && g_smaaEnable) || (v == 2 && g_dlaaEnable); },
         NULL, 0 },
-    { "film_print", "Film print",
-        "The look Kojima wanted for MGSV and had to cut in 2014: his \"80s movie filter\", which he also called the "
-        "\"Apocalypse Now filter\" (the game is set in 1984; the full-screen effect was too heavy for the consoles of the "
-        "time). This shows the game as if it were shot on Eastman Color Negative 5247, the film Vittorio Storaro shot "
-        "Apocalypse Now on, and projected from a Kodak 2383 cinema print. The print is built from Kodak's published "
-        "measurements; the negative is rebuilt from how 5247 is documented to behave (no data sheet survives online). "
-        "You get deep blacks, highlights that roll off softly, saturated reds and deeper greens. The game's own colour "
-        "grade for each area stays; the film supplies the contrast. Subtle: softer contrast, open shadows and gentler "
-        "colour. Strong: the print as measured, with deep blacks and saturated reds.", "low", kUiFilm, 3, -1,
+    { "film_print", "Filter",
+        "A look over the whole image. 80s MOVIE: the filter Kojima wanted for MGSV and had to cut in 2014, his \"80s movie "
+        "filter\" or \"Apocalypse Now filter\" (the full-screen effect was too heavy for the consoles of the time). The game "
+        "is shown as if shot on Eastman Color Negative 5247, the film Vittorio Storaro shot Apocalypse Now on, and "
+        "projected from a Kodak 2383 cinema print, built from Kodak's published measurements. E3 2013: the colours of the "
+        "June 2013 demo, before the release's warm desert tint: neutral light, deeper blue skies, a little more contrast. "
+        "The game's own colour grade for each area stays under both.", "low", kUiFilter, 3, -1,
         [](void) -> int { return film_available(); },
-        [](void) -> int { return film_look_get(); },
-        [](int v) { film_look_set(v); },
+        [](void) -> int { return film_filter_get(); },
+        [](int v) { film_filter_set(v); },
         NULL, NULL, NULL, 0 },
+    { "filter_intensity", "Intensity",
+        "How strong the filter is. 80s MOVIE: Low is the soft print at half strength, Medium the soft print (open shadows, "
+        "gentle colour), High the print as measured (deepest blacks, richest reds). E3 2013: how far the image goes "
+        "toward the demo's look.", "none", kUiIntensity, 3, -1,
+        [](void) -> int { return film_available(); },
+        [](void) -> int { return film_intensity_get(); },
+        [](int v) {
+            film_intensity_set(v);
+            ui_film_save_sliders();   // the film sliders this choice moved, so the next start does not undo it
+        },
+        NULL, NULL, NULL, 0, [](void) -> int { return film_filter_get() != 0; }, 24.0f },
     { "print_timing", "Print timing",
         "Film labs timed every scene of a print by hand. Auto does the same: each moment is printed about as bright as "
         "the game shows it, so nights stay dark and bright days are not blown out. Fixed: one exposure for everything, "
-        "as the negative was shot (dark scenes get much darker). Needs Film print.", "none", kUiFixedAuto, 2, -1,
+        "as the negative was shot (dark scenes get much darker). 80s MOVIE only.", "none", kUiFixedAuto, 2, -1,
         [](void) -> int { return film_available(); },
         [](void) -> int { return g_filmTiming ? 1 : 0; },
         [](int v) { g_filmTiming = v ? 1 : 0; },
-        NULL, NULL, NULL, 0 },
+        NULL, NULL, NULL, 0, [](void) -> int { return g_filmOn ? 1 : 0; }, 24.0f },
     { "halation", "Halation",
         "The soft red-orange glow film gives around bright lights, fire and the sun: light that passes the film, bounces "
-        "off its base and exposes the red layer a second time. 5247 had a black backing that kept it subtle. Needs Film "
-        "print.", "low", kUiOffOn, 2, -1,
+        "off its base and exposes the red layer a second time. 5247 had a black backing that kept it subtle. 80s "
+        "MOVIE only.", "low", kUiOffOn, 2, -1,
         [](void) -> int { return film_available(); },
         [](void) -> int { return g_filmHalOn ? 1 : 0; },
         [](int v) { g_filmHalOn = v ? 1 : 0; },
-        NULL, NULL, NULL, 0 },
+        NULL, NULL, NULL, 0, [](void) -> int { return g_filmOn ? 1 : 0; }, 24.0f },
     { "film_grain", "Film grain",
         "The fine moving texture of 35 mm film: the image is made of tiny dye clouds, strongest in the mid-tones. Drawn "
-        "after anti-aliasing so it stays sharp, and under the HUD. Changes 24 times a second, like film. Needs Film "
-        "print.", "low", kUiOffOn, 2, -1,
+        "after anti-aliasing so it stays sharp, and under the HUD. Changes 24 times a second, like film. 80s "
+        "MOVIE only.", "low", kUiOffOn, 2, -1,
         [](void) -> int { return film_available(); },
         [](void) -> int { return g_filmGrainOn ? 1 : 0; },
         [](int v) { g_filmGrainOn = v ? 1 : 0; },
-        NULL, NULL, NULL, 0 },
+        NULL, NULL, NULL, 0, [](void) -> int { return g_filmOn ? 1 : 0; }, 24.0f },
 };
 
 static UiSlider g_uiImageAdv[] = {
@@ -482,6 +495,20 @@ static void ui_save_slider(const UiSlider* sl)
     if (sl->aoDirty)
     {
         g_menuAoDirty = 1;
+    }
+}
+
+// Image > Intensity moves film sliders (strength, flashing, saturation, print contrast): save them with the choice,
+// or the slider values saved earlier would undo it at the next start (sliders are applied after rows).
+static void ui_film_save_sliders(void)
+{
+    for (int k = 0; k < UI_N(g_uiImageAdv); ++k)
+    {
+        const UiSlider* sl = &g_uiImageAdv[k];
+        if (sl->v == &g_filmStrength || sl->v == &g_filmFlash || sl->v == &g_filmInterlayer || sl->v == &g_filmPrintContrast)
+        {
+            ui_save_slider(sl);
+        }
     }
 }
 
@@ -884,7 +911,7 @@ static void ui_draw(void)
     }
     for (int i = 0; i < pg->nRows && n < 40; ++i)
     {
-        if (ui_avail(&pg->rows[i]) || g_uiDeveloper)
+        if ((ui_avail(&pg->rows[i]) || g_uiDeveloper) && (pg->rows[i].shown == NULL || pg->rows[i].shown()))
         {
             items[n++] = { UI_ROW, i };
         }
@@ -1025,7 +1052,7 @@ static void ui_draw(void)
             {
                 UiRow* r = &pg->rows[it.i];
                 const int av = ui_avail(r);
-                const ImU32 col = ui_row_frame(dl, p, w, rowH, s, sel, av, 0.0f, r->label);
+                const ImU32 col = ui_row_frame(dl, p, w, rowH, s, sel, av, r->indent, r->label);
                 if (r->count == 1)
                 {
                     ui_row_value(dl, p, w, rowH, s, col, !av ? "N/A" : (r->text != NULL ? r->text() : "PRESS"), 0);

@@ -13,7 +13,7 @@ import film_preview as fp  # noqa: E402
 import film_model as fm  # noqa: E402
 
 out, cap = sys.argv[1], sys.argv[2]
-stops = float(open(os.path.join(out, "film_gpu_%s.timing" % cap)).read())
+stops, log2avg = [float(v) for v in open(os.path.join(out, "film_gpu_%s.timing" % cap)).read().split()]
 raw = os.path.join(ROOT, "analysis", "raw")
 d = np.fromfile(os.path.join(out, "film_gpu_%s.rgba" % cap), np.uint8)
 w, h = d[:8].view(np.uint32)
@@ -68,4 +68,15 @@ Image.fromarray(np.round(grain * 255).astype(np.uint8)).save(
 ok_layers = 0.8 < ratio.min() and ratio.max() < 1.25 and dh[..., 0].mean() >= dh[..., 2].mean() - 1e-3
 print("    layers", "PASS" if ok_layers else "FAIL")
 if not ok_layers:
+    sys.exit(1)
+
+
+# E3 2013 filter: the game's shader vs tests/e3_preview.py e3_grade (full intensity)
+import e3_preview  # noqa: E402
+e3_gpu = load("film_gpu_e3")
+e3_ref = e3_preview.e3_grade(pre, strip, 2.0 ** log2avg)
+print("    meter average: GPU %.4f, Python %.4f" % (2.0 ** log2avg, e3_preview.meter_avg(img)))
+ee = np.abs(e3_gpu - e3_ref) * 255
+print("    E3 2013: GPU vs reference mean %.2f p99 %.1f max %.0f levels" % (ee.mean(), np.percentile(ee, 99), ee.max()))
+if not (ee.mean() < 1.0 and np.percentile(ee, 99) < 4):
     sys.exit(1)

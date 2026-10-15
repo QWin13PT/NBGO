@@ -190,7 +190,7 @@ int main(int argc, char** argv)
         FILE* tf = fopen((out + "/film_gpu_" + cap + ".timing").c_str(), "w");
         if (tf)
         {
-            fprintf(tf, "%.6f\n", v[0]);
+            fprintf(tf, "%.6f %.6f\n", v[0], v[2]);
             fclose(tf);
         }
         g_ctx->Unmap(st, 0);
@@ -278,6 +278,14 @@ int main(int argc, char** argv)
         printf("wrote %s\n", path.c_str());
     };
     save(ot, "film_gpu");
+
+    // 2b. the E3 2013 filter (g_film2.y = 1) at full intensity, then back to the film print for the next steps
+    fp[9] = 1.0f;
+    g_ctx->UpdateSubresource(filmCb, 0, nullptr, fp, 0, 0);
+    g_ctx->Draw(3, 0);
+    save(ot, "film_gpu_e3");
+    fp[9] = 0.0f;
+    g_ctx->UpdateSubresource(filmCb, 0, nullptr, fp, 0, 0);
 
     // 3. halation (F2): film_hal_cs.hlsl down + two blurs at the plugin's defaults, then the grade again with it
     const UINT qw = (W + 3) / 4, qh = (H + 3) / 4;

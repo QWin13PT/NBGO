@@ -74,6 +74,11 @@ static int film_available(void) { return 1; }
 static float g_filmTimingStrength = 0.6f;
 static int film_look_get(void) { return g_filmOn ? 1 : 0; }   // stand-in: SUBTLE
 static void film_look_set(int v) { g_filmOn = v > 0; }
+static volatile int g_e3On = 0;
+static int film_filter_get(void) { return g_filmOn ? 1 : (g_e3On ? 2 : 0); }
+static void film_filter_set(int v) { g_filmOn = v == 1; g_e3On = v == 2; }
+static int film_intensity_get(void) { return 1; }   // stand-in: MEDIUM
+static void film_intensity_set(int) {}
 #include "../../src/plugin/mgsvcs_ui.h"
 
 // ---- rasterizer: ImGui draw data -> RGB image (vertex colour x font atlas, alpha blend, clip rects) ----

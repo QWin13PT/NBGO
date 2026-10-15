@@ -72,7 +72,7 @@ cbuffer FilmParams : register(b12)
 {
     float4 g_film0;   // x strength (0..1), y exposure (stops), z Fox LUT contrast kept (0..1), w LUT size n
     float4 g_film1;   // x LUT min stops, y LUT range in stops, z table size, w timing on (0 / 1)
-    float4 g_film2;   // x halation strength (0 = off), yzw unused
+    float4 g_film2;   // x halation strength (0 = off), y filter: 0 = 80s movie print, 1 = E3 2013 grade; zw unused
 };
 
 // Halation colour: light bounced off the film base comes back through the bottom, red-sensitive layer first.
@@ -103,6 +103,54 @@ float3 film_fox_colour(float3 c, float3 fox)
         k[ch] = (sample_filterlut(hi.xxx)[ch] - sample_filterlut(lo.xxx)[ch]) / max(hi - lo, 1e-4);
     }
     return saturate(c + (fox - n) / max(k, 0.5));
+}
+
+// E3 2013 filter: the June 2013 demo's grade, fitted to the demo frame against a capture of the same spot in the game
+// (dof_cut_frame6242, 2026-10-15: mean CIELAB dE over sky / hills / canyon / cliff / path 18.5 -> 13.6; tests/e3_preview.py,
+// same maths): the game's per-area contrast without its colour tint, a cooler white balance, a "polarizer" on bright
+// pale blue (sky), warm colours pulled toward neutral (2026-10-15, human: shadows too warm; ground dE 12.4 -> 8.2), deep
+// shade darker and neutral (human: the floor; floor-shadow dE 13.9 -> 5.6),
+// a gentle S-curve. Weather and haze differences are not a grade and stay.
+static const float3 kE3Wb = float3(0.95, 1.0, 1.06);
+static const float kE3SCurve = 0.25;
+static const float kE3Sat = 1.04;
+static const float kE3PolSat = 2.0;
+static const float kE3PolDark = 0.55;
+static const float kE3WarmDesat = 0.6;   // warm (red over blue) colours lose this much chroma: the release's yellow light
+static const float kE3ShadeDark = 0.7;    // deep shade darker and neutral (the demo's floor shadows: less sky fill / haze)
+static const float2 kE3ShadeRb = float2(0.2, 0.28);   // deep shade: red gain, blue cut
+static const float2 kE3ShadeBand = float2(0.116, 0.696);   // "deep shade" = below this x the frame's average scene light
+static const float3 kFilmLuma709 = float3(0.2126, 0.7152, 0.0722);
+
+float3 film_srgb_encode(float3 x)
+{
+    x = saturate(x);
+    return x <= 0.0031308 ? x * 12.92 : 1.055 * pow(x, 1.0 / 2.4) - 0.055;
+}
+
+float3 e3_grade(float3 c)
+{
+    float3 n;
+    [unroll]
+    for (int ch = 0; ch < 3; ++ch)
+    {
+        n[ch] = dot(sample_filterlut(c[ch].xxx), kLumaWeights);
+    }
+    float3 lin = film_srgb_decode(n) * kE3Wb;
+    float lum = dot(lin, kFilmLuma709);
+    float w = saturate((lin.b - lin.r) / max(lin.b, 1e-4) * 3.0) * saturate(lum * 2.5 - 0.25);
+    float ratio = (lin.r - lin.b) / max(lin.r, 1e-4);
+    float warm = saturate(ratio * 2.0) * (1.0 - smoothstep(0.85, 0.97, ratio));   // near-pure orange (fire, lamps) keeps its colour
+    float sat = (kE3Sat + (kE3PolSat - 1.0) * w) * (1.0 - min(kE3WarmDesat * warm, 0.95));
+    lin = saturate((lum + (lin - lum) * sat) * (1.0 - kE3PolDark * w));
+    // deep shade, relative to the frame's average scene light (film_meter_cs.hlsl state z), so nights keep their shadows
+    float4 st = g_filmState.Load(int3(0, 0, 0));
+    float avgL = st.y > 0.5 ? exp2(st.z) : 0.259;
+    float sh = 1.0 - smoothstep(kE3ShadeBand.x, kE3ShadeBand.y, lum / max(avgL, 1e-5));
+    lin *= (1.0 - kE3ShadeDark * sh) * float3(1.0 + kE3ShadeRb.x * sh, 1.0, 1.0 - kE3ShadeRb.y * sh);
+    lin = saturate(lin);
+    float3 v = film_srgb_encode(lin);
+    return saturate(v + kE3SCurve * (v * v * (3.0 - 2.0 * v) - v));
 }
 
 float3 film_print(float3 c, float3 fox, float2 uv)
@@ -157,7 +205,7 @@ float4 main(float4 position : SV_Position) : SV_Target
 
     float3 rgb = sample_filterlut(c);
 #if MGSVCS_FILM
-    rgb = lerp(rgb, film_print(c, rgb, position.xy / size), saturate(g_film0.x));
+    rgb = lerp(rgb, g_film2.y > 0.5 ? e3_grade(c) : film_print(c, rgb, position.xy / size), saturate(g_film0.x));
 #endif
 
 #if !MGSVCS_FILM

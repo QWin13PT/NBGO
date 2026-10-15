@@ -127,6 +127,54 @@ static void film_look_set(int v)
     g_filmOn = 1;
 }
 
+// ---- Image > FILTERS: Filter (OFF / 80s MOVIE / E3 2013) and its Intensity (LOW / MEDIUM / HIGH) ----
+// 80s MOVIE intensity: LOW = the SUBTLE print at half strength, MEDIUM = the SUBTLE print, HIGH = the STRONG print.
+// E3 2013 intensity: how far the grade goes from the game's image (e3_grade in the grade copy).
+static volatile int g_e3On = 0;              // live: Filter = E3 2013
+static int g_e3Intensity = 1;
+static const float kE3Strength[3] = { 0.4f, 0.7f, 1.0f };
+
+static int film_filter_get(void)
+{
+    return g_filmOn ? 1 : (g_e3On ? 2 : 0);
+}
+
+static void film_filter_set(int v)
+{
+    const int ok = film_available();
+    g_filmOn = (v == 1 && ok) ? 1 : 0;
+    g_e3On = (v == 2 && ok) ? 1 : 0;
+}
+
+static int film_intensity_get(void)
+{
+    if (g_e3On)
+    {
+        return g_e3Intensity;
+    }
+    const int look = film_look_get();
+    if (look == 1)
+    {
+        return fabsf(g_filmStrength - 0.5f) < 0.01f ? 0 : (fabsf(g_filmStrength - 1.0f) < 0.01f ? 1 : -1);
+    }
+    return look == 2 && fabsf(g_filmStrength - 1.0f) < 0.01f ? 2 : -1;
+}
+
+static void film_intensity_set(int v)
+{
+    v = v < 0 ? 0 : (v > 2 ? 2 : v);
+    if (g_e3On)
+    {
+        g_e3Intensity = v;
+        return;
+    }
+    if (g_filmOn)
+    {
+        film_look_set(v == 2 ? 2 : 1);
+        g_filmStrength = v == 0 ? 0.5f : 1.0f;
+    }
+}
+
 // ---- worker: bakes the LUT and tables off the render thread ----
 
 struct FilmJob
@@ -389,6 +437,8 @@ static int film_create(ID3D11Device* dev)
     st.Width = st.Height = 1;
     st.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
     st.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+    static const float stZero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };   // y = 0: "no measurement yet" for the shaders
+    D3D11_SUBRESOURCE_DATA stInit = { stZero, 16, 0 };
     D3D11_BUFFER_DESC cb = {};
     cb.ByteWidth = 48;
     cb.Usage = D3D11_USAGE_DEFAULT;
@@ -400,7 +450,7 @@ static int film_create(ID3D11Device* dev)
         SUCCEEDED(dev->CreateShaderResourceView(g_filmLutTex, NULL, &g_filmLutSrv)) &&
         SUCCEEDED(dev->CreateTexture2D(&tab, NULL, &g_filmTabTex)) &&
         SUCCEEDED(dev->CreateShaderResourceView(g_filmTabTex, NULL, &g_filmTabSrv)) &&
-        SUCCEEDED(dev->CreateTexture2D(&st, NULL, &g_filmStateTex)) &&
+        SUCCEEDED(dev->CreateTexture2D(&st, &stInit, &g_filmStateTex)) &&
         SUCCEEDED(dev->CreateShaderResourceView(g_filmStateTex, NULL, &g_filmStateSrv)) &&
         SUCCEEDED(dev->CreateUnorderedAccessView(g_filmStateTex, NULL, &g_filmStateUav)) &&
         SUCCEEDED(dev->CreateBuffer(&cb, NULL, &g_filmCb)) && SUCCEEDED(dev->CreateBuffer(&cb32, NULL, &g_filmMeterCb)) &&
@@ -751,7 +801,7 @@ static void film_after_grade(ID3D11DeviceContext* ctx)
 
 // At the grade bind: the grade's input of THIS frame is already bound (Fox sets resources before the shader).
 // Meter it (print timing for this draw) and remember it for the halation.
-static void film_before_grade(ID3D11DeviceContext* ctx)
+static void film_before_grade(ID3D11DeviceContext* ctx, int e3)
 {
     ID3D11ShaderResourceView* image = NULL;
     ctx->PSGetShaderResources(g_bloomImageSlot, 1, &image);
@@ -770,7 +820,8 @@ static void film_before_grade(ID3D11DeviceContext* ctx)
     }
     g_filmImageW = w;
     g_filmImageH = h;
-    if (g_filmTiming && g_filmMeterCs != NULL && w >= 8 && h >= 8)
+    // E3 2013 needs the frame's average too (its deep-shade band); the film print only with timing on
+    if ((g_filmTiming || e3) && g_filmMeterCs != NULL && g_filmUpGen != 0 && w >= 8 && h >= 8)
     {
         const DWORD now = GetTickCount();
         float mp[8] = { g_filmTimingStrength, g_filmEase, (float)kFilmTabN, (float)kFilmCubeMin,
@@ -806,8 +857,10 @@ static ID3D11PixelShader* film_bind(ID3D11DeviceContext* ctx, ID3D11PixelShader*
         }
         gi_release((IUnknown**)&t_filmGrainRtv);
     }
-    if (!g_filmOn || !g_filmEnable || g_filmFailed || shader == NULL || g_bloomGradeOrigPs == NULL ||
-        (shader != g_bloomGradeOrigPs && shader != g_bloomGradeAltPs) || g_filmStrength <= 0.0f)
+    const int e3 = g_e3On && !g_filmOn;
+    const float strength = e3 ? kE3Strength[g_e3Intensity < 0 ? 0 : (g_e3Intensity > 2 ? 2 : g_e3Intensity)] : g_filmStrength;
+    if ((!g_filmOn && !e3) || !g_filmEnable || g_filmFailed || shader == NULL || g_bloomGradeOrigPs == NULL ||
+        (shader != g_bloomGradeOrigPs && shader != g_bloomGradeAltPs) || strength <= 0.0f)
     {
         return NULL;
     }
@@ -828,15 +881,15 @@ static ID3D11PixelShader* film_bind(ID3D11DeviceContext* ctx, ID3D11PixelShader*
         g_filmUpGen = g_filmDoneGen;
         ReleaseSRWLockShared(&g_filmLock);
     }
-    if (g_filmUpGen == 0)
+    if (g_filmUpGen == 0 && !e3)
     {
         return NULL;   // first bake still running (a fraction of a second after switching on)
     }
-    film_before_grade(ctx);
-    const int hal = film_halation(ctx);
-    float p[12] = { g_filmStrength, g_filmExposure, g_filmFoxContrast, (float)kFilmLutN, (float)kFilmCubeMin,
+    film_before_grade(ctx, e3);
+    const int hal = e3 ? 0 : film_halation(ctx);
+    float p[12] = { strength, g_filmExposure, g_filmFoxContrast, (float)kFilmLutN, (float)kFilmCubeMin,
         (float)(kFilmCubeMax - kFilmCubeMin), (float)kFilmTabN, g_filmTiming ? 1.0f : 0.0f, hal ? g_filmHalStrength : 0.0f,
-        0.0f, 0.0f, 0.0f };
+        e3 ? 1.0f : 0.0f, 0.0f, 0.0f };
     ctx->UpdateSubresource(g_filmCb, 0, NULL, p, 0, 0);
     ctx->PSGetShaderResources(20, 4, t_filmOldSrv);
     ctx->PSGetConstantBuffers(12, 1, &t_filmOldCb);
@@ -845,7 +898,7 @@ static ID3D11PixelShader* film_bind(ID3D11DeviceContext* ctx, ID3D11PixelShader*
     ctx->PSSetConstantBuffers(12, 1, &g_filmCb);
     t_filmPending = 1;
     t_filmCtx = ctx;
-    t_filmGrainArmed = g_filmGrainOn;
+    t_filmGrainArmed = g_filmGrainOn && !e3;   // grain belongs to the film print
     t_filmGrainCtx = ctx;
     if (g_filmLogged == 0)
     {
