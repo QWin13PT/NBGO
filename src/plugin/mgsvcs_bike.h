@@ -33,6 +33,12 @@ static float g_bikeTurnLatG = 1.0f;   // g: lateral acceleration a turn may reac
 static float g_bikeTurnLow = 0.47f;   // rad/s per m/s: low-speed turn rate from the steering geometry (35 deg, 1.5 m)
 static float g_bikeSlipFade = 3.0f;   // m/s: the slide removal fades in from 1 m/s up to this speed
 static int g_bikePushKey = VK_F1;     // write test: a forward shove of 4 m/s
+static int g_bikeSpawnProbe = 1;      // spawn recon (mgsvcs_bikespawn.h): its Lua module is loaded; acts only on the dev button
+// the spawn module (mgsvcs_bikespawn.h, needs the Lua bridge mgsvcs_hitlua.h) fills these in when it is compiled in;
+// without it the bike layer builds and runs, just without the spawn menu
+static void (*g_bikeSpawnMenuFn)(void) = NULL;       // developer tests: the spawn probe
+static void (*g_bikeSpawnMainMenuFn)(void) = NULL;   // main section: "Spawn the motorcycle"
+static int g_bsExtra = 1;             // [bike] extra: free roam loads the map's bike pack when installed (mgsvcs_bikespawn.h)
 static int g_bikeDevTests = 0;        // F1 push / Shift+F1 tip-over only when on (review: F1 by accident shoved the bike)
 static float g_bikeBrake = 8.0f;      // m/s^2 while S / left trigger is held and moving forward (0 = game brakes only)
 static int g_bikeRecon = 0;           // run the memory / input recon by itself once per session (no menu steps)
@@ -170,6 +176,8 @@ static void bike_ini_line(const char* line, const char* val)
     float f = (float)atof(val);
     int i = atoi(val);
     if (strstr(line, "enable")) g_bikeEnable = i != 0;
+    else if (strstr(line, "spawn_probe")) g_bikeSpawnProbe = i != 0;
+    else if (strstr(line, "extra")) g_bsExtra = i != 0;
     else if (strstr(line, "lean_gain")) g_bikeGain = f;
     else if (strstr(line, "lean_max")) g_bikeMaxDeg = f;
     else if (strstr(line, "lean_smooth")) g_bikeSmooth = f;
@@ -3617,6 +3625,10 @@ static void bike_body_menu(void)
         ImGui::TextDisabled("turn rate limit %.0f deg/s, slide removed %.1f m/s2", g_bikeOmegaMax * 57.2958f, g_bikeSideRemoved);
     }
     bike_check("Developer tests (F1 push, Shift+F1 tip-over)##bike", "dev_tests", &g_bikeDevTests);
+    if (g_bikeDevTests && g_bikeSpawnMenuFn != NULL)
+    {
+        g_bikeSpawnMenuFn();
+    }
 }
 
 static void bike_menu_section(void)
@@ -3627,6 +3639,10 @@ static void bike_menu_section(void)
         return;
     }
     menu_reset_button("bike");
+    if (g_bikeSpawnMainMenuFn != NULL)
+    {
+        g_bikeSpawnMainMenuFn();
+    }
     menu_about("The motorcycle (side project) leans into turns like a real bike, rider included: lean = "
         "atan(speed x turn rate / g). Only the drawing changes; the game's vehicle physics stay as they are.",
         "Bike and rider lean into corners, more at speed, upright when stopped.");

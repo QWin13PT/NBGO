@@ -670,3 +670,72 @@ bike-feel layer (cancel sideways slip, limit the turn rate by speed) by writing 
     old value paired the previous frame (legs a frame behind at speed).
   - bike position prediction: fixed 0.016 s -> measured frame time (smoothed).
   - physics / handling / hysteresis already use measured dt or seconds.
+
+## Extra vehicle: spawn recon (2026-10-15)
+
+Offline (free-roam packs extracted to `game_dumps/free/`, gitignored; `tools/fox2_dump.py`):
+- Free roam loads its vehicles INSIDE the mission pack (`f30010.fpkd` / `f30020.fpkd`, `*_item.fox2`), not from the
+  `veh_mc_*` packs: one `Vehicle2GameObject` (TppVehicle2, totalCount 22, realizedCount 3) + `TppVehicle2Parameter`
+  maxBodyTypeCount 4 + named `GameObjectLocator`s (veh_lv_0000.., veh_trc_0000..) + `TppVehicle2BodyData`.
+- Body data per map (VERIFIED, fox2): Afghanistan 30010 = east LV (vehicleTypeIndex 2, slv parts) + east truck (4, smt);
+  Africa 30020 = west LV (1, plv parts) + west truck (3, nmt). Each: proxyVehicleTypeIndex = its type, bodyImplTypeIndex
+  1 (light vehicle) / 2 (truck), bodyInstanceCount 3. So 2 of 4 body types are free in each map.
+- Spawn lists: f30010 13 east LV + 6 east trucks (instanceCount 2+6+13+1); f30020 11 west LV + 10 west trucks (2+10+11+1).
+- Reinforcements (TppReinforceBlock): Afghanistan east WAV / WAV rocket / east tank, Africa west WAV / cannon / tank,
+  into slot `reinforce_vehicle_0000` (Respawn type=9 in the decompiled script). Sortie vehicles are always WEST types
+  (veh_rl_west_lv = the pack our test build replaces).
+- Plan (HYPOTHESIS until tested): our bike pack = its own TppVehicle2BodyData (own parts / physics / skeleton) with a
+  vehicleTypeIndex the map does not use (Africa: an EAST type, none loaded there; Afghanistan: a WEST type, only the
+  sortie vehicle uses one), bodyImplTypeIndex 1 + proxyVehicleTypeIndex of a light vehicle (riding animations), added to
+  the free-roam pack list at mission load through the game's Lua (route of mgsvcs_dog.h, written but never run), then
+  Respawn a slot + SetPosition next to Snake from our menu.
+
+In game, test S1/S2 (`src/plugin/mgsvcs_bikespawn.h`, built + deployed, UNTESTED): developer tests -> "Spawn test":
+logs the Vehicle enums (numbers), instance counts, every slot's id / position; then Respawns the farthest stock LV slot
+with the map's own LV type and SetPositions it 6 m in front of Snake; logs the result after ~1.5 s. Proves the menu
+spawn path with stock content only, before any pack is built.
+
+### S1 / S2 result (human: "it did", 2026-10-15) — VERIFIED
+- Afghanistan 30010: Respawn veh_lv_0011 (5094 m away) type 2 -> true; SetPosition 6 m ahead (rotY = vars.playerRotY,
+  degrees) -> the Soviet 4WD stood 6.1 m from Snake 1.5 s later; human saw it.
+- Vehicle.type values = the body data's vehicleTypeIndex (EASTERN_LIGHT_VEHICLE = 2). Full map from the rl packs'
+  body data: 1 west LV, 2 east LV, 3 west truck, 4 east truck, 6 east WAV, 8 east tank (5 / 7 = west WAV / tank,
+  HYPOTHESIS). bodyImplTypeIndex: 1 LV, 2 truck, 3 WAV, 5 tank. The Vehicle.* enum tables are userdata-backed (pairs
+  gives nothing useful).
+- Slot ids: TppVehicle2 25600 = the player's sortie vehicle (vars.playerVehicleGameObjectId; the bike), 25601
+  reinforce_vehicle_0000 (no position = not spawned), 25602-07 trucks, 25608-20 veh_lv_0000-0012. Vehicle.instanceCountMax 60.
+- Sortie packs (veh_rl_*) carry bodyInstanceCount 1: the sortie bike cannot be spawned twice. The extra bike needs its
+  own pack + body data.
+
+### S3 plan (next)
+- `tools/bike_build_test.py` gains an "extra" target: pack `/Assets/mgsvcs/pack/bike/mgsvcs_bike.fpk(d)`; the files
+  whose content differs from the stock 4WD (fmdl, fcnp, .ph, .veh, .parts, body fox2) get new paths
+  (`/Assets/mgsvcs/bike/...`, FilePtr hashes rewritten with fox2_edit); identical files keep stock paths.
+  Body data: bodyInstanceCount 1, bodyImplTypeIndex 1, proxyVehicleTypeIndex 1 (4WD riding), vehicleTypeIndex per
+  map (Africa 2 = east LV, unused there; Afghanistan 1 = west LV, clashes only with a sortie 4WD -> two pack variants).
+- Plugin Lua: free-roam pack-list wrap adds the map's variant (dog route A code); menu button "Spawn the motorcycle":
+  Respawn a slot with the bike type + SetPosition. Then the stock veh_rl_west_lv comes back (test pack uninstalled).
+
+### S3 built (2026-10-15, UNTESTED in game)
+- `tools/bike_build_extra.py` (from the T9 build): packs `mgsvcs_bike_afgh` (vehicleTypeIndex 1) / `mgsvcs_bike_mafr`
+  (2), proxy 1, impl 1, bodyInstanceCount 1; renamed: model `/Assets/tpp/mecha/mgsvcs_bike/Scenes/mgb0_main0_def.fmdl`,
+  windshield, fcnp, `/Assets/tpp/parts/mecha/mgsvcs_bike/mgb0_main0_def.parts` / `mgb.ph` / `mgb.veh`, body
+  `/Assets/tpp/level_asset/vehicle/mgsvcs_bike_<map>.fox2` (entity names mgsvcs_bike_<map>|...). The parts file's
+  EntityLinks (archivePath = its own path, 18) are renamed too. Repack round-trip + stale-reference check pass.
+  MakeBite folder `game_dumps/bike_build/X1_mod`.
+- Plugin (`mgsvcs_bikespawn.h`): [bike] extra = 1; GetMissionPackagePath wrap adds the map's pack when snakebite.xml
+  lists it (returns a table: TppPackList.MakeMissionPackList); menu "Spawn the motorcycle next to Snake" = Respawn
+  the farthest veh_lv slot with type 1 / 2 + SetPosition; the same slot again on later presses.
+- Test rule for now: in Afghanistan do not bring a 4WD on sortie (its pack is also body type 1; the T9 sortie pack is
+  still the bike until it is uninstalled).
+- S3 1st try (human: "nothing spawned"): packs installed (snakebite.xml lists both), Lua wraps in, but the game was
+  Mission 1 (10020, Phantom Limbs), not free roam: every press logged "free roam only". Fix: the menu now shows the
+  last result line under the button. Retest in free roam (ACC -> Free Roam -> Afghanistan).
+
+### S3 result (human: "it worked", 2026-10-16) — VERIFIED in Africa
+- Log: "bike pack added to mission 30020: mgsvcs_bike_mafr.fpk"; Respawn veh_lv_0008 (4236 m away) type 2 -> true;
+  SetPosition -> 1.6 m from Snake; 2nd press re-used the same slot. The plugin's bike layer found the new body (mass
+  350, 5.9 s), steering assist armed, legs re-posed: the extra bike rides like the test one.
+- So: an extra body with vehicleTypeIndex 2 / proxy 1 in a map whose own 4WDs are type 1 works, and the pack-list wrap
+  (first in-game use of that route) loads a new pack into free roam.
+- Open: Afghanistan variant (type 1) not tried yet; uninstall the T9 test pack (stock 4WD back) and recheck both maps.
