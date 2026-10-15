@@ -1684,6 +1684,11 @@ static void menu_draw_ui(void)
         ground_menu_section();   // ADR-0043
     }
 
+    if (ImGui::CollapsingHeader("Motorcycle (side project)"))
+    {
+        bike_menu_section();
+    }
+
     ImGui::SeparatorText("WATER");
 
     if (ImGui::CollapsingHeader("Water", ImGuiTreeNodeFlags_DefaultOpen))

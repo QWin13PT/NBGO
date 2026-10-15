@@ -1,0 +1,28 @@
+== event 1703
+ID3D11DeviceContext::Map : Chunk 
+  Context : ID3D11DeviceContext * 46
+  pResource : ID3D11Resource * 2635
+  Subresource : uint32_t 0
+  MapType : D3D11_MAP 4
+  MapFlags : D3D11_MAP_FLAG 0
+== event 1705
+ID3D11DeviceContext::Map : Chunk 
+  Context : ID3D11DeviceContext * 46
+  pResource : ID3D11Resource * 2642
+  Subresource : uint32_t 0
+  MapType : D3D11_MAP 4
+  MapFlags : D3D11_MAP_FLAG 0
+== event 1707
+ID3D11DeviceContext::Map : Chunk 
+  Context : ID3D11DeviceContext * 46
+  pResource : ID3D11Resource * 2644
+  Subresource : uint32_t 0
+  MapType : D3D11_MAP 4
+  MapFlags : D3D11_MAP_FLAG 0
+== event 1709
+ID3D11DeviceContext::Map : Chunk 
+  Context : ID3D11DeviceContext * 46
+  pResource : ID3D11Resource * 2646
+  Subresource : uint32_t 0
+  MapType : D3D11_MAP 4
+  MapFlags : D3D11_MAP_FLAG 0

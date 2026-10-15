@@ -1,0 +1,63 @@
+EID 1712 slot b2 buffer 2638 offset 0 size-bound 65536 bufsize 480 flags BufferCategory.NoFlags
+EID 1712 slot b5 buffer 2644 offset 0 size-bound 65536 bufsize 208 flags BufferCategory.NoFlags
+EID 1712 slot b6 buffer 2646 offset 0 size-bound 65536 bufsize 3072 flags BufferCategory.NoFlags
+   event 1699 ID3D11DeviceContext::PSSetShaderResources
+   event 1700 ID3D11DeviceContext::IASetInputLayout
+   event 1701 ID3D11DeviceContext::VSSetShader
+   event 1702 ID3D11DeviceContext::PSSetShader
+   event 1703 ID3D11DeviceContext::Map
+   event 1704 ID3D11DeviceContext::Unmap
+   event 1705 ID3D11DeviceContext::Map
+   event 1706 ID3D11DeviceContext::Unmap
+   event 1707 ID3D11DeviceContext::Map
+   event 1708 ID3D11DeviceContext::Unmap
+   event 1709 ID3D11DeviceContext::Map
+   event 1710 ID3D11DeviceContext::Unmap
+   event 1711 ID3D11DeviceContext::IASetPrimitiveTopology
+   event 1712 ID3D11DeviceContext::DrawIndexed
+EID 1720 slot b2 buffer 2638 offset 0 size-bound 65536 bufsize 480 flags BufferCategory.NoFlags
+EID 1720 slot b5 buffer 2644 offset 0 size-bound 65536 bufsize 208 flags BufferCategory.NoFlags
+EID 1720 slot b6 buffer 2646 offset 0 size-bound 65536 bufsize 3072 flags BufferCategory.NoFlags
+   event 1713 ID3D11DeviceContext::IASetVertexBuffers
+   event 1714 ID3D11DeviceContext::IASetVertexBuffers
+   event 1715 ID3D11DeviceContext::IASetVertexBuffers
+   event 1716 ID3D11DeviceContext::RSSetState
+   event 1717 ID3D11DeviceContext::Map
+   event 1718 ID3D11DeviceContext::Unmap
+   event 1719 ID3D11DeviceContext::IASetPrimitiveTopology
+   event 1720 ID3D11DeviceContext::DrawIndexed
+EID 8548 slot b2 buffer 2641 offset 0 size-bound 65536 bufsize 480 flags BufferCategory.NoFlags
+EID 8548 slot b5 buffer 2647 offset 0 size-bound 65536 bufsize 208 flags BufferCategory.NoFlags
+EID 8548 slot b6 buffer 2650 offset 0 size-bound 65536 bufsize 3072 flags BufferCategory.NoFlags
+   event 8535 ID3D11DeviceContext::VSSetShader
+   event 8536 ID3D11DeviceContext::PSSetShader
+   event 8537 ID3D11DeviceContext::Map
+   event 8538 ID3D11DeviceContext::Unmap
+   event 8539 ID3D11DeviceContext::Map
+   event 8540 ID3D11DeviceContext::Unmap
+   event 8541 ID3D11DeviceContext::Map
+   event 8542 ID3D11DeviceContext::Unmap
+   event 8543 ID3D11DeviceContext::Map
+   event 8544 ID3D11DeviceContext::Unmap
+   event 8545 ID3D11DeviceContext::Map
+   event 8546 ID3D11DeviceContext::Unmap
+   event 8547 ID3D11DeviceContext::IASetPrimitiveTopology
+   event 8548 ID3D11DeviceContext::DrawIndexed
+EID 10021 slot b2 buffer 2166 offset 0 size-bound 65536 bufsize 480 flags BufferCategory.NoFlags
+EID 10021 slot b5 buffer 2174 offset 0 size-bound 65536 bufsize 208 flags BufferCategory.NoFlags
+EID 10021 slot b6 buffer 2176 offset 0 size-bound 65536 bufsize 3072 flags BufferCategory.NoFlags
+   event 10008 ID3D11DeviceContext::IASetVertexBuffers
+   event 10009 ID3D11DeviceContext::IASetVertexBuffers
+   event 10010 ID3D11DeviceContext::IASetIndexBuffer
+   event 10011 ID3D11DeviceContext::IASetInputLayout
+   event 10012 ID3D11DeviceContext::VSSetShader
+   event 10013 ID3D11DeviceContext::PSSetShader
+   event 10014 ID3D11DeviceContext::Map
+   event 10015 ID3D11DeviceContext::Unmap
+   event 10016 ID3D11DeviceContext::Map
+   event 10017 ID3D11DeviceContext::Unmap
+   event 10018 ID3D11DeviceContext::Map
+   event 10019 ID3D11DeviceContext::Unmap
+   event 10020 ID3D11DeviceContext::IASetPrimitiveTopology
+   event 10021 ID3D11DeviceContext::DrawIndexed
+DONE

@@ -1,0 +1,355 @@
+EID  1184 idx   789 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1175 ID3D11DeviceContext::Map                 res 2635 size 64
+     1176 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1177 ID3D11DeviceContext::Map                 res 2642 size 128
+     1178 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1179 ID3D11DeviceContext::Map                 res 2644 size 208
+     1180 ID3D11DeviceContext::Unmap               res 2644 size 208
+     1181 ID3D11DeviceContext::Map                 res 2646 size 3072
+     1182 ID3D11DeviceContext::Unmap               res 2646 size 3072
+     1184 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1194 idx   315 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1189 ID3D11DeviceContext::Map                 res 2635 size 64
+     1190 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1191 ID3D11DeviceContext::Map                 res 2642 size 128
+     1192 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1194 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1204 idx   189 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1199 ID3D11DeviceContext::Map                 res 2635 size 64
+     1200 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1201 ID3D11DeviceContext::Map                 res 2642 size 128
+     1202 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1204 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1214 idx   558 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1209 ID3D11DeviceContext::Map                 res 2635 size 64
+     1210 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1211 ID3D11DeviceContext::Map                 res 2642 size 128
+     1212 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1214 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1224 idx   309 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1219 ID3D11DeviceContext::Map                 res 2635 size 64
+     1220 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1221 ID3D11DeviceContext::Map                 res 2642 size 128
+     1222 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1224 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1241 idx   288 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1232 ID3D11DeviceContext::Map                 res 2635 size 64
+     1233 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1234 ID3D11DeviceContext::Map                 res 2642 size 128
+     1235 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1236 ID3D11DeviceContext::Map                 res 2644 size 208
+     1237 ID3D11DeviceContext::Unmap               res 2644 size 208
+     1238 ID3D11DeviceContext::Map                 res 2646 size 3072
+     1239 ID3D11DeviceContext::Unmap               res 2646 size 3072
+     1241 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1255 idx   540 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | cVSMaterial b4=2642(128) | VSBones b6=2646(3072)
+     1250 ID3D11DeviceContext::Map                 res 2635 size 64
+     1251 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1252 ID3D11DeviceContext::Map                 res 2642 size 128
+     1253 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1255 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1273 idx   834 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1264 ID3D11DeviceContext::Map                 res 2635 size 64
+     1265 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1266 ID3D11DeviceContext::Map                 res 2642 size 128
+     1267 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1268 ID3D11DeviceContext::Map                 res 2644 size 208
+     1269 ID3D11DeviceContext::Unmap               res 2644 size 208
+     1270 ID3D11DeviceContext::Map                 res 2646 size 3072
+     1271 ID3D11DeviceContext::Unmap               res 2646 size 3072
+     1273 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1283 idx    45 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1278 ID3D11DeviceContext::Map                 res 2635 size 64
+     1279 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1280 ID3D11DeviceContext::Map                 res 2642 size 128
+     1281 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1283 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1293 idx  1944 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1288 ID3D11DeviceContext::Map                 res 2635 size 64
+     1289 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1290 ID3D11DeviceContext::Map                 res 2642 size 128
+     1291 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1293 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1303 idx  2070 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1298 ID3D11DeviceContext::Map                 res 2635 size 64
+     1299 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1300 ID3D11DeviceContext::Map                 res 2642 size 128
+     1301 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1303 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1313 idx   567 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1308 ID3D11DeviceContext::Map                 res 2635 size 64
+     1309 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1310 ID3D11DeviceContext::Map                 res 2642 size 128
+     1311 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1313 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1323 idx  2226 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1318 ID3D11DeviceContext::Map                 res 2635 size 64
+     1319 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1320 ID3D11DeviceContext::Map                 res 2642 size 128
+     1321 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1323 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1340 idx  1398 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1331 ID3D11DeviceContext::Map                 res 2635 size 64
+     1332 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1333 ID3D11DeviceContext::Map                 res 2642 size 128
+     1334 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1335 ID3D11DeviceContext::Map                 res 2644 size 208
+     1336 ID3D11DeviceContext::Unmap               res 2644 size 208
+     1337 ID3D11DeviceContext::Map                 res 2646 size 3072
+     1338 ID3D11DeviceContext::Unmap               res 2646 size 3072
+     1340 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1353 idx   411 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1348 ID3D11DeviceContext::Map                 res 2635 size 64
+     1349 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1350 ID3D11DeviceContext::Map                 res 2642 size 128
+     1351 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1353 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1370 idx   144 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1361 ID3D11DeviceContext::Map                 res 2635 size 64
+     1362 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1363 ID3D11DeviceContext::Map                 res 2642 size 128
+     1364 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1365 ID3D11DeviceContext::Map                 res 2644 size 208
+     1366 ID3D11DeviceContext::Unmap               res 2644 size 208
+     1367 ID3D11DeviceContext::Map                 res 2646 size 3072
+     1368 ID3D11DeviceContext::Unmap               res 2646 size 3072
+     1370 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1388 idx   186 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1379 ID3D11DeviceContext::Map                 res 2635 size 64
+     1380 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1381 ID3D11DeviceContext::Map                 res 2642 size 128
+     1382 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1383 ID3D11DeviceContext::Map                 res 2644 size 208
+     1384 ID3D11DeviceContext::Unmap               res 2644 size 208
+     1385 ID3D11DeviceContext::Map                 res 2646 size 3072
+     1386 ID3D11DeviceContext::Unmap               res 2646 size 3072
+     1388 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1404 idx  4149 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1395 ID3D11DeviceContext::Map                 res 2635 size 64
+     1396 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1397 ID3D11DeviceContext::Map                 res 2642 size 128
+     1398 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1399 ID3D11DeviceContext::Map                 res 2644 size 208
+     1400 ID3D11DeviceContext::Unmap               res 2644 size 208
+     1401 ID3D11DeviceContext::Map                 res 2646 size 3072
+     1402 ID3D11DeviceContext::Unmap               res 2646 size 3072
+     1404 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1414 idx   873 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1409 ID3D11DeviceContext::Map                 res 2635 size 64
+     1410 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1411 ID3D11DeviceContext::Map                 res 2642 size 128
+     1412 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1414 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1428 idx   402 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1423 ID3D11DeviceContext::Map                 res 2635 size 64
+     1424 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1425 ID3D11DeviceContext::Map                 res 2642 size 128
+     1426 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1428 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1436 idx  2625 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1433 ID3D11DeviceContext::Map                 res 2635 size 64
+     1434 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1436 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1450 idx    78 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1445 ID3D11DeviceContext::Map                 res 2635 size 64
+     1446 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1447 ID3D11DeviceContext::Map                 res 2642 size 128
+     1448 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1450 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1468 idx   222 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1459 ID3D11DeviceContext::Map                 res 2635 size 64
+     1460 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1461 ID3D11DeviceContext::Map                 res 2642 size 128
+     1462 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1463 ID3D11DeviceContext::Map                 res 2644 size 208
+     1464 ID3D11DeviceContext::Unmap               res 2644 size 208
+     1465 ID3D11DeviceContext::Map                 res 2646 size 3072
+     1466 ID3D11DeviceContext::Unmap               res 2646 size 3072
+     1468 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1482 idx   849 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1477 ID3D11DeviceContext::Map                 res 2635 size 64
+     1478 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1479 ID3D11DeviceContext::Map                 res 2642 size 128
+     1480 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1482 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1500 idx   390 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1491 ID3D11DeviceContext::Map                 res 2635 size 64
+     1492 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1493 ID3D11DeviceContext::Map                 res 2642 size 128
+     1494 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1495 ID3D11DeviceContext::Map                 res 2644 size 208
+     1496 ID3D11DeviceContext::Unmap               res 2644 size 208
+     1497 ID3D11DeviceContext::Map                 res 2646 size 3072
+     1498 ID3D11DeviceContext::Unmap               res 2646 size 3072
+     1500 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1510 idx    90 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1505 ID3D11DeviceContext::Map                 res 2635 size 64
+     1506 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1507 ID3D11DeviceContext::Map                 res 2642 size 128
+     1508 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1510 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1520 idx  3477 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1515 ID3D11DeviceContext::Map                 res 2635 size 64
+     1516 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1517 ID3D11DeviceContext::Map                 res 2642 size 128
+     1518 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1520 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1530 idx   537 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1525 ID3D11DeviceContext::Map                 res 2635 size 64
+     1526 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1527 ID3D11DeviceContext::Map                 res 2642 size 128
+     1528 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1530 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1544 idx   315 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1539 ID3D11DeviceContext::Map                 res 2635 size 64
+     1540 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1541 ID3D11DeviceContext::Map                 res 2642 size 128
+     1542 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1544 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1556 idx  2994 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1549 ID3D11DeviceContext::Map                 res 2635 size 64
+     1550 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1551 ID3D11DeviceContext::Map                 res 2644 size 208
+     1552 ID3D11DeviceContext::Unmap               res 2644 size 208
+     1553 ID3D11DeviceContext::Map                 res 2646 size 3072
+     1554 ID3D11DeviceContext::Unmap               res 2646 size 3072
+     1556 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1570 idx   765 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1565 ID3D11DeviceContext::Map                 res 2635 size 64
+     1566 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1567 ID3D11DeviceContext::Map                 res 2642 size 128
+     1568 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1570 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1580 idx  1167 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1575 ID3D11DeviceContext::Map                 res 2635 size 64
+     1576 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1577 ID3D11DeviceContext::Map                 res 2642 size 128
+     1578 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1580 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1590 idx   690 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1585 ID3D11DeviceContext::Map                 res 2635 size 64
+     1586 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1587 ID3D11DeviceContext::Map                 res 2642 size 128
+     1588 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1590 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1608 idx   411 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1599 ID3D11DeviceContext::Map                 res 2635 size 64
+     1600 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1601 ID3D11DeviceContext::Map                 res 2642 size 128
+     1602 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1603 ID3D11DeviceContext::Map                 res 2644 size 208
+     1604 ID3D11DeviceContext::Unmap               res 2644 size 208
+     1605 ID3D11DeviceContext::Map                 res 2646 size 3072
+     1606 ID3D11DeviceContext::Unmap               res 2646 size 3072
+     1608 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1620 idx   186 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1613 ID3D11DeviceContext::Map                 res 2635 size 64
+     1614 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1615 ID3D11DeviceContext::Map                 res 2644 size 208
+     1616 ID3D11DeviceContext::Unmap               res 2644 size 208
+     1617 ID3D11DeviceContext::Map                 res 2646 size 3072
+     1618 ID3D11DeviceContext::Unmap               res 2646 size 3072
+     1620 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1632 idx  1134 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1625 ID3D11DeviceContext::Map                 res 2635 size 64
+     1626 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1627 ID3D11DeviceContext::Map                 res 2644 size 208
+     1628 ID3D11DeviceContext::Unmap               res 2644 size 208
+     1629 ID3D11DeviceContext::Map                 res 2646 size 3072
+     1630 ID3D11DeviceContext::Unmap               res 2646 size 3072
+     1632 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1646 idx   618 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1641 ID3D11DeviceContext::Map                 res 2635 size 64
+     1642 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1643 ID3D11DeviceContext::Map                 res 2642 size 128
+     1644 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1646 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1658 idx   852 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1651 ID3D11DeviceContext::Map                 res 2635 size 64
+     1652 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1653 ID3D11DeviceContext::Map                 res 2644 size 208
+     1654 ID3D11DeviceContext::Unmap               res 2644 size 208
+     1655 ID3D11DeviceContext::Map                 res 2646 size 3072
+     1656 ID3D11DeviceContext::Unmap               res 2646 size 3072
+     1658 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1676 idx   321 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1667 ID3D11DeviceContext::Map                 res 2635 size 64
+     1668 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1669 ID3D11DeviceContext::Map                 res 2642 size 128
+     1670 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1671 ID3D11DeviceContext::Map                 res 2644 size 208
+     1672 ID3D11DeviceContext::Unmap               res 2644 size 208
+     1673 ID3D11DeviceContext::Map                 res 2646 size 3072
+     1674 ID3D11DeviceContext::Unmap               res 2646 size 3072
+     1676 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1694 idx   252 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1685 ID3D11DeviceContext::Map                 res 2635 size 64
+     1686 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1687 ID3D11DeviceContext::Map                 res 2642 size 128
+     1688 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1689 ID3D11DeviceContext::Map                 res 2644 size 208
+     1690 ID3D11DeviceContext::Unmap               res 2644 size 208
+     1691 ID3D11DeviceContext::Map                 res 2646 size 3072
+     1692 ID3D11DeviceContext::Unmap               res 2646 size 3072
+     1694 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1712 idx 19305 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1377.49,-12.04,1351.47) z=(0.71,-0.02,0.70) | VSBones b6=2646(3072)
+     1703 ID3D11DeviceContext::Map                 res 2635 size 64
+     1704 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1705 ID3D11DeviceContext::Map                 res 2642 size 128
+     1706 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1707 ID3D11DeviceContext::Map                 res 2644 size 208
+     1708 ID3D11DeviceContext::Unmap               res 2644 size 208
+     1709 ID3D11DeviceContext::Map                 res 2646 size 3072
+     1710 ID3D11DeviceContext::Unmap               res 2646 size 3072
+     1712 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1720 idx   198 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1377.49,-12.04,1351.47) z=(0.71,-0.02,0.70) | VSBones b6=2646(3072)
+     1717 ID3D11DeviceContext::Map                 res 2635 size 64
+     1718 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1720 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1728 idx  1248 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1377.49,-12.04,1351.47) z=(0.71,-0.02,0.70) | VSBones b6=2646(3072)
+     1725 ID3D11DeviceContext::Map                 res 2635 size 64
+     1726 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1728 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1736 idx   630 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1377.49,-12.04,1351.47) z=(0.71,-0.02,0.70) | VSBones b6=2646(3072)
+     1733 ID3D11DeviceContext::Map                 res 2635 size 64
+     1734 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1736 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1750 idx  1770 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1377.49,-12.04,1351.47) z=(0.71,-0.02,0.70) | VSBones b6=2646(3072)
+     1745 ID3D11DeviceContext::Map                 res 2635 size 64
+     1746 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1747 ID3D11DeviceContext::Map                 res 2642 size 128
+     1748 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1750 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1758 idx   648 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1377.49,-12.04,1351.47) z=(0.71,-0.02,0.70) | VSBones b6=2646(3072)
+     1755 ID3D11DeviceContext::Map                 res 2635 size 64
+     1756 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1758 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1772 idx    42 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1377.49,-12.04,1351.47) z=(0.71,-0.02,0.70) | VSBones b6=2646(3072)
+     1767 ID3D11DeviceContext::Map                 res 2635 size 64
+     1768 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1769 ID3D11DeviceContext::Map                 res 2642 size 128
+     1770 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1772 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1782 idx   444 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1377.49,-12.04,1351.47) z=(0.71,-0.02,0.70) | VSBones b6=2646(3072)
+     1777 ID3D11DeviceContext::Map                 res 2635 size 64
+     1778 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1779 ID3D11DeviceContext::Map                 res 2642 size 128
+     1780 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1782 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1795 idx   336 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1377.49,-12.04,1351.47) z=(0.71,-0.02,0.70) | VSBones b6=2646(3072)
+     1790 ID3D11DeviceContext::Map                 res 2635 size 64
+     1791 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1792 ID3D11DeviceContext::Map                 res 2642 size 128
+     1793 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1795 ID3D11DeviceContext::DrawIndexed         res None size ?
+EID  1815 idx 10128 | cVSScene b2=2638(480) | cVSObject b5=2644(208) world t=(1376.91,-11.91,1350.86) z=(0.62,-0.44,0.65) | VSBones b6=2646(3072)
+     1806 ID3D11DeviceContext::Map                 res 2635 size 64
+     1807 ID3D11DeviceContext::Unmap               res 2635 size 64
+     1808 ID3D11DeviceContext::Map                 res 2642 size 128
+     1809 ID3D11DeviceContext::Unmap               res 2642 size 128
+     1810 ID3D11DeviceContext::Map                 res 2644 size 208
+     1811 ID3D11DeviceContext::Unmap               res 2644 size 208
+     1812 ID3D11DeviceContext::Map                 res 2646 size 3072
+     1813 ID3D11DeviceContext::Unmap               res 2646 size 3072
+     1815 ID3D11DeviceContext::DrawIndexed         res None size ?
+DONE

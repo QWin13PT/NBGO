@@ -87,6 +87,215 @@ Routes for "add, not replace" (pick by in-game test):
 - plv.veh radius 0.33/0.32; plv.ph CoM (0,-0.6,0), boxes 0.25x0.28x0.95 @y0.62 and 0.2x0.1x0.45 @(0,0.98,-0.25).
 - Where it shows up: west LV = Africa (IH `locationVehiclePrefix` mafr=WESTERN_) enemy 4WDs.
 
+## T1 result (human, 2026-10-13, offline) and T2
+
+- VERIFIED in game: the bike loads in place of the Africa 4WD, drives, both wheels spin, Snake sits centred on the
+  seat (so CNP_ppos_b = driver seat), Footprints prints its tyre tracks. The deploy stall seen first was the online
+  check (loads fine offline), not the pack.
+- Problems: hands hover ~0.13 m behind the grips (= exactly the bike-cutscene hand points we used -> the 4WD's hand IK
+  targets ARE used); feet stay forward like on car pedals (CNP_LFOOT/RFOOT at the pegs had no visible effect ->
+  foot pose comes from the car-driving animation); smoke from one pipe only; "when turning, it turns to the
+  opposite side" (which part: open); a flat see-through plank = WindowGlassFront (`plv0_glas0_def.fmdl`, a static
+  4-vertex quad at the 4WD windshield spot); reversing = car-style reverse (wanted: Snake looks back and paddles).
+- T2 (built): hand targets on the grips; glass quad collapsed to one point; ExhaustSmoke gets a 2nd attachment point
+  (`CNP_mzf_cann` on the unused gun bone moved to the right pipe tip) like TailLamp has two.
+- New `tools/fox2_edit.py`: structural fox2 writer (array lengths, new strings); all 14 stock vehicle fox2 files
+  round-trip byte-identical.
+- Needs animation work (not possible with current tooling): feet on pegs / straddle pose, paddle-reverse.
+
+## How the game moves the 4WD's bones (from what each bone carries, 2026-10-13)
+
+| bone | carries | motion (HYPOTHESIS, consistent with T1/T2) |
+|---|---|---|
+| SKL_110/120/130/140_WHEELxx | tyre + rim only | spin, steer (front), suspension |
+| SKL_112_SPRLF / SKL_122_SPRRF (cracked) | front hubs: drum + steering arm | steer + suspension, no spin |
+| SKL_132_SPRLB / SKL_142_SPRRB | rear hubs | suspension |
+| SKL_115/125/135/145_SUSxx | small arms from x~0.1 out to the hubs | suspension swing |
+| SKL_001_HANDLE | steering wheel | turns about its tilted column |
+
+T2 in game: "the structure deforms when turning" = bars on HANDLE + lower fork on SUSLF + wheel on a wheel bone 0.3 m
+to the side. `tools/bike_sim.py` (offline motion check, sheet + steering GIF) reproduces it with the table above.
+T3 (built, sim clean): whole front end rebound onto SKL_112_SPRLF with its pivot at the front axle, both front physics
+wheels on the axle (x 0), swingarm + shock lower on SKL_132_SPRLB, every other 4WD name on a part-less bone; hand
+targets re-parented to ROOT (`Fcnp.set_parent`); seat point tilted 35 deg forward (feet come from the car pose, the
+foot targets did nothing). Limit: the hub turns about a vertical line through the axle, not the raked steering axis,
+so at full lock the bars swing sideways more than a real bike's. fcnp parent records hold a 32-bit hash whose
+function is not identified yet (not legacy64 low bits, not CityHash32) -> new parent names not possible yet.
+
+## Simulator with Snake, T4 (2026-10-14)
+
+- `tools/bike_sim.py` now poses Snake (`sna3_main0_def.fmdl` from the same prologue pack: T-pose, hips at origin,
+  facing +Z; hips 0, spine 1, chest 2, arms 6-8 / 10-12, legs 13-16 / 17-20, identified by position) with FK + two-bone
+  IK, skinned with his own weights. "Game estimate" = hips on the seat point turned by its rotation, car-pose feet,
+  hands on the hand targets; "goal" = feet on the pegs. Tilt 0 reproduces the T1/T2 screenshots (feet up at the engine).
+- T4: front end split between SKL_112_SPRLF (pivot = front axle) and SKL_122_SPRRF (pivot = steering head) by height
+  along the steering axis -> each slice turns about the raked axis; sim: attached at both ends at +-25 deg.
+  Bone group 0 swaps bone 9 for 12; mirrors (group 1) on the top hub.
+- Seat tilt sweep (sim): 0 = chair pose, 25 = slight lean, feet beside the engine, 35 = crouch, feet nearest the pegs.
+
+## T5 (2026-10-14, sim only so far)
+
+- Human feedback on the T4 sim: 25 deg seat tilt looks good; the tyre "inclines" against the fork; hands must turn
+  with the bars; wants the goal-pose legs (feet on pegs).
+- Fork blend now only between the tyre top (y 0.68) and the steering head: wheel + mudguard + lower fork rigid on the
+  axle pivot (match in the sim at +-25 deg).
+- fcnp parent records = text + a 32-bit hash; the hash is none of: low/high bits of legacy64 / CityHash64 / seeded
+  CityHash64, CityHash32, FNV-1(a), CRC32, djb2, Murmur3, MD5 (as is / lower / upper). Workaround: the unused gun point
+  CNP_awp_a's parent text "SKL_004_GUNBASE" overwritten in place with "SKL_122_SPRRF" (hash left), hands + CHAND use
+  that record; the part-less SKL_004_GUNBASE bone moved to the steering head. In game: hands turn with the bars =>
+  the game reads the text; hands still but on the grips => it reads the hash.
+- Legs: the pose is the game's 4WD driving animation (foot targets ignored). The player's animations live in big
+  shared packs `/Assets/tpp/pack/player/motion/player2_resident_motion` (+ location / mtbs variants), which also hold
+  the horse-riding pose (straddling, feet in stirrups = close to a motorcycle). Changing the legs = finding and
+  editing / swapping the 4WD driving clip inside those packs (format not decoded yet); it would also change the
+  driver pose of every 4WD unless the extra vehicle can get its own clip.
+
+## Animation research (2026-10-14)
+
+Goal reminder (human): an EXTRA vehicle spawned from a menu; the stock 4WD must stay as it is -> the rider pose must
+change for the bike only, never for every 4WD.
+
+Where the rider pose lives (VERIFIED by listing the game's files):
+- Player animation packs: `/Assets/tpp/pack/player/motion/player2_resident_motion.fpk` (patched copy now in
+  `a_chunk7.dat` after SnakeBite; older copy in chunk0) = motion graph `TppPlayer2_layers.mog` (state machine that
+  picks clips), `player2_resident.mtar` (1285 clips), `player2_camera_anim.caar`; and
+  `player2_location_motion.fpk` (chunk0) = 16 more archives incl. `player2_vehicle.mtar` (137) and
+  `player2_horse.mtar` (129). `tools/qar_pick.ps1 -Only '^a_chunk7'` pulls the patched copy.
+- Clips are grouped per vehicle model: `snapplv_*` = Snake in the light vehicle (both 4WDs share it): drive pose
+  `snapplv_s_dve_lp`, turns `dve_trn_r` / `dve_tun_l` / `dve_b_trn_*`, REVERSE pose `dve_lp_b` (+ `dve_st_b`,
+  `dve_ed_b`), get on / off `rde_*`, damage / bail-out `drv_div`, `dve_faint` ... Others: `snapnmt`, `snapwav`,
+  `snapsav`, `snapwkg` (Walker Gear).
+- Horse riding = `snakadsn_*` in `player2_horse.mtar` (123 clips): idle `idl_2/3/4`, `trot_lp`, `canter_lp`,
+  `gllp_*` gallop, turns `*_trnb_l/r`, walk back `wlk_back_lp`, mounted aim `_rdy_idl_aim_*`. Straddling with feet in
+  stirrups = the closest existing pose to a motorcycle rider.
+- Formats: mtar type 2 (MtarTool by BobDoleOwndU: header u32 sig, u32 count, track offset @0x14, 0x20-byte entries
+  {u64 hash, u32 offset, u16 size/16, u16, u16 exchunk/16, ..., u32 endchunk}); clip hash = 0xFC5<<52 |
+  (CityHash64WithSeeds(path without "/Assets/", k2, last-8-chars-reversed) & 0x3FFFFFFFFFFFF); MtarTool's
+  mtar_dictionary.txt names 1255 / 1285 resident clips and all location clips. `.gani` curves: not fully documented
+  for TPP; pes-gani (MIT, PES 2021, same Fox engine) decodes PES gani with the rig (.frig) + skeleton. Snake's rig is
+  most likely `sna3_main0_def.frdv` (magic FRDV) next to the model.
+- fcnp parent hash is NOT Fox StrCode32 either (pes-gani's strcode32 = low 32 bits of the legacy64 hash).
+
+Routes for a bike-only rider pose:
+1. Preview first (offline): decode TPP gani (adapt pes-gani) + rig, pose Snake in bike_sim with `snakadsn_idl_*`
+   and `snapplv_s_dve_lp` to compare before any game test.
+2. Test (temporary, all 4WDs): swap `snapplv_s_dve_lp` for a horse idle clip inside `player2_vehicle.mtar` (repack),
+   to see the horse pose on the bike in game. NOT the final solution.
+3. Final (bike only): the clip choice is per vehicle TYPE (motion graph), and the bike is a light vehicle, so a
+   bike-only pose needs a runtime switch: the plugin (with the Lua bridge from ADR-0046) redirects the drive clip to
+   the bike's clip only while the player rides the bike. Needs exe research (motion graph / clip lookup).
+
+## Step 1 done: game clips decoded and previewed (2026-10-14)
+
+- `tools/gani_tool.py` decodes MGSV mtar type 2 + gani (format in its docstring). Validation: every channel of every
+  test clip ends on the clip's last frame; horse turn clips end at exactly 180.0 / 120.0 deg about +Y (left turn =
+  +Y, same axes as our model space); CityHash port matches pes-gani on 132 strings.
+- Rig `/Assets/tpp/rig/frig/human_finger.frig` (resident00.fpk; also in an unnamed 00.dat pack): 18 units / 56
+  channels; parses with pes-gani's frig reader; bone numbers = Snake fmdl (0 hips .. 20 toes, fingers 21+).
+- Channel meaning (from the 4WD drive clip `snapplv_s_dve_lp`): root pos (0.396, 0, -0.227) under the 4WD seat,
+  hips 0.938 above it, arm POS channels = hand IK targets in vehicle space ON the steering wheel (0.592 / 0.202,
+  1.22), leg POS channels = foot IK targets on the pedals. The pelvis rotation (48 deg back) tilts only the pelvis:
+  with it inherited by the spine the arms cannot reach their own targets (0.74-0.82 m vs 0.54 m arm), with the spine on
+  the root they reach (0.47 / 0.54). `dve_trn_r` / `dve_tun_l` are 1-frame steering poses.
+- Horse idle on the bike: feet hang below the bike / outside it (stirrups 0.8 m below the hips, legs spread for a
+  horse's width) -> the horse clip as-is does not fit a motorcycle.
+- `bike_sim.py` now poses Snake from the decoded clips. Best look: the game's 4WD drive clip on our seat point with
+  25 deg tilt, hands on the grips (pack hand points) and the two leg POS channels moved to the footpegs.
+- Since legs are IK target POSITIONS in the clip, a bike clip = the drive clip with ch16 / ch19 rewritten (float
+  triples, same size, in place). Getting it on screen for the bike only still needs the runtime clip switch (route 3).
+
+## Handling (T6, 2026-10-14, built, untested)
+
+- Tunable per vehicle (compared across plv / slv / smt / nmt / sav / mbt .veh / .ph): per axle wheel radius,
+  suspensionLength, maxSuspensionForce (not proportional to mass: truck 2.45 / 8 t, tank 0.93 / 42 t -> likely
+  relative), damping, friction, maxBreakTorque, useDifferential, wheelPositionOffset (tank: x +-0.5 shifts the physics
+  wheel off its bone); engine torque curve vs specPointAngularVelocity + engine-braking curve; torqueDistributions per
+  axle (APC 0.25 x4, tank 0.125 x8; 4WD empty); body mass, centre of mass, velocity damping.
+- Real T140 Bonneville (third-party spec sheets, Wikipedia): 744 cc twin, 49-54 hp, ~57 Nm, 180-200 kg dry,
+  ~175-190 km/h, wheelbase 1.40-1.42 m, rake 27-28 deg, trail ~110 mm, length 2.22 m, seat 0.79-0.81 m (our model:
+  2.23 m long, seat point 0.807 -> same bike).
+- `tools/bike_handling.py`: simple relative model vs the stock 4WD (assumptions in its docstring). T5 = a 1000 kg
+  4WD in disguise (understeer, 4x4). T6: 350 kg, RWD [0, 1], torque curve ~0.53x stretched 1.25x, brakes front 6000 /
+  rear 2500, friction front 1.20 / rear 1.05 (rear steps out first), engine braking x0.5 -> model: ~1.7x quicker
+  0-50, ~1.3x top speed, same braking (grip-limited), turns 37 % tighter at the same steering angle (wheelbase).
+- Next knobs (one at a time): calmer steering at speed (longer physics wheelbase via wheelPositionOffset z,
+  untested semantics), lean into turns (centre of mass below the roll axis), softer bike suspension, engine sound.
+
+## T6 in game and T7 (2026-10-14)
+
+- T6 ridden (human, Steam screenshots 20261014092038 / 092152): 25 deg forward lean looks right; hands land on the bar
+  inboard of the grips (targets were x +-0.24 = the grips' inner end; grips run +-0.23..+-0.41) -> the game puts the
+  hands where the targets are; feet forward at the engine front (driving clip, as the sim predicted); reversing turns
+  the whole torso and takes the hands off (wanted: only the head turns); the bike rolls OUT of turns like a car.
+- T7 (built): hand targets at grip centre x +-0.32 (sim: reached, follow the bars); lean test centre of mass
+  y -1.5 (was -0.6). Feet on pegs + head-only reverse = bike-only clips (drive clip with leg targets on the pegs;
+  reverse clip = forward body + turned head) -> need the runtime clip switch.
+
+## T7 in game, physics simulator, T8 (2026-10-14)
+
+- T7 ridden (human): with centre of mass -1.5 the bike tipped to the right, did not right itself when accelerating,
+  lean inconsistent left / right; hands now on the grips but "bent outwards".
+- `tools/bike_physics.py`: rigid body + 4 spring/damper raycast wheels + grip-limited tyres + engine / brakes.
+  First version was wrong (ground ray sign: no wheel force at all; suspension started fully compressed) - fixed and
+  validated on the stock 4WD before use. Calibrated variant = centre of mass measured from the collision boxes,
+  sideways tyre force at the ground contact: reproduces the stock 4WD (leans out +-6.6 deg), T6 (leans out of both
+  turns, +17.9 / -7.5) and T7 (lurches up to 75 deg, falls to one side). The "hub" variant made T6 fall (not seen).
+- Cause: both front physics wheels on the centre line + rear only +-0.30 = a narrow tripod; the low centre of mass
+  (T7) made it unstable, not lean in. Search over 54 layouts (rear track x springs x damping x centre of mass):
+  best = rear physics wheels +-0.60, rear maxSuspensionForce 5.0, damping 0.06 / 0.01, centre of mass -0.6.
+  Also: the T6 grip balance (front 1.20 / rear 1.05) spins the bike round in a hard turn at ~95 km/h; 1.15 / 1.30 holds.
+- T8 (built): that chassis + grip 1.15 / 1.30 -> sim lean +-2.6 deg both ways, no spin, upright. Hands: neutral
+  rotation = T-pose hand axis turned onto the simulated forearm direction (wrist straight, palm down).
+- The motorcycle lean into turns is now the plugin layer's job (hybrid plan), not the physics'.
+
+## Plugin layer P0 recon (2026-10-14, captures bike_straight / bike_turn, `tools/rdc_find_bike.py`)
+
+- VERIFIED (bike_turn.rdc): bike draws found by index count in every pass: G-buffer EID 1712-1795 (VS 9e23b398...,
+  4a96768b... wheels/spokes, 14caf565..., 61920bfa...), object velocity EID 8548-8622 (VS e2ecdca3... = Fox's
+  GBufferVelocity_vs), sun shadow cascades EID 10021 / 10636 / 11300... (VS b79424af..., 2048x2048 depth). Three other
+  objects share an index count (EID 2976 / 3205 / 3211) but sit elsewhere -> match count AND world position.
+- Every skinned draw's VS: `cVSScene` b2 (480 B), `cVSObject` b5 (208 B, one unnamed struct: rows 0-3 = view x world,
+  rows 4-7 = WORLD (bike at 1377.49, -12.04, 1351.5), row 9 = eye), `VSBones` b6 (3072 B: `g_vsBone` 32 x 3x4 in model
+  space at 0, `g_vsPrevBone` at +1536 = previous frame).
+- Snake = ~40 skinned draws (EID 1184-1694, 1815, 3042...) sharing world origin (1376.91, -11.91), ~0.6 m from the bike.
+- Plugin already hooks Map / Unmap / UpdateSubresource and edits the scene cbuffer in place before the GPU (exposure
+  lock) -> the bike layer can edit cVSObject / VSBones uploads the same way.
+- Design P1 (lean): latch the bike's world matrix at its 19305-index draw; next frames' cVSObject uploads near it =
+  bike (same matrix) or rider (other matrix within ~1 m). Lean phi = atan(v * yaw rate / g) from the bike's world matrix
+  frame to frame, clamped, smoothed; at the VSBones Unmap: bone' = L * bone (bike: rotation about the model Z axis
+  through the ground; rider: the same world rotation in his model space), previous bones with the previous phi.
+- In game T8 (human): "better", still drifts sideways in turns like the 4WD. Physics sim slip angle: T8 grip 1.15 / 1.30
+  mean 5.9 deg / max 14.1 (4WD 2.7 / 3.6); 1.40 / 1.60 -> max 9.6, lean 3.7 deg.
+
+## Plugin layer P1 built (2026-10-14, UNVERIFIED in game)
+
+- Upload order VERIFIED (bike_turn.rdc, Map chunks before EID 1712 on deferred context 46, all WRITE_DISCARD):
+  buffer 2635, 2642, 2644 = cVSObject (208 B), 2646 = VSBones (3072 B), then DrawIndexed; the bike's next mesh draw
+  (EID 1720) maps one other buffer and reuses b5 / b6. Separate b5 / b6 buffers per pass (velocity 2647 / 2650,
+  shadows 2174 / 2176).
+- `src/plugin/mgsvcs_bike.h` + 6 one-line hooks in mgsvcs_core.cpp (Map, Unmap, DrawIndexed, include, INI, fwd decls)
+  + one menu entry (developer tools, "Motorcycle (side project)"). `[bike] enable = 1` (arms; nothing happens without
+  the bike pack), `lean = 0` (live switch, off by default). Lean = atan(forward speed x yaw rate / g) x gain, clamp
+  40 deg, smoothing 0.15 s, fade below 1.5 m/s; rider = objects within 1.5 m with the bike's heading; previous-frame
+  bones get the previous lean. Compile-checked (/WX), built 2026-10-14 12:54, deployed ~13:00 (tools/deploy.py; game folder plugin identical to the build).
+- Sim preview (`lean_preview.png`): 60 km/h R 60 m -> 25 deg, 50 km/h R 25 m -> 38 deg, 30 km/h R 10 m -> 35 deg.
+
+## P1 in game, rider fix, T9 (2026-10-14)
+
+- Human test of P1: the bike leans, Snake does not follow. Cause VERIFIED in bike_turn.rdc
+  (`analysis/frames/rdc_bike_rider_upload_bike_turn.txt`, `rdc_bike_rider_mats_bike_turn.txt`): Snake's object
+  matrix (EID 1184..1815, 40 G-buffer draws, b5 / b6 re-uploaded only every few meshes) is the bike's frame pitched
+  ~26 deg forward about its side axis (column 0 identical to the bike's, columns 1-2 rotated; rigid). The rider test
+  compared forward axes (dot 0.90 < 0.95), so he was never classed as the rider. Fix: compare side axes (column 0).
+  Rebuilt + deployed 2026-10-14; UNVERIFIED in game. Snake's draws come BEFORE the bike's in the frame (classified
+  against the previous frame's latch + velocity, dt < 0.5 s; fine).
+- T9 = T8 + (a) the 4WD's lights-on glow pieces (plv mesh groups 10 -> headlamp, 7 + 13 -> tail lamp; same group
+  name hashes + hidden flag, material instances byte-identical, `tools/fmdl_add.py` structural FMDL writer, 7 models
+  round-trip) + (b) grip 1.40 / 1.60. Drift: no steering property exists in plv.veh or veh_rl_west_lv.fox2 (lock is
+  in the exe); sim: the slide comes from corner speed (bike ~95 km/h through the turns vs the 4WD's 65), not the
+  wheelbase; equal front / rear grip spins it; 1.40 / 1.60 = worst slide 14 -> 10 deg. Next lever if still too
+  loose: speed-sensitive steering in the plugin (scale the stick's X by speed, as a rider would).
+
 ## Open questions (need in-game tests)
 
 1. Steering: does the game yaw WHEELLF/RF themselves (then a bike wheel on WHEELLF swings by track/2 * sin(steer))
@@ -94,3 +303,370 @@ Routes for "add, not replace" (pick by in-game test):
 2. Can a second body with the same vehicleTypeIndex coexist with the stock 4WD, or do we go through `fovaFiles`?
 3. Spawning from a menu: Infinite Heaven (not installed yet — only IHHook) Lua: how it respawns/places TppVehicle2.
 4. Rider pose: 4WD seated pose + moved CNP hand/foot targets — how bad does it look?
+
+## Own bike physics: recon R1 (2026-10-14)
+
+Plan (human chose option 3): the 4WD stays as the carrier (get on / off, collisions, damage, AI, missions, sound); the
+plugin reads the input, runs a motorcycle model (`tools/bike_physics.py` becomes the reference) and drives the body.
+Steps: R1 recon (find the body + input), R2 speed-sensitive steering (input only), R3 full takeover (carrier grip and
+engine near 0, plugin writes the motion).
+
+Static facts (mgsvtpp.exe 1.0.15.4, Steam):
+- Input imports: `USER32` raw input (`RegisterRawInputDevices`, `GetRawInputData`, `GetKeyboardState`), `DINPUT8.dll`
+  `DirectInput8Create`, `XINPUT1_3.dll` (named `XInputSetState`, `XInputGetCapabilities`; `XInputGetState` has no
+  name string -> imported by ordinal 2), `HID.DLL`. The import walk past `SHELL32` stalls (protected image, `.xtext`
+  code / 111 MB `.xdata`), not needed.
+- Physics: no Havok / PhysX / Bullet strings, no RTTI (`.?AV`) names: Fox's own physics (`PhVehicle*Param`,
+  `PhxVehicleAxis`, `PhxVehicleNormalEngine`, `PhxVehicleTransmission`, `PhxWheelConstraintParam`). No public layout
+  -> find the body dynamically.
+
+Recon build (`mgsvcs_bike.h`, menu "Motorcycle (side project)" -> Recon; read-only except the input passthrough):
+- Scan: bike stopped -> every float triple in private RW memory within 1 m of the drawn bike origin (contiguous, or a
+  3x4 translation column), stored with its offset in the bike frame. Ride 40 m -> survivors = triples that stay rigid
+  with the bike (tolerance 0.3 m + 0.1 s x speed); logged with lead / lag (s), velocity-matching triples within
+  +-256 bytes (world and bike-local), 512 bytes of floats around.
+- Input: the exe's pointer slots holding xinput1_3 ordinal 2 / 100 are swapped for a logging passthrough (left stick,
+  triggers, once a second while the bike is on screen).
+
+R1 run 1 (2026-10-14, human, log `mgsvcs_core.log`): 5004 MB scanned in 4.0 s, 2853 candidates within 1 m, 346
+rigid with the bike after 40 m. Only the first 48 by address were dumped: Snake's skeleton (rotation rows of the
+26-deg pitched rider frame, 4x4 with w = 1, offsets round the seat), exact copies of the drawn matrix (err 0.000),
+one-frame-old copies (lead -0.035 s, err 0.45 m), two axis points (0, 0, +0.65) / (0, 0, -0.90) and an oriented box
+(centre y 0.39, axes + half sizes 0.41 / 1.115 / 1.188). None had a velocity within 256 bytes -> the body not seen
+yet. Input: XInputGetState found in 1 exe slot (ordinal 100 in none); no input line, because only successful reads
+were logged (gamepad unused or not connected).
+Run 2 build (deployed 2026-10-14): all position survivors listed (with allocation base), dumps for those near the
+origin / centre of mass or ahead of the drawing; phase B velocity hunt (scan at a straight steady ride, keep through
+150 m + 90 deg of turning, nearest position survivor per velocity); input counters + raw-input / GetKeyboardState
+passthroughs.
+
+R1 run 2 (2026-10-14, human rode with the KEYBOARD): the scan ran while riding (18 s, 470 candidates, 43 survivors)
+and the velocity phase never triggered (needed 1 s at < 0.05 rad/s). Still VERIFIED:
+- Input: keyboard only. The game reads it through BOTH GetRawInputData (WM_INPUT, vk 57 W / 41 A / 44 D / 53 S) and
+  GetKeyboardState; A / D are digital (full steer while held, the game ramps the angle). XInputGetState polled ~6000
+  times, always 1167 (no pad connected).
+- Physics data: one heap allocation holds the T8 physics wheel layout exactly: front pair (0, -0.18, 0.78), rear
+  (+-0.60, 0.85 / -0.15, -0.72) (hardpoint top / ray bottom, 1.0 m apart), in three time states: lead 0 (= drawn),
+  +0.017 s and +0.035 s, plus a body point (0, 0.69..0.71, -0.01) at lead 0 / +0.017 / +0.035 / +0.057 s (centre of
+  the two collision boxes, volume-weighted ~ (0, 0.66, -0.03)). The physics runs 1-3 substeps AHEAD of the drawing.
+  Triples matching the bike-frame velocity sit 0x400-0x7C0 bytes after the wheel rows (not checked over time yet).
+- Front wheel not spinning (human): it IS on SKL_110_WHEELLF (mesh 4 / 5 -> bone 15); since T6 the bike is
+  rear-wheel drive and the game evidently spins only driven wheels. Fix in the plugin: roll bone 15 (group 0 slot 12)
+  by distance / 0.33 m about the axle at draw time (`[bike] spin = 1`, menu toggle).
+Run 3 build (deployed): scan discarded if the bike moves > 0.5 m during it; steady trigger 0.15 rad/s for 0.5 s at
+> 5 m/s; after the positions, 4 KB dumps of the two candidates furthest ahead and a pointer search (8-byte values up
+to 4 KB below the four furthest-ahead candidates, private memory + exe image = static anchors).
+Run 3 build replaced before testing (human: "can't we have a simpler test"): the recon now runs by itself
+(`[bike] recon = 1`, once per session, starts when the bike first moves > 2 m/s; set back to 0 after the recon).
+The position scan works while riding: target and frame refreshed per 4 MB chunk (tolerance 1 m + 0.1 s x speed);
+tracking allows a time lead of up to 0.1 s against the change of bike-frame velocity since the scan, and the lead is
+fitted as e.d / d.d with d = v - R vl0. Human test = ride normally for ~2 minutes with some straight stretches.
+
+R1 run 4 (2026-10-14, automatic recon, human rode with a GAMEPAD): position scan while riding worked (6.5 GB in
+13.5 s, 2638 -> 600 rigid survivors). VERIFIED / learned:
+- Gamepad input via XInputGetState (ordinal 2): left stick X steers (-32768..32767), right trigger = throttle (255),
+  left trigger = brake / reverse; raw input / GetKeyboardState not called while the pad is in use.
+- The furthest-ahead candidates (lead +0.03 s, allocation with 57 survivors) sit 1.3-1.5 m up round the seat with
+  tilted quaternions and capsule-like 4th components: Snake's ragdoll / character physics, NOT the bike.
+- The vehicle block again: front wheel row (0, -0.18, 0.78) at +0, rear rows at +0x50 / +0x60, body point
+  (0, 0.71, 0) at +0x450 (allocation 0x13D400000 this session). Not dumped (dump cap spent on lower addresses).
+- Pointer search: no exe-image (static) holder within 4 KB of any target; dropped. Global velocity scan: 16384
+  candidates (list full) at 0.68 m/s tolerance, 0 kept after 37 m; dropped.
+Run 5 build (deployed): after the positions, find the block by the wheel layout, dump 8 KB, then for 1500 moving
+frames count per float in +-4 KB how often it matches the measured velocity (world / bike frame), the turn rate
+(+-) and (0, +-rate, 0); offsets matching > 70 % are logged, then a second 8 KB dump.
+
+R1 run 5 (2026-10-14): front wheel roll VERIFIED in game (human: "front wheel spins now"). The "vehicle block" (found
+by the wheel layout, 8 KB dumped at start and end, 1500 moving frames correlated) holds NO velocity / turn rate: it is
+the physics RAYCAST REQUEST list: records `{type 4, ray start (x, y+1, z), ray end (x, y, z)}` 1 m long per wheel,
+pointer + flags `#00800700 #01300001`, for every vehicle on the map (other sets parked at 575 / 1287 / 1571 m).
+Body search rethought: a run-4 survivor sat at exactly the predicted centre of mass (shape centre (0, 0.66, -0.03) +
+centerOfMassOffset (0, -0.6, 0) = (0, 0.06, -0.03)) with a 1.85 m error (dropped in run 5, not dumped).
+Run 6 build (deployed): orientation search. Fox rigid-body records (Snake's ragdoll, run 4) = position (x, y, z, w)
+then quaternion. Scan 16-byte records: unit quaternion within 0.06 of the bike's drawn orientation (8 conventions:
+conjugate / w-first / negated) right after a position within 3 m; keep through 60 m + 90 deg of turning (quat err
+< 0.12); dump the survivors' records (-256 / +768 bytes) and correlate those windows with velocity / turn rate.
+
+R1 run 6 (2026-10-14, keyboard): FOUND the bike's rigid body (orientation search: 10 records -> 4 kept the bike's
+orientation through 60 m / 142 deg; all in one record, allocation 0x1F5800000 this session). Layout, byte offsets
+from the first position field P (record also reachable through its self-pointers; logged dumps Q1 / QE1):
+- P+0: position (x, y, z, w = 0.33) + quaternion (x, y, z, w) (convention 0 = same as our matrix->quat);
+  P+32: linear velocity (world), P+48: angular velocity (world)
+- P+176 / P+208: position + quaternion again (two more states), P+240 / P+256: (x, y, z, r) pairs (bounds?),
+  P+272: linear velocity, P+288: angular velocity, P+304 / P+320: linear / angular velocity (another state)
+- P+384: centre of mass in the body frame (0, 0.06291, -0.0298, 0) = shape centre + centerOfMassOffset (predicted)
+- P+400: world inertia tensor 3x3 (rows of 4), P+448: its inverse, P+496: mass 350, P+500: 1 / mass 0.002857
+- before P: the shape list with our box offsets (0, 0.62, 0) and (0, 0.98, -0.25) and a (0, 0.71, 0) point
+Velocity check: measured (3.46, -3.44, 17.25) vs P+32 (2.77, -3.48, 16.89) at the start; (1.61, 0.79, -5.95) vs
+P+224-ish (1.24, 0.66, -5.60) at the end (other record copy). The per-frame correlation logged nothing: the velocity
+measured from drawn positions is too noisy for its tolerance; the two dumps are conclusive.
+Runtime finder: signature = mass 350.0 followed by 1/350 at P+496, centre of mass (0, 0.06291, -0.0298) at P+384,
+quaternion at P+16 matching the drawn orientation. Next: a write test (add velocity, see the bike react), then the
+bike-feel layer (cancel sideways slip, limit the turn rate by speed) by writing linear / angular velocity.
+
+## R2: write test + first handling layer (built + deployed 2026-10-14, UNVERIFIED in game)
+
+- Body finder (`mgsvcs_bike.h` bike_find_thread): background scan of private RW memory for mass 350.0 followed by
+  1/350 (16-byte aligned, at P+496), accepted when P+0 lies within 5 m of the drawn bike and P+16 matches its
+  orientation (quat err < 0.15); re-checked every frame, searched again after 30 bad frames (despawn / reload).
+- Write test: F1 (`[bike] push_key`) adds 4 m/s along the bike's forward axis to all three velocity copies
+  (P+32, P+272, P+304) and logs the copies before, right after, and for 6 frames -> which copy the solver keeps.
+- Handling (`[bike] grip`, menu "Motorcycle handling", default OFF): per frame, read P+272 / P+288; remove the
+  sideways velocity with time constant slip_time 0.08 s, at most grip_side 15 m/s^2; clamp the yaw rate (world Y)
+  to min(turn_low 0.47 x speed, turn_lat_g 1.0 x 9.81 / speed) (steering geometry 35 deg / 1.5 m at low speed,
+  1 g = 45 deg lean at speed); changes written as deltas to all three copies. Only when upright (drawn up.y > 0.8)
+  and |forward speed| > 1 m/s.
+- Offline check before the in-game test (human asked for a simulation first): `tools/bike_ride_sim.py` = the
+  calibrated physics (bike_physics.simulate, now with a per-frame hook + slip / heading columns) with T9, with and
+  without the layer applied at 60 fps (the game's rate in the log). Results (game_dumps/bike_build/ride_sim.png):
+  fast full-lock corner slide 4 -> 1 deg, radius 50 -> 58 m at ~90 km/h; slalom radius 51 -> 76 m; hard braking in
+  a turn: as-is SPINS (90 deg), with the layer 6 deg; keyboard corner same as gamepad; slow U-turn radius 3 m either
+  way but 10 -> 6 km/h (slip removal costs speed at full lock); reverse slide 24 -> 10 deg; F1 push +14 km/h. No
+  oscillation or roll-over. The yaw clamp leaks between frames (1 g formula -> ~1.3 g effective), so the drawn lean
+  sits at its 40 deg cap in fast turns; corner force 0.8 if that looks too tight.
+- 2026-10-15 tuning (sim sweep, mean lateral g over the corner): leak compensation (aim lower by half the turn rate
+  gained since the last write, smoothed 0.3) puts a 1 g setting at 1.02 g (fast corner) / 0.99 g (slalom), was
+  1.16 / 1.17; slip_fade 3 m/s (slide removal faded in from 1 m/s) -> full-lock U-turn 6 -> 7 km/h with no extra slide
+  when braking in a turn (5 m/s made that 10 deg). Final sim: fast corner 66 m at 93 km/h (a real bike at 45 deg,
+  1 g: 68 m), slalom 89 m, brake-in-turn 6 deg (as-is spins), keyboard = gamepad. Ported to C++ + `[bike] slip_fade`,
+  built + deployed 2026-10-15, UNVERIFIED in game.
+
+## P2 legs (2026-10-15, built + deployed, UNVERIFIED in game)
+
+- Snake's base body = `sna8_main0_def.fmdl` (plparts_naked; gold / silver share it): 26 of the 41 rider draws in
+  bike_turn.rdc match its meshes; the other 15 are parts from another model (outfit / head / arm). Leg bones (one
+  skeleton, identical bind positions in all 43 plparts models): left 13 hip, 14 knee, 15 ankle, 16 toe; right 17-20;
+  sna8 bone group 4 holds them at slots 2-5 / 6-9 (meshes 20-23, draws 1556-1590).
+- VERIFIED from the capture (palettes dumped to `analysis/frames/rdc_bike_rider_palettes_bike_turn.json`, skinned
+  offline in `tools/bike_legs.py`): in game the ankles sit at z +0.14..+0.17 in the bike frame, 0.35 m AHEAD of the
+  pegs (CNP_FOOTSTEP (+-0.275, 0.326, -0.202)) = "feet where the motor is" (human).
+- Two-bone IK (knee kept in its bending plane, foot carried with its animated orientation): pegs (ankle at peg +
+  (0, 0.08, -0.07)), stopped (left ankle at (0.36, 0.09, -0.12)). Preview `game_dumps/bike_build/legs_preview.png`.
+- Plugin: `src/plugin/mgsvcs_bike_legs.h` generated (`tools/bike_legs.py --emit-header`): 71 leg-mesh index counts
+  from all 43 outfits with their slots (4 ambiguous counts left out). At the rider's bone upload the palette is
+  copied (lean included); at the first draw of a listed leg mesh the IK runs on the copy (slots validated: hip
+  within 0.35 m of the pelvis, thigh 0.43 / shin 0.44 m) and the palette is mapped again WRITE_DISCARD before that
+  draw (own Map / Unmap skipped by the hooks via t_bikeRemap). Feet: left down when |forward speed| < 0.8 m/s
+  (up again above 1.5), both down when reversing, eased 0.25 s. `[bike] legs = 0`, menu "Feet on the pegs, foot
+  down when stopped".
+
+## First in-game test of R2 + P2 (2026-10-15, human: "gameplay still doesn't work well, S doesn't slow / stop, feet
+## not working") and fixes
+- Push test VERIFIED: F1 adds 4 m/s and it stays in all three velocity copies over the next frames (5 pushes logged)
+  -> writing the body's velocity drives the bike.
+- Body tracking broke: found in 0.6-1.2 s, then "lost" and "not found" for minutes: the check accepted only one
+  quaternion sign (q and -q are the same rotation) -> the handling layer was mostly inactive. Fix: either sign in
+  the finder; once found, the record stays valid while it keeps mass 350 + 1/350 at P+496 and lies within 10 m.
+- Legs never applied: the validation required the hip within 0.35 m of the model origin; in the capture the hip is
+  0.98-1.0 m from it (bone lengths 0.430 / 0.440 m do match). Fix: lengths only.
+- Brake: S / left trigger did not slow the bike (cause not measured: our pack lowered maxBreakTorque to 6000 / 2500,
+  or the game brake model differs). Added a plugin brake with the handling on: up to `[bike] brake` 8 m/s^2 (0.8 g)
+  against forward motion while S (GetAsyncKeyState) or the left trigger (xinput1_3 ordinal 2 called directly) is
+  held. Once-a-second log line "bike handling: km/h, sideways, turn (limit), brake input, legs".
+
+## Second in-game test (2026-10-15) and round 3
+- Log VERIFIED: body tracked the whole ride (found once, never lost); legs 80 000+ palettes re-posed, 0 skipped;
+  sideways slide <= 0.4 m/s at up to 67 km/h (no drift); turn-rate limit active (37 deg/s vs 31 limit at 65 km/h);
+  S read as brake input 1.0; reverse reached -16 km/h. At 23 km/h the game itself turned only 37 deg/s (10 m circle).
+- Human + Steam screenshot 20261015105207: stopped pose distorted: the boot went down, the camo trousers stayed in the
+  riding pose. Cause: sna8 ("Naked" outfit = shirtless + camo trousers) skins the trousers mostly to HELPER bones that
+  are children of the leg chain (left thigh 112 / 113, left shin 118 / 141 / 142, right thigh 115 / 116 / 143 + 123,
+  right shin 144); the IK moved only 13-20. Fix: helpers get their segment's change (thigh / shin / foot); header now
+  lists them per mesh (102 index counts); palettes with helpers only (pouches, groups 5 / 6) reuse the changes
+  computed for the leg palette earlier in the same pass (< 20 ms). Preview `game_dumps/bike_build/legs_helpers.png`
+  (no helpers = the in-game distortion; helpers = clean; foot ahead of the peg = more natural -> ground target
+  (+-0.40, 0.09, +0.06), not leaned with the drawn lean; stopped bike + rider lean 6 deg onto the planted foot).
+- Human: "should curve / lean much more, especially at slow speed": steering assist (`[bike] assist`): the plugin
+  follows the stick / A-D (A / D ramped 4 / s) toward min(assist_low 0.4 x speed, assist_g 1 g x g / speed), time
+  constant 0.15 s, minus half the game's push between frames; armed only after 30 turning frames show which way
+  the physics turn rate counts vs the drawn heading. Sim (tools/bike_ride_sim.py, assist on): fast corner on target
+  1.01 g, tightest circle 2.5 m, proportional to the stick.
+- Human: reverse should be slow (paddling) and the 4WD look-back / arm-up animation makes no sense: reverse capped
+  at `rev_max` 1.5 m/s (braking unaffected: it acts only while rolling forward); `rev_pose`: while reversing every
+  non-leg palette slot comes from the rider's palettes kept while riding forward upright (keyed by index count +
+  start index + base vertex, which needed bike_note_draw(ctx, count, start, base) in core).
+
+## Third in-game test (2026-10-15) and round 4
+- Human: "much better"; legs / clothes tear off the skeleton when fast; something leaves the rig when reversing; lean
+  not in sync with the physics; make it more fun (Days Gone). Log: assist armed and on target (e.g. 15 km/h: 87 deg/s
+  of a 97 limit; 72 km/h: 23 of 28), riding pose reused ~97k, legs re-posed 362k / SKIPPED 84k (rejected palettes).
+- Causes + fixes:
+  - Snake is drawn before the bike each frame -> the IK used a frame-old bike world (0.37 m at 80 km/h). Now
+    rel = Ws^-1 * Wb is paired in the same frame (rider world kept at his upload, combined at the bike's latch).
+  - Rejected palettes (other LOD / shadow meshes sharing an index count) still moved their helper slots with
+    another palette's change -> cloth torn. Helpers now move only if their own palette's leg IK ran (helper-only
+    palettes still use the pass's fresh change).
+  - Reverse pose kept only non-leg slots in the rider's own space while the reverse animation moved hips / root:
+    now the WHOLE kept palette is used, placed where it was on the bike (M = rel_now * rel_kept^-1 * M_kept), then
+    the legs IK to the ground.
+  - Lean: from the physics body's own forward speed and turn rate (heading convention via the sign check) instead of
+    the twice-smoothed drawn heading; lean_smooth 0.15 -> 0.10.
+  - Fun: `accel` 3 m/s^2 extra pull at full throttle (W / right trigger) fading to 0 at `accel_vmax` 35 m/s;
+    `slide` 0.5 power slide (throttle x |steer| removes up to 85 % less of the sideways slide, turns up to 35 %
+    harder). Sim: stable, no spin; corner speed 93 -> 115 km/h.
+
+## Fourth in-game test (2026-10-15) and round 5
+- Human: improved; "something stiff behind Snake" (screenshots 2026101512xxxx: a straight pink rod stretched from
+  his neck / shoulder back over the seat = skin triangles pulled by one wrongly moved bone); the 4WD look-back reverse
+  animation still sometimes (top-down shots: camera far = other LOD meshes, not in the riding-pose cache); should
+  curve / lean more; left foot points up (kept the 4WD clip's pedal angle).
+- Fixes: helper bones move only if their current position lies within 0.25 m of their leg segment (0.35 m of the
+  ankle for foot helpers) - header now carries each helper's bind position (101 index counts); foot turned about
+  the new ankle so ankle -> toe points (bike frame) (+-0.15, -0.30, 1) on the peg, (+-0.20, -0.05, 1) on the ground
+  (preview legs_preview.png); plugin reverse (`rev_plugin`): below 0.8 m/s forward with Snake SEATED (root at
+  ~(0, 0.11, -0.84) in the bike frame) S / left trigger are hidden from the game (XInput LT zeroed, raw-input S ->
+  VK_NONAME, GetKeyboardState S cleared, via the exe-slot passthroughs) and the plugin paddles backwards at up to
+  rev_max -> the game never enters its reverse state; above 1.5 m/s S reaches the game again as a brake. Turning:
+  assist_low 0.4 -> 0.5 (2 m circle), assist_g 1.0 -> 1.25 g, lean_max 40 -> 52 deg, drawn lean from the assist's
+  own turn rate (leads the physics). Sim: stable, 2.0 m tightest circle, 74 m at 114 km/h.
+
+## Lean / grip / crash design (2026-10-15, simulation only) + tip-over test (deployed)
+- Human: lean from curve / speed / terrain, and the bike falls when it leans too much. `tools/bike_lean_sim.py`
+  (ride-sim physics + assist, per surface): lean needed = atan(speed x turn rate / g); lean allowed = atan(mu) -
+  off-camber; grip used = friction circle sqrt(side^2 + brake^2) / (mu g); states grip < 0.85 < warning < 1.0 <
+  slide. Surfaces mu: asphalt / rock 1.15 (49 deg), packed dirt 0.75 (37), grass 0.60 (31), sand / gravel 0.45
+  (24); rain x 0.7.
+- Rules found by iterating: a slide counts toward a fall only with real lean (side force > half the grip; upright
+  overuse = wheelspin / lock-up warning); measure over 100 ms like the plugin's per-frame view; full stick = 85 %
+  of the grip (95 % overshot by 6-13 %); front tuck (no throttle) falls after 0.25 s or > 125 %; throttle drift
+  falls after 1 s or > 130 %.
+- Design A "hardcore" (full stick = asphalt limit everywhere): loose ground needs a gentle stick (60 % stick
+  crashes on grass / sand). Design B "surface-aware" (full stick = this surface's limit): steering alone is safe
+  (warnings), falls come from holding a throttle drift > 1 s, riding from asphalt onto loose ground mid-turn,
+  off-camber sand; braking mid-corner stands the bike up (warning). Charts game_dumps/bike_build/lean_sim_A/B.png.
+  Recommendation B, with A as a "hardcore" switch. Open: surface detection in game (wheel raycast results' material,
+  or the footprints G-buffer class), and what the game does with a vehicle on its side.
+- Tip-over test deployed: Shift + push key (F1) rolls the body about its forward axis at 6 rad/s for 0.35 s; logs
+  tilt / speed / Snake seated / rider last seen every 0.2 s for 4 s ("bike tip test").
+- 2026-10-15: human chose design B only. Built + deployed (UNVERIFIED in game), `[bike] grip_model` / menu "Lean limits
+  and falls": lean allowed = atan(ground_mu) - off-camber (carrier's left axis rising while turning left), assist
+  full-stick limit = grip_safe 0.85 x that grip; friction-circle monitor (side force 100 ms, along 50 ms); states as in
+  the sim; warning = 7 Hz drawn wobble 2-5 deg; fall = drawn lean to 85 deg onto the inside in ~0.4 s, body slides at
+  0.55 g with yaw damped, W / A / S / D, triggers and stick hidden from the game; 1.5 s after stopping it is picked
+  up (1.2 s). Surface = one `ground_mu` (default 0.75 packed dirt) until surface detection; Snake stays on the bike
+  when it is down until the tip-over test shows how the game handles a fallen vehicle.
+- 2026-10-15 crashes (human: "it's crashing the game"): dumps 14:23 / 14:27 = 0xc0000409 fail-fast code 5 (invalid
+  parameter) in ucrtbase called from the plugin: the "bike handling" log line grew with the grip fields past its
+  220-byte buffer and sprintf_s fails fast. Fix: every bike log line uses _snprintf_s(..., _TRUNCATE) (45 calls), that
+  line has 512 bytes. Dump 14:14 = access violation inside d3d11.dll in a session with NO bike on screen (RT test +
+  hair features running) -> not the bike. Dumps 12:53 / 13:15 = code 7 abort (game exit).
+- 2026-10-15 human: "the game walks without input, even after getting off the bike". Cause: the raw-input
+  passthrough hid S (plugin reverse) and W/A/S/D (bike down) for key RELEASES too; a key pressed before the hiding
+  began never got its release -> held forever in the game. Fix: only key presses are hidden (RI_KEY_BREAK passes).
+  XInput / GetKeyboardState are polled states (no stuck keys possible there).
+
+## Tip-over test result (2026-10-15) and physical falls
+- VERIFIED (log "bike tip test"): one 0.35 s roll push reaches ~45 deg and the carrier rights itself (low centre of
+  mass); repeated pushes took it to 108-114 deg: then "Snake seated 0" while still next to the bike (the game throws
+  him off by itself), and within ~1 s the game stands the empty vehicle up again (tilt back to 0-1 deg).
+- First fall in game: "front tuck, 21 km/h, grip used 131 %, lean 30 / 35 deg": a braking spike, unfair.
+- Changes: instant falls only from the side force (> 125 %, drift > 130 %), braking / driving overuse must last
+  0.25 s; the plugin brake is cornering-ABS (only the grip left after the turn); a fall rolls the carrier at 8 rad/s
+  onto the inside until > 105 deg (or 1.5 s) so the game ejects Snake; scraping at 0.55 g; driving inputs hidden only
+  while Snake is still seated; state 5 = down with Snake off: drawn on its side (85 deg) once the game has stood the
+  carrier up, until Snake is seated again -> picked up over 1.2 s. If the game keeps him on, the old pick-up after 3 s.
+  Rider lean and leg IK now only for a SEATED rider (Snake walking round the bike after a fall was classed as rider).
+- Dumps 14:38 / 14:46: code 7 abort in msvcr110 = the game's own exit, not the plugin.
+
+## Sixth test (2026-10-15 15:xx) and round 6
+- Human: falls too buggy -> remove; floating thing still; look-back reverse still (screenshots 151506 / 151510);
+  reverse / forward keys sometimes dead; body sometimes flashes. Log: allowed lean jumped 3-72 deg (carrier roll from
+  every suspension bump read as off-camber), falls held W / A / S / D hidden (state 3-5), riding pose reused 28k
+  times (the game still reversed).
+- Causes / fixes: S pressed while rolling (a brake, passed to the game) and held through the stop = the game's own
+  reverse -> on taking over, the plugin sends one S key-up (SendInput) and hides the held key's repeats; the riding-pose
+  cache stitched cached parts onto uncached LOD parts (floating piece, flashing) -> `rev_pose` default 0; the seated
+  test flipped for single frames (lean / legs / key hiding toggled) -> bounds widened (|lat| < 0.35, along -1.4..-0.3,
+  up -0.4..0.6) + hysteresis (seated after 0.15 s in place, unseated after 0.5 s out); falls ARCHIVED (grip_model INI
+  only, no menu). Hair strands in 145519 / 145536 are another session's test.
+
+## Code review (2026-10-15, human asked for major bugs / edge cases) and fixes (built + deployed, UNVERIFIED)
+1. Key hiding flags were set inside the handling block, which stops running when the body is lost, the carrier tips
+   past ~37 deg or the menu switch goes off -> S could stay hidden from the game, on foot too. Now a 0.15 s watchdog:
+   the hiding counts only while confirmed every frame (bike_sup_rev / bike_sup_drive).
+2. "Rider" was anyone within 1.5 m facing the bike's way (soldier, D-Dog, Quiet) and overwrote Snake's world (legs,
+   seated test, rel). Now kind 2 only on the driver's seat (root within the seat bounds in the predicted bike frame,
+   looser for 0.3 s after he was seen there = hysteresis); "seated" = a rider upload in the last 0.3 s.
+3. Several bikes of this type exist (the replaced Africa 4WD: patrols, parked; 4 mass-350 bodies in the log); the
+   first one drawn each frame was latched. Now, within a frame, the candidate closest to the predicted position of
+   last frame's bike wins (camera distance only with no history).
+4. The body record stayed valid on mass + 10 m: a parked bike's record could be driven. Now also position < 5 m and
+   orientation (either quaternion sign) every frame.
+5. Index counts two outfits use differently were dropped from the leg table (right-thigh holster / pouch 411 / 186 of
+   the Naked outfit never moved = the floating piece). Now every variant is a row (154 rows, 119 counts); rows with a
+   chain: the first whose IK passes the bone lengths; rows without one (pouches, a lone hip bone): the one with the
+   most bones on the legs. Leg bones of an incomplete chain follow their segment like helpers (position-checked).
+6. Only the palette's first draw was tried; if that mesh was not in the table the group was skipped that frame (which
+   mesh draws first varies with culling / LOD = flashing). Now later draws are tried until a table mesh comes.
+7. Boost, brake, slide and steering read W / S / A / D directly and pushed an empty rolling bike: now only with Snake
+   seated (else no assist: the old turn-rate limit).
+8. F1 push / Shift+F1 tip-over were always on: now only with `[bike] dev_tests` / the menu checkbox.
+9. The steering input was read only above 1 m/s (a key pressed while stopped steered the first metres): every frame.
+10. The rider lean used the frame-old bike world: now rel * Rz * rel^-1 with the same-frame rel.
+
+## Seventh test (2026-10-15 ~15:45) and fixes
+- Human: something still floats (screenshots 154441 / 154455 / 154520: thin rods up from Snake's back / neck and NO
+  rifle on his back although the AM MRS-4R is equipped = the rifle's palette stretched); reverse does nothing; the
+  bike keeps rolling off the throttle; lean better with less.
+- Causes / fixes:
+  - Rods: since the review, palettes are tried at later draws and rows without a chain were accepted on a distance
+    check -> the rifle's palette (drawn with Snake's world) could take a leg change. Now the leg palette of the pass
+    records every leg / helper bone (by bone id, header carries hbone; 191 rows) before / after the change, and any
+    other palette is touched only if one of its bones EXACTLY matches a "before" (same bone, same pass); its matched
+    bones take the very same "after", its other helpers follow their segment. Rifle / head / neck never match.
+    (sna8 groups 5 / 6 = pelvis 0 / 1 + helpers 115 / 123: helper 115 is also in group 4, so they anchor.)
+  - Reverse: the paddle added 2.5 m/s^2 x dt (0.04 m/s a frame) and the game holds a stopped vehicle every step: the
+    bike never moved (log: 0 km/h with brake 1.00). The paddle speed now ramps at 2 m/s^2 and the body is SET to it
+    each frame.
+  - Coasting: `engine_brake` 0.8 m/s^2 + 0.0015 v^2 drag off the throttle (seated, with the handling on).
+  - lean_gain 1.0 -> 0.75.
+
+## The rod behind Snake: found (2026-10-15 ~16:20)
+- Human A/B: the rod (pink strip from Snake's right shoulder backwards, screenshots 161826 / 161828) appears only with
+  "Feet on the pegs" on (161701: off, no rod). Not the rifle (vehicles hide it, 14 Oct screenshot), not strand hair.
+- Cause VERIFIED in bike_turn.rdc: Fox writes only a group's own bones into a palette; the slots after them keep
+  LEFTOVERS of the previous upload at the same slot numbers (pouch palettes 1608 / 1620 = the leg palette's slots
+  2-20 verbatim). The exact-match anchor matched such a leftover and wrote leg matrices into slots that are real
+  shoulder / neck bones in that palette.
+- Fix: a match counts only when the bone sits at a slot different from its leg-palette slot (a leftover sits at the
+  same slot); a row is accepted only with >= 1 real match and no contradicting bone; chain rows whose hip slot is a
+  leftover copy are skipped; a leg chain must also be posed (hip >= 0.3 m from its rest position: identity / unanimated
+  slots pass the bone-length check exactly - the bike's palette did, hip offset 0.000 m; Snake 0.999 / 1.105 m).
+- Offline emulation of the rules on the captured frame (Python copy over every rider palette in draw order): touched
+  = leg palette 1556 (chain), pouches 1608 / 1620 (anchored, 1 real match each), outfit palette 1241 (chain, posed);
+  untouched = 1340 / 1370 / 1388 / 1658 (incl. the other model's same-size 411 mesh that the old rule could take).
+
+## 9th test (2026-10-15): rod still there after the leftover fix
+
+- Log: riding pose cache was ON (74 133 reuses) but the rod shows at 0 km/h, where the cache is not applied: not the cache.
+- Weak spot found: a helper bone was accepted by POSITION only (bind point within 0.25 m of its leg segment). A pelvis /
+  spine bone at that slot (a row of another outfit with the same index count) passes that and then takes the thigh's
+  rotation about the hip = skin pulled from the back. New check: the helper's skin matrix must be turned like its
+  segment's (skin = world x bind^-1, a rigid child has the SAME skin matrix). bike_turn.rdc leg palette 2994: real
+  helpers cos >= 0.93, pelvis cloth 111 / 114 = 0.81-0.86, pelvis 0 = 0.58, spine 1 = -0.16 -> cut at 0.87.
+- Evidence for the next test: the log names every mesh (index count) / slot / bone the leg code moves, once each
+  ("bike legs: mesh N slot S (bone B) moved: ..."); dev tests show three switches (leg bones / trouser helpers /
+  pouches) to find the culprit part in one session.
+- Human guess: "could it be Snake's tongue?" (pink rod). bike_turn.rdc supports a non-body culprit: draw 1782 (444
+  indices) is drawn in its OWN object world 0.85 m from the body yet matches table row 444 (some outfit's leg mesh);
+  draws 1241 (288) / 1370 (144) also hit the table but share the body's world. New guard: once the leg palette ran this
+  pass, chain rows and the other-palette copy only run for draws with the SAME b5 world (exact). The log line now gives
+  the moved object's distance from the body's.
+- 10th test: dev switches -> rod goes with "trouser helpers" off (and with "leg bones" off, which stops helpers too).
+  Log named it: mesh 288 (same object world as the body; capture draw 1241) took the leg chain IK on slots 3-10 plus
+  "helpers" 82 / 83 / 85 / 86. In the capture every bone of palette 288 has the SAME matrix (rigid, head-attached
+  piece: face / mouth, the human's tongue guess): a rigid transform keeps the rest lengths and the head is > 0.3 m from
+  rest, so both IK checks passed. Fix: the leg must be articulated, thigh vs shin skin rotation cos <= 0.985 (real
+  leg palette 0.51 / 0.55, palette 288: 1.000).
+- 11th test: rod GONE (human confirmed). New: legs flicker peg pose <-> game pose. Cause: the same-object guard on the
+  chain rows compared with the last chain pass within 0.02 s, but a 60 fps frame is 16.7 ms: while moving, the previous
+  frame's body world differs -> every other frame skipped. Guard removed from the chain rows (the knee-bend check covers
+  the rigid piece); kept on the other-palette copy (same-frame exact matches only).
+- Frame-rate audit (human: "what if the user has more or less than 60 fps?"):
+  - leg pass windows 0.02 s -> kBikePassWindow 0.1 s as a backup only; exact matrix matches decide. The leftover test
+    skips the leg palette's own draw (count / start / base), else a paused or photo-mode frame above 50 fps (identical
+    matrices) would flag the real legs as a leftover of the last frame = flicker.
+  - same-frame rider / bike pairing: fixed 12 ms -> half the measured frame time (clamped 2-12 ms); above 83 fps the
+    old value paired the previous frame (legs a frame behind at speed).
+  - bike position prediction: fixed 0.016 s -> measured frame time (smoothed).
+  - physics / handling / hysteresis already use measured dt or seconds.

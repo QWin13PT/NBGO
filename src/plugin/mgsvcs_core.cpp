@@ -691,6 +691,9 @@ static void water_on_create_ps(const void* bytecode, SIZE_T length, ID3D11PixelS
 static void water_on_create_vs(const void* bytecode, SIZE_T length, ID3D11VertexShader* vs);
 static void ground_on_create_ps(ID3D11PixelShader* ps, uint64_t h);   // ADR-0043 footprints
 static void ground_note_gbuffer(ID3D11DeviceContext* ctx);
+static void bike_track_map(ID3D11DeviceContext* ctx, ID3D11Resource* res, D3D11_MAP type, void* data);   // motorcycle layer
+static void bike_on_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* res);
+static void bike_note_draw(ID3D11DeviceContext* ctx, UINT count, UINT start, INT base);
 static void ground_decal_replay(ID3D11DeviceContext* ctx, void* fn, int instanced, UINT count, UINT instances, UINT start,
     INT base, UINT startInstance);
 
@@ -4106,6 +4109,10 @@ static HRESULT STDMETHODCALLTYPE HookMap(ID3D11DeviceContext* self, ID3D11Resour
 {
     MapFn orig = reinterpret_cast<MapFn>(find_vtable_orig(g_mapOrig, self));
     HRESULT hr = orig != NULL ? orig(self, res, sub, type, flags, mapped) : E_FAIL;
+    if (SUCCEEDED(hr) && mapped != NULL)
+    {
+        bike_track_map(self, res, type, mapped->pData);   // motorcycle layer (off unless [bike] enable = 1)
+    }
     if (SUCCEEDED(hr) && scene_capture_armed() && type != D3D11_MAP_READ && mapped != NULL && mapped->pData != NULL &&
         is_scene_cb(res))
     {
@@ -4127,6 +4134,7 @@ static HRESULT STDMETHODCALLTYPE HookMap(ID3D11DeviceContext* self, ID3D11Resour
 static void STDMETHODCALLTYPE HookUnmap(ID3D11DeviceContext* self, ID3D11Resource* res, UINT sub)
 {
     UnmapFn orig = reinterpret_cast<UnmapFn>(find_vtable_orig(g_unmapOrig, self));
+    bike_on_unmap(self, res);   // motorcycle layer: may lean the bike's / rider's bones before the GPU gets them
     {
         int k;
         for (k = t_openMapCount - 1; k >= 0; --k)
@@ -9241,6 +9249,7 @@ static int parse_hotkey(const char* s);
 static int ll_readable(const void* p, size_t n);
 #include "imgui.h"
 #include "mgsvcs_ground.h"   // ADR-0043 footprints and tracks
+#include "mgsvcs_bike.h"     // motorcycle side project: lean layer
 #include "mgsvcs_photo.h"   // ADR-0042 photo mode P1
 #include "mgsvcs_atmo.h"    // ADR-0030 extended: atmosphere state from the game's weather (uses ph_struct)
 // water caustics (mgsvcs_water.h): the atmosphere's transmittance for the reflected sun's colour, when the atmosphere ran
@@ -11066,6 +11075,7 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
     }
     gi_note_sun_draw(self);
     ground_note_gbuffer(self);   // ADR-0043: Fox's G-buffer targets at its terrain draws
+    bike_note_draw(self, count, start, base);   // motorcycle layer: the bike body draw latches the bike's world
     if (water_draw(self, cs_issue_draw_indexed, reinterpret_cast<void*>(orig), count, start, base, 1))
     {
         return;
@@ -12338,6 +12348,11 @@ static void read_ini(void)
             if (_stricmp(section, "ground") == 0)
             {
                 ground_ini_line(line, eq + 1);
+                continue;
+            }
+            if (_stricmp(section, "bike") == 0)
+            {
+                bike_ini_line(line, eq + 1);
                 continue;
             }
             if (_stricmp(section, "clouds") == 0)
