@@ -77,3 +77,7 @@ captures/emu/
 build/
 # Cygwin / MSYS crash dumps of command-line tools
 *.stackdump
+
+# RenderDoc script progress markers and false-colour frame maps (derived from game frames, keep local)
+*.progress
+analysis/frames/*.png
