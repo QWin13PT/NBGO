@@ -13,3 +13,4 @@ Project rules live in `.cursor/rules/` (shared with Cursor — edit them there, 
 - Working in `analysis/**` or `tools/**`, or doing frame recon → read `.cursor/rules/20-recon.mdc`
 - Planning work or checking phase gates → read `.cursor/rules/30-phases.mdc`
 - Verification, tests, perf budgets, failure handling → read `.cursor/rules/40-testing.mdc`
+- Working in `website/**` (landing page) → read `.cursor/rules/50-website.mdc`

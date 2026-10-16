@@ -1,7 +1,8 @@
 // Offline preview of the end-user menu (src/plugin/mgsvcs_ui.h, ADR-0044): the real menu code in a real ImGui context with
 // the game's font (mgsvcs_ffnt.h) and the photo panel's style (mgsvcs_photo.h), drawn by a small software rasterizer over a
 // flat stand-in for the game image. The plugin's globals are stand-ins with the shipped defaults. One image per page, plus
-// the Light page with its Advanced fold open, as PPM files for tests/emu/ui_png.py.
+// the Light and Image pages with their Advanced folds open (Image scrolled to its hair sliders), as PPM files for
+// tests/emu/ui_png.py.
 // Usage: ui_emu.exe font.ffnt out_dir
 #include <windows.h>
 #include <d3d11_1.h>
@@ -19,6 +20,15 @@ static char* read_whole_file(const char*) { return NULL; }
 #include "../../src/plugin/mgsvcs_ffnt.h"
 #include "../../src/plugin/mgsvcs_photo.h"
 #include "../../src/plugin/mgsvcs_lightmodel.h"
+// defined in the plugin by mgsvcs_core.cpp / mgsvcs_photolua.h; the menu preview never opens photo mode
+static int photo_filter_get(void) { return 0; }
+static void photo_filter_set(int) {}
+static int photo_intensity_get(void) { return 1; }
+static void photo_intensity_set(int) {}
+static void photo_film_save(void) {}
+static void photo_film_restore(void) {}
+static int photo_lua_alive(void) { return 0; }
+static int photo_lua_paused(void) { return 0; }
 
 // ---- stand-ins for the plugin's globals (shipped defaults, everything available) ----
 static ID3D11PixelShader* const kFakePs = (ID3D11PixelShader*)(uintptr_t)1;
@@ -70,6 +80,7 @@ static int g_filmTiming = 1;
 static float g_filmStrength = 1.0f, g_filmExposure = 0.0f, g_filmFoxContrast = 0.0f, g_filmFlash = 0.15f,
     g_filmInterlayer = 0.12f, g_filmPrintContrast = 0.85f, g_filmPointR = 0.0f, g_filmPointG = 0.0f, g_filmPointB = 0.0f;
 static int g_filmHalOn = 1, g_filmGrainOn = 1;
+static int g_filmGrainStyle = 0;
 static float g_filmHalStrength = 0.015f, g_filmGrainAmount = 1.0f;
 static int film_available(void) { return 1; }
 static float g_filmTimingStrength = 0.6f;
@@ -80,6 +91,22 @@ static int film_filter_get(void) { return g_filmOn ? 1 : (g_e3On ? 2 : 0); }
 static void film_filter_set(int v) { g_filmOn = v == 1; g_e3On = v == 2; }
 static int film_intensity_get(void) { return 1; }   // stand-in: MEDIUM
 static void film_intensity_set(int) {}
+// hair (mgsvcs_hair.h, ADR-0048 / 0049) stand-ins, shipped defaults
+static int g_hairSoftEdges = 0, g_hairLook = 0, g_hairGlowOn = 0;
+static volatile int g_hairShadeFailed = 0;
+static float g_hairSoftness = 1.0f, g_hairCut = 0.25f, g_hairGain = 1.0f, g_hairSecond = 0.35f, g_hairGlow = 0.8f,
+    g_hairGlowPow = 4.0f;
+static int hair_armed(void) { return 1; }
+// hitmarker (mgsvcs_hitlua.h, ADR-0046) stand-ins, shipped defaults, bridge installed
+static int g_hmMarkerEnable = 1;
+static volatile LONG g_hlSitesPatched = 5;
+static float g_hmSize = 1.0f, g_hmOpacity = 1.0f;
+// Ridgeback side project (mgsvcs_dog.h) stand-ins: the pack is installed and the table found
+static int g_dogEnable = 1, g_dogChoice = 0;
+static unsigned long long g_dogFakeTable[8];
+static unsigned long long* dog_table(void) { return g_dogFakeTable; }
+static int dog_pack_installed(void) { return 1; }
+static void dog_set_choice(int v) { g_dogChoice = v ? 1 : 0; }
 #include "../../src/plugin/mgsvcs_ui.h"
 
 // ---- rasterizer: ImGui draw data -> RGB image (vertex colour x font atlas, alpha blend, clip rects) ----
@@ -193,6 +220,7 @@ static int frame_and_save(const char* path, int W, int H, int page, int sel, int
         io.MousePos = ImVec2(-1.0f, -1.0f);
         ImGui::NewFrame();
         g_uiSel = sel;
+        g_uiSelScroll = 1;   // as if moved there by key: the rows scroll to show it
         ui_draw();
         ImGui::Render();
         for (ImTextureData* t : *ImGui::GetDrawData()->Textures)
@@ -257,6 +285,8 @@ int main(int argc, char** argv)
     ok &= frame_and_save(path, W, H, 3, 3, 0);
     sprintf_s(path, sizeof(path), "%s\\ui_page3_film_advanced.ppm", argv[2]);
     ok &= frame_and_save(path, W, H, 3, 11, 1);
+    sprintf_s(path, sizeof(path), "%s\\ui_page3_hair_advanced.ppm", argv[2]);   // taller than the screen: scrolled down
+    ok &= frame_and_save(path, W, H, 3, 26, 1);
     sprintf_s(path, sizeof(path), "%s\\ui_page0_advanced.ppm", argv[2]);
     ok &= frame_and_save(path, W, H, 0, 10, 1);
     ImGui::DestroyContext();

@@ -515,6 +515,13 @@ A 3D pattern made by mixing smooth noise (Perlin) with cell-shaped noise (Worley
 
 A 2D top-down texture over the world that says, per place, how much cloud there is, what type (flat stratus or tall cumulus) and whether it rains. The 3D cloud shape is built from it, and it is also what makes cloud shadows on the ground match the clouds in the sky.
 
+## Distance field (SDF)
+
+For each pixel, the distance to the edge of a shape, negative inside it. Drawing a shape this way (instead of from a texture) gives smooth anti-aliased edges at any resolution and makes outlines easy: an outline is just "distance < a few pixels". The hitmarker strokes are drawn like this.
+
+## Premultiplied alpha
+
+A colour stored already multiplied by its opacity (a half-transparent white is `0.5, 0.5, 0.5, 0.5`). Layers combine as `new + old * (1 - new alpha)`, blend state ONE / INV_SRC_ALPHA. It avoids dark fringes at soft edges. Our hitmarker shader outputs it.
 
 ## Characteristic curve (H&D curve)
 
@@ -547,3 +554,31 @@ The random speckle of film: the image is made of tiny dye clouds, so even a flat
 ## Flashing (film)
 
 Giving the negative a small, even exposure before or after shooting. It lifts the darkest shadows and lowers contrast there; 1970s cinematographers used it to soften the look.
+
+## Hair cards
+
+How most games draw hair: flat strips of polygons, each with a texture of many painted strands and a transparency mask. MGSV's Snake is built this way. The alternative, "strands", draws every hair as its own thin curve.
+
+## Alpha test (cut-out)
+
+A shader throws away a pixel when its transparency is below a fixed threshold, so an edge is either fully there or fully gone. Cheap, but hair and leaves get hard, crunchy outlines.
+
+## Stochastic (dithered) transparency
+
+Instead of one fixed threshold, each pixel gets a different one from a small noise pattern. A temporal AA (DLAA, TAA) that sees the pattern change every frame averages it into soft, partly see-through edges.
+
+## Anisotropic highlight
+
+A shine stretched in one direction instead of a round spot. Hair, brushed metal and vinyl records do this because their surface is made of long parallel grooves or fibres. To draw it the shader needs the fibre direction, not just the surface normal.
+
+## Kajiya-Kay / Marschner hair shading
+
+The two classic hair lighting models. Kajiya-Kay (1989) makes a stretched highlight from the strand direction. Marschner (2003) treats a hair as a tinted glass tube: a white highlight from the surface, a coloured one from light bouncing inside, and a glow from light passing through. Most modern engines, Unreal's included, use a Marschner-style model.
+
+## Tangent / binormal
+
+Two arrows lying flat on a surface, following the texture's horizontal (tangent) and vertical (binormal) directions. Together with the normal they form a small local frame. MGSV's hair shader uses the binormal as the direction the strands run.
+
+## Baked (pre-computed) lighting term
+
+A value worked out early, here in the G-buffer pass, and stored for later passes instead of being recomputed per light. Fox works out the hair highlight once, for one light, and every later light reuses that stored number.

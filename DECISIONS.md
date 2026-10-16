@@ -4,6 +4,254 @@ Architecture Decision Records. Newest first.
 
 ---
 
+## ADR-0051 — Grass that bends and stays flattened: Fox's grass vertex shader ported, bent by the footprint contact map
+
+**Status:** accepted, built + deployed 2026-10-16 (human: "do the 3" = grass from the footprints follow-ups), off by default, untested in game
+**Date:** 2026-10-16
+**Phase:** 8 (world extras), on the ADR-0043 contact map
+
+### Context
+
+Fox's grass is one instanced vertex shader (`fox3ddf_fast_wave2_clone_vs` 1bd79dceb3e4db32, PS 6910…): a small card mesh drawn up to 264 times per draw from a 3 x 4 instance matrix, with its own wind sway weighted to the blade tip (FINDINGS "Grass vertex shader"). Grass draws only into the G-buffer: no depth pre-pass, no sun-shadow draw, no object velocity. So one VS swap reaches all of it.
+
+### Decision
+
+1. Port the VS exactly (`src/shaders/custom/ground_grass_vs.hlsl`), proven against Fox in `tests\emu\run_grass_vs_emu.bat` (all outputs identical on 4 draws, 8,000+ vertices).
+2. GRASS_BEND: after Fox's wind, rotate the whole blade about its root (the instance origin) by up to `grass_angle` (1.2 rad), away from the most pressed side (gradient of the trample field round the root, radius `grass_radius`); on a flat trail a direction hashed from the root. Normals and tangents rotate with it, so lighting follows.
+3. Trample field in the footprint compute pass (ground_prints.hlsl): a body part below `block_height` above known ground that moves (object motion > 0.75 px) or stands on ground seen free presses a 30 cm disc; it decays over `grass_recover` (30 s). Wind-swayed trunks barely move at their base and never stand on free ground, so they do not flatten the grass round them.
+4. Plugin: Fox's grass VS captured by hash, ours swapped in at its draws inside the DLAA jitter scope (same input / output signature, Fox's input layout and PS stay), switch latched once a frame. `[ground] grass_bend` off by default (one layer at a time).
+
+### Consequences
+
+Grass writes no object velocity, so DLAA has no motion vectors for the bend (same as Fox's own wind): possible slight smear while blades move. Trample needs known ground under the grass: in grass so dense that the terrain is never visible, nothing bends.
+
+---
+
+## ADR-0050 — Cutscene lens test: Fox's own HDR bokeh switched on, and oval (anamorphic) bokeh, both off by default
+
+**Status:** built + deployed 2026-10-16, bit-exact in capture replay (switches off), UNVERIFIED in game (both switches off by default).
+**Date:** 2026-10-15
+**Phase:** side project "depth of field" (`analysis/dof_recon.md` section 8; FINDINGS "Depth of field")
+
+### Context
+
+Recon of the human's cutscene captures (`captures/inbox/dof_cut_frame*.rdc`, 2560x1440) found that cutscenes do not use
+the gameplay DOF. They run a separate sprite-scatter bokeh chain, `DOF_Scatter*`, at half resolution in RGBA16F
+(bake `971f77fd83bf5c66` ... final `7e121273c301f9d1`). Two facts make a cheap test possible:
+
+- **HDR bokeh is already in Fox's bake shader, switched off.** `ColorDecode` in `DOF_ScatterBakeFirst` rebuilds HDR from
+  the scene alpha (`a^2 * MAX_LUMINANCE`) and rescales the colour when that is >= 1, capped by `localParam[2].y`. The cap
+  is 0 in all six analysed shots, so out-of-focus highlights stay LDR (dull grey discs).
+- **The bokeh shape is a round quad.** `DOF_ScatterSprite_vs` (`786feb31ca8af0d0`) sizes each sprite as
+  `offset * scaleFactor * localParam[2].xy` (per-pixel NDC steps, same in x and y). Its energy is normalised by
+  `pi r^2 * 0.93`. The PS maps a round 64x64 aperture texture across the quad, so a taller quad gives an oval disc
+  with the same texture.
+
+Kojima's cinematic camera work is the motivation for anamorphic. We have not confirmed any statement of his about
+anamorphic lenses, so the look is judged by eye, not matched to a reference.
+
+### Decision
+
+Two independent switches, both **off by default** (one layer at a time), in a new `[cutscene_lens]` ini section and the
+Image menu ("Cutscene lens"). They only touch the `DOF_Scatter*` shaders, and gameplay never runs those.
+
+1. **Bright bokeh** (`[cutscene_lens] hdr_bokeh = 0`, `hdr_cap = 8`).
+   - Our copy of `DOF_ScatterBakeFirst` (`971f77fd83bf5c66-ps_replace.hlsl`, Fox's HLSL from the SDBG chunk, same
+     signature and registers) is bound in place of Fox's at bind time (HookPSSetShader, as ADR-0049).
+   - The only change: the cap reads `max(localParam[2].y, b12.hdr_cap)`.
+   - b12 is bound around the draw. All-zero b12 gives Fox's math.
+2. **Oval bokeh** (`[cutscene_lens] anamorphic = 0`, `squeeze = 1.6`, vertical stretch).
+   - Our copy of `DOF_ScatterSprite_vs` (`786feb31ca8af0d0-vs_replace.hlsl`) is bound in place of Fox's at bind time,
+     through HookVSSetShader (already hooked: `t_lastVs`).
+   - It multiplies the quad's y extent by `squeeze`, and `cocAreaSize` by `squeeze` too, so a disc keeps its energy.
+   - Same b12 scheme; squeeze 1 gives Fox's math.
+   - No new texture: the round aperture texture stretches with the quad.
+   - Optional later: an oval texture with a brighter rim (the "anamorphic" edge), only if the plain stretch looks thin.
+3. Nothing else changes: the gameplay `DepthOfField*` chain, the cutscene focus / lens data and the composite all stay as
+   they are. Stronger blur, horizontal flare streaks and gameplay use are out of scope (see Limits).
+
+### Gate 0 (before building switch 1)
+
+The HDR rebuild only works if the scene alpha still holds the combine's luminance (`sqrt(L/32)`) when the bake reads it.
+In gameplay the DOF overwrites it, and in cutscenes transparents may have written to it.
+
+- **Check:** in `dof_cut_frame6131` and `4014`, read the alpha of the bake input (res 2146 at the `DOF_ScatterBakeFirst`
+  draw). Compare it to the combine's alpha on the same pixels.
+- **If it matches:** build switch 1 as above.
+- **If it doesn't:** switch 1 needs our own luminance copy taken at the combine, which ADR-0044's HDR copy may already
+  provide. Re-scope switch 1 then. Switch 2 does not depend on this.
+
+**Gate 0 result (2026-10-15, `tools/rdc_dof_alpha.py`, `analysis/frames/rdc_dofalpha_dof_cut_frame6131.txt`): PASSED for
+`6131`.**
+- **The luminance survives.** Between the combine (EID 21813) and the bake (EID 22807), the sky draw sets alpha to 0
+  on the sky (750k px) and glass changes 57k px. Everything else is untouched: 9,433 of the 9,434 HDR pixels reach the
+  bake unchanged.
+- **Sky gets no expansion.** Its alpha is 0, so the bright bokeh never applies to the sky.
+- **The effect is modest in daylight.** The brightest pixel in this frame is a = 62/255, i.e. L = 1.9x white, and only
+  0.26% of pixels exceed 1. Bright bokeh shows mostly on small lights at night.
+- **4014 doesn't count either way.** It is the dusty ground shot, with no pixel above L = 0.64 at the combine. Its
+  later readbacks alternated between two states and are not trusted, so the run was stopped.
+- **Remaining check:** a night cutscene capture (already listed under Verification) to see real bright highlights.
+
+### Verification
+
+- **Offline, capture replay** (`tools/rdc_replace_test.py` with the PS / VS swap):
+  - With b12 = 0, the DOF composite output is **bit-identical** to Fox on `dof_cut_frame6131` (shallow focus) and
+    `4014`.
+  - With switch 2 on, discs on blurred areas are `squeeze` times taller than wide (measured on an isolated highlight).
+  - Mean brightness of the far image stays within 2% (the energy term).
+  - With switch 1 on, pixels with alpha luminance > 1 in out-of-focus areas get brighter. Pixels in focus stay identical.
+- **Capture needed (human):** a cutscene with small bright lights out of focus, e.g. a night cutscene or Mother Base
+  lights behind a character. None of the current captures has them, so switch 1 cannot be judged by eye offline.
+- **In game (human):** play the same cutscene with each switch on alone, then both. Check:
+  - discs look oval, not smeared;
+  - no flicker or edge seams;
+  - no blown-out blobs. If there are, lower `hdr_cap`.
+- **Cost:** two shader swaps, no extra passes. Expected cost is within noise; the bigger HDR discs may add fill on the
+  160x90-480x270 sprite levels. Measure once with the frame timer (visuals first: report it, do not optimise yet).
+
+### Built (2026-10-16)
+
+- `src/plugin/mgsvcs_dof.h`: captures Fox's `971f77fd83bf5c66` / `786feb31ca8af0d0` at creation and swaps in our copies at bind
+  time (HookPSSetShader / HookVSSetShader) only while a switch is on. `DofScope` binds b12 (`cMgsvcsDof`: x = squeeze,
+  y = HDR cap) around the bake `Draw` and the sprite `DrawIndexed`, and puts Fox's b12 back afterwards. `[cutscene_lens]`
+  in the ini; menu Image > CUTSCENE LENS (Bright bokeh, Oval bokeh; Advanced: Bokeh brightness cap, Oval squeeze).
+- **Our copies keep Fox's operation order.** `src/shaders/replacements/971f77fd83bf5c66-ps_replace.hlsl` and
+  `786feb31ca8af0d0-vs_replace.hlsl` were written from the DXBC, with every intermediate marked `precise`. Fox compiled
+  without optimisation, so plain `/O3` fused multiply-adds and folded pi x 0.93. That gave +-1 level on 20,583 px of
+  the final image; `precise` removed it.
+- **Approach change from the Decision section.** The sprite VS change was first planned as a cbuffer patch. It became a
+  shader copy instead: the replay tool can only swap shaders, so a copy is the only route that can be verified offline.
+
+### Verification results (2026-10-16, `captures/inbox/dof_cut_frame6131.rdc`, final composite EID 23609)
+
+- `tools/rdc_replace_test.py`, both copies, `MGSVCS_DOF_TEST_SQUEEZE=1;MGSVCS_DOF_TEST_CAP=0`: **0 pixels differ** from
+  Fox at 2560x1440 (`captures/results/replace_dof_cut_frame6131_23609_{fox,ours}_off2.png`).
+- **Squeeze 2** (`_oval2`): 2.4 M px change, max 44 levels. Image mean 131.92 -> 132.17 (+0.2 %): energy kept. The
+  blurred background smears vertically, so horizontal edges blur more than vertical ones (vertical ovals).
+- **Cap 8** (`_cap8`): 124 k px change, max 33 levels, all on out-of-focus sunlit highlights (stone tops). In-focus
+  pixels and the sky are unchanged.
+- Sheet: `captures/results/dof_lens_6131_sheet.png`.
+- **Not yet checked:**
+  - in game (switch each on alone during a close-up cutscene);
+  - a night cutscene with small lights (the real test for bright bokeh);
+  - clipped discs at large squeeze (Open, below).
+
+### Open
+
+- **Does photo mode use this chain or the gameplay one?** The planned photo-mode capture at f/1.4 answers it. If it is the
+  scatter chain, both switches work in photo mode too.
+- **Disc-size clamp:** the sprite levels cap `halfCoC` at `localParam[2].z/.w` (20 / 6 half-res px). A taller disc can hit
+  the level's quad size limit. Check for clipped discs in the replay.
+
+### Limits
+
+- **Cutscenes only.** Gameplay keeps its gather DOF (halo / grass smear, recon sections 4 and 7) until a separate
+  replacement.
+- **Fox's per-shot settings stay authoritative.** In wide shots the CoC is under 1 px, so neither switch shows. The
+  effect is visible mainly in close-ups (frames 4937, 5215, 6131).
+- **No horizontal flare streaks.** They belong to the bloom / lens-flare pass (`SSLensFlarePass*`), and get their own
+  ADR if wanted.
+- **ADR number:** parallel sessions have collided on numbers before. If another session took 0050, renumber this one.
+
+---
+
+## ADR-0049 — Hair shading: our copy of the hair G-buffer shader (second highlight, backlight glow), no lighting file touched
+
+**Status:** built 2026-10-14, Fox-exact in capture replay, UNVERIFIED in game (both switches off by default).
+**Date:** 2026-10-14
+**Phase:** side project "Snake's hair" (after ADR-0048)
+
+### Context
+
+`fox3ddf_hair_ps` (`d5e8cbe4ed6207cf`, analysis/materials.md "Hair") bakes ONE Kajiya-Kay highlight for ONE light
+(`m_dominantLightDir`) into RT2.y; the sun / lamp passes multiply it by a broad flat lobe. Hair translucency (RT2.w) feeds
+only Fox's wrap term `max(t * m.w, N.L + t (1 - N.L^2))`, and the material table's hair translucency scale is 0
+(idx 129 row 0 .w), so there is no backlit glow. The lighting session owns the sun / lamp shaders (ADR-0044), so a per-light
+strand highlight there is out of reach for now.
+
+### Decision
+
+1. `src/shaders/replacements/d5e8cbe4ed6207cf-ps_replace.hlsl`: Fox's shader rewritten from the DXBC, same signature and
+   registers, plus `cMgsvcsHair` at b12. All-zero b12 = Fox's math. Bound in place of Fox's at bind time (HookPSSetShader ->
+   `hair_bind_ps`; `t_lastPs` stays Fox's so the draw still knows it is hair), b12 bound around the draw (`HairEdgeScope`).
+2. **Highlights** (`[hair] highlights`, menu Image > Hair highlights GAME / IMPROVED): textbook Kajiya-Kay on the strand
+   (binormal) shifted along the normal by `g_tex_shift` (Scheuermann 2004) with Fox's exponent, plus a second, wider highlight
+   shifted the other way (Marschner TRT), strength 0.35 x the hair's brightness x shift-texture variation. RT2.y is one 8-bit
+   number: the second highlight cannot be coloured (said so in the menu help).
+3. **Backlight glow** (`[hair] glow_on`, menu Image > Hair backlight glow): translucency = max(texture, 0.8 x
+   saturate(-V.L)^4). Fox's wrap term then lights the hair only near the silhouette (N.L ~ 0), with the sun shadow; the
+   camera-facing side (N.L ~ -1) gets nothing extra. Also softens lamp terminators on hair and lightens contact shadows there
+   (both read RT2.w).
+4. Works with any anti-aliasing. Advanced sliders: highlight strength, second highlight, glow strength, glow sharpness.
+
+### Verification
+
+- Capture replay (`tools/rdc_replace_test.py`, `materials-frame2406`, EID 1984, new `MGSVCS_ALL_TARGETS=1`): with b12 = 0, RT0,
+  RT1 and RT2 are **bit-identical** to Fox over the whole 1920x1080 frame. With the look on, only RT2.y changes, and only on the
+  29,864 hair pixels.
+- Light lab (offline-only `MGSVCS_HAIR_FAKE_L`, `captures/results/hair/hair_light_lab.png`): side light: highlight mean on hair
+  0.019 (Fox) -> 0.028 (ours), same placement plus a faint second band; backlight: translucency 0.115 -> 0.369.
+- `tests\emu\run_hair_emu.bat`: our copy builds through the same compile path; bound only for the hair shader, only while a switch
+  is on; b12 holds the settings during the draw and Fox's b12 is restored.
+- Not verifiable offline: the lit result. The captures have no sunlit close-up (2406 is indoors, lit from the front; 3483's
+  soldier is far). In game: pending.
+- **Amendment 2026-10-14 (human: "didn't notice any difference"; hair lab `tests/hair_lab.py`, 2406 relit by a white sun, no
+  shadow):** the defaults change the graded image by a mean of 3.4 / 5.0 levels on changed pixels (side / back): invisible, as
+  the human saw. Strong settings (highlight x3 + second 1; glow 1, sharpness 1): max 83 / 93, mean 5.4 / 9.5: visible, but as
+  whitish streaks and lighter hair, not a Delta-like sheen. Conclusion: changing only what the hair shader stores cannot give
+  the look; the lighting passes must shade hair per light, which needs the strand direction there.
+
+### Limits
+
+The highlight is still baked for one light and scaled by Fox's broad lobe: a Delta-like per-light strand highlight needs the
+sun / lamp passes (lighting session, later). Hair self-shadowing stays a lighting-roadmap item (ADR-0044 owners).
+
+---
+
+## ADR-0048 — Soft hair edges: a hair-only stochastic cut-out that DLAA averages
+
+**Status:** built 2026-10-14, offline GPU test passes, UNVERIFIED in game (off by default).
+**Date:** 2026-10-14
+**Phase:** side project "Snake's hair" (human compared MGSV with MGS Delta, asked to improve the hair)
+
+### Context
+
+Recon (FINDINGS "G-buffer", `analysis/materials.md` "Hair"): Snake's hair is alpha-tested cards drawn by `fox3ddf_hair_ps`
+(`d5e8cbe4ed6207cf`), which discards when `alpha < t15.w * m_param.w`. t15 is Fox's shared 8x8 `g_tex_mesh` with A = 64 in
+every texel and `m_param.w` = 1, so every strand tip is cut hard at alpha 0.25. Only the object fade (t15.x, a Bayer rank) is
+dithered. The global "dither rotation" (`[dlaa] dither_rotate`) moves only that fade pattern, for every G-buffer shader, and is
+off since 2026-10-11 (suspected of blinking fading objects).
+
+### Decision
+
+1. For draws whose bound PS is Fox's hair shader only (`HairEdgeScope` around DrawIndexed / DrawIndexedInstanced), t15 is
+   swapped for our own 8x8 texture and put back after the draw. R = Fox's fade ranks (captured when Fox creates g_tex_mesh,
+   fallback = the ranks dumped from the River Africa capture), so fades match the body. A = a cut per pixel:
+   `cut + cut * softness * ((rank + 39 n mod 64 + 0.5) / 32 - 1)`, n = DLAA frame. Defaults cut 0.25 (Fox's), softness 1, so
+   the cuts spread evenly over 0..0.5 and every pixel visits all 64 in turn. Converged coverage = min(1, alpha / 0.5): the same
+   total as Fox's step, with a soft ramp instead of a step.
+2. Only while DLAA evaluates (fresh within 300 ms); FXAA / SMAA / F6 / a stall keep Fox's texture. The texture is updated on
+   the immediate context after each DLAA evaluation (same point as the dither rotation).
+3. Our texture has G = 0 so the create hook never takes it for Fox's g_tex_mesh.
+4. Toggles: `[hair] enable` (arms, restart), `soft_edges` (live, default 0), `softness`, `cut`; menu Image > Soft hair edges
+   + Advanced "Hair edge softness" / "Hair thickness cut" (saved to [ui]). New file `src/plugin/mgsvcs_hair.h`, one-line hooks.
+
+### Verification
+
+`tests\emu\run_hair_emu.bat` (GPU, the plugin's own header; Fox's cut-out lines copied into a test PS): Fox's step at 64/255;
+64-frame coverage identical for every pixel of a column, within 0.008 of the ideal ramp, total coverage 0.750 vs 0.750;
+softness 0 = Fox bit for bit; no swap when DLAA is stalled or another shader is bound; Fox's t15 restored after every hair draw.
+Preview: `captures/results/hair_soft_edges.png` (synthetic strands). In game: pending (HUMAN ACTION).
+
+### Risks
+
+DLAA keeps a shorter history than 64 frames, so some grain may remain on fine strands (fallback: lower softness). Dithered depth at
+hair edges reaches GTAO and velocity (expected to be absorbed by DLAA). Fox's hair shadow-map pass is unchanged (hard edges in
+shadows).
+
+---
+
 ## ADR-0047 — Film look ("80s movie filter"): 5247-style negative -> measured Kodak 2383 print, as one baked LUT plus halation and grain
 
 **Status:** accepted, done (human 2026-10-14: "Done", feature closed). F4 (damage burnt-film overlay) stays open as a separate item.
@@ -106,7 +354,67 @@ Offline, the full print changes mean saturation by -36 % (clear day) to +109 % (
 
 ### Amendment 2026-10-15 (5) — Filters: 80s MOVIE and E3 2013, each with an Intensity
 
-Human: separate filters (the 80s one and the E3 2013 demo look), an Intensity option below, indented, hidden when off. Image > FILTERS: **Filter** OFF / 80s MOVIE / E3 2013 (key film_print) and **Intensity** LOW / MEDIUM / HIGH (filter_intensity, listed only while a filter is on); Print timing, Halation and Film grain are listed only with 80s MOVIE. Menu rows gained `shown` + `indent`. 80s MOVIE: LOW = SUBTLE at strength 0.5, MEDIUM = SUBTLE, HIGH = STRONG (intensity also saves the film sliders it moves). E3 2013 (grade copy, `g_film2.y = 1`, `e3_grade`): the game's per-area contrast without its tint, white balance (0.95, 1, 1.06), saturation 1.04, sky "polarizer" (pale bright blue: saturation x2.0, brightness -55 %), S-curve 0.25; strength 0.4 / 0.7 / 1.0. Fitted to the E3 2013 demo frame against a capture of the same spot (FINDINGS); a lower-dE fit that tinted everything teal was rejected by eye. GPU = reference within 1 level. Same day (human: "shadows way too warm"): warm colours (red over blue: the release's yellow sun and bounce) lose 60 % chroma, except near-pure orange (fire, lamps: smoothstep 0.85-0.97 of (r-b)/r) - ground dE vs the demo 12.4 -> 8.2. Then (human: "the floor"): deep shade darker and neutral (x0.3 brightness, red +0.2, blue -0.28 at full weight) below 0.116..0.696 x the frame's average scene light (the film meter now also runs for E3 and passes its average, state z), so nights keep their shadows; floor-shadow dE 13.9 -> 5.6.
+Human: separate filters (the 80s one and the E3 2013 demo look), an Intensity option below, indented, hidden when off. Image > FILTERS: **Filter** OFF / 80s MOVIE / E3 2013 (key film_print) and **Intensity** LOW / MEDIUM / HIGH (filter_intensity, listed only while a filter is on); Print timing, Halation and Film grain are listed only with 80s MOVIE. Menu rows gained `shown` + `indent`. 80s MOVIE: LOW = SUBTLE at strength 0.5, MEDIUM = SUBTLE, HIGH = STRONG (intensity also saves the film sliders it moves). E3 2013 (grade copy, `g_film2.y = 1`, `e3_grade`): the game's per-area contrast without its tint, white balance (0.95, 1, 1.06), saturation 1.04, sky "polarizer" (pale bright blue: saturation x2.0, brightness -55 %), S-curve 0.25; strength 0.4 / 0.7 / 1.0. Fitted to the E3 2013 demo frame against a capture of the same spot (FINDINGS); a lower-dE fit that tinted everything teal was rejected by eye. GPU = reference within 1 level. Same day (human: "shadows way too warm"): warm colours (red over blue: the release's yellow sun and bounce) lose 60 % chroma, except near-pure orange (fire, lamps: smoothstep 0.85-0.97 of (r-b)/r) - ground dE vs the demo 12.4 -> 8.2. Then (human: "the floor"): deep shade darker and neutral (x0.3 brightness, red +0.2, blue -0.28 at full weight) below 0.116..0.696 x the frame's average scene light (the film meter now also runs for E3 and passes its average, state z), so nights keep their shadows; floor-shadow dE 13.9 -> 5.6. 2026-10-16 (human: in Africa faces and the jungle went bluish): the warm taming acts only on the hue band 20-65 deg (HSV of linear RGB; sand, dry grass, yellow sunlight ~27-36), so skin (~17), fire and foliage (70+) keep their colour. Film grain: OFF / FINE / FILM (FINE = TLOU2-like: brightness only, pixel-fine, every frame, 0.35 strength). Photo mode: filters VANILLA / B&W / 80s MOVIE / E3 2013 / CODEC + Intensity, starting on the game's filter and restoring it on leaving.
+
+---
+
+## ADR-0046 — Hitmarker: game hit messages via a Lua listener injected at runtime (lua_load call sites)
+
+Date: 2026-10-13. Status: accepted; **VERIFIED in game 2026-10-14** (bridge: 24 messages logged; overlay: human "Works great!").
+(Number picked as the next free one on 2026-10-13; parallel sessions also add ADRs, so renumber if it collides.)
+
+**Context.** The human wants a modern crosshair hitmarker (no sound). Recon (`analysis/hitmarker_recon.md`): the
+game's Lua receives `GameObject` `Damage` / `HeadShot` / `Dead` / `Unconscious` / `Neutralize` messages with attacker
+ids, and every library in `Tpp._requireList` that has an `OnMessage` receives every message
+(`TppMain.SetMessageFunction`). Lua C API addresses for 1.0.15.4 are verified (`analysis/frames/lua_api_addresses_1_0_15_4.md`).
+`luaL_openlibs` is never called by the game, so the usual "register at start-up" entry point is unavailable. IHHook
+already hooks the prologues of `lua_load`, `luaL_loadbuffer`, `lua_pcall`, `lua_cpcall`, `lua_error`, `lua_atpanic`,
+`lua_newstate`, `lua_newthread`, `luaL_openlibs` (IHHook `Hooks_Lua.cpp` CreateHooks).
+A second hook on a function IHHook already hooks is what crashed on `Present` (ADR-0007/0008).
+
+**Decision.** `src/plugin/mgsvcs_hitlua.h`, `[hitmarker] lua_log`:
+1. Re-point the five `call/jmp rel32 lua_load` instructions in the exe (Fox's script loader tail jump exe+bf30e4 and
+   four inside the Lua library) at a near stub -> `hl_load`. Prologues are untouched, so IHHook's hook still runs.
+2. After each load, under `lua_pcall`: once per Lua state, register `MgsvCsHitLog` and run a small Lua module; then
+   `MgsvCsHitEnsure()` appends `"MgsvCsHit"` to `Tpp._requireList` if it is missing (rebuilt lists get it back).
+3. `MgsvCsHit.OnMessage` filters the hit messages; all of its work is `pcall`-protected, so it can never break the
+   game's message loop. It does nothing in FOB (`TppMission.IsFOBMission`).
+No game file changes, no SnakeBite.
+
+**Alternatives.** SnakeBite edit of `Tpp.lua` (`requires`): touches game data, conflicts with Infinite Heaven, and
+still needs the native bridge. Hooking `lua_load` / `lua_pcall` prologues: same functions as IHHook. Hooking the
+engine's damage code: unknown, hard.
+
+**Verification.** Offline: `tests\emu\run_hitlua_emu.bat <lua-5.1.5\src>` runs the real bridge code on stock Lua
+5.1.5 against an imitation of TppMain's plumbing: 24/24 checks pass (2026-10-13). In game: pending (log lines in
+`mgsvcs_core.log`).
+
+**In-game run 1 (2026-10-13/14, six launches):** `Lua functions not where expected ... nothing patched`. The
+safety check worked: `luaL_loadbuffer` starts with IHHook's jump at runtime (missed in the first hook list). Fix: a
+prologue that is a jump (`E9` / `FF 25`) is accepted and logged as "hooked by another mod" (we only call these
+functions); a real mismatch now names the function and its bytes.
+
+**In-game run 2 (2026-10-14):** works. 5/5 sites, listener added, 24 hit messages logged, game normal (FINDINGS
+"Hit messages ... in game").
+
+**Overlay step (2026-10-14, human: "rather see the marker on screen first"; VERIFIED in game, human: "Works great!"):**
+`src/plugin/mgsvcs_hitmarker.h` draws `hitmarker_ps.hlsl` (the approved `hitmarker.hlsli`) right after Fox's final blit
+(HUD already in the image), under the menu, scissored to the box around the screen centre, only while a marker is live.
+`hm_classify` (mgsvcs_hitlua.h) uses the in-game argument positions: Damage / HeadShot attacker = arg 2, Dead /
+Unconscious attacker = arg 1, target must not be the player; messages < 8 ms apart are one shot (Damage + Dead +
+HeadShot = one red kill with the gold headshot ring; Damage + Unconscious = blue). INI: `[hitmarker] enable, size,
+opacity, lua_log`. Offline: bridge emulator 29/29 (adds the in-game bursts). The tranquilizer case is not yet seen in
+data. Needs `[menu] enable = 1` (the blit is only recognised then).
+
+**Menu (2026-10-14, human: "add them to menu under a gameplay section"; UNVERIFIED in game):** end-user menu
+(`mgsvcs_ui.h`) page GAMEPLAY, section HITMARKER: on/off row (`[ui] hitmarker`), Advanced: size 0.5-2, opacity
+0.2-1 (`[ui] hitmarker_size / hitmarker_opacity`), kept across deploys (deploy.py MENU_SAVED_KEYS). Switching it on
+when the bridge was not installed at start-up says "Restart the game"; [ui] is applied before the bridge starts, so a
+saved ON starts it on the next launch. `lua_log` now 0 by default.
+
+**Risk / rollback.** A boot-time crash during script loading if an assumption is wrong. Rollback: `lua_log = 0`
+(nothing patched). Every function's first bytes and every call site's target are checked before patching; any
+mismatch = that part is skipped and logged.
 
 ---
 
@@ -187,6 +495,21 @@ the bounce radiance adds our change back (the rays bring the light as the game m
 always takes over (ambient = the rays' bounce + the sky they see, in Fox's units); (c) the FILL_HOLES blur searches rings
 16..128 half-res pixels out for pixels still without a result. RAY TRACED also turns on the denoiser.
 
+B3 first numbers (2026-10-14, plugin snapshots + `tools/snap_import.py`, reference = `tests/ref/ref_trace.cpp`): open field with
+trees: Fox's shade 2.4x the reference at 10-40 m, ours 1.5x (0-10 m 1.05, 40 m+ 0.95-0.99); hangar interior: Fox 0.72 / 1.13,
+ours 0.05 / 0.04 (near black; the reference lights it mostly by bounce through the door). Cause: the bounce capture was bound by
+a "captured this frame" flag, but the game records its command lists on several threads, so the combine was often recorded
+before that frame's ambient pass and the bounce fell back into the feedback. Fix: rt_radiance binds the latest capture (the GPU
+runs the ambient pass's list first); the RT log line now counts captures and radiance passes with / without it. Snapshots
+now record Fox then ours (no Legacy), and "all off" includes the newer layers (rays, weather light, fog, clouds, eye
+adaptation, footprints). Caveat: snapshots carry no cut-out flags, so the reference treats leaves and grass as solid.
+
+**B2 (2026-10-14): the volumetric clouds in the lighting, step 1.** `atmo_cloudshadow_cs.hlsl` (mine, reads the clouds' model
+read-only via cloud_common.hlsli CloudShadowT; the clouds session's files unchanged) writes a 256 x 256 map, 20 km across around
+the camera, of the transmittance toward the sun on the cloud-base plane, every frame at Fox's ambient upsample
+(`mgsvcs_cloudlight.h`). The sun pass (`sun_light_ps` t16, b12 g_sunP3.w / g_sunP4) uses it in place of Fox's flat-cloud
+shadow texture while the volumetric clouds draw, and the weather's guessed shadow fade / softening is then not applied. Next:
+the same map for the fog's sunbeams, and the clouds in the sky light. Built, deployed, UNVERIFIED in game.
 
 **Amendment 2026-10-14 (2): audit before new features (human: "A" before "C").** Review of the whole light + air system: the
 parts exist but do not form the chain step B describes. Model sky matched to Fox's brightness at three directions (visible
@@ -220,6 +543,10 @@ through AMB_CAP). Eye adaptation stays for transitions only.
 
 **Amendment 2026-10-16 (2), A2 step 2: screen-space GI strength 6 -> 1.5 (human: "fix the screen-space GI strength").** With the rays off, the screen-space GI adds its bounce on top of Fox's ambient; the Phase 5 strength 6 (chosen when the bounce first looked too weak) made the shade 1.56x the reference (16 % of pixels within +-25 %; Fox alone 0.96 / 79 %). Rebuilding the shade as shown at other strengths from the same snapshot (20261015_234419, Afghanistan, day; the bounce scales ~linearly with the strength): 0 -> 0.85 (73 %), 1.0 -> 0.97 (86 %), 1.5 -> 1.02 (86 %, lowest mean |log2| 0.213), 2 -> 1.08 (82 %), 6 -> 1.56 (16 %). New default `[gi] intensity = 1.5` (code, INI, menu help). Calibrated on one scene: held-out snapshots with the screen-space GI only are wanted (shade, Mother Base, night). The player's saved value is kept by deploy (menu-saved key), so an existing install changes only via Light > Advanced > Bounce strength.
 
+**Amendment 2026-10-16 (3), A2 step 3: the interior lift made deliberate (human: "make the interior lift deliberate").** Measured first what today's look is (plugin snapshot 20261016_091541, rays on): our ray-traced shade / the reference, by the reference's sky visibility: 1.00 above 70 % sky, 1.11 at 50-70 %, 1.19 at 35-50 %, 1.48 at 20-35 %, 1.97 at 10-20 %, 2.74 at 5-10 %, 3.89 at 2-5 %, 8.5 below 2 % (the day hut, ~0.3 % sky: ~16). That is (0.6 / sky)^0.5 within a few per cent at every bin. Cause of today's lift: AMB_CAP hands the bounce Fox's ambient (its probe light indoors). New (`[lighting] interior_lift`, default 0 = as before, developer tools, A/B first): phase 1 of AMB_CAP hands the bounce the physical shade (Fox's ambient x the blurred ray ratio, lerp(1, R, fade)) and the apply pass (voxel_ao_apply_ps AMB_NF_MUL) multiplies the ratio by min((knee / T)^power, max), T = the rays' blurred sky visibility; knee 0.6, power 0.5, max 16 (`interior_lift_knee/power/max`). The lift is applied once on screen and removed again before the next frame's bounce, so it cannot feed on itself. Only with the rays on their own (no voxel band). fxc /WX all variants <= 0.25 s, plugin /WX; deployed 2026-10-16 13:53 (by another session's deploy); UNVERIFIED in game.
+
+**Amendment 2026-10-16 (4), A3 step 1: the rain sky (human: "fix the rain sky").** A1 snapshot 155423 (rain, Sky PHYSICAL, clouds off): a clear-sky gradient, blue top and a yellow-green band. The model sky (Hillaire) has haze per weather but no cloud layer, and it is matched to Fox's CLEAR scattering. Fix: the sky copy hands the model back to Fox's own overcast sky by ov = max(Fox's flattening cPSObject[10].x, the weather's overcast) (`sky_dome_ps.hlsl`, weight x (1 - ov)); the weather's overcast per id (clear 0, cloudy 0.6, rain 1, sandstorm 0.7, fog 1, developer sliders) travels in g_skyP.w, which carries the cloud brightness only while our volumetric clouds draw (z = 1), and with them ov = 0 (they are the overcast). `[lighting] sky_overcast` (default 1; 0 = as before). Blend 0 stays Fox-exact (the change sits in the model branch). fxc /WX 0.73 s, plugin /WX; not deployed (the hair session has undeployed changes); UNVERIFIED in game. The physical alternative (a CIE overcast sky lit through the cloud layer) waits for the cloud look (A3).
+
 ---
 
 ## ADR-0043 — Footprints and tracks: a world contact map from Fox's motion pass, pressed into the G-buffer before lighting
@@ -247,6 +574,12 @@ Rejected: tessellating Fox's terrain (2 m vertices, ADR-0037 lesson); replacing 
 **Amendment 1 (2026-10-12, human: "check surface types first"):** the terrain writes the class of its top layer as the G-buffer index (FINDINGS "Terrain layers"), so softness is per class: sand / dusty dirt (20) 1.0, soil / earth (21) 0.8, grass (42) 0.4, rock / stones (19) 0.1, unknown ground (25) 0.5, everything else 0 (concrete, buildings, rock models: no prints). Stored per cell (3 bits) from the ground pixels, scales the press. Step 2 if mud must differ from dry soil: the dominant layer per pixel from Fox's select / weight maps (captured at the terrain draw) and a per-map 16-layer table; wetness from Fox's rain state.
 
 **Amendment 2 (2026-10-12, human: footprints on roads):** roads, paths and pads are Fox terrain decals that leave the ground's class in RT2 (FINDINGS "Road decals"). Each decal draw is replayed into a road mask (alpha written as max, depth writes off); softness there falls to `soft_road` (default 0, menu slider). Cost: one extra small draw per terrain decal (about 200 a frame in the desert).
+
+**Amendment 4 (2026-10-16, human: "yes" to tessellation for real depth):** the terrain grid is 2 m (unlike the river's 441 m polygons), so tessellation factor 64 gives ~3 cm vertices, the contact map's scale. Steps: T0 port Fox's terrain VS exactly (done, emulator PASS, FINDINGS "Terrain vertex shaders ported"); T1 hull + domain stages behind the port for the depth pre-pass, colour pass and sun-shadow pass of patches near the camera with prints (all three displaced identically or the depth test punches holes), domain shader = Fox's flat triangle minus the print depth along world up, factors 1 where no print; T2 contact detection adds the print depth back so ground heights stay undisplaced; normals + parallax decal stays for the detail. Untouched patches keep Fox's own shaders. **T1 built 2026-10-16** (emulator PASS, FINDINGS; works in game, human same day): every terrain draw (depth pre-pass, colour pass, sun shadow; Fox VS d5c4 / 0ea3 / 63e7 / 71a3) goes through our stages while `[ground] tessellation` is live; the switch is latched once a frame at the camera-velocity draw, so a frame's pre-pass and colour pass always take the same path (edge-pixel depth differs from Fox's by up to 6e-5 of the distance, see FINDINGS). Off by default; the decal skips its parallax while live; the contact pass adds the print depth back to recorded ground heights (T2).
+
+**Amendment 5 (2026-10-16, human: build the three follow-ups before testing):** (a) **ground types from the terrain layers**: the contact pass replicates Fox's dominant-layer rule (select map + weight map, FINDINGS "Terrain layers") from copies of the terrain PS tables taken at a terrain draw, and reads a 16-entry softness table per map (Afghanistan / Africa, picked by layer 0's class 20 / 21; +2 = mud: x1.5 deeper, darker). Applied only where Fox's G-buffer class equals the class of that layer, i.e. on terrain: rock and cliff models that share class 19 keep their class softness (this also closes the rock-model gap of the consequences above). Rain (water module's eased rain level) softens ground by up to 40 % and darkens prints. `[ground] terrain_layers` off by default. (b) **crawling / lying bodies**: surfaces facing up (world normal y > 0.5) below `body_height` (0.45 m) on ground seen free press the ground beneath at `body_press` (0.6) of a foot; a standing leg faces sideways and adds nothing. Meta tags shortened to 11 bits per axis to hold the mud flag. (c) grass bend: ADR-0051.
+
+**Amendment 6 (2026-10-16, human: "go ahead" on contact from below instead of screen-space detection):** each Fox object-velocity draw (GBufferVelocity / GBufferMaskedVelocity: every moving animated model with its current bones) is drawn a second time into a 1024 x 1024 D32 map (2.5 cm cells, 25.6 m round the camera) with Fox's own VS and PS, our cVSScene copy whose rows 4..7 = orthographic-from-below x inverse camera view (the VS computes clip = rows 4..7 x m_viewWorld x skinned position, VERIFIED), depth LESS: the lowest moving surface over each cell. A compute pass (`under_main`) presses cells whose lowest surface is within the contact height of the recorded ground, only after the cell was seen from below with nothing low over it (trees never are). Gives true sole / hoof / tyre / body shapes and contact the camera cannot see (grass, behind Snake); the camera matrices for the map come from the CPU copy of Fox's scene upload (load_scene_upload). Screen-space presses stay as the fallback (`[ground] contact_from_below = 0`, the default). Limits: ground heights still come from what the camera has seen; models Fox culls (off-screen) are not drawn.
 
 Needs Fox's Motion Blur on (same as DLAA). Rocks or props that share a ground material index can take prints where something moving stands on them (step 2: compare against Fox's terrain heightmap as river v3 does). Cost: one full-res compute pass, two 4M-cell passes, two G-buffer copies, one fullscreen pass that discards outside active 16x16-cell tiles (to be measured).
 
@@ -292,7 +625,9 @@ Change the values where the game reads them, before the renderer sizes anything 
 
 ---
 
-## ADR-0042 — Photo mode / trainer: IGCS-style code hooks in our plugin, menu in the game's own UI style
+## ADR-0045 — Photo mode / trainer: IGCS-style code hooks in our plugin, menu in the game's own UI style
+
+**Amendment 2026-10-14 (pause, filters, frame).** IGCS's timestop byte bugged the game (removed 2026-10-11). The pause now uses the game's own Lua: `TppPause.RegisterPause / UnregisterPause` + `TppGameStatus.Set / Reset(.., "S_DISABLE_PLAYER_PAD")`, exactly what `TppException.lua` does around its dialogs. A module (`mgsvcs_photolua.h`) rides the hitmarker's Lua bridge (ADR-0046: one forward declaration, one call and the enable condition added to `mgsvcs_hitlua.h`). It wraps `TppMain.SetUpdateFunction` so the mission's update list calls its `OnUpdate` every frame; never in FOB; everything pcall-protected. Offline: `tests\emu\run_photolua_emu.bat` 16/16 on Lua 5.1.5; the hitmarker's test still passes. It is active from the next mission start / checkpoint after launch. Filters: VANILLA, BLACK & WHITE and MGS1 CODEC (`photo_filter.hlsl` over a copy of the swapchain image), 80s MOVIE (switches ADR-0047's film print; the previous state is put back on leaving). Letterbox / crop (10 aspects) and a grid (thirds, golden ratio, centre) are drawn with ImGui; the grid hides with the panel. Roll on Z / C.
 
 Date: 2026-10-11. Status: accepted (human asked for it: photo mode with time of day, weather, DOF, free camera, in a menu styled like the game's).
 

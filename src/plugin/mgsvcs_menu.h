@@ -309,8 +309,17 @@ static MenuFloatSetting g_menuFloats[] = {
     { "ground", "soft_grass", &g_gSoftGrass, 0.0f },
     { "ground", "soft_other", &g_gSoftOther, 0.0f },
     { "ground", "soft_road", &g_gSoftRoad, 0.0f },
+    { "ground", "tess_edge", &g_gTessEdge, 0.0f },
+    { "ground", "grass_angle", &g_gGrassAngle, 0.0f },
+    { "ground", "grass_radius", &g_gGrassRadius, 0.0f },
+    { "ground", "grass_recover", &g_gGrassRecover, 0.0f },
+    { "ground", "body_height", &g_gLieHeight, 0.0f },
+    { "ground", "body_press", &g_gLiePress, 0.0f },
     { "lighting", "contact_radius", &g_lmContactRadius, 1.0f },
     { "lighting", "ray_contact_radius", &g_lmRayContactRadius, 0.1f },
+    { "lighting", "interior_lift_max", &g_lmLiftMax, 16.0f },
+    { "lighting", "interior_lift_knee", &g_lmLiftKnee, 0.6f },
+    { "lighting", "interior_lift_power", &g_lmLiftPower, 0.5f },
     { "ao", "intensity", &g_aoIntensity, 0.0f },
     { "ao", "radius", &g_aoRadius, 0.0f },
     { "contact_shadows", "strength", &g_csStrength, 0.0f },
@@ -460,6 +469,10 @@ static MenuFloatSetting g_menuFloats[] = {
 
 static MenuIntSetting g_menuInts[] = {
     { "ground", "footprints", &g_groundOn, 0 },
+    { "ground", "tessellation", &g_gTess, 0 },
+    { "ground", "grass_bend", &g_gGrass, 0 },
+    { "ground", "terrain_layers", &g_gLayers, 0 },
+    { "ground", "contact_from_below", &g_gUnder, 0 },
     { "clouds", "clouds_on", &g_cloudsOn, 0 },
     { "clouds", "fox_too", &g_cloudsFoxToo, 0 },
     { "clouds", "stars", &g_cloudsStars, 0 },
@@ -467,6 +480,7 @@ static MenuIntSetting g_menuInts[] = {
     { "ground", "ground_test", &g_gTest, 0 },
     { "ground", "debug", &g_gDebug, 0 },
     { "lighting", "model", &g_lightModel, 1 },
+    { "lighting", "interior_lift", &g_lmInteriorLift, 0 },
     { "contact_shadows", "samples", &g_csSamples, 0 },
     { "sun_shadow", "blocker_taps", &g_sunBlockerTaps, 12 },
     { "sun_shadow", "filter_taps", &g_sunFilterTaps, 16 },
@@ -656,8 +670,11 @@ static void menu_reset_button(const char* section)
 }
 
 // Master switch: every effect off (the game as Fox renders it) and back to how it was.
+// ADR-0044 B3: also the newer layers (ray tracing, weather light, fog, clouds, eye adaptation, footprints), so "all off" and the
+// snapshots' Fox pass are the game alone (the physical sky dome follows its own blend slider)
 static volatile int* const g_menuLiveSwitches[] = { &g_aoLive, &g_csLive, &g_giLive, &g_waterLive, &g_toneLive,
-    &g_gradeLive, &g_smaaLive, &g_dlaaLive, &g_bloomLive, &g_sunLive, &g_shaftLive, &g_llsLive, &g_rcLive, &g_svLive, &g_vxLive, &g_vxAoLive, &g_vxGiLive, &g_vxLightLive, &g_vxReflLive, &g_filmOn, &g_e3On };
+    &g_gradeLive, &g_smaaLive, &g_dlaaLive, &g_bloomLive, &g_sunLive, &g_shaftLive, &g_llsLive, &g_rcLive, &g_svLive, &g_vxLive, &g_vxAoLive, &g_vxGiLive, &g_vxLightLive, &g_vxReflLive,
+    &g_rtLive, &g_atmoOn, &g_atmoFogOn, &g_cloudsOn, &g_expEnable, &g_groundOn, &g_filmOn, &g_e3On };
 static int g_menuAllOff = 0;
 static int g_menuSavedLive[sizeof(g_menuLiveSwitches) / sizeof(g_menuLiveSwitches[0])];
 
@@ -1074,6 +1091,20 @@ static void menu_draw_ui(void)
             menu_help("ADR-0044 A2. While the ray-traced GI lights the shade, the screen-space AO and bounce only count what is "
                 "nearer than this (a hard limit), because the rays already see everything from 2 cm out; the game's GTAO is "
                 "left out of the shade then. 0 = as before (contact band above, your AO source).");
+            bool il = g_lmInteriorLift != 0;
+            if (ImGui::Checkbox("Deliberate interior lift##lm", &il))
+            {
+                g_lmInteriorLift = il ? 1 : 0;
+            }
+            ImGui::SameLine();
+            ImGui::Text("(lifting now: %s)", g_lmLiftNow ? "yes" : "no");
+            ImGui::SliderFloat("Interior lift: most##lm", &g_lmLiftMax, 1.0f, 64.0f, "%.1f");
+            ImGui::SliderFloat("Interior lift: starts below this much sky##lm", &g_lmLiftKnee, 0.05f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Interior lift: power##lm", &g_lmLiftPower, 0.0f, 1.5f, "%.2f");
+            menu_help("ADR-0044 A2 step 3, ray-traced GI on its own. Off = as before: the bounce carries the game's own ambient, "
+                "so interiors are lifted by its probe light, by accident. On = the bounce reads physical light and the shade "
+                "is lifted on purpose where the rays see little sky: x (starts / sky seen)^power, at most 'most'. 0.6 / 0.5 / "
+                "16 reproduce today's look as measured; flip it in a room and outside: it should look about the same.");
             if (g_vxEnable && !g_vxFailed)
             {
                 menu_live_toggle("Voxel world (needed by the voxel band)##lm", &g_vxLive);
@@ -1108,6 +1139,22 @@ static void menu_draw_ui(void)
         if (ImGui::Checkbox("Weather-aware shadows##atmo", &on))
         {
             g_atmoOn = on ? 1 : 0;
+        }
+        {
+            // ADR-0044 B2 (mgsvcs_cloudlight.h): the volumetric clouds' own shadows in the sun pass
+            bool cs = g_cloudShadowOn != 0;
+            if (ImGui::Checkbox("Cloud shadows from the volumetric clouds##atmo", &cs))
+            {
+                g_cloudShadowOn = cs ? 1 : 0;
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", cloud_shadow_valid() ? "(in use)" :
+                (!g_cloudsOn ? "(volumetric clouds off)" : "(waiting for the clouds)"));
+            bool dbg = g_cloudShadowDebug != 0;
+            if (ImGui::Checkbox("Debug: sun pass shows the cloud lookup (take a snapshot)##atmo", &dbg))
+            {
+                g_cloudShadowDebug = dbg ? 1 : 0;
+            }
         }
         if (g_atmo.known)
         {
@@ -1194,6 +1241,18 @@ static void menu_draw_ui(void)
                 ImGui::SliderFloat("Haze: rain##atmo", &g_atmoHazeOf[2], 1.0f, 20.0f, "%.1f");
                 ImGui::SliderFloat("Haze: sandstorm##atmo", &g_atmoHazeOf[3], 1.0f, 30.0f, "%.1f");
                 ImGui::SliderFloat("Haze: fog##atmo", &g_atmoHazeOf[4], 1.0f, 30.0f, "%.1f");
+                bool ovc = g_atmoSkyOvercast != 0;
+                if (ImGui::Checkbox("Overcast hands the sky back to the game's##atmo", &ovc))
+                {
+                    g_atmoSkyOvercast = ovc ? 1 : 0;
+                }
+                ImGui::SliderFloat("Overcast: cloudy##atmo", &g_atmoOvercastOf[1], 0.0f, 1.0f, "%.2f");
+                ImGui::SliderFloat("Overcast: rain##atmo", &g_atmoOvercastOf[2], 0.0f, 1.0f, "%.2f");
+                ImGui::SliderFloat("Overcast: sandstorm##atmo", &g_atmoOvercastOf[3], 0.0f, 1.0f, "%.2f");
+                ImGui::SliderFloat("Overcast: fog##atmo", &g_atmoOvercastOf[4], 0.0f, 1.0f, "%.2f");
+                menu_help("ADR-0044 A3. The physical sky has no clouds, so in bad weather it drew a clear sky (blue top, a yellow "
+                    "band in rain). It now hands back to the game's own overcast sky by this much per weather (or by the game's own "
+                    "overcast value, if larger). Not while the volumetric clouds draw: they are the overcast then.");
                 ImGui::Text("Model sky: %s, matched to Fox x (%.3g, %.3g, %.3g)",
                     g_atmoReady && GetTickCount() - g_atmoSkyTick < 500 ? "running" : (g_atmoFailed ? "failed" : "waiting"),
                     (double)g_atmoGain[0], (double)g_atmoGain[1], (double)g_atmoGain[2]);
@@ -2343,7 +2402,7 @@ static void menu_after_blit(ID3D11DeviceContext* ctx)
     {
         ui_draw();   // ADR-0044 end-user menu (opens the developer tools, menu_draw_ui, beside it)
     }
-    photo_draw();   // ADR-0042 photo mode window + free camera
+    photo_draw();   // ADR-0045 photo mode window + free camera
     ImGui::Render();
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
     mgsvcs_imgui_dx11_set_context(g_menuImmediate);

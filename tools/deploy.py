@@ -253,13 +253,20 @@ MENU_SAVED_KEYS = {
         "film_print", "filter_intensity", "print_timing", "film_strength", "film_exposure", "film_flash", "film_saturation", "print_contrast",
         "printer_red", "printer_green", "printer_blue", "game_contrast_kept", "halation", "film_grain", "halation_strength",
         "grain_amount",
+        # ADR-0046 hitmarker (GAMEPLAY page)
+        "hitmarker", "hitmarker_size", "hitmarker_opacity",
+        # Ridgeback side project (GAMEPLAY page, BUDDY section)
+        "buddy_dog",
+        # ADR-0048 / 0049 hair (IMAGE page, HAIR section)
+        "soft_hair", "hair_shading", "hair_glow", "hair_softness", "hair_cut", "hair_highlight", "hair_second",
+        "hair_glow_strength", "hair_glow_width", "hair_strands",
     )},
     ("core", "status_hud"),
     # motorcycle side project: the bike menu saves to [bike] as it changes (src/plugin/mgsvcs_bike.h bike_check / bike_slider)
     *{("bike", k) for k in (
         "lean", "lean_gain", "lean_max", "lean_smooth", "legs", "rev_pose", "spin", "grip", "grip_side", "slip_time",
         "turn_lat_g", "turn_low", "brake", "assist", "assist_low", "assist_g", "rev_max", "rev_plugin", "accel", "slide",
-        "dev_tests",
+        "dev_tests", "engine_sound", "engine_volume", "icon",
     )},
     ("lighting", "model"),
     ("lighting", "contact_radius"),

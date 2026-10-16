@@ -25,7 +25,7 @@
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "d3dcompiler.lib")
 #pragma comment(lib, "user32.lib")
-static void photo_note_combine(ID3D11DeviceContext* ctx);   // mgsvcs_photo.h (ADR-0042 focus overlay)
+static void photo_note_combine(ID3D11DeviceContext* ctx);   // mgsvcs_photo.h (ADR-0045 focus overlay)
 #ifdef MGSVCS_DLAA
 // Built only when third_party/dlss-sdk exists (tools/fetch_dlss_sdk.py). ADR-0024.
 #include <memory>
@@ -40,6 +40,7 @@ static void snap_combine(ID3D11DeviceContext* ctx);
 static void snap_geom(ID3D11DeviceContext* ctx, int kind, UINT count, UINT instances, UINT start, INT base, UINT startInst, void* fn);
 static void snap_tick(void);
 static void snap_after_execute(ID3D11DeviceContext* ctx);
+static void snap_after_blit(ID3D11DeviceContext* ctx);   // the snapshot's final screen image (mgsvcs_snapshot.h)
 static void snap_voxel_nf(ID3D11DeviceContext* ctx, ID3D11Buffer* scene, const float* np);
 static int snap_parse_key(const char* section, const char* line, const char* eq);
 // Hardware ray tracing test (ADR-0042 step 1b): defined in mgsvcs_rt.h (included after mgsvcs_snapshot.h).
@@ -691,19 +692,32 @@ static void water_on_create_ps(const void* bytecode, SIZE_T length, ID3D11PixelS
 static void water_on_create_vs(const void* bytecode, SIZE_T length, ID3D11VertexShader* vs);
 static void ground_on_create_ps(ID3D11PixelShader* ps, uint64_t h);   // ADR-0043 footprints
 static void ground_note_gbuffer(ID3D11DeviceContext* ctx);
+static void ground_on_create_vs(const void* bytecode, SIZE_T length, ID3D11VertexShader* vs);
+static int ground_terrain_draw(ID3D11DeviceContext* ctx, void* fn, int instanced, UINT count, UINT instances, UINT start,
+    INT base, UINT startInstance);
 static void bike_track_map(ID3D11DeviceContext* ctx, ID3D11Resource* res, D3D11_MAP type, void* data);   // motorcycle layer
 static void bike_on_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* res);
 static void bike_note_draw(ID3D11DeviceContext* ctx, UINT count, UINT start, INT base);
+static void bike_icon_on_create(ID3D11Device* dev, const D3D11_TEXTURE2D_DESC* d, const D3D11_SUBRESOURCE_DATA* init,
+    ID3D11Texture2D* tex);   // motorcycle: finds the game's vehicle icon atlas
 static void ground_decal_replay(ID3D11DeviceContext* ctx, void* fn, int instanced, UINT count, UINT instances, UINT start,
     INT base, UINT startInstance);
+static void ground_under_replay(ID3D11DeviceContext* ctx, void* fn, int instanced, UINT count, UINT instances, UINT start,
+    INT base, UINT startInstance);
+
+static int hair_armed(void);   // mgsvcs_hair.h
 
 static int replacements_armed(void)
 {
     return ao_armed() || bloom_armed() || grade_armed() || tone_armed() || smaa_armed() || cs_armed() || gi_armed() || hud_armed() ||
-        dlaa_armed() || water_armed() || g_menuEnable || sun_armed() || lls_armed() || vx_armed();
+        dlaa_armed() || water_armed() || g_menuEnable || sun_armed() || lls_armed() || vx_armed() || hair_armed();
 }
 
 static void log_core(const char* line);
+
+#include "mgsvcs_hair.h"   // hair: soft edges + our hair shader (side project "Snake's hair"); uses the DLAA globals above
+static void hair_groom_after_execute(ID3D11DeviceContext* imm);   // mgsvcs_hairgroom.h (strand hair test)
+static void bike_icon_after_blit(ID3D11DeviceContext* ctx);   // mgsvcs_bike_icon.h: vehicle-icon readback (immediate only)
 
 static const char kMagentaPsSrc[] =
     "float4 main(float4 position : SV_Position) : SV_Target\n"
@@ -2298,6 +2312,7 @@ static unsigned char shader_class(void* shader)
 typedef HRESULT(STDMETHODCALLTYPE* CreateVertexShaderFn)(ID3D11Device* self, const void* bytecode, SIZE_T length,
     ID3D11ClassLinkage* linkage, ID3D11VertexShader** out);
 static CreateVertexShaderFn g_origCreateVs = NULL;
+#include "mgsvcs_dof.h"   // ADR-0050 cutscene lens test: our copies of Fox's cutscene DOF bake PS / bokeh sprite VS
 static void vx_classify_vs(void* shader, const void* bytes, SIZE_T size);
 
 static HRESULT STDMETHODCALLTYPE HookCreateVertexShader(ID3D11Device* self, const void* bytecode, SIZE_T length,
@@ -2310,6 +2325,8 @@ static HRESULT STDMETHODCALLTYPE HookCreateVertexShader(ID3D11Device* self, cons
         vs_remember_hash(*out, bytecode, length);
         vx_classify_vs(*out, bytecode, length);
         water_on_create_vs(bytecode, length, *out);
+        ground_on_create_vs(bytecode, length, *out);   // ADR-0043 amendment 4: terrain VS for the tessellated prints
+        dof_on_create_vs(self, *out, bytecode, length);   // ADR-0050 cutscene lens: Fox's bokeh sprite VS
     }
     return hr;
 }
@@ -2545,6 +2562,14 @@ static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
         if (!g_inCreateMagenta && bytecode != NULL && length != 0 && out_shader != NULL && *out_shader != NULL)
         {
             ground_on_create_ps(*out_shader, fnv1a64(bytecode, (size_t)length));   // ADR-0043 footprints
+            if (hair_armed())
+            {
+                hair_on_create_ps(self, *out_shader, fnv1a64(bytecode, (size_t)length));   // hair: edges + our hair shader
+            }
+            if (dof_armed())
+            {
+                dof_on_create_ps(self, *out_shader, fnv1a64(bytecode, (size_t)length));   // ADR-0050 cutscene lens
+            }
         }
         if (!g_inCreateMagenta && ao_armed() && bytecode != NULL && length != 0 &&
             out_shader != NULL && *out_shader != NULL &&
@@ -2789,6 +2814,14 @@ static void STDMETHODCALLTYPE HookPSSetShader(
     note_combine_bind(shader);
     t_lastPsCtx = self;
     t_lastPs = shader;
+    if (ID3D11PixelShader* hairPs = hair_bind_ps(shader))
+    {
+        bind = hairPs;   // our hair shader in place of Fox's (t_lastPs stays Fox's, so the draw still knows it is hair)
+    }
+    if (ID3D11PixelShader* dofPs = dof_bind_ps(shader))
+    {
+        bind = dofPs;   // ADR-0050: our cutscene DOF bake in place of Fox's (t_lastPs stays Fox's)
+    }
     if (g_aoOrigPs != NULL && g_aoProbePs != NULL &&
         (shader == g_aoOrigPs || shader == g_aoProbePs))
     {
@@ -3283,6 +3316,10 @@ static HRESULT STDMETHODCALLTYPE HookCreateTexture2D(
         log_core("mgsvcs_core: dlaa float velocity: RGBA16F create failed; kept BGRA8");
     }
     unsigned char ranks[64];
+    if (hair_armed() && is_mesh_dither(desc, initial, ranks))
+    {
+        hair_note_mesh_ranks(ranks);   // soft hair edges: the hair copy keeps Fox's fade pattern
+    }
     if (g_dlaaEnable && g_dlaaDitherRotate && out_tex != NULL && is_mesh_dither(desc, initial, ranks))
     {
         // Same texture, but updatable (the game makes it IMMUTABLE) so the rank can move each frame.
@@ -3313,6 +3350,7 @@ static HRESULT STDMETHODCALLTYPE HookCreateTexture2D(
     {
         record_texture2d(desc);
         bind_texture_candidate(number, desc, out_tex != NULL ? *out_tex : NULL);
+        bike_icon_on_create(self, desc, initial, out_tex != NULL ? *out_tex : NULL);   // motorcycle: the HUD icon atlas
     }
     return hr;
 }
@@ -4847,6 +4885,10 @@ static void dlaa_run(ID3D11DeviceContext* imm, const DlaaJob& job)
     }
     if (evaluated)
     {
+        hair_after_dlaa(imm);   // soft hair edges: the next frame's hair thresholds
+    }
+    if (evaluated)
+    {
         g_lastDlaaEvalTick = GetTickCount();  // heartbeat: jitter only runs while this is fresh
         unsigned long long n = g_dlaaRuntime.Evaluations();
         if (n == 1 || n % 3600 == 0)
@@ -5007,6 +5049,8 @@ static void STDMETHODCALLTYPE HookExecuteCommandList(ID3D11DeviceContext* self, 
     }
     water_try_dump_after_execute(self);
     snap_after_execute(self);   // ADR-0040 U2b: snapshot readback on the immediate context
+    hair_groom_after_execute(self);   // strand hair test: read-back and groom bake (immediate context)
+    bike_icon_after_blit(self);       // motorcycle: vehicle-icon candidate readback (immediate context; the HUD's blit is deferred)
     rt_after_execute(self);     // ADR-0042 1b: ray pass of a submitted frame (immediate context)
 }
 #endif
@@ -5040,9 +5084,10 @@ static void STDMETHODCALLTYPE HookVSSetShader(ID3D11DeviceContext* self, ID3D11V
     NestScope nestVs(&t_nestVs);
     t_lastVsCtx = self;
     t_lastVs = shader;
+    ID3D11VertexShader* dofVs = dof_bind_vs(shader);   // ADR-0050: our bokeh sprite VS in place of Fox's (t_lastVs stays Fox's)
     if (orig != NULL)
     {
-        orig(self, shader, instances, count);
+        orig(self, dofVs != NULL ? dofVs : shader, instances, count);
     }
 }
 
@@ -5441,12 +5486,15 @@ static void STDMETHODCALLTYPE HookDrawIndexedInstanced(ID3D11DeviceContext* self
     ground_note_gbuffer(self);   // ADR-0043: terrain may be drawn instanced
     {
         JitterScope jitter(self);
-        if (orig != NULL)
+        HairEdgeScope hair(self);   // hair: soft edges t15, our hair shader's b12
+        if (orig != NULL &&
+            !ground_terrain_draw(self, reinterpret_cast<void*>(orig), 1, count, instances, start, base, startInstance))   // ADR-0043 real depth
         {
             orig(self, count, instances, start, base, startInstance);
         }
     }
     ground_decal_replay(self, reinterpret_cast<void*>(orig), 1, count, instances, start, base, startInstance);   // ADR-0043 road mask
+    ground_under_replay(self, reinterpret_cast<void*>(orig), 1, count, instances, start, base, startInstance);   // ADR-0043 contact from below
 }
 
 static void STDMETHODCALLTYPE HookDrawInstanced(ID3D11DeviceContext* self, UINT count, UINT instances,
@@ -6544,7 +6592,7 @@ static ID3D11BlendState* cs_blend_locked(ID3D11Device* dev, ID3D11BlendState* fo
 static ID3D11PixelShader* g_sunFoxPs[2] = { NULL, NULL };   // 0 = ES (94ebfb..), 1 = no env specular (88bb76..)
 static ID3D11PixelShader* g_sunOurPs[2] = { NULL, NULL };
 static ID3D11Buffer* g_sunCb = NULL;
-static float g_sunCbVals[16] = { -1.0f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+static float g_sunCbVals[20] = { -1.0f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 static SRWLOCK g_sunLock = SRWLOCK_INIT;
 
 static void sun_on_created(ID3D11Device* device, ID3D11PixelShader* ps, uint64_t hash)
@@ -6608,11 +6656,14 @@ static ID3D11PixelShader* sun_our_ps(ID3D11PixelShader* fox)
 // Settings buffer for b12 (immutable, rebuilt when a value changes; the command lists Fox records keep the old one).
 static ID3D11Buffer* sun_settings_cb(ID3D11Device* dev)
 {
-    float v[16];
+    float v[20];
     ID3D11Buffer* out;
+    // ADR-0044 B2: while the volumetric clouds' shadow map is valid the clouds dim the sun themselves (t16), so the weather's
+    // guessed softening and shadow fade below are not applied
+    const int clouds = g_sunLive == 1 && cloud_shadow_valid();
     // the atmosphere (weather) widens the soft filter and fades the shadows; quantised so a weather change does not rebuild
     // this buffer every frame
-    const float softMul = floorf(g_atmo.softMul * 32.0f + 0.5f) / 32.0f;
+    const float softMul = clouds ? 1.0f : floorf(g_atmo.softMul * 32.0f + 0.5f) / 32.0f;
     v[0] = g_sunLive == 1 ? 1.0f : 0.0f;
     v[1] = g_sunSoftness * softMul;
     v[2] = g_sunMaxPen * softMul;
@@ -6625,12 +6676,16 @@ static ID3D11Buffer* sun_settings_cb(ID3D11Device* dev)
     v[9] = g_brdfSkin;
     v[10] = g_brdfBurley;
     v[11] = g_brdfGrazing;
-    v[12] = g_sunLive == 1 ? floorf(g_atmo.fade * 64.0f + 0.5f) / 64.0f : 0.0f;   // the A/B copy of Fox (mode 2) stays exact
+    v[12] = (g_sunLive == 1 && !clouds) ? floorf(g_atmo.fade * 64.0f + 0.5f) / 64.0f : 0.0f;   // the A/B copy (mode 2) stays exact
     // ADR-0030 extended (B): the sun's colour through the model's air (only while the pass draws the sun, not the moon), and
     // the haze of the air now (extra dimming in bad weather); quantised like the rest
     v[13] = (g_sunLive == 1 && g_atmoOn && g_atmoSkyOn) ? floorf(g_atmoSun * g_atmo.day * 64.0f + 0.5f) / 64.0f : 0.0f;
     v[14] = floorf(g_atmo.haze * 16.0f + 0.5f) / 16.0f;
-    v[15] = 0.0f;
+    v[15] = clouds ? (g_cloudShadowDebug ? 2.0f : 1.0f) : 0.0f;   // t16 in place of Fox's cloud texture (2 = debug view)
+    v[16] = clouds ? g_cloudShadowMap[0] : 0.0f;   // its placement (origin snapped to 2.5 km: rarely a new buffer)
+    v[17] = clouds ? g_cloudShadowMap[1] : 0.0f;
+    v[18] = clouds ? 1.0f / g_cloudShadowMap[2] : 0.0f;
+    v[19] = clouds ? g_cloudShadowMap[3] : 0.0f;
     AcquireSRWLockExclusive(&g_sunLock);
     if (g_sunCb == NULL || memcmp(v, g_sunCbVals, sizeof(v)) != 0)
     {
@@ -8885,7 +8940,7 @@ static int tone_params_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, 
             ProfQuery pq;
             int pr = prof_begin(ctx, PROF_COMBINE, &pq);
             snap_combine(ctx);   // ADR-0040 U2b: combine inputs (all our bindings set) + frame end
-            photo_note_combine(ctx);   // ADR-0042: depth + scene for the focus overlay
+            photo_note_combine(ctx);   // ADR-0045: depth + scene for the focus overlay
             issue(ctx, fn, a, b, c);
             if (pr)
             {
@@ -9190,7 +9245,7 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
             ProfQuery pq;
             int pr = prof_begin(ctx, PROF_COMBINE, &pq);
             snap_combine(ctx);   // ADR-0040 U2b: combine inputs (all our bindings set) + frame end
-            photo_note_combine(ctx);   // ADR-0042: depth + scene for the focus overlay
+            photo_note_combine(ctx);   // ADR-0045: depth + scene for the focus overlay
             issue(ctx, fn, a, b, c);
             if (pr)
             {
@@ -9253,14 +9308,50 @@ static int ll_readable(const void* p, size_t n);
 #include "imgui.h"
 #include "mgsvcs_ground.h"   // ADR-0043 footprints and tracks
 #include "mgsvcs_bike.h"     // motorcycle side project: lean layer
-#include "mgsvcs_photo.h"   // ADR-0042 photo mode P1
+#include "mgsvcs_photo.h"   // ADR-0045 photo mode P1
+#include "mgsvcs_hitlua.h"  // ADR-0046 hitmarker: game hit messages from Lua
+#include "mgsvcs_photolua.h"   // ADR-0045 photo mode pause through the game's Lua
+#include "mgsvcs_dog.h"        // Ridgeback side project: second dog pack loader (Lua)
+#include "mgsvcs_bikespawn.h"  // motorcycle side project: spawn recon through the game's Lua
 #include "mgsvcs_atmo.h"    // ADR-0030 extended: atmosphere state from the game's weather (uses ph_struct)
 // water caustics (mgsvcs_water.h): the atmosphere's transmittance for the reflected sun's colour, when the atmosphere ran
 static ID3D11ShaderResourceView* water_atmo_trans_srv(void) { return atmo_sky_for_light() ? g_atmoLutSrv[0] : NULL; }
 static const int g_waterAtmoTransReg = (g_waterAtmoTransFn = water_atmo_trans_srv, 0);
 #include "mgsvcs_clouds.h"  // atmosphere stage 5: volumetric clouds at Fox's sky draw
+#include "mgsvcs_cloudlight.h"   // ADR-0044 B2: the volumetric clouds in the lighting (cloud shadow map for the sun pass)
 #include "mgsvcs_film.h"   // ADR-0047 film print ("80s movie filter") at Fox's grade
+// photo mode filter "80s MOVIE" switches the film print (mgsvcs_photo.h forward-declares these)
+// Photo mode's filter choice (mgsvcs_photo.h) = the Image page's filters (ADR-0047)
+static int photo_filter_get(void) { return film_filter_get(); }
+static void photo_filter_set(int v) { film_filter_set(v); }
+static int photo_intensity_get(void) { return film_intensity_get(); }
+static void photo_intensity_set(int v) { film_intensity_set(v); }
+static struct { int film, e3, e3Int; float strength, flash, interlayer, contrast, timing; } g_phFilmState;
+static void photo_film_save(void)
+{
+    g_phFilmState.film = g_filmOn;
+    g_phFilmState.e3 = g_e3On;
+    g_phFilmState.e3Int = g_e3Intensity;
+    g_phFilmState.strength = g_filmStrength;
+    g_phFilmState.flash = g_filmFlash;
+    g_phFilmState.interlayer = g_filmInterlayer;
+    g_phFilmState.contrast = g_filmPrintContrast;
+    g_phFilmState.timing = g_filmTimingStrength;
+}
+static void photo_film_restore(void)
+{
+    g_filmOn = g_phFilmState.film;
+    g_e3On = g_phFilmState.e3;
+    g_e3Intensity = g_phFilmState.e3Int;
+    g_filmStrength = g_phFilmState.strength;
+    g_filmFlash = g_phFilmState.flash;
+    g_filmInterlayer = g_phFilmState.interlayer;
+    g_filmPrintContrast = g_phFilmState.contrast;
+    g_filmTimingStrength = g_phFilmState.timing;
+}
 #include "mgsvcs_menu.h"
+#include "mgsvcs_hitmarker.h"   // ADR-0046 hitmarker overlay (uses menu_target_size)
+#include "mgsvcs_hairgroom.h"   // strand hair test, phase 1 (analysis/hair_strands_plan.md)
 
 static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UINT start)
 {
@@ -9322,15 +9413,21 @@ static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UI
     if (t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_toneOrigPs)
     {
         snap_combine(self);   // Fox's own combine (no handler of ours took it): snapshot inputs + frame end
-        photo_note_combine(self);   // ADR-0042: depth + scene for the focus overlay
+        photo_note_combine(self);   // ADR-0045: depth + scene for the focus overlay
     }
     if (orig != NULL)
     {
         JitterScope jitter(self);
+        DofScope dof(self);   // ADR-0050: b12 for our cutscene DOF bake
+        BikeIconScope bikeIcon(self, count);   // motorcycle: its own icon at the bike's prompt
         orig(self, count, start);
     }
     snap_geom(self, 0, count, 1, start, 0, 0, reinterpret_cast<void*>(orig));
     amb_after_draw(self);
+    if (t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
+    {
+        snap_after_blit(self);   // a snapshot frame's screen image, before our overlays
+    }
     if (g_rtLive && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
     {
         rt_after_blit(self);   // ADR-0042 1b: ray test debug view, under the menu
@@ -9338,6 +9435,18 @@ static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UI
     if (g_atmoSkyView && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
     {
         atmo_after_blit(self);   // ADR-0030 extended: model sky | Fox's sky map
+    }
+    if (g_hairStrands && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
+    {
+        hair_groom_after_blit(self);   // strand hair test: the groom as lines
+    }
+    if (g_hmMarkerEnable && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
+    {
+        hitmarker_after_blit(self);   // ADR-0046: on top of the HUD, under the menu
+    }
+    if (t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
+    {
+        bike_icon_after_blit(self);   // motorcycle: checks a vehicle-icon candidate seen near the bike
     }
     if ((g_menuVisible || photo_needs_frame()) && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
     {
@@ -10131,7 +10240,7 @@ static ID3D11Texture2D* g_nfTex[4] = {};          // raw B, raw R, blurred B, bl
 static ID3D11UnorderedAccessView* g_nfUav[4] = {};
 static ID3D11ShaderResourceView* g_nfSrv[4] = {};
 static ID3D11Buffer* g_nfParamCb = NULL;          // voxel_nf_cs b12 (32 bytes)
-static ID3D11Buffer* g_nfApplyCb = NULL;          // apply b12: g_cam + g_nfa (32 bytes)
+static ID3D11Buffer* g_nfApplyCb = NULL;          // apply b12: g_cam + g_nfa + g_lift (48 bytes)
 static UINT g_nfW = 0;
 static UINT g_nfH = 0;
 static int g_nfFailed = 0;
@@ -10320,7 +10429,8 @@ static int nf_ensure(ID3D11Device* dev, UINT w, UINT h)
         cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         D3D11_BUFFER_DESC cbNf = cb;
         cbNf.ByteWidth = 48;   // + g_nf3 (model sky switch)
-        ok = SUCCEEDED(dev->CreateBuffer(&cbNf, NULL, &g_nfParamCb)) && SUCCEEDED(dev->CreateBuffer(&cb, NULL, &g_nfApplyCb));
+        // the apply buffer: g_cam + g_nfa + g_lift (ADR-0044 A2 step 3, the deliberate interior lift)
+        ok = SUCCEEDED(dev->CreateBuffer(&cbNf, NULL, &g_nfParamCb)) && SUCCEEDED(dev->CreateBuffer(&cbNf, NULL, &g_nfApplyCb));
     }
     if (!ok)
     {
@@ -10721,6 +10831,7 @@ static void amb_after_draw(ID3D11DeviceContext* ctx)
             g_densTick = GetTickCount();
         }
         // ADR-0030 extended stage 3: the model sky (Hillaire LUTs) matched to Fox's sky map, for the sky light below
+        cloudlight_shadow_run(ctx, scene, r + 80);   // ADR-0044 B2: the clouds' shadow map, before the sun pass reads it
         const int atmoSky = atmo_sky_run(ctx, (g_skyMapSrv != NULL && g_skyObjCopy != NULL &&
             GetTickCount() - g_skyCapTick < 500) ? g_skyMapSrv : NULL, g_aoSmp) && atmo_sky_for_light();
         ctx->CSSetConstantBuffers(2, 1, &scene);
@@ -10941,8 +11052,12 @@ static void amb_after_draw(ID3D11DeviceContext* ctx)
             ctx->PSGetShaderResources(2, 1, &oldPsSrv2);
             if (nfApply)
             {
-                // the stand-alone ray result is a ratio on Fox's ambient (mix 0, full strength)
-                float na[8] = { r[86], r[87], 0.7f, 0.0f, nf ? g_nfMix : 0.0f, nf ? g_vxAoStrength : 1.0f, 0.0f, 0.0f };
+                // the stand-alone ray result is a ratio on Fox's ambient (mix 0, full strength); ADR-0044 A2 step 3: the
+                // deliberate interior lift only there (rays on their own), undone again for the bounce (rt_amb_cap phase 1)
+                int lift = g_lmInteriorLift && !nf && GetTickCount() - g_rtResolveTick < 500;
+                g_lmLiftNow = lift;
+                float na[12] = { r[86], r[87], 0.7f, 0.0f, nf ? g_nfMix : 0.0f, nf ? g_vxAoStrength : 1.0f, 0.0f, 0.0f,
+                    lift ? g_lmLiftMax : 0.0f, g_lmLiftKnee, g_lmLiftPower, 0.0f };
                 ctx->UpdateSubresource(g_nfApplyCb, 0, NULL, na, 0, 0);
                 newCb12 = g_nfApplyCb;
             }
@@ -11113,12 +11228,25 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
     if (orig != NULL)
     {
         JitterScope jitter(self);
-        orig(self, count, start, base);
+        HairEdgeScope hair(self);   // hair: soft edges t15, our hair shader's b12
+        DofScope dof(self);   // ADR-0050: b12 for our cutscene bokeh sprite VS
+        BikeIconScope bikeIcon(self, count);   // motorcycle: its own icon at the bike's prompt
+        if (!hair_groom_skip_draw(self, count) &&   // strand hair test, LINES ONLY: his cards left out while the lines show
+            !ground_terrain_draw(self, reinterpret_cast<void*>(orig), 0, count, 1, start, base, 0))   // ADR-0043 real depth
+        {
+            orig(self, count, start, base);
+        }
+        hair_groom_after_draw(self, reinterpret_cast<void*>(orig), count, start, base);   // strand hair test: his cards
     }
     ground_decal_replay(self, reinterpret_cast<void*>(orig), 0, count, 1, start, base, 0);   // ADR-0043 road mask
+    ground_under_replay(self, reinterpret_cast<void*>(orig), 0, count, 1, start, base, 0);   // ADR-0043 contact from below
     snap_geom(self, 1, count, 1, start, base, 0, reinterpret_cast<void*>(orig));
     vx_after_draw(self, count, 1, start, base, 0, reinterpret_cast<void*>(orig), 0);
     amb_after_draw(self);
+    if (t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
+    {
+        snap_after_blit(self);   // a snapshot frame's screen image, before our overlays
+    }
     if (g_rtLive && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
     {
         rt_after_blit(self);   // ADR-0042 1b: ray test debug view, under the menu
@@ -11126,6 +11254,18 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
     if (g_atmoSkyView && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
     {
         atmo_after_blit(self);   // ADR-0030 extended: model sky | Fox's sky map
+    }
+    if (g_hairStrands && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
+    {
+        hair_groom_after_blit(self);   // strand hair test: the groom as lines
+    }
+    if (g_hmMarkerEnable && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
+    {
+        hitmarker_after_blit(self);   // ADR-0046: on top of the HUD, under the menu
+    }
+    if (t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
+    {
+        bike_icon_after_blit(self);   // motorcycle: checks a vehicle-icon candidate seen near the bike
     }
     if ((g_menuVisible || photo_needs_frame()) && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
     {
@@ -11136,7 +11276,7 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
 static void patch_context_draws(void* ctx)
 {
     if (!dlaa_armed() && !smaa_armed() && !cs_armed() && !gi_armed() && !tone_armed() && !water_armed() &&
-        !g_menuEnable && !sun_armed() && !lls_armed() && !vx_armed() && !g_cloudsEnable)
+        !g_menuEnable && !sun_armed() && !lls_armed() && !vx_armed() && !g_cloudsEnable && !g_hmMarkerEnable && !hair_armed())
     {
         return;
     }
@@ -11737,7 +11877,7 @@ static DWORD WINAPI ao_toggle_thread(LPVOID param)
         menu_capture_cycle_tick();   // ADR-0040 U2: Fox / Legacy / Unified in turn while RenderDoc is attached
         snap_tick();                 // ADR-0040 U2b: snapshot hotkey / automatic snapshots
         water_hotkey(&prev_water);
-        photo_hotkey_poll();         // ADR-0042 photo mode
+        photo_hotkey_poll();         // ADR-0045 photo mode
         if (g_menuEnable)
         {
             down = (GetAsyncKeyState(g_menuHotkey) & 0x8000) != 0;
@@ -12358,6 +12498,11 @@ static void read_ini(void)
                 bike_ini_line(line, eq + 1);
                 continue;
             }
+            if (_stricmp(section, "ridgeback") == 0)
+            {
+                dog_ini_line(line, eq + 1);
+                continue;
+            }
             if (_stricmp(section, "clouds") == 0)
             {
                 clouds_ini_line(line, eq + 1);
@@ -12366,6 +12511,16 @@ static void read_ini(void)
             if (_stricmp(section, "film") == 0)
             {
                 film_ini_line(line, eq + 1);
+                continue;
+            }
+            if (_stricmp(section, "hair") == 0)
+            {
+                hair_ini_line(line, eq + 1);
+                continue;
+            }
+            if (_stricmp(section, "cutscene_lens") == 0)
+            {
+                dof_ini_line(line, eq + 1);
                 continue;
             }
             if (_stricmp(section, "photo") == 0)
@@ -12377,6 +12532,30 @@ static void read_ini(void)
                 else if (strstr(line, "enable"))
                 {
                     g_photoEnable = atoi(eq + 1) != 0;
+                }
+                continue;
+            }
+            if (_stricmp(section, "hitmarker") == 0)
+            {
+                if (strstr(line, "sync_probe"))
+                {
+                    g_hlSyncProbe = atoi(eq + 1) != 0;
+                }
+                else if (strstr(line, "lua_log"))
+                {
+                    g_hlLogLines = atoi(eq + 1) != 0;
+                }
+                else if (strstr(line, "enable"))
+                {
+                    g_hmMarkerEnable = atoi(eq + 1) != 0;
+                }
+                else if (strstr(line, "size"))
+                {
+                    g_hmSize = (float)atof(eq + 1);
+                }
+                else if (strstr(line, "opacity"))
+                {
+                    g_hmOpacity = (float)atof(eq + 1);
                 }
                 continue;
             }
@@ -13294,6 +13473,8 @@ static DWORD WINAPI init_hooks_thread(LPVOID param)
         CreateThread(NULL, 0, sp_install_thread, NULL, 0, NULL);   // ADR-0041 step 1: log the sun shadow presets
     }
     photo_start();
+    hitlua_start();
+    dog_start();   // Ridgeback side project: log-only probe on the buddy pack-path function
     if (g_tintEnabled && !kTintOverlayAllowed)
     {
         g_tintEnabled = 0;

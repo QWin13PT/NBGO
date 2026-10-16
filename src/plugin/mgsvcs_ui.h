@@ -1,6 +1,7 @@
 // End-user settings menu (ADR-0044). The menu a player sees when pressing the menu hotkey: pages of plain choices in the
 // game's pause-menu style (the photo panel's colours and chromatic title, mgsvcs_photo.h; the game's own font,
-// mgsvcs_ffnt.h), one line of help and a cost for each, an Advanced fold per page for strengths, a reset per page.
+// mgsvcs_ffnt.h), grouped under section titles, one line of help and a cost for each, an Advanced fold per page for
+// strengths, a reset per page. The rows scroll when a page is taller than the screen.
 //
 // Every choice reads and writes the same live switches the developer tools (mgsvcs_menu.h menu_draw_ui) use, so the two
 // never disagree; the developer tools open beside this menu (System page, or D) when [ui] developer_tools = 1.
@@ -21,6 +22,8 @@ static int g_uiLastFrame = -10;
 static int g_uiSaveFailed = 0;
 static int g_uiArmed = -1;         // two-press actions: which one is armed, and when
 static DWORD g_uiArmTick = 0;
+static int g_uiSelScroll = 1;      // the selection moved by key or page: the rows keep it in view until the mouse is used
+static float g_uiTailH = 0.0f;     // the help box and footer last frame; the rows get the rest of the screen
 
 struct UiRow
 {
@@ -38,6 +41,7 @@ struct UiRow
     int (*ok)(int);                // NULL, or whether a choice is possible here (e.g. DLAA off in the INI)
     const char* (*text)(void);     // NULL, or the value text of an action
     int def;                       // the choice at start-up before [ui] was applied (Reset page / Reset everything)
+    const char* section;           // NULL, or the title of the section this row starts (it runs to the next title)
     int (*shown)(void);            // NULL = always listed; else listed only while it returns 1 (e.g. a filter's Intensity)
     float indent;                  // left indent of the label in pixels at 1080p (sub-options of the row above)
 };
@@ -53,6 +57,7 @@ struct UiSlider
     const char* fmt;
     int aoDirty;                   // the AO shader is rebuilt when the slider is let go
     float def;
+    const char* section;           // as UiRow::section, inside the Advanced fold
 };
 
 struct UiPage
@@ -68,6 +73,7 @@ struct UiPage
 };
 
 static const char* const kUiOffOn[] = { "OFF", "ON" };
+static const char* const kUiDogNames[] = { "D-DOG", "RIDGEBACK" };   // Ridgeback side project (mgsvcs_dog.h)
 static const char* const kUiGameSoft[] = { "GAME", "SOFT" };
 static const char* const kUiGameImproved[] = { "GAME", "IMPROVED" };
 static const char* const kUiGameNatural[] = { "GAME", "NATURAL" };
@@ -81,8 +87,10 @@ static const char* const kUiAction[] = { "PRESS" };
 static const char* const kUiPreset[] = { "GAME", "ENHANCED" };
 static const char* const kUiFilter[] = { "OFF", "80s MOVIE", "E3 2013" };
 static const char* const kUiIntensity[] = { "LOW", "MEDIUM", "HIGH" };
+static const char* const kUiGrain[] = { "OFF", "FINE", "FILM" };
 static void ui_film_save_sliders(void);
 static const char* const kUiFixedAuto[] = { "FIXED", "AUTO" };
+static const char* const kUiHairStrands[] = { "OFF", "LINES", "LINES ONLY" };
 
 static int ui_onoff(int live)
 {
@@ -103,7 +111,7 @@ static UiRow g_uiLightRows[] = {
         [](void) -> int { return g_sunEnable && !g_sunFailed && g_sunOurPs[0] != NULL; },
         [](void) -> int { return ui_onoff(g_sunLive); },
         [](int v) { g_sunLive = (v && sun_armed()) ? 1 : 0; },
-        NULL, NULL, NULL, 0 },
+        NULL, NULL, NULL, 0, "SHADOWS" },
     { "contact_shadows", "Contact shadows",
         "Small sharp shadows where things meet the ground: feet, gear, rocks and grass. Stops objects looking like they "
         "float.", "low", kUiOffOn, 2, 1,
@@ -111,13 +119,20 @@ static UiRow g_uiLightRows[] = {
         [](void) -> int { return ui_onoff(g_csLive); },
         [](int v) { g_csLive = (v && cs_armed()) ? 1 : 0; },
         NULL, NULL, NULL, 0 },
+    { "lamp_shadows", "Lamp shadows",
+        "Lanterns, lamps, campfires and the flashlight cast shadows. In the original game their light passes through "
+        "solid objects.", "low", kUiOffOn, 2, 1,
+        [](void) -> int { return g_llsEnable && !g_llsFailed && g_llsOurPs != NULL; },
+        [](void) -> int { return ui_onoff(g_llsLive); },
+        [](int v) { g_llsLive = (v && lls_armed()) ? 1 : 0; },
+        NULL, NULL, NULL, 0 },
     { "ambient_occlusion", "Ambient occlusion",
         "Darkens creases, corners and the ground under things, where light from the sky can't reach. Improved replaces "
         "the game's version with a more accurate one.", "medium", kUiGameImproved, 2, 1,
         [](void) -> int { return g_aoEnable && !g_aoProbe && g_aoProbePs != NULL; },
         [](void) -> int { return ui_onoff(g_aoLive); },
         [](int v) { g_aoLive = (v && g_aoEnable && !g_aoProbe) ? 1 : 0; },
-        NULL, NULL, NULL, 0 },
+        NULL, NULL, NULL, 0, "SHADE AND BOUNCE LIGHT" },
     { "bounce_light", "Global illumination",
         "How the shade is lit: light from the sky and light bounced off the ground and walls, carrying their colour. "
         "Screen-space uses only what is on screen. Ray traced (a test, with the developer tools on) traces real rays through "
@@ -152,13 +167,6 @@ static UiRow g_uiLightRows[] = {
         },
         [](int v) -> int { return v != 2 || (g_uiDeveloper && !g_rtFailed); },
         NULL, 0 },
-    { "lamp_shadows", "Lamp shadows",
-        "Lanterns, lamps, campfires and the flashlight cast shadows. In the original game their light passes through "
-        "solid objects.", "low", kUiOffOn, 2, 1,
-        [](void) -> int { return g_llsEnable && !g_llsFailed && g_llsOurPs != NULL; },
-        [](void) -> int { return ui_onoff(g_llsLive); },
-        [](int v) { g_llsLive = (v && lls_armed()) ? 1 : 0; },
-        NULL, NULL, NULL, 0 },
     { "surface_highlights", "Surface highlights",
         "Improved: a more natural shine on skin, leather, metal and wet surfaces in sunlight. Dry ground and foliage look "
         "the same.", "none", kUiGameImproved, 2, 1,
@@ -166,28 +174,28 @@ static UiRow g_uiLightRows[] = {
         [](void) -> int { return g_brdfGgx ? 1 : 0; },
         [](int v) { g_brdfGgx = v ? 1 : 0; },
         [](void) -> const char* { return g_sunLive != 1 ? "Needs Sun shadows: SOFT." : nullptr; },
-        NULL, NULL, 0 },
+        NULL, NULL, 0, "SURFACES" },
     { "eye_adaptation", "Eye adaptation",
         "Natural: dark rooms and nights stay dark when you walk in, and your view adjusts over several seconds, like real "
         "eyes. Game: dark places are brightened at once.", "none", kUiGameNatural, 2, 1,
         NULL,
         [](void) -> int { return g_expEnable ? 1 : 0; },
         [](int v) { g_expEnable = v ? 1 : 0; },
-        NULL, NULL, NULL, 0 },
+        NULL, NULL, NULL, 0, "EXPOSURE" },
 };
 
 static UiSlider g_uiLightAdv[] = {
     { "shadow_softness", "Shadow softness", "How fast sun shadows soften with distance. 0.10 matches the real sun; higher "
-        "is softer.", &g_sunSoftness, 0.0f, 1.0f, "%.2f", 0, 0.0f },
+        "is softer.", &g_sunSoftness, 0.0f, 1.0f, "%.2f", 0, 0.0f, "SHADOWS" },
+    { "lamp_shadow_darkness", "Lamp shadow darkness", "How dark the shadows of lamps and fires are.", &g_llsStrength, 0.0f,
+        1.0f, "%.2f", 0, 0.0f },
     { "occlusion_strength", "Occlusion strength", "How dark creases and corners get. Applies when you let go.",
-        &g_aoIntensity, 0.2f, 2.0f, "%.2f", 1, 0.0f },
+        &g_aoIntensity, 0.2f, 2.0f, "%.2f", 1, 0.0f, "SHADE AND BOUNCE LIGHT" },
     { "bounce_strength", "Bounce strength", "How much light bounces into the shade (screen-space GI). 1.5 matches real light; "
         "higher brightens the shade beyond it.", &g_giIntensity, 0.0f, 20.0f, "%.1f", 0,
         0.0f },
-    { "lamp_shadow_darkness", "Lamp shadow darkness", "How dark the shadows of lamps and fires are.", &g_llsStrength, 0.0f,
-        1.0f, "%.2f", 0, 0.0f },
     { "adaptation_strength", "Adaptation strength", "0 behaves like the game; 1 never brightens dark places at once. Needs "
-        "Eye adaptation: NATURAL.", &g_expStrength, 0.0f, 1.0f, "%.2f", 0, 0.0f },
+        "Eye adaptation: NATURAL.", &g_expStrength, 0.0f, 1.0f, "%.2f", 0, 0.0f, "EXPOSURE" },
     { "night_darkness", "Night darkness", "The game lifts night almost to daylight; higher keeps nights darker. Needs Eye "
         "adaptation: NATURAL.", &g_expNight, 0.0f, 1.0f, "%.2f", 0, 0.0f },
 };
@@ -203,7 +211,7 @@ static UiRow g_uiAtmoRows[] = {
         [](int v) { g_atmoOn = v ? 1 : 0; },
         [](void) -> const char* { return (g_atmoOn && !g_atmo.known) ?
             "The game's weather can't be read (photo mode hooks off or not found), so this has no effect." : nullptr; },
-        NULL, NULL, 0 },
+        NULL, NULL, 0, "WEATHER" },
     { "sky", "Sky",
         "Physical: the sky's shape and glow come from a model of real air: brighter toward the sun, glowing at the "
         "horizon, darker away from it. Its brightness stays the game's.", "low", kUiGamePhysical, 2, 1,
@@ -211,7 +219,7 @@ static UiRow g_uiAtmoRows[] = {
         [](void) -> int { return ui_float01(g_atmoDome); },
         [](int v) { g_atmoDome = v ? 1.0f : 0.0f; g_atmoSkyOn = v ? 1 : g_atmoSkyOn; },
         [](void) -> const char* { return g_atmoFailed ? "The sky model failed to start (see mgsvcs_core.log)." : nullptr; },
-        NULL, NULL, 0 },
+        NULL, NULL, 0, "SKY AND SUNLIGHT" },
     { "sunlight_colour", "Sunlight colour",
         "Physical: sunlight turns orange and red near sunset and dims in haze, because it passes through more air.",
         "none", kUiGamePhysical, 2, 1,
@@ -233,10 +241,11 @@ static UiRow g_uiAtmoRows[] = {
         },
         NULL,
         [](int v) -> int { return v != 1 || (g_shaftEnable && !g_shaftFailed); },
-        NULL, 0 },
+        NULL, 0, "FOG AND CLOUDS" },
     { "clouds", "Volumetric clouds",
         "3D clouds that drift with the wind, glow toward the sun and turn orange at sunset, in place of the game's flat "
-        "ones. The weather decides how cloudy it is.", "high", kUiOffOn, 2, 1,
+        "ones. Their shadows move over the ground and a cloud in front of the sun dims it. The weather decides how cloudy "
+        "it is.", "high", kUiOffOn, 2, 1,
         [](void) -> int { return g_cloudsEnable; },
         [](void) -> int { return g_cloudsOn ? 1 : 0; },
         [](int v) { g_cloudsOn = v ? 1 : 0; g_atmoSkyOn = v ? 1 : g_atmoSkyOn; },
@@ -246,9 +255,9 @@ static UiRow g_uiAtmoRows[] = {
 
 static UiSlider g_uiAtmoAdv[] = {
     { "sky_colour", "Sky colour", "0 keeps the game's sky colour (only the shape changes); 1 takes the physical colour, in "
-        "the sky and in the light from it alike.", &g_atmoColour, 0.0f, 1.0f, "%.2f", 0, 0.0f },
+        "the sky and in the light from it alike.", &g_atmoColour, 0.0f, 1.0f, "%.2f", 0, 0.0f, "SKY AND SUNLIGHT" },
     { "fog_strength", "Fog strength", "Overall thickness of the volumetric fog and haze.", &g_atmoFogStrength, 0.0f, 3.0f,
-        "%.2f", 0, 0.0f },
+        "%.2f", 0, 0.0f, "FOG AND CLOUDS" },
     { "clear_air_haze", "Clear-air haze", "How hazy the air is on clear days: more makes far mountains fade into the sky.",
         &g_atmoFogHaze, 0.0f, 30.0f, "%.1f", 0, 0.0f },
     { "game_fog_kept", "Game fog kept", "1 keeps the game's own fog on top of the volumetric fog; 0 shows only ours.",
@@ -268,7 +277,7 @@ static UiRow g_uiWaterRows[] = {
         [](void) -> int { return water_armed(); },
         [](void) -> int { return ui_onoff(g_waterLive); },
         [](int v) { g_waterLive = v ? 1 : 0; },
-        NULL, NULL, NULL, 0 },
+        NULL, NULL, NULL, 0, "RIVERS AND OCEAN" },
     { NULL, "Rivers",
         "Improved: the current flows round rocks and legs, the water piles up and dips at rocks, ripples follow the flow and "
         "foam forms where it hits. Game: Fox's rivers.", "medium", kUiGameImproved, 2, 1,
@@ -289,10 +298,10 @@ static UiRow g_uiWaterRows[] = {
             water_apply_preset(v);
             ini_set_int("water", "preset", v);   // the water's own saved preset ([water] preset)
         },
-        NULL, NULL, NULL, 0 },
+        NULL, NULL, NULL, 0, "PERFORMANCE" },
 };
 
-// ---- IMAGE: tone curve, edges, the filters (ADR-0047) ----
+// ---- IMAGE: tone curve, edges, the film print (ADR-0047) ----
 // The old "Colour grade" row (grade v1: extra contrast / saturation) was archived 2026-10-14 (human): developer tools only.
 
 static UiRow g_uiImageRows[] = {
@@ -305,7 +314,7 @@ static UiRow g_uiImageRows[] = {
             g_toneLive = (v && tone_armed()) ? 1 : 0;   // 0 = Fox's curve (GI, fog and water keep working)
             g_toneCurve = v ? 1 : g_toneCurve;
         },
-        NULL, NULL, NULL, 0 },
+        NULL, NULL, NULL, 0, "TONE AND ANTI-ALIASING" },
     { "anti_aliasing", "Anti-aliasing",
         "Smooths jagged edges on fences, wires and leaves. Game: the original FXAA. SMAA: sharper. DLAA: NVIDIA RTX cards, "
         "the cleanest.", "low", kUiAa, 3, 2,
@@ -328,7 +337,7 @@ static UiRow g_uiImageRows[] = {
         [](void) -> int { return film_available(); },
         [](void) -> int { return film_filter_get(); },
         [](int v) { film_filter_set(v); },
-        NULL, NULL, NULL, 0 },
+        NULL, NULL, NULL, 0, "FILTERS" },
     { "filter_intensity", "Intensity",
         "How strong the filter is. 80s MOVIE: Low is the soft print at half strength, Medium the soft print (open shadows, "
         "gentle colour), High the print as measured (deepest blacks, richest reds). E3 2013: how far the image goes "
@@ -339,7 +348,7 @@ static UiRow g_uiImageRows[] = {
             film_intensity_set(v);
             ui_film_save_sliders();   // the film sliders this choice moved, so the next start does not undo it
         },
-        NULL, NULL, NULL, 0, [](void) -> int { return film_filter_get() != 0; }, 24.0f },
+        NULL, NULL, NULL, 0, NULL, [](void) -> int { return film_filter_get() != 0; }, 24.0f },
     { "print_timing", "Print timing",
         "Film labs timed every scene of a print by hand. Auto does the same: each moment is printed about as bright as "
         "the game shows it, so nights stay dark and bright days are not blown out. Fixed: one exposure for everything, "
@@ -347,7 +356,7 @@ static UiRow g_uiImageRows[] = {
         [](void) -> int { return film_available(); },
         [](void) -> int { return g_filmTiming ? 1 : 0; },
         [](int v) { g_filmTiming = v ? 1 : 0; },
-        NULL, NULL, NULL, 0, [](void) -> int { return g_filmOn ? 1 : 0; }, 24.0f },
+        NULL, NULL, NULL, 0, NULL, [](void) -> int { return g_filmOn ? 1 : 0; }, 24.0f },
     { "halation", "Halation",
         "The soft red-orange glow film gives around bright lights, fire and the sun: light that passes the film, bounces "
         "off its base and exposes the red layer a second time. 5247 had a black backing that kept it subtle. 80s "
@@ -355,20 +364,83 @@ static UiRow g_uiImageRows[] = {
         [](void) -> int { return film_available(); },
         [](void) -> int { return g_filmHalOn ? 1 : 0; },
         [](int v) { g_filmHalOn = v ? 1 : 0; },
-        NULL, NULL, NULL, 0, [](void) -> int { return g_filmOn ? 1 : 0; }, 24.0f },
+        NULL, NULL, NULL, 0, NULL, [](void) -> int { return g_filmOn ? 1 : 0; }, 24.0f },
     { "film_grain", "Film grain",
-        "The fine moving texture of 35 mm film: the image is made of tiny dye clouds, strongest in the mid-tones. Drawn "
-        "after anti-aliasing so it stays sharp, and under the HUD. Changes 24 times a second, like film. 80s "
-        "MOVIE only.", "low", kUiOffOn, 2, -1,
+        "A fine moving texture over the image. Fine: brightness only, pixel-fine and new every frame, like The Last of "
+        "Us Part II; strongest in the mid-tones, faint in highlights and deep shadow. Film: the real 35 mm grain of the "
+        "5247 stock, coloured and clumped, changing 24 times a second like a projected film; much stronger. Drawn after "
+        "anti-aliasing so it stays sharp, and under the HUD. 80s MOVIE only.", "low", kUiGrain, 3, -1,
         [](void) -> int { return film_available(); },
-        [](void) -> int { return g_filmGrainOn ? 1 : 0; },
-        [](int v) { g_filmGrainOn = v ? 1 : 0; },
-        NULL, NULL, NULL, 0, [](void) -> int { return g_filmOn ? 1 : 0; }, 24.0f },
+        [](void) -> int { return g_filmGrainOn ? 1 + (g_filmGrainStyle ? 1 : 0) : 0; },
+        [](int v) {
+            g_filmGrainOn = v > 0 ? 1 : 0;
+            g_filmGrainStyle = v == 2 ? 1 : 0;
+        },
+        NULL, NULL, NULL, 0, NULL, [](void) -> int { return g_filmOn ? 1 : 0; }, 24.0f },
+    { "soft_hair", "Soft hair edges",
+        "The game cuts hair out sharply: each strand tip is either fully drawn or gone, so hair looks hard and stair-stepped "
+        "up close. Soft gives each pixel of the hair its own cut, changed every frame, and DLAA blends that into fine, "
+        "partly see-through tips. Only hair drawn with the game's hair shader changes. Needs Anti-aliasing: DLAA.", "none",
+        kUiOffOn, 2,
+        -1,
+        [](void) -> int { return hair_armed() && g_dlaaEnable; },
+        [](void) -> int { return g_hairSoftEdges ? 1 : 0; },
+        [](int v) { g_hairSoftEdges = v ? 1 : 0; },
+        [](void) -> const char* {
+            return (g_hairSoftEdges && !g_dlaaLive) ? "Needs Anti-aliasing: DLAA (the game's hard edges show until then)." :
+                nullptr;
+        },
+        NULL, NULL, 0, "HAIR" },
+    { "hair_shading", "Hair highlights",
+        "Real hair shows two shines: a white one from the surface of each strand and a softer, coloured one from light that "
+        "enters the strand and reflects off its back, sitting a little further along it. The game draws only the first, for "
+        "one light. Improved adds the second (uncoloured: the game's lighting has room for one brightness only), weaker on "
+        "dark hair, and keeps the strand-by-strand variation. Hair only.",
+        "none", kUiGameImproved, 2, -1,
+        [](void) -> int { return hair_armed() && !g_hairShadeFailed; },
+        [](void) -> int { return g_hairLook ? 1 : 0; },
+        [](int v) { g_hairLook = v ? 1 : 0; },
+        NULL, NULL, NULL, 0 },
+    { "hair_glow", "Hair backlight glow",
+        "With the sun behind a character, light passes through the thin edges of the hair and makes them glow. The game has "
+        "no such effect. On makes the hair let light through when you look toward the light; the game's own lighting and "
+        "shadows then light the rim.", "none", kUiOffOn, 2, -1,
+        [](void) -> int { return hair_armed() && !g_hairShadeFailed; },
+        [](void) -> int { return g_hairGlowOn ? 1 : 0; },
+        [](int v) { g_hairGlowOn = v ? 1 : 0; },
+        NULL, NULL, NULL, 0 },
+    { "hair_strands", "Strand hair (test)",
+        "Test of the strand hair: Snake's hair grown as tens of thousands of real strands, attached to his head. This test "
+        "draws one strand in eight as a coloured line (yellow hair, cyan beard, green sideburns), to check the strands stay "
+        "on his head when he moves. Lines only also hides the game's hair. The first time it is on, the strands are "
+        "built in the background (a couple of seconds).", "low", kUiHairStrands, 3, -1,
+        [](void) -> int { return hair_armed(); },
+        [](void) -> int { return g_hairStrands; },
+        [](int v) { g_hairStrands = v < 0 ? 0 : (v > 2 ? 2 : v); },
+        NULL, NULL, NULL, 0 },
+    { "dof_bright_bokeh", "Bright bokeh",
+        "Cutscenes blur their backgrounds with real lens bokeh, but the game flattens every blurred light to the brightness "
+        "of white, so lamps and glints behind a character become dull grey discs. On lets them keep their real brightness "
+        "(the game's own feature, shipped switched off). Most visible on small lights at night. Cutscenes only.",
+        "none", kUiOffOn, 2, -1,
+        [](void) -> int { return dof_armed() && !g_dofPsFailed; },
+        [](void) -> int { return g_dofHdr ? 1 : 0; },
+        [](int v) { g_dofHdr = v ? 1 : 0; },
+        NULL, NULL, NULL, 0, "CUTSCENE LENS" },
+    { "dof_oval_bokeh", "Oval bokeh",
+        "An anamorphic film lens squeezes the picture sideways, so its out-of-focus lights come out as tall ovals instead "
+        "of circles: a classic widescreen-movie look. On stretches the cutscene bokeh into ovals of the same brightness. "
+        "Shows in close-ups, where the background is blurred. Cutscenes only.",
+        "none", kUiOffOn, 2, -1,
+        [](void) -> int { return dof_armed() && !g_dofVsFailed; },
+        [](void) -> int { return g_dofOval ? 1 : 0; },
+        [](int v) { g_dofOval = v ? 1 : 0; },
+        NULL, NULL, NULL, 0 },
 };
 
 static UiSlider g_uiImageAdv[] = {
     { "film_strength", "Film strength", "Film print: 0 shows the game's image, 1 the full film print.", &g_filmStrength,
-        0.0f, 1.0f, "%.2f", 0, 0.0f },
+        0.0f, 1.0f, "%.2f", 0, 0.0f, "80s MOVIE FILTER" },
     { "film_exposure", "Film exposure", "Film print: camera exposure on the negative, in stops. Higher is brighter.",
         &g_filmExposure, -2.0f, 2.0f, "%+.2f", 0, 0.0f },
     { "film_flash", "Shadow flashing", "Film print: a faint even exposure of the negative, as 1970s cinematographers did "
@@ -387,11 +459,74 @@ static UiSlider g_uiImageAdv[] = {
     { "halation_strength", "Halation strength", "Halation: how much light comes back as glow. 0.015 is a stock with an "
         "anti-halation backing like 5247; 0.04 and up looks like film without one.", &g_filmHalStrength, 0.0f, 0.06f, "%.3f",
         0, 0.0f },
-    { "grain_amount", "Grain amount", "Film grain: 1 is a fine 100-speed 35 mm stock like 5247; 2 to 3 looks like a fast "
-        "or pushed stock.", &g_filmGrainAmount, 0.0f, 3.0f, "%.2f", 0, 0.0f },
+    { "grain_amount", "Grain amount", "Film grain strength, on top of the Fine or Film choice: 1 is the default; 2 to 3 "
+        "looks like a fast or pushed stock.", &g_filmGrainAmount, 0.0f, 3.0f, "%.2f", 0, 0.0f },
     { "game_contrast_kept", "Game contrast kept", "Film print: 0 = only the game's colours are kept and the film makes all "
         "the contrast (the accurate look); 1 = the game's own contrast curve is added on top (harder).", &g_filmFoxContrast,
         0.0f, 1.0f, "%.2f", 0, 0.0f },
+    { "hair_softness", "Hair edge softness", "Soft hair edges: 0 is the game's hard cut; 1 spreads the cut over the whole "
+        "fade of each strand (softest).", &g_hairSoftness, 0.0f, 1.0f, "%.2f", 0, 0.0f, "HAIR" },
+    { "hair_cut", "Hair thickness cut", "Soft hair edges: where strands are cut. 0.25 is the game's; lower keeps more of "
+        "the thin strands (fuller hair), higher thins it.", &g_hairCut, 0.05f, 0.5f, "%.2f", 0, 0.0f },
+    { "hair_highlight", "Hair highlight strength", "Hair highlights: the main shine. 1 is the game's strength.", &g_hairGain,
+        0.0f, 3.0f, "%.2f", 0, 0.0f },
+    { "hair_second", "Hair second highlight", "Hair highlights: the softer second shine. 0 turns it off.", &g_hairSecond,
+        0.0f, 1.0f, "%.2f", 0, 0.0f },
+    { "hair_glow_strength", "Hair glow strength", "Hair backlight glow: how much light the hair lets through when you look "
+        "straight toward the light (0 to 1).", &g_hairGlow, 0.0f, 1.0f, "%.2f", 0, 0.0f },
+    { "hair_glow_width", "Hair glow sharpness", "Hair backlight glow: higher = only when the light is almost straight behind "
+        "the hair; lower = from wider angles.", &g_hairGlowPow, 1.0f, 12.0f, "%.1f", 0, 0.0f },
+    { "dof_hdr_cap", "Bokeh brightness cap", "Bright bokeh: the brightest a blurred light can get, in multiples of white. "
+        "Lower it if blurred lights turn into blown-out blobs.", &g_dofCap, 1.0f, 32.0f, "%.1f", 0, 0.0f, "CUTSCENE LENS" },
+    { "dof_squeeze", "Oval squeeze", "Oval bokeh: height of a blurred light divided by its width. 1.33 to 2 is typical "
+        "of anamorphic lenses.", &g_dofSqueeze, 1.0f, 3.0f, "%.2f", 0, 0.0f },
+};
+
+// ---- GAMEPLAY: the hitmarker (ADR-0046) ----
+
+static UiRow g_uiGameplayRows[] = {
+    { "hitmarker", "Hitmarker",
+        "An X at the crosshair when your shots land. White: a hit. Red: a kill. Blue: knocked out. A gold ring flying "
+        "out: a headshot. Starts at the next mission start or checkpoint load.", "none", kUiOffOn, 2, -1,
+        NULL,
+        [](void) -> int { return g_hmMarkerEnable ? 1 : 0; },
+        [](int v) { g_hmMarkerEnable = v ? 1 : 0; },
+        [](void) -> const char* {
+            // the Lua bridge is only installed at start-up when the hitmarker (or its log) was on
+            return g_hmMarkerEnable && g_hlSitesPatched == 0 ? "Restart the game to start the hitmarker." : nullptr;
+        },
+        NULL, NULL, 0, "HITMARKER" },
+    { "buddy_dog", "Buddy dog",
+        "Which dog comes when you take D-Dog on a mission: D-Dog, or the Ridgeback (the Ground Zeroes guard dog, cut "
+        "from this game). Same orders, spotting and attacks. Takes effect the next time the dog is deployed. D-Dog's "
+        "suits stay yours; the Ridgeback wears none.", "none", kUiDogNames, 2, -1,
+        NULL,
+        [](void) -> int { return g_dogChoice; },
+        [](int v) { dog_set_choice(v); },
+        [](void) -> const char* {
+            if (!g_dogEnable)
+            {
+                return "Off in mgsvcs.ini ([ridgeback] enable = 0).";
+            }
+            if (dog_table() == NULL)
+            {
+                return "Not available on this game version.";
+            }
+            if (!dog_pack_installed())
+            {
+                return "Install the Ridgeback pack with SnakeBite first.";
+            }
+            return g_dogChoice ? "Redeploy the dog (or start a mission) to see the Ridgeback." : nullptr;
+        },
+        [](int v) -> int { return v == 0 || (g_dogEnable && dog_table() != NULL && dog_pack_installed()); },
+        NULL, 0, "BUDDY" },
+};
+
+static UiSlider g_uiGameplayAdv[] = {
+    { "hitmarker_size", "Hitmarker size", "1 is the standard size at any resolution; 1.5 is half again as big.", &g_hmSize,
+        0.5f, 2.0f, "%.2f", 0, 1.0f, "HITMARKER" },
+    { "hitmarker_opacity", "Hitmarker opacity", "How solid the marker is. 1 is fully solid.", &g_hmOpacity, 0.2f, 1.0f,
+        "%.2f", 0, 1.0f },
 };
 
 // ---- SYSTEM: compare, photo mode, reset, developer tools ----
@@ -407,7 +542,7 @@ static UiRow g_uiSystemRows[] = {
         NULL,
         [](void) -> int { return g_menuAllOff ? 1 : 0; },
         [](int v) { menu_set_all_off(v); },
-        NULL, NULL, NULL, 0 },
+        NULL, NULL, NULL, 0, "COMPARE" },
     { "status_text", "Corner status text",
         "A small line in the corner of the screen naming which effects are on.", "none", kUiOffOn, 2, -1,
         NULL,
@@ -421,7 +556,15 @@ static UiRow g_uiSystemRows[] = {
         [](void) -> int { return 0; },
         [](int) { photo_toggle(); },
         NULL, NULL,
-        [](void) -> const char* { return g_photoActive ? "LEAVE" : "OPEN"; }, 0 },
+        [](void) -> const char* { return g_photoActive ? "LEAVE" : "OPEN"; }, 0, "TOOLS" },
+    { NULL, "Developer tools",
+        "Every switch, debug view, measurement and archived experiment, in a second window. Shortcut: D.", "none",
+        kUiAction, 1, -1,
+        [](void) -> int { return g_uiDeveloper; },
+        [](void) -> int { return 0; },
+        [](int) { g_uiDevOpen = !g_uiDevOpen; },
+        NULL, NULL,
+        [](void) -> const char* { return g_uiDevOpen ? "CLOSE" : "OPEN"; }, 0 },
     { NULL, "Reset everything",
         "Returns every option, on these pages and in the developer tools, to the shipped defaults. Press twice.", "none",
         kUiAction, 1, -1,
@@ -434,15 +577,7 @@ static UiRow g_uiSystemRows[] = {
             }
         },
         NULL, NULL,
-        [](void) -> const char* { return ui_is_armed(1000) ? "PRESS AGAIN" : "PRESS"; }, 0 },
-    { NULL, "Developer tools",
-        "Every switch, debug view, measurement and archived experiment, in a second window. Shortcut: D.", "none",
-        kUiAction, 1, -1,
-        [](void) -> int { return g_uiDeveloper; },
-        [](void) -> int { return 0; },
-        [](int) { g_uiDevOpen = !g_uiDevOpen; },
-        NULL, NULL,
-        [](void) -> const char* { return g_uiDevOpen ? "CLOSE" : "OPEN"; }, 0 },
+        [](void) -> const char* { return ui_is_armed(1000) ? "PRESS AGAIN" : "PRESS"; }, 0, "RESET" },
 };
 
 static UiPage g_uiPages[] = {
@@ -450,6 +585,7 @@ static UiPage g_uiPages[] = {
     { "ATMOSPHERE", "ATMOSPHERE", 1, 1, g_uiAtmoRows, UI_N(g_uiAtmoRows), g_uiAtmoAdv, UI_N(g_uiAtmoAdv) },
     { "WATER", "WATER", 0, 1, g_uiWaterRows, UI_N(g_uiWaterRows), NULL, 0 },
     { "IMAGE", "IMAGE", 1, 1, g_uiImageRows, UI_N(g_uiImageRows), g_uiImageAdv, UI_N(g_uiImageAdv) },
+    { "GAMEPLAY", "GAMEPLAY", 0, 1, g_uiGameplayRows, UI_N(g_uiGameplayRows), g_uiGameplayAdv, UI_N(g_uiGameplayAdv) },
     { "SYSTEM", "SYSTEM", 0, 0, g_uiSystemRows, UI_N(g_uiSystemRows), NULL, 0 },
 };
 static const int kUiPageCount = UI_N(g_uiPages);
@@ -863,6 +999,58 @@ static void ui_row_value(ImDrawList* dl, ImVec2 p, float w, float h, float s, Im
     }
 }
 
+// The section a row or slider is in: the title on it, or on the nearest one above that has one.
+static const char* ui_row_section(const UiPage* pg, int i)
+{
+    for (; i >= 0; --i)
+    {
+        if (pg->rows[i].section != NULL)
+        {
+            return pg->rows[i].section;
+        }
+    }
+    return NULL;
+}
+
+static const char* ui_slider_section(const UiPage* pg, int k)
+{
+    for (; k >= 0; --k)
+    {
+        if (pg->adv[k].section != NULL)
+        {
+            return pg->adv[k].section;
+        }
+    }
+    return NULL;
+}
+
+// A section title over a group of rows, level with the row frames (indent for the Advanced fold), and a thin line from
+// it to the right edge. NULL = the line alone, which sets the page's own rows (Advanced, Reset this page) apart.
+static void ui_section(const char* title, float s, float indent, int gap)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (gap)
+    {
+        ImGui::Dummy(ImVec2(1.0f, 6.0f * s));
+    }
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float w = ImGui::GetContentRegionAvail().x;
+    if (title == NULL)
+    {
+        dl->AddLine(ImVec2(p.x, p.y + 2.0f * s), ImVec2(p.x + w, p.y + 2.0f * s), IM_COL32(255, 255, 255, 90), 1.0f);
+        ImGui::Dummy(ImVec2(w, 4.0f * s));
+        return;
+    }
+    const float fs = ImGui::GetFontSize() * 0.82f;
+    const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, title);
+    const float x = p.x + indent * s;
+    const float cy = p.y + ts.y * 0.5f + 1.0f * s;
+    dl->AddText(ImGui::GetFont(), fs, ImVec2(x + 1.0f, p.y + 1.0f), IM_COL32(0, 0, 0, 120), title);   // drop shadow
+    dl->AddText(ImGui::GetFont(), fs, ImVec2(x, p.y), ImGui::GetColorU32(kSysTxt), title);
+    dl->AddLine(ImVec2(x + ts.x + 8.0f * s, cy), ImVec2(p.x + w, cy), IM_COL32(255, 255, 255, 90), 1.0f);
+    ImGui::Dummy(ImVec2(w, ts.y + 2.0f * s));
+}
+
 // The game's chromatic title (mgsvcs_photo.h ph_title) and the page tabs under it, Q / E at either end like the
 // shoulder-button hints of the game's menus.
 static void ui_tabs(float s)
@@ -881,6 +1069,7 @@ static void ui_tabs(float s)
             g_uiPage = p;
             g_uiSel = 0;
             g_uiAdvOpen = 0;
+            g_uiSelScroll = 1;
         }
         ImGui::PopStyleColor();
         if (cur)
@@ -942,11 +1131,13 @@ static void ui_draw(void)
     g_uiSel = g_uiSel < 0 ? 0 : (g_uiSel >= n ? n - 1 : g_uiSel);
 
     const float width = 540.0f * s;
+    const float maxH = io.DisplaySize.y - 72.0f * s;
     ImGui::SetNextWindowPos(ImVec2(48.0f * s, 36.0f * s), ImGuiCond_Always);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.0f), ImVec2(width, io.DisplaySize.y - 72.0f * s));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.0f), ImVec2(width, maxH));
     if (opened)
     {
         ImGui::SetNextWindowFocus();
+        g_uiSelScroll = 1;
     }
     ph_push_style(s);
     if (ImGui::Begin("MGSV-CS##ui", NULL,
@@ -962,6 +1153,7 @@ static void ui_draw(void)
                 g_uiPage = (g_uiPage + (ImGui::IsKeyPressed(ImGuiKey_E, false) ? 1 : kUiPageCount - 1)) % kUiPageCount;
                 g_uiSel = 0;
                 g_uiAdvOpen = 0;
+                g_uiSelScroll = 1;
                 ImGui::End();
                 ph_pop_style();
                 return;   // the item list belongs to the old page; next frame draws the new one
@@ -969,10 +1161,12 @@ static void ui_draw(void)
             if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, true))
             {
                 g_uiSel = (g_uiSel + n - 1) % n;
+                g_uiSelScroll = 1;
             }
             if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, true))
             {
                 g_uiSel = (g_uiSel + 1) % n;
+                g_uiSelScroll = 1;
             }
             if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true))
             {
@@ -995,8 +1189,8 @@ static void ui_draw(void)
         ph_title(pg->title, s);
         ui_tabs(s);
 
-        // the rows
-        ImDrawList* dl = ImGui::GetWindowDrawList();
+        // the rows, under their section titles, in a region that scrolls when the page is taller than the screen
+        // (the help box and footer stay in view)
         const float rowH = ImGui::GetFontSize() + 8.0f * s;
         const float vw = 200.0f * s;
         const int mouseMoved = io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f;
@@ -1004,11 +1198,40 @@ static void ui_draw(void)
         const char* hText = "";
         const char* hCost = NULL;
         const char* hNote = NULL;
+        const float listMax = maxH - ImGui::GetStyle().WindowPadding.y - ImGui::GetCursorPosY() - g_uiTailH;
+        if (mouseMoved || io.MouseWheel != 0.0f)
+        {
+            g_uiSelScroll = 0;   // the mouse points and scrolls by itself
+        }
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10.0f * s, 3.0f * s));
+        ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 4.0f * s);
+        ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarRounding, 0.0f);
+        ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, kSysTxtDim);
+        ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered, kSysCursor);
+        ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabActive, kSysTxt);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
+            ImVec2(FLT_MAX, listMax > rowH * 4.0f ? listMax : rowH * 4.0f));
+        ImGui::PushID(g_uiPage);   // each page keeps its own scroll
+        ImGui::BeginChild("##rows", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AutoResizeY, ImGuiWindowFlags_NoNav);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const char* sec = NULL;   // the section of the item above
         for (int k = 0; k < n; ++k)
         {
             const UiItem& it = items[k];
             const int sel = k == g_uiSel;
+            const float yTop = ImGui::GetCursorPosY();
+            // a title where a section starts; a bare line before the page's own rows (Advanced, Reset this page)
+            const char* itSec = it.type == UI_ROW ? ui_row_section(pg, it.i) :
+                (it.type == UI_SLIDER ? ui_slider_section(pg, it.i) : NULL);
+            if (itSec != NULL && (sec == NULL || strcmp(itSec, sec) != 0))
+            {
+                ui_section(itSec, s, it.type == UI_SLIDER ? 16.0f : 0.0f, k > 0);
+            }
+            else if (it.type == UI_ADV || (it.type == UI_RESET && k > 0 && items[k - 1].type != UI_ADV))
+            {
+                ui_section(NULL, s, 0.0f, 1);
+            }
+            sec = itSec;
             const ImVec2 p = ImGui::GetCursorScreenPos();
             const float w = ImGui::GetContentRegionAvail().x;
             ImGui::PushID(k);
@@ -1035,89 +1258,109 @@ static void ui_draw(void)
                     hTitle = sl->label;
                     hText = sl->help;
                 }
-                ImGui::PopID();
-                continue;
             }
-            ImGui::InvisibleButton("##row", ImVec2(w, rowH));
-            const int clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
-            if (mouseMoved && ImGui::IsItemHovered())
+            else
             {
-                g_uiSel = k;
-            }
-            // click: left of the value's middle = previous, right of it (or on the label) = next
-            const int dir = io.MousePos.x < p.x + w - vw * 0.5f - 6.0f * s && io.MousePos.x > p.x + w - vw ? -1 : 1;
-            if (it.type == UI_PRESET)
-            {
-                const int v = ui_preset_get(pg);
-                const ImU32 col = ui_row_frame(dl, p, w, rowH, s, sel, 1, 0.0f, "Preset");
-                ui_row_value(dl, p, w, rowH, s, col, v < 0 ? "CUSTOM" : kUiPreset[v], 1);
-                if (sel)
+                ImGui::InvisibleButton("##row", ImVec2(w, rowH));
+                const int clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+                if (mouseMoved && ImGui::IsItemHovered())
                 {
-                    hTitle = "Preset";
-                    hText = "Sets every option on this page at once. Game: as the original game. Enhanced: everything on. "
-                        "Change any option afterwards and the preset shows CUSTOM.";
-                    hCost = "the sum of the options";
+                    g_uiSel = k;
                 }
-            }
-            else if (it.type == UI_ROW)
-            {
-                UiRow* r = &pg->rows[it.i];
-                const int av = ui_avail(r);
-                const ImU32 col = ui_row_frame(dl, p, w, rowH, s, sel, av, r->indent, r->label);
-                if (r->count == 1)
+                // click: left of the value's middle = previous, right of it (or on the label) = next
+                const int dir = io.MousePos.x < p.x + w - vw * 0.5f - 6.0f * s && io.MousePos.x > p.x + w - vw ? -1 : 1;
+                if (it.type == UI_PRESET)
                 {
-                    ui_row_value(dl, p, w, rowH, s, col, !av ? "N/A" : (r->text != NULL ? r->text() : "PRESS"), 0);
+                    const int v = ui_preset_get(pg);
+                    const ImU32 col = ui_row_frame(dl, p, w, rowH, s, sel, 1, 0.0f, "Preset");
+                    ui_row_value(dl, p, w, rowH, s, col, v < 0 ? "CUSTOM" : kUiPreset[v], 1);
+                    if (sel)
+                    {
+                        hTitle = "Preset";
+                        hText = "Sets every option on this page at once. Game: as the original game. Enhanced: everything "
+                            "on. Change any option afterwards and the preset shows CUSTOM.";
+                        hCost = "the sum of the options";
+                    }
                 }
-                else
+                else if (it.type == UI_ROW)
                 {
-                    const int v = r->get();
-                    ui_row_value(dl, p, w, rowH, s, col, !av ? "OFF IN INI" : (v < 0 ? "CUSTOM" : r->values[v]), av);
+                    UiRow* r = &pg->rows[it.i];
+                    const int av = ui_avail(r);
+                    const ImU32 col = ui_row_frame(dl, p, w, rowH, s, sel, av, r->indent, r->label);
+                    if (r->count == 1)
+                    {
+                        ui_row_value(dl, p, w, rowH, s, col, !av ? "N/A" : (r->text != NULL ? r->text() : "PRESS"), 0);
+                    }
+                    else
+                    {
+                        const int v = r->get();
+                        ui_row_value(dl, p, w, rowH, s, col, !av ? "OFF IN INI" : (v < 0 ? "CUSTOM" : r->values[v]), av);
+                    }
+                    if (sel)
+                    {
+                        hTitle = r->label;
+                        hText = r->help;
+                        hCost = r->cost;
+                        hNote = !av ?
+                            "Not available: switched off in mgsvcs.ini, or it failed to start (see mgsvcs_core.log)." :
+                            (r->note != NULL ? r->note() : NULL);
+                    }
                 }
-                if (sel)
+                else if (it.type == UI_ADV)
                 {
-                    hTitle = r->label;
-                    hText = r->help;
-                    hCost = r->cost;
-                    hNote = !av ? "Not available: switched off in mgsvcs.ini, or it failed to start (see mgsvcs_core.log)." :
-                        (r->note != NULL ? r->note() : NULL);
+                    const ImU32 col = ui_row_frame(dl, p, w, rowH, s, sel, 1, 0.0f, "Advanced");
+                    ui_row_value(dl, p, w, rowH, s, col, g_uiAdvOpen ? "HIDE" : "SHOW", 0);
+                    if (sel)
+                    {
+                        hTitle = "Advanced";
+                        hText = "Strengths and distances for the options above. The defaults are tuned; change them only "
+                            "for a different look.";
+                    }
                 }
-            }
-            else if (it.type == UI_ADV)
-            {
-                const ImU32 col = ui_row_frame(dl, p, w, rowH, s, sel, 1, 0.0f, "Advanced");
-                ui_row_value(dl, p, w, rowH, s, col, g_uiAdvOpen ? "HIDE" : "SHOW", 0);
-                if (sel)
+                else if (it.type == UI_RESET)
                 {
-                    hTitle = "Advanced";
-                    hText = "Strengths and distances for the options above. The defaults are tuned; change them only for a "
-                        "different look.";
+                    const ImU32 col = ui_row_frame(dl, p, w, rowH, s, sel, 1, 0.0f, "Reset this page");
+                    ui_row_value(dl, p, w, rowH, s, col, ui_is_armed(2000 + g_uiPage) ? "PRESS AGAIN" : "PRESS", 0);
+                    if (sel)
+                    {
+                        hTitle = "Reset this page";
+                        hText = "Returns the options on this page to the shipped defaults. Press twice.";
+                    }
                 }
-            }
-            else if (it.type == UI_RESET)
-            {
-                const ImU32 col = ui_row_frame(dl, p, w, rowH, s, sel, 1, 0.0f, "Reset this page");
-                ui_row_value(dl, p, w, rowH, s, col, ui_is_armed(2000 + g_uiPage) ? "PRESS AGAIN" : "PRESS", 0);
-                if (sel)
+                if (clicked)
                 {
-                    hTitle = "Reset this page";
-                    hText = "Returns the options on this page to the shipped defaults. Press twice.";
+                    g_uiSel = k;
+                    ui_activate(pg, it, it.type == UI_ROW || it.type == UI_PRESET ? dir : 0);
                 }
-            }
-            if (clicked)
-            {
-                g_uiSel = k;
-                ui_activate(pg, it, it.type == UI_ROW || it.type == UI_PRESET ? dir : 0);
             }
             ImGui::PopID();
+            if (sel && g_uiSelScroll)   // keep it (and its section title) in view, also when a longer help shrinks the rows
+            {
+                const float yBot = ImGui::GetCursorPosY();
+                const float sy = ImGui::GetScrollY();
+                const float vh = ImGui::GetWindowHeight();
+                if (yTop < sy)
+                {
+                    ImGui::SetScrollY(yTop);
+                }
+                else if (yBot > sy + vh)
+                {
+                    ImGui::SetScrollY(yBot - vh);
+                }
+            }
         }
-        ImGui::PopStyleVar();
+        ImGui::EndChild();
+        ImGui::PopID();
+        ImGui::PopStyleColor(3);
+        ImGui::PopStyleVar(3);
+        const float tailY0 = ImGui::GetCursorPosY();
 
         // the help box: what the selected option does, its cost, and what it needs
         ImGui::Dummy(ImVec2(1.0f, 6.0f * s));
         {
             const ImVec2 a = ImGui::GetCursorScreenPos();
             const float w = ImGui::GetContentRegionAvail().x;
-            dl->AddLine(a, ImVec2(a.x + w, a.y), IM_COL32(255, 255, 255, 200), 1.0f);
+            ImGui::GetWindowDrawList()->AddLine(a, ImVec2(a.x + w, a.y), IM_COL32(255, 255, 255, 200), 1.0f);
             ImGui::Dummy(ImVec2(w, 4.0f * s));
             const float y0 = ImGui::GetCursorPosY();
             ImGui::TextUnformatted(hTitle);
@@ -1160,6 +1403,7 @@ static void ui_draw(void)
             ImGui::TextDisabled("%s", g_uiDeveloper ? "Changes are saved as you make them.   D: developer tools" :
                 "Changes are saved as you make them.");
         }
+        g_uiTailH = ImGui::GetCursorPosY() - tailY0;
     }
     ImGui::End();
     ph_pop_style();
