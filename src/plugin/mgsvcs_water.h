@@ -152,6 +152,13 @@ static float g_waterSweWaves = 0.6f;
 static float g_waterSweFoam = 1.0f;
 static const uint64_t kWaterRiverVsHash[2] = { 0x92210d1703fadd70ULL, 0x7764cb7bf24c6b10ULL };   // surface, overlay
 static ID3D11VertexShader* g_waterRiverVs[2] = { NULL, NULL };
+// Fox ships its river shaders in several builds whose CODE is identical and only the debug info differs (other #line numbers), so
+// their file hashes differ: VS 92210d / 7764cb (the surface's and the overlay's VS are one shader), PS ac5c / 5ef3 (TlHnmRpl), a7f9 /
+// f108 (river models), e6fc / 834442 (OlHnm). Found 2026-10-17 (human: "the rivers don't have any effects", Afghanistan): the rivers
+// there were drawn by the 5ef3 build and a VS build we did not know, so river v3 never saw them. Other builds are recognised by the
+// code hash (FNV-1a of the SHEX / SHDR chunk), which every build shares; surface or overlay is then told by the pixel shader.
+static const uint64_t kWaterRiverVsCode = 0xcbbb5b0329c299a4ULL;                   // 92210d and 7764cb (computed from the captures)
+static ID3D11VertexShader* g_waterRiverVsOther[4] = { NULL, NULL, NULL, NULL };   // other builds of the river VS
 // Fox's river MODELS (Prim_TppRiverModelShHnmRpl, human 2026-10-16: "that water is not affected by our water system"; captures
 // africa_water*.rdc): rivers / ponds shipped as model meshes, drawn by their own VS / PS. Same vertex format as the tiled river.
 static const uint64_t kWaterRiverModelVsHash[2] = { 0x1873e63ed65651bbULL, 0x9883214591bdf719ULL };
@@ -274,6 +281,9 @@ static int g_waterReady = 0;
 // slots: 0 ocean near, 1 ocean far, 2..5 river Tl family (TlHnmRpl, TlRpl, TlHnm, Tl)
 static const int kWaterSlots = 6;
 static ID3D11PixelShader* g_waterFoxPs[6] = { NULL, NULL, NULL, NULL, NULL, NULL };   // Fox originals
+static ID3D11PixelShader* g_waterFoxPs2[6] = { NULL, NULL, NULL, NULL, NULL, NULL };  // Fox's other build of the same shader (see above)
+// code hash per slot: ac5c's from the captures; the others are learned when the known build is created
+static uint64_t g_waterSlotCode[6] = { 0, 0, 0xc7ce981e2f854615ULL, 0, 0, 0 };
 static ID3D11PixelShader* g_waterOurPs[6] = { NULL, NULL, NULL, NULL, NULL, NULL };   // ours for the same slots
 static const uint64_t kWaterSlotHash[6] = { 0xa0f7776719426909ULL, 0x30a362a39da5b301ULL, 0xac5ca67fc05aac36ULL,
     0xb1c7dd688928e3c6ULL, 0x14fce022f2506642ULL, 0xf6eec3b1d0aefa41ULL };
@@ -996,6 +1006,65 @@ static int water_prepare_swe_locked(ID3D11Device* dev)
     return sok;
 }
 
+// The code hash of a shader: FNV-1a of its SHEX / SHDR chunk (the same for Fox's builds that differ only in debug info). 0 = none.
+static uint64_t dxbc_code_hash(const void* bytecode, size_t length)
+{
+    const unsigned char* p = (const unsigned char*)bytecode;
+    if (p == NULL || length < 32 || memcmp(p, "DXBC", 4) != 0)
+    {
+        return 0;
+    }
+    uint32_t n = *(const uint32_t*)(p + 28);
+    for (uint32_t i = 0; i < n && 32 + (size_t)i * 4 + 4 <= length; ++i)
+    {
+        uint32_t off = *(const uint32_t*)(p + 32 + i * 4);
+        if ((size_t)off + 8 > length)
+        {
+            break;
+        }
+        if (memcmp(p + off, "SHEX", 4) == 0 || memcmp(p + off, "SHDR", 4) == 0)
+        {
+            uint32_t sz = *(const uint32_t*)(p + off + 4);
+            if ((size_t)off + 8 + sz > length)
+            {
+                break;
+            }
+            return fnv1a64(p + off + 8, sz);
+        }
+    }
+    return 0;
+}
+
+// The water slot of a Fox pixel shader (either build), -1 = none.
+static int water_fox_ps_slot(const void* ps)
+{
+    if (ps == NULL)
+    {
+        return -1;
+    }
+    for (int k = 0; k < kWaterSlots; ++k)
+    {
+        if (ps == g_waterFoxPs[k] || ps == g_waterFoxPs2[k])
+        {
+            return k;
+        }
+    }
+    return -1;
+}
+
+// Another build of the river VS (not the two known by their file hash).
+static int water_is_river_vs_other(const void* vs)
+{
+    for (int i = 0; i < 4; ++i)
+    {
+        if (vs != NULL && vs == g_waterRiverVsOther[i])
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // Called from HookCreatePixelShader for every Fox pixel shader.
 static void water_on_create_ps(const void* bytecode, SIZE_T length, ID3D11PixelShader* ps)
 {
@@ -1070,7 +1139,38 @@ static void water_on_create_ps(const void* bytecode, SIZE_T length, ID3D11PixelS
     }
     if (slot < 0)
     {
+        // Fox's other build of a water shader (same code, other debug info): kept beside the known one
+        uint64_t code = dxbc_code_hash(bytecode, (size_t)length);
+        for (int k = 0; k < kWaterSlots && code != 0; ++k)
+        {
+            if (code == g_waterSlotCode[k])
+            {
+                AcquireSRWLockExclusive(&g_waterLock);
+                if (g_waterFoxPs2[k] != ps)
+                {
+                    if (g_waterFoxPs2[k] != NULL)
+                    {
+                        g_waterFoxPs2[k]->Release();
+                    }
+                    g_waterFoxPs2[k] = ps;
+                    ps->AddRef();
+                }
+                ReleaseSRWLockExclusive(&g_waterLock);
+                char line[128];
+                _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: water captured %016llx (Fox's other build of %016llx)",
+                    (unsigned long long)h, (unsigned long long)kWaterSlotHash[k]);
+                log_core(line);
+                break;
+            }
+        }
         return;
+    }
+    {
+        uint64_t code = dxbc_code_hash(bytecode, (size_t)length);
+        if (code != 0)
+        {
+            g_waterSlotCode[slot] = code;   // learned: the other build of this shader is recognised by it
+        }
     }
     AcquireSRWLockExclusive(&g_waterLock);
     if (g_waterFoxPs[slot] != ps)
@@ -2313,7 +2413,39 @@ static void water_on_create_vs(const void* bytecode, SIZE_T length, ID3D11Vertex
             char line[96];
             sprintf_s(line, sizeof(line), "mgsvcs_core: water captured river VS %016llx", (unsigned long long)h);
             log_core(line);
+            return;
         }
+    }
+    for (int k = 0; k < 2; ++k)
+    {
+        if (h == kWaterRiverModelVsHash[k])
+        {
+            return;
+        }
+    }
+    if (dxbc_code_hash(bytecode, (size_t)length) == kWaterRiverVsCode)
+    {
+        // another build of the river VS (same code, other debug info): a river draw whatever its file hash
+        AcquireSRWLockExclusive(&g_waterLock);
+        int stored = 0;
+        for (int i = 0; i < 4 && !stored; ++i)
+        {
+            if (g_waterRiverVsOther[i] == vs)
+            {
+                stored = 1;
+            }
+            else if (g_waterRiverVsOther[i] == NULL)
+            {
+                g_waterRiverVsOther[i] = vs;
+                vs->AddRef();
+                stored = 1;
+            }
+        }
+        ReleaseSRWLockExclusive(&g_waterLock);
+        char line[128];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: water captured river VS %016llx (Fox's other build)%s",
+            (unsigned long long)h, stored ? "" : " - no room, not used");
+        log_core(line);
     }
 }
 
@@ -2883,7 +3015,9 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
     {
         return 0;
     }
-    int surface = model || t_lastVs == g_waterRiverVs[0];
+    // the river surface: the known surface VS build, or another build of the river VS under one of the Tl family's pixel shaders
+    // (the overlay layers - OlHnm whitewater, downwash - share the VS code)
+    int surface = model || t_lastVs == g_waterRiverVs[0] || (water_is_river_vs_other(t_lastVs) && water_fox_ps_slot(t_lastPs) >= 2);
     int handled = 0;
     int mainPass = water_is_main_pass(ctx, 1);
     AcquireSRWLockExclusive(&g_waterLock);
@@ -2972,7 +3106,7 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
                     log_core("mgsvcs_core: river model drawn with river v3 (our port of Fox's river-model shader)");
                 }
             }
-            else if (!model && surface && mainPass && river3_surface_active() && t_lastPs != NULL && t_lastPs == g_waterFoxPs[2])
+            else if (!model && surface && mainPass && river3_surface_active() && t_lastPs != NULL && water_fox_ps_slot(t_lastPs) == 2)
             {
                 vxw_bind(ctx);   // lighting session (ADR-0039): voxel reflections behind the river SSR
                 river3_surface_draw(ctx, issue, fn, a, b, c, 0);
@@ -3327,7 +3461,7 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
         return 0;
     }
     if (indexed && (g_waterRiver3d || river3_enabled()) && !g_waterRiver && t_lastVsCtx == ctx && t_lastVs != NULL &&
-        (t_lastVs == g_waterRiverVs[0] || t_lastVs == g_waterRiverVs[1]))
+        (t_lastVs == g_waterRiverVs[0] || t_lastVs == g_waterRiverVs[1] || water_is_river_vs_other(t_lastVs)))
     {
         ctx->GetDevice(&dev);
         if (dev == NULL)
@@ -3352,14 +3486,7 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
         return handled;
     }
     ps = t_lastPs;
-    slot = -1;
-    for (int k = 0; k < kWaterSlots; ++k)
-    {
-        if (ps == g_waterFoxPs[k])
-        {
-            slot = k;
-        }
-    }
+    slot = water_fox_ps_slot(ps);
     if (slot < 0)
     {
         return 0;
