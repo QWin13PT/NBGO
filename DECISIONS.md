@@ -218,6 +218,8 @@ calibrated to the reference (A2); indoors keeps today's look, made a deliberate,
 is, e.g. the rays' sky visibility) instead of the side effect it is now (the bounce reads Fox's probe-lit ambient back
 through AMB_CAP). Eye adaptation stays for transitions only.
 
+**Amendment 2026-10-16 (2), A2 step 2: screen-space GI strength 6 -> 1.5 (human: "fix the screen-space GI strength").** With the rays off, the screen-space GI adds its bounce on top of Fox's ambient; the Phase 5 strength 6 (chosen when the bounce first looked too weak) made the shade 1.56x the reference (16 % of pixels within +-25 %; Fox alone 0.96 / 79 %). Rebuilding the shade as shown at other strengths from the same snapshot (20261015_234419, Afghanistan, day; the bounce scales ~linearly with the strength): 0 -> 0.85 (73 %), 1.0 -> 0.97 (86 %), 1.5 -> 1.02 (86 %, lowest mean |log2| 0.213), 2 -> 1.08 (82 %), 6 -> 1.56 (16 %). New default `[gi] intensity = 1.5` (code, INI, menu help). Calibrated on one scene: held-out snapshots with the screen-space GI only are wanted (shade, Mother Base, night). The player's saved value is kept by deploy (menu-saved key), so an existing install changes only via Light > Advanced > Bounce strength.
+
 ---
 
 ## ADR-0043 — Footprints and tracks: a world contact map from Fox's motion pass, pressed into the G-buffer before lighting

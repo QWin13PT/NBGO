@@ -181,7 +181,8 @@ static UiSlider g_uiLightAdv[] = {
         "is softer.", &g_sunSoftness, 0.0f, 1.0f, "%.2f", 0, 0.0f },
     { "occlusion_strength", "Occlusion strength", "How dark creases and corners get. Applies when you let go.",
         &g_aoIntensity, 0.2f, 2.0f, "%.2f", 1, 0.0f },
-    { "bounce_strength", "Bounce strength", "How much light bounces into the shade.", &g_giIntensity, 0.0f, 20.0f, "%.1f", 0,
+    { "bounce_strength", "Bounce strength", "How much light bounces into the shade (screen-space GI). 1.5 matches real light; "
+        "higher brightens the shade beyond it.", &g_giIntensity, 0.0f, 20.0f, "%.1f", 0,
         0.0f },
     { "lamp_shadow_darkness", "Lamp shadow darkness", "How dark the shadows of lamps and fires are.", &g_llsStrength, 0.0f,
         1.0f, "%.2f", 0, 0.0f },

@@ -435,7 +435,7 @@ static float g_shaftExtinction = 0.5f; // fraction of the haze's own extinction 
 static int g_giEnable = 0;
 static volatile int g_giLive = 0;
 static int g_giHotkey = VK_F3;
-static float g_giIntensity = 6.0f;
+static float g_giIntensity = 1.5f;   // [gi] intensity: 1.5 measured against the offline reference (ADR-0044 A2; 6 = 1.56x)
 static float g_giRadius = 5.0f;
 static int g_giSteps = 20;
 static int g_giRotations = 4;
