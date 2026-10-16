@@ -97,6 +97,8 @@ static int g_snapArmNext = 0;
 static int g_snapSavedModel = 1;
 static int g_snapSavedAllOff = 0;
 static std::string g_snapStamp;
+static volatile LONG g_snapFinalWant = 0;   // the next final blit copies the screen for the snapshot (snap_after_blit)
+static std::string g_snapFinalDir;
 
 static const char* snap_fmt_name(DXGI_FORMAT f)
 {
@@ -886,6 +888,8 @@ static void snap_combine(ID3D11DeviceContext* ctx)
         g_snapFrame = NULL;
         ReleaseSRWLockExclusive(&g_snapLock);
         g_snapPending = fr;   // read back after a later ExecuteCommandList on the immediate context
+        g_snapFinalDir = std::string("mgsvcs_snapshots\\") + g_snapStamp + "_" + fr->mode;
+        InterlockedExchange(&g_snapFinalWant, 1);   // and this frame's final screen image (snap_after_blit)
         g_snapPendingWait = 2;   // ready two combines later (Fox may record the next frame before submitting this one)
         log_core("mgsvcs_core: snapshot frame recorded");
     }
@@ -928,14 +932,16 @@ static void snap_combine(ID3D11DeviceContext* ctx)
         g_snapWait = g_snapFrames;
         InterlockedExchange(&g_snapBusy, 1);
         snap_set_mode(0);
-        log_core("mgsvcs_core: snapshot started (Fox, Legacy, Unified)");
+        log_core("mgsvcs_core: snapshot started (Fox, ours)");
         return;
     }
     if (g_snapArmNext)
     {
         // this frame was armed at the previous combine and is now recorded: next mode, or done
         g_snapArmNext = 0;
-        if (++g_snapPhase > 2)
+        // ADR-0044 B3: Fox, then ours (the Legacy pass is gone with the Unified / Legacy switch)
+        g_snapPhase = g_snapPhase == 0 ? 2 : 3;
+        if (g_snapPhase > 2)
         {
             g_snapPhase = -1;   // the last frame is still read back by the pending path above
             menu_set_all_off(g_snapSavedAllOff);
@@ -954,7 +960,7 @@ static void snap_combine(ID3D11DeviceContext* ctx)
     }
     // arm the next frame: everything from its sky pass to its combine is recorded
     SnapFrame* fr = new SnapFrame();
-    fr->mode = g_snapPhase == 0 ? "fox" : (g_snapPhase == 1 ? "legacy" : "unified");
+    fr->mode = g_snapPhase == 0 ? "fox" : (g_snapPhase == 1 ? "legacy" : "ours");
     fr->nextId = 0;
     fr->nextEid = 0;
     fr->combineDone = 0;
@@ -967,8 +973,197 @@ static void snap_combine(ID3D11DeviceContext* ctx)
 }
 
 // After Fox's ExecuteCommandList on the immediate context: read the pending frame back (Map waits for the GPU).
+// The final screen image of each recorded frame (human 2026-10-14: a snapshot should show what was on screen; the sky, clouds and
+// water are drawn after the combine, so the light buffers alone miss them). At that frame's final blit (Fox's copy to the screen,
+// before our overlays and the menu) the image is copied to a staging texture; on the immediate context, a moment later, it is read
+// back and written as final.bmp into the snapshot's folder.
+static std::string g_snapFinalPendingDir;
+static ID3D11Texture2D* g_snapFinalStaging = NULL;
+static D3D11_TEXTURE2D_DESC g_snapFinalDesc = {};
+static DWORD g_snapFinalTick = 0;
+static volatile LONG g_snapFinalPending = 0;
+
+struct SnapBmpJob
+{
+    std::string path;
+    UINT w;
+    UINT h;
+    std::vector<unsigned char> bgr;   // bottom-up rows, 4-byte aligned
+};
+
+static DWORD WINAPI snap_bmp_thread(LPVOID p)
+{
+    SnapBmpJob* job = static_cast<SnapBmpJob*>(p);
+    const UINT row = (job->w * 3 + 3) & ~3u;
+    unsigned char hdr[54] = { 'B', 'M' };
+    const UINT size = 54 + row * job->h;
+    memcpy(hdr + 2, &size, 4);
+    const UINT off = 54, dib = 40, planes = 1, bpp = 24;
+    memcpy(hdr + 10, &off, 4);
+    memcpy(hdr + 14, &dib, 4);
+    memcpy(hdr + 18, &job->w, 4);
+    memcpy(hdr + 22, &job->h, 4);
+    memcpy(hdr + 26, &planes, 2);
+    memcpy(hdr + 28, &bpp, 2);
+    const size_t slash = job->path.find_last_of('\\');
+    if (slash != std::string::npos)
+    {
+        CreateDirectoryA(job->path.substr(0, slash).c_str(), NULL);
+    }
+    FILE* f = NULL;
+    if (fopen_s(&f, job->path.c_str(), "wb") == 0 && f != NULL)
+    {
+        fwrite(hdr, 1, sizeof(hdr), f);
+        fwrite(job->bgr.data(), 1, job->bgr.size(), f);
+        fclose(f);
+        char line[300];
+        sprintf_s(line, sizeof(line), "mgsvcs_core: snapshot screen image written %s", job->path.c_str());
+        log_core(line);
+    }
+    delete job;
+    return 0;
+}
+
+// At Fox's final blit (Draw hook): copy the screen for a snapshot frame that asked for it.
+static void snap_after_blit(ID3D11DeviceContext* ctx)
+{
+    if (g_snapFinalWant == 0 || g_snapFinalPending)
+    {
+        return;
+    }
+    ID3D11RenderTargetView* rtv = NULL;
+    ctx->OMGetRenderTargets(1, &rtv, NULL);
+    if (rtv == NULL)
+    {
+        return;
+    }
+    ID3D11Resource* res = NULL;
+    rtv->GetResource(&res);
+    rtv->Release();
+    ID3D11Texture2D* tex = NULL;
+    if (res != NULL && SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex)) && tex != NULL)
+    {
+        D3D11_TEXTURE2D_DESC d = {};
+        tex->GetDesc(&d);
+        if (d.SampleDesc.Count == 1 && (g_snapFinalStaging == NULL || d.Width != g_snapFinalDesc.Width ||
+            d.Height != g_snapFinalDesc.Height || d.Format != g_snapFinalDesc.Format))
+        {
+            gi_release((IUnknown**)&g_snapFinalStaging);
+            D3D11_TEXTURE2D_DESC sd = d;
+            sd.Usage = D3D11_USAGE_STAGING;
+            sd.BindFlags = 0;
+            sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            sd.MiscFlags = 0;
+            sd.MipLevels = 1;
+            sd.ArraySize = 1;
+            ID3D11Device* dev = NULL;
+            ctx->GetDevice(&dev);
+            if (dev == NULL || FAILED(dev->CreateTexture2D(&sd, NULL, &g_snapFinalStaging)))
+            {
+                g_snapFinalStaging = NULL;
+            }
+            gi_release((IUnknown**)&dev);
+            g_snapFinalDesc = d;
+        }
+        if (g_snapFinalStaging != NULL)
+        {
+            ctx->CopySubresourceRegion(g_snapFinalStaging, 0, 0, 0, 0, tex, 0, NULL);
+            g_snapFinalPendingDir = g_snapFinalDir;
+            g_snapFinalTick = GetTickCount();
+            InterlockedExchange(&g_snapFinalPending, 1);
+            InterlockedExchange(&g_snapFinalWant, 0);
+        }
+        tex->Release();
+    }
+    gi_release((IUnknown**)&res);
+}
+
+// Immediate context, after an ExecuteCommandList: read the copied screen back (a moment later, without waiting) and write it.
+static void snap_final_readback(ID3D11DeviceContext* ctx)
+{
+    if (!g_snapFinalPending || g_snapFinalStaging == NULL || GetTickCount() - g_snapFinalTick < 150)
+    {
+        return;
+    }
+    D3D11_MAPPED_SUBRESOURCE m = {};
+    HRESULT hr = ctx->Map(g_snapFinalStaging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
+    if (hr == DXGI_ERROR_WAS_STILL_DRAWING)
+    {
+        return;
+    }
+    InterlockedExchange(&g_snapFinalPending, 0);
+    if (FAILED(hr))
+    {
+        return;
+    }
+    const UINT w = g_snapFinalDesc.Width, h = g_snapFinalDesc.Height;
+    const DXGI_FORMAT f = g_snapFinalDesc.Format;
+    const int bgra = f == DXGI_FORMAT_B8G8R8A8_UNORM || f == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || f == DXGI_FORMAT_B8G8R8X8_UNORM ||
+        f == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB || f == DXGI_FORMAT_B8G8R8A8_TYPELESS;
+    const int rgba = f == DXGI_FORMAT_R8G8B8A8_UNORM || f == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || f == DXGI_FORMAT_R8G8B8A8_TYPELESS;
+    const int r10 = f == DXGI_FORMAT_R10G10B10A2_UNORM || f == DXGI_FORMAT_R10G10B10A2_TYPELESS;
+    if (!(bgra || rgba || r10))
+    {
+        ctx->Unmap(g_snapFinalStaging, 0);
+        log_core("mgsvcs_core: snapshot screen image skipped (screen format not 8-bit / 10-bit RGBA)");
+        return;
+    }
+    SnapBmpJob* job = new SnapBmpJob();
+    job->path = g_snapFinalPendingDir + "\\final.bmp";
+    job->w = w;
+    job->h = h;
+    const UINT row = (w * 3 + 3) & ~3u;
+    job->bgr.assign((size_t)row * h, 0);
+    for (UINT y = 0; y < h; ++y)
+    {
+        const unsigned char* src = static_cast<const unsigned char*>(m.pData) + (size_t)m.RowPitch * y;
+        unsigned char* dst = job->bgr.data() + (size_t)row * (h - 1 - y);
+        for (UINT x = 0; x < w; ++x)
+        {
+            unsigned char r, g, b;
+            if (r10)
+            {
+                UINT v;
+                memcpy(&v, src + x * 4, 4);
+                r = (unsigned char)((v & 1023u) >> 2);
+                g = (unsigned char)(((v >> 10) & 1023u) >> 2);
+                b = (unsigned char)(((v >> 20) & 1023u) >> 2);
+            }
+            else if (bgra)
+            {
+                b = src[x * 4];
+                g = src[x * 4 + 1];
+                r = src[x * 4 + 2];
+            }
+            else
+            {
+                r = src[x * 4];
+                g = src[x * 4 + 1];
+                b = src[x * 4 + 2];
+            }
+            dst[x * 3] = b;
+            dst[x * 3 + 1] = g;
+            dst[x * 3 + 2] = r;
+        }
+    }
+    ctx->Unmap(g_snapFinalStaging, 0);
+    HANDLE th = CreateThread(NULL, 0, snap_bmp_thread, job, 0, NULL);
+    if (th != NULL)
+    {
+        CloseHandle(th);
+    }
+    else
+    {
+        delete job;
+    }
+}
+
 static void snap_after_execute(ID3D11DeviceContext* ctx)
 {
+    if (ctx != NULL && ctx->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
+    {
+        snap_final_readback(ctx);
+    }
     if (!g_snapReady || ctx == NULL || ctx->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE)
     {
         return;

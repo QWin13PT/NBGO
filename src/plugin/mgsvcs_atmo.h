@@ -571,7 +571,18 @@ static ID3D11PixelShader* skydome_bind(ID3D11DeviceContext* ctx, ID3D11PixelShad
     {
         return NULL;
     }
-    float v[4] = { g_atmoDome, g_atmoColour, 0.0f, 0.0f };
+    // w: how overcast the weather is (ADR-0044 A3); it carries the cloud brightness instead while our clouds draw (z = 1, set at
+    // the draw by mgsvcs_clouds.h), and the overcast hand-back is off then
+    float ov = 0.0f;
+    if (g_atmoSkyOvercast && g_atmo.known)
+    {
+        int a = g_atmo.weather[0];
+        int b = g_atmo.weather[2];
+        float oa = a >= 0 && a < 5 ? g_atmoOvercastOf[a] : 0.0f;
+        float ob = b >= 0 && b < 5 ? g_atmoOvercastOf[b] : 0.0f;
+        ov = oa + (ob - oa) * g_atmo.blend;
+    }
+    float v[4] = { g_atmoDome, g_atmoColour, 0.0f, ov };
     ctx->UpdateSubresource(g_skyDomeCb, 0, NULL, v, 0, 0);
     ctx->PSGetShaderResources(4, 1, &t_skyOldT4);
     ctx->PSGetConstantBuffers(13, 1, &t_skyOldB13);

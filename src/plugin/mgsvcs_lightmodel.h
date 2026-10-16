@@ -50,6 +50,17 @@ static int g_lightModel = 1;            // [lighting] model: 1 = Unified (ADR-00
 static float g_lmContactRadius = 1.0f;  // [lighting] contact_radius (m): reach of the screen-space GI / bitmask AO in Unified
 static float g_lmRayContactRadius = 0.1f;   // [lighting] ray_contact_radius (m): the same while the ray-traced GI owns the shade
                                             // (hard world-space limit); 0 = as before (contact_radius, [gi] ao_source)
+// ADR-0044 A2 step 3, the interior lift made deliberate (human 2026-10-16: "Keep today's look"). With the ray-traced GI on its
+// own, the bounce reads every surface's light with Fox's ambient put back (AMB_CAP), and indoors that is its bright probe light:
+// the shade there came out lifted by accident. Measured against the offline reference (snapshot 20261016_091541) the lift
+// follows the sky a point sees: ours / physical = 1.00 above 60 % sky, 1.48 at 27 %, 1.97 at 14 %, 3.9 at 3.5 %, 8.5 below 2 %,
+// i.e. sqrt(0.6 / sky). Deliberate mode: the bounce reads physical light (Fox's ambient x the rays' ratio) and the shade is
+// multiplied by min((knee / sky)^power, max) where the rays see less than knee of the sky. Off = as before.
+static int g_lmInteriorLift = 0;        // [lighting] interior_lift: 0 = as before, 1 = deliberate (developer tools, A/B first)
+static float g_lmLiftMax = 16.0f;       // [lighting] interior_lift_max: the most the shade is lifted (fully enclosed)
+static float g_lmLiftKnee = 0.6f;       // [lighting] interior_lift_knee: sky visibility below which the shade is lifted
+static float g_lmLiftPower = 0.5f;      // [lighting] interior_lift_power: 0.5 = today's look
+static volatile int g_lmLiftNow = 0;    // the apply pass lifted the shade this frame (the bounce capture undoes the same)
 
 // Hardware ray tracing test (ADR-0042 step 1b, mgsvcs_rt.h): a D3D12 device beside the game's, sharing textures and a fence,
 // tracing this frame's triangles. Debug view only; nothing in the lighting reads it yet.
@@ -103,6 +114,12 @@ static int g_atmoSkyOn = 1;                                                // co
 static int g_atmoSkyLight = 0;                                             // sky light (voxel band, rays) reads the model sky
 static int g_atmoSkyView = 0;                                              // comparison discs (model | Fox) over the image
 static float g_atmoHazeOf[5] = { 1.0f, 2.0f, 3.0f, 8.0f, 12.0f };          // haze (Mie) multiplier per weather id
+// ADR-0044 A3 (human 2026-10-16: "fix the rain sky"): the model sky has no clouds, so under overcast the physical sky drew a
+// clear-sky gradient (A1 snapshot 155423, rain: blue top, a yellow-green band). The sky copy hands back to the game's own
+// overcast sky by how overcast it is: the larger of the game's flattening (cPSObject[10].x) and this per weather, unless our
+// volumetric clouds draw (they are the overcast then).
+static int g_atmoSkyOvercast = 1;                                          // [lighting] sky_overcast (0 = as before)
+static float g_atmoOvercastOf[5] = { 0.0f, 0.6f, 1.0f, 0.7f, 1.0f };       // clear, cloudy, rain, sandstorm, fog
 static float g_atmoMatchRate = 0.05f;                                      // share of the new match taken per frame
 static float g_atmoDome = 0.0f;                                            // visible sky: 0 Fox's, 1 the model's scattering
 static float g_atmoColour = 0.5f;                                          // 0 Fox's sky colour .. 1 the model's (sky + sky light)
@@ -130,6 +147,19 @@ static float g_atmoPhysMul = 1.0f;      // correction on the physical sky level 
 static DWORD g_atmoDomeTick = 0;                                           // last time our sky dome was drawn
 static DWORD g_atmoSkyTick = 0;                                            // last frame the model sky was computed
 static float g_atmoGain[4] = { 0.0f, 0.0f, 0.0f, 0.0f };                   // read back for the menu (not needed by the GPU)
+// ADR-0044 B2: the volumetric clouds' shadow map (mgsvcs_cloudlight.h, atmo_cloudshadow_cs.hlsl): transmittance toward the sun
+// through the cloud layer on the cloud-base plane, read by the sun pass (sun_light_ps t16) in place of Fox's flat-cloud shadow
+// texture while the volumetric clouds draw
+static ID3D11ShaderResourceView* g_cloudShadowSrv = NULL;
+static float g_cloudShadowMap[4] = { 0.0f, 0.0f, 0.0f, 0.0f };   // x, z origin (m), size (m), cloud base plane y (m)
+static volatile DWORD g_cloudShadowTick = 0;                     // last update
+static int g_cloudShadowOn = 1;                                  // developer tools switch (on: the clouds cast the sun's shadows)
+static int g_cloudShadowDebug = 0;                               // developer debug: the sun pass writes the lookup (u, v, mask)
+
+static inline int cloud_shadow_valid(void)
+{
+    return g_cloudShadowOn && g_cloudShadowSrv != NULL && GetTickCount() - g_cloudShadowTick < 500;
+}
 
 static const char* atmo_weather_name(int id)
 {
@@ -273,6 +303,29 @@ static int lm_parse_key(const char* section, const char* line, const char* eq)
     {
         g_lightModel = atoi(eq + 1) != 0 ? 1 : 0;
     }
+    else if (strstr(line, "sky_overcast"))
+    {
+        g_atmoSkyOvercast = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "interior_lift_max"))   // the longer interior_lift_* keys before interior_lift
+    {
+        g_lmLiftMax = (float)atof(eq + 1);
+        g_lmLiftMax = g_lmLiftMax < 1.0f ? 1.0f : (g_lmLiftMax > 64.0f ? 64.0f : g_lmLiftMax);
+    }
+    else if (strstr(line, "interior_lift_knee"))
+    {
+        g_lmLiftKnee = (float)atof(eq + 1);
+        g_lmLiftKnee = g_lmLiftKnee < 0.01f ? 0.01f : (g_lmLiftKnee > 1.0f ? 1.0f : g_lmLiftKnee);
+    }
+    else if (strstr(line, "interior_lift_power"))
+    {
+        g_lmLiftPower = (float)atof(eq + 1);
+        g_lmLiftPower = g_lmLiftPower < 0.0f ? 0.0f : (g_lmLiftPower > 2.0f ? 2.0f : g_lmLiftPower);
+    }
+    else if (strstr(line, "interior_lift"))
+    {
+        g_lmInteriorLift = atoi(eq + 1) != 0 ? 1 : 0;
+    }
     else if (strstr(line, "ray_contact_radius"))   // before contact_radius: that key is a substring of this one
     {
         g_lmRayContactRadius = (float)atof(eq + 1);
@@ -322,4 +375,5 @@ static void lm_safe_defaults(void)
     g_atmoTakeover = 0.0f;
     g_atmoBalance = 0.0f;
     g_atmoPhysMul = 1.0f;
+    g_lmInteriorLift = 0;   // ADR-0044 A2 step 3: until its A/B verdict
 }

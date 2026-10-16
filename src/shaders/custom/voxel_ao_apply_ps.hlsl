@@ -7,7 +7,8 @@
 //   AMB_NF_MUL (multiply blend): diffuse x lerp(1, lerp(R, T, mix), fade), specular x lerp(1, T, share x fade)
 //   AMB_NF_ADD (additive blend): diffuse + fade x mix x H
 // so ambient = Fox x lerp(R, T, mix) + mix x H: mix 0 = B2 (Fox's ambient shaped by the traced ratio), mix 1 = B (our light up close,
-// Fox's ambient for what lies beyond). t0 = (H, T), t2 = (R, fade), both half res; b12 adds g_nfa (x mix, y strength).
+// Fox's ambient for what lies beyond). t0 = (H, T), t2 = (R, fade), both half res; b12 adds g_nfa (x mix, y strength) and g_lift
+// (the deliberate interior lift, AMB_NF_MUL: the ratio x min((knee / T)^power, max), T = the rays' sky visibility).
 cbuffer cMgsvcsGi : register(b13)
 {
     float4 g_size;   // x,y half-res size, z,w full-res size
@@ -17,6 +18,7 @@ cbuffer cMgsvcsApply : register(b12)
     float4 g_cam;    // x, y = projection param z, w (view z = x / (depth - y)), z = specular share (0..1), w = ambient kept (0 = 1)
 #if defined(AMB_NF_MUL) || defined(AMB_NF_ADD)
     float4 g_nfa;    // x mix (0 = B2 ratio, 1 = B near light), y strength
+    float4 g_lift;   // ADR-0044 A2 step 3, the deliberate interior lift: x most lift (0 = off), y knee (sky seen), z power
 #endif
 };
 
@@ -133,6 +135,9 @@ Out main(float4 pos : SV_Position)
     float f = saturate(r.a) * saturate(g_nfa.y);
     float m = saturate(g_nfa.x);
     float3 a = lerp(r.rgb, b.aaa, m);
+    // the shade where the rays see little sky is lifted on purpose (today's look, measured: (knee / sky)^power); the bounce
+    // capture (rt_rad_cs AMB_CAP) takes it back out, so the next frame's bounce reads physical light and never this lift
+    a *= g_lift.x > 0.0 ? clamp(pow(max(g_lift.y / max(b.a, 1e-3), 1e-6), g_lift.z), 1.0, g_lift.x) : 1.0;
     o.diffuse = float4(lerp(float3(1.0, 1.0, 1.0), a, f), 1.0);
     float s = lerp(1.0, saturate(b.a), saturate(g_cam.z) * f);
     o.specular = float4(s, s, s, 1.0);

@@ -34,7 +34,8 @@ cbuffer cPSObject : register(b5)
 };
 cbuffer cMgsvcsSkyDome : register(b13)
 {
-    float4 g_skyP;          // x blend to the model sky, y physical colour, z clouds on, w cloud brightness
+    float4 g_skyP;          // x blend to the model sky, y physical colour, z clouds on, w cloud brightness (z = 1) or the
+                            // weather's overcast (z = 0, ADR-0044 A3)
 };
 
 SamplerState inMoonSampler : register(s0);
@@ -112,7 +113,9 @@ float4 main(float4 pos : SV_Position, float3 v1 : SKY_S1, float4 v2 : SKY_S2, fl
     float3 v = float3(n.x, muV, n.z);
     float3 ray, mie, glow;
     FoxScatter(v, muV, ray, mie, glow);
-    float cl = g_obj[10].x;
+    // ADR-0044 B2: with our clouds the sky behind them is the clear sky; the game's overcast flattening (its weather's grey sky)
+    // would show under and between our clouds as a second, flat cloud layer (human: "the fox weather overlapping")
+    float cl = g_skyP.z > 0.5 ? 0.0 : g_obj[10].x;
     float3 S = ray * (1.0 - cl) + cl * glow + mie;   // Fox's
     float3 kk = 1.0;
     if (g_skyP.x > 0.0 || g_skyP.z > 0.5)
@@ -139,7 +142,11 @@ float4 main(float4 pos : SV_Position, float3 v1 : SKY_S1, float4 v2 : SKY_S2, fl
         float3 model = AtmoSkyLut(g_modelSky, g_samplerLinear_Clamp, normalize(float3(n.x, max(n.y, 0.0), n.z)), sunW) * kk;
         model = all(model == model) ? max(model, 0.0) : ray + mie;
         float3 Sm = model * (1.0 - cl) + cl * glow;
-        S = lerp(S, Sm, saturate(g_skyP.x));
+        // below the horizon the model sky is near black and its match to Fox's sky meaningless: Fox's own night sky.
+        // ADR-0044 A3: the model has no clouds, so under overcast it hands back to Fox's own overcast sky, by the larger of
+        // Fox's flattening and the weather's overcast (g_skyP.w while our clouds do not draw; with them it is 0)
+        float ov = g_skyP.z > 0.5 ? 0.0 : max(saturate(cl), saturate(g_skyP.w));
+        S = lerp(S, Sm, saturate(g_skyP.x) * saturate((g_mat[3].y + 0.05) / 0.1) * (1.0 - ov));
     }
     float3 c = max(S, 0.0) * sunI;
     c += night;
@@ -150,7 +157,10 @@ float4 main(float4 pos : SV_Position, float3 v1 : SKY_S1, float4 v2 : SKY_S2, fl
         float4 cld = g_clouds.SampleLevel(g_samplerLinear_Clamp, pos.xy / g_sys[1].xy, 0);
         float T = saturate(cld.a);
         // in front of the sky, moon and night glow; a little of the night glow lights them (they are not black at night)
-        c = c * T + max(cld.rgb, 0.0) * kk * sunI * g_skyP.w + night * (1.0 - T) * 0.5;
+        // the clouds' sunlight fades out as the sun sets (its brightness match to Fox's sky is meaningless once the model's sun
+        // is below the horizon); g_skyP.w also carries the day factor (mgsvcs_clouds.h)
+        float sunUp = saturate((g_mat[3].y + 0.05) / 0.1);
+        c = c * T + max(cld.rgb, 0.0) * kk * sunI * g_skyP.w * sunUp + night * (1.0 - T) * 0.5;
         cloudA = 1.0 - T;
     }
     c *= float3(g_mat[0].w, g_mat[4].w, g_mat[6].w);

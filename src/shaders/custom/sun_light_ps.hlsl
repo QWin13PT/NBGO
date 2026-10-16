@@ -40,7 +40,9 @@ cbuffer cMgsvcsSun : register(b12)
                           // z Burley diffuse amount, w grazing (Smith visibility) amount
     float4 g_sunP3;       // atmosphere (ADR-0030 extended, mgsvcs_atmo.h): x = shadow fade (0 = full shadows; overcast / fog
                           // spread the sun's light over the sky, so its shadows weaken), y = sunlight colour through the
-                          // model's air (0 = Fox's colour; 0 at night: the pass draws the moon), z = haze of the air (1 = clear)
+                          // model's air (0 = Fox's colour; 0 at night: the pass draws the moon), z = haze of the air (1 = clear),
+                          // w = 1: the volumetric clouds' shadow map (t16) replaces Fox's cloud shadow texture (ADR-0044 B2)
+    float4 g_sunP4;       // the clouds' shadow map: x, z origin (world m), z 1 / size (m), w cloud base plane y (world m)
 };
 
 cbuffer cMgsvcsRtSun : register(b13)
@@ -68,6 +70,7 @@ Texture2D<float4> g_atmoTrans : register(t11);   // the model's transmittance (a
 Texture2D<uint4> g_rtOut : register(t13);   // ray pass, packed (rt_vis_cs.hlsl): y high half = sun visibility (-1 = not traced)
 Texture2D<float4> g_rtPos : register(t14);   // ray pass: world - E of each half-res pixel, w = distance (0 = sky)
 Texture2D g_SkyReflectTexture : register(t15);
+Texture2D<float> g_cloudShadow : register(t16);   // ADR-0044 B2 (atmo_cloudshadow_cs.hlsl): transmittance toward the sun
 
 // Fox's cascade pick for a view-space position (shadow_pos = cascade 0 clip position). Returns the cascade
 // level (0..3) in .x, the cascade-local clip xy in .yz and the comparison depth in .w. Instruction for
@@ -285,6 +288,30 @@ Output main(float4 position : SV_Position, float4 clipPos : TEXCOORD0, float4 sa
     float cs = saturate((1.0 / g_obj[12].z) * cloudTex);
     cs = cs * cs * (3.0 - 2.0 * cs);
     float cloudMask = saturate(g_obj[12].w * cs);
+    float3 dbgCloud = float3(-1.0, -1.0, -1.0);   // g_sunP3.w = 2 (developer debug): the lookup's u, v and the mask
+    if (g_sunP3.w > 0.5)
+    {
+        // ADR-0044 B2: the volumetric clouds' own shadow. The point's world position, then where its ray toward the sun crosses
+        // the cloud-base plane, looked up in the clouds' shadow map (outside it: no cloud shadow)
+        float3 eyeW = float3(g_scene[8].w, g_scene[9].w, g_scene[10].w);
+        float3 pW = float3(dot(g_scene[8].xyz, viewPos), dot(g_scene[9].xyz, viewPos), dot(g_scene[10].xyz, viewPos)) + eyeW;
+        float3 Lw = float3(dot(g_scene[8].xyz, g_light[0].xyz), dot(g_scene[9].xyz, g_light[0].xyz),
+            dot(g_scene[10].xyz, g_light[0].xyz));
+        float ll = length(Lw);
+        Lw = ll > 1e-5 ? Lw / ll : float3(0.0, 1.0, 0.0);
+        cloudMask = 1.0;
+        if (Lw.y > 0.02)
+        {
+            float2 xz = pW.xz + Lw.xz / Lw.y * (g_sunP4.w - pW.y);
+            float2 uv = (xz - g_sunP4.xy) * g_sunP4.z;
+            if (all(uv > 0.0) && all(uv < 1.0))
+            {
+                float t = g_cloudShadow.SampleLevel(g_samplerLinear_Clamp, uv, 0.0);
+                cloudMask = all(t == t) ? saturate(t) : 1.0;
+            }
+            dbgCloud = float3(uv, cloudMask);
+        }
+    }
     outShadow *= cloudMask;
     float fadePower = 1.0 - saturate((viewPos.z - g_obj[11].x) * g_obj[11].y);
     outShadow *= fadePower * fadePower;
@@ -358,5 +385,11 @@ Output main(float4 position : SV_Position, float4 clipPos : TEXCOORD0, float4 sa
 
     o.diffuse = float4(outDiffuse, 1.0);
     o.specular = float4(outSpecular, 1.0);
+    if (g_sunP3.w > 1.5)
+    {
+        // developer debug (ADR-0044 B2): the cloud shadow lookup instead of sunlight, for a snapshot to read back
+        o.diffuse = float4(dbgCloud, 1.0);
+        o.specular = float4(0.0, 0.0, 0.0, 1.0);
+    }
     return o;
 }

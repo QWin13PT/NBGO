@@ -553,7 +553,10 @@ static int clouds_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT 
         return 0;
     }
     // the sky copy's settings with the clouds flag (skydome_bind wrote x, y; z = 1: composite t5, w = brightness)
-    float v[4] = { g_atmoDome, g_atmoColour, 1.0f, g_cloudsBright };
+    // ADR-0044 B2 (lighting session, 2026-10-14): the clouds' sun / moon light fades with the day (0 = the light pass draws the
+    // moon); at night the model sky is near black, so the brightness match exploded and the clouds glowed (human: "very bright
+    // at dark, some sort of bloom"). At night the clouds take the night sky's glow only (sky_dome_ps.hlsl).
+    float v[4] = { g_atmoDome, g_atmoColour, 1.0f, g_cloudsBright * (g_atmo.day > 0.0f ? g_atmo.day : 0.0f) };
     ctx->UpdateSubresource(g_skyDomeCb, 0, NULL, v, 0, 0);
     ID3D11ShaderResourceView* oldT5 = NULL;
     ctx->PSGetShaderResources(5, 1, &oldT5);

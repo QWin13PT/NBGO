@@ -15,13 +15,18 @@ cbuffer cMgsvcsRt : register(b13)
 // changes it (phase 0, u0 = before) and the change itself right after (phase 1, t1 = before, u0 = before - after). The radiance
 // below adds it back, so the bounce reads every surface's light as the game lit it (sun, lamps, its own ambient) and not our
 // darkened shade: without this, each frame's darker shade darkened the next frame's bounce until dark places went black.
-// t0 the diffuse light buffer (render target 0 at Fox's ambient upsample), b12 x = phase.
+// ADR-0044 A2 step 3 (g_cap.y = 1, the deliberate interior lift): phase 1 hands the bounce the PHYSICAL shade instead, Fox's
+// ambient x the rays' ratio as the apply pass used it (lerp(1, R, fade)): neither Fox's probe light nor our lift reaches the
+// next frame's bounce, so the lift is applied once, on screen, and cannot feed on itself.
+// t0 the diffuse light buffer (render target 0 at Fox's ambient upsample), t2 the blurred ray ratio (R, fade) when g_cap.y = 1,
+// b12 x = phase, y = deliberate lift.
 cbuffer cMgsvcsCap : register(b12)
 {
     float4 g_cap;
 };
 Texture2D<float4> g_light : register(t0);
 Texture2D<float4> g_before : register(t1);
+Texture2D<float4> g_ratio : register(t2);
 RWTexture2D<float4> g_capOut : register(u0);
 
 [numthreads(8, 8, 1)]
@@ -34,7 +39,14 @@ void main(uint3 id : SV_DispatchThreadID)
     int2 px = clamp(int2(id.xy) * 2 + 1, int2(0, 0), int2(g_size.zw) - 1);
     float3 L = g_light.Load(int3(px, 0)).rgb;
     L = all(L == L) && all(abs(L) < 1e4) ? L : 0.0;
-    float3 o = g_cap.x < 0.5 ? L : g_before.Load(int3(id.xy, 0)).rgb - L;
+    float3 o = L;
+    if (g_cap.x > 0.5)
+    {
+        float3 before = g_before.Load(int3(id.xy, 0)).rgb;
+        float4 r = g_ratio.Load(int3(id.xy, 0));
+        float3 target = g_cap.y > 0.5 ? before * lerp(1.0, max(r.rgb, 0.0), saturate(r.a)) : before;
+        o = target - L;
+    }
     g_capOut[id.xy] = float4(o, 1.0);
 }
 #else
