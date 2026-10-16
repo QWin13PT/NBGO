@@ -17,6 +17,17 @@ static void menu_off_note(const char* ini_line);
 static void menu_help(const char* text);
 #define GROUND_TN (GROUND_GN / 16)
 
+template <typename T>
+static void ground_rel(T*& p)
+{
+    if (p != NULL)
+    {
+        p->Release();
+        p = NULL;
+    }
+}
+
+
 // ---- settings ([ground])
 static int g_groundEnable = 1;        // arms the hooks (restart); the menu switch below turns the effect on / off live
 static int g_groundOn = 1;            // footprints drawn and recorded
@@ -28,7 +39,8 @@ static float g_gDepth = 0.03f;        // m: depth of a full print
 static float g_gFade = 240.0f;        // s: prints recover with this time constant
 static float g_gRim = 0.6f;           // raised rim of pushed-out material (0 = none)
 static float g_gBump = 1.0f;          // gain on the print slopes in the normal
-static float g_gCompact = 0.85f;      // albedo multiplier at the bottom of a print (compacted, darker)
+static float g_gCompact = 1.0f;       // albedo multiplier at the bottom of a print (1 = the ground's own colour; human
+                                      // 2026-10-16: sand prints should keep the sand colour. Mud and rain still darken.)
 static int g_gSteps = 6;              // parallax steps (0 = normals only)
 static int g_gDebug = 0;              // 0 look, 1 prints red, 2 contact map (blue free, green moving), 3 ground test
 static int g_gTest = 0;               // deformable ground: 0 softness per G-buffer material index, 1 any static surface
@@ -43,6 +55,35 @@ static float g_gSoftGrass = 0.4f;     // 42
 static float g_gSoftOther = 0.5f;     // 25
 static float g_gSoftExtra[256] = {};  // further indices from the INI list (0 = none)
 static float g_gSoftRoad = 0.0f;      // softness where Fox painted a terrain decal (roads, paths, pads: amendment 2)
+// Real depth (amendment 4): Fox's terrain patches near the camera tessellated where they hold a print. Off by default
+// (one new layer at a time); the decal keeps the normals, its parallax steps are skipped while this is live.
+static int g_gTess = 0;               // [ground] tessellation
+static float g_gTessEdge = 0.04f;     // [ground] tess_edge: target edge length of the split triangles (m)
+// Grass that bends and stays flattened (ADR-0051): Fox's grass VS swapped for our port + a bend from the trample field
+// of the contact map. Off by default (one new layer at a time).
+static int g_gGrass = 0;              // [ground] grass_bend
+static float g_gGrassAngle = 1.2f;    // [ground] grass_angle: radians at full trample (~70 degrees)
+static float g_gGrassRadius = 0.3f;   // [ground] grass_radius: m round a blade's root read for the push direction
+static float g_gGrassRecover = 30.0f; // [ground] grass_recover: s for flattened grass to rise again
+// Ground types from Fox's terrain layers (amendment 5): softness per layer of each map's atlas instead of the coarse
+// G-buffer class; +2 marks mud (deeper, darker prints). Labels from the atlas tiles (FINDINGS "Terrain layers").
+// Off by default (one layer at a time); rock models keep their class either way (the shader checks the class).
+static int g_gLayers = 0;             // [ground] terrain_layers
+static float g_gLayerAfgh[16] = { 0.9f, 1.0f, 0.9f, 0.05f, 1.0f, 0.8f, 0.0f, 0.4f, 0.4f, 1.0f, 0.8f, 0.15f, 0.8f, 0.7f, 0.9f, 0.0f };
+//   0 sandy gravel, 1 sand, 2 sand + pebbles, 3 bare rock, 4 rippled sand, 5 gravelly sand, 6 rock slab, 7-8 grass,
+//   9 plain sand, 10 dusty dirt, 11 stones, 12 dusty dirt, 13 dark dirt + stones, 14 dark soil
+static float g_gLayerMafr[16] = { 0.8f, 3.0f, 0.15f, 0.8f, 0.9f, 0.8f, 3.0f, 0.5f, 0.4f, 0.5f, 0.35f, 0.8f, 0.1f, 3.0f, 0.6f, 0.0f };
+//   0 red earth, 1 dark wet soil (mud), 2 pebbles, 3 red earth patches, 4 dark brown soil, 5 brown dirt, 6 dark mud
+//   with twigs (mud), 7 dry grass litter, 8 grass, 9 gravel dirt, 10 grass on gravel, 11 light dirt, 12 rocky gravel,
+//   13 dark wet soil (mud), 14 red earth with grass
+// Crawling and lying bodies (amendment 5): surfaces facing up below this height press the ground beneath them.
+static float g_gLieHeight = 0.45f;    // [ground] body_height (m)
+static float g_gLiePress = 0.6f;      // [ground] body_press: fraction of a foot's print depth (0 = off)
+// Contact from below (amendment 6): Fox's object-velocity draws replayed with an orthographic camera under the ground;
+// true soles / hooves / tyres / bodies, independent of what the camera sees. Off by default; off = screen detection.
+static int g_gUnder = 0;              // [ground] contact_from_below
+#define GROUND_UNDER_N 1024           // texels per side (one contact cell each: 25.6 m round the camera)
+#define GROUND_UNDER_RANGE 60.0f      // m of height covered, centred on the eye (ground_prints.hlsl kUnderRange)
 
 // ---- Fox shaders we key on
 static const uint64_t kGroundCamVelPs = 0x6c3754e98c3381c0ull;               // MotionBlurCameraVelocity_ps
@@ -53,6 +94,7 @@ static const uint64_t kGroundDecalPs[3] = { 0xc0083949156c6f00ull, 0x375663097f3
 #define GROUND_DECAL_SLOTS 12
 static ID3D11PixelShader* g_gDecalPs[GROUND_DECAL_SLOTS] = {};
 #define GROUND_TERRAIN_SLOTS 8
+#define GROUND_TVS_SLOTS_EARLY 8
 static ID3D11PixelShader* g_gTerrainPs[GROUND_TERRAIN_SLOTS] = {};   // every instance Fox creates of the two terrain PS
 static volatile LONG g_gGbufDraws = 0;                               // terrain draws seen (log)
 
@@ -66,6 +108,7 @@ struct GroundTex
     ID3D11UnorderedAccessView* u;
 };
 static GroundTex g_gGround = {}, g_gPrint = {}, g_gMeta = {}, g_gPrintF = {}, g_gTiles = {};
+static GroundTex g_gTrample = {}, g_gTrampleF = {};   // grass bend: pressed amount (R32_UINT, atomic) + filterable copy
 static ID3D11Texture2D* g_gAlbCopy = NULL;
 static ID3D11ShaderResourceView* g_gAlbCopyS = NULL;
 static ID3D11Texture2D* g_gNrmCopy = NULL;
@@ -77,10 +120,30 @@ static ID3D11ShaderResourceView* g_gDepthS = NULL;
 static ID3D11ShaderResourceView* g_gStencilS = NULL;
 static ID3D11Buffer* g_gScene = NULL;                  // copy of Fox's cPSScene (480 B)
 static ID3D11Buffer* g_gCb = NULL;                     // cGround (b12)
-static ID3D11ComputeShader* g_gCs[3] = { NULL, NULL, NULL };   // reset, contact, cell
+static ID3D11ComputeShader* g_gCs[4] = { NULL, NULL, NULL, NULL };   // reset, contact, cell, under (contact from below)
+// contact from below: Fox's two object-velocity VS (FINDINGS "DLAA resume": GBufferVelocity / GBufferMaskedVelocity)
+static const uint64_t kGroundVelVs[2] = { 0xe2ecdca3ad9fbcdaull, 0x54e130fd55ad719full };
+static ID3D11VertexShader* g_gVelVs[GROUND_TVS_SLOTS_EARLY] = {};
+static ID3D11Texture2D* g_gUnderTex = NULL;            // R32 typeless: D32 depth from below, read as R32_FLOAT
+static ID3D11DepthStencilView* g_gUnderDsv = NULL;
+static ID3D11ShaderResourceView* g_gUnderSrv = NULL;
+static ID3D11Buffer* g_gUnderCb = NULL;                // Fox's cVSScene with rows 4..7 = from below x inverse view
+static ID3D11DepthStencilState* g_gUnderDss = NULL;
+static volatile LONG g_gUnderLive = 0;                 // latched once a frame at the camera-velocity draw
+static volatile LONG g_gUnderDraws = 0;                // replays since the last footprint frame
+static volatile LONG g_gUnderPrepFrame = -1;           // footprint frame number the map was cleared for
+static float g_gUnderOrigin[3] = { 0.0f, 0.0f, 0.0f }; // origin cell x, z and lowest height of this frame's map
+static volatile LONG g_gUnderTotal = 0;
+static double g_gUnderLogT = -100.0;
 static ID3D11VertexShader* g_gVs = NULL;
 static ID3D11PixelShader* g_gPs = NULL;
-static ID3D11SamplerState* g_gSmp[2] = { NULL, NULL };
+static ID3D11SamplerState* g_gSmp[3] = { NULL, NULL, NULL };   // linear wrap, point clamp, point wrap
+// Fox's terrain tables, taken at a terrain colour draw (amendment 5): PS t4 tile map, t6 weight map, t7 select map,
+// t8 layer -> class; copies of its cPSMaterial (b4) and cVSObject (b5)
+static ID3D11ShaderResourceView* g_gTerrSrv[4] = { NULL, NULL, NULL, NULL };
+static ID3D11Buffer* g_gTerrPsCb = NULL;   // 64 B
+static ID3D11Buffer* g_gTerrVsCb = NULL;   // 208 B
+static volatile LONG g_gTerrSeen = 0;
 static ID3D11RasterizerState* g_gRs = NULL;
 // road mask: alpha = max over Fox's terrain decals of their opacity this frame (RGBA8, screen size)
 static ID3D11Texture2D* g_gRoadTex = NULL;
@@ -95,6 +158,28 @@ struct GroundDssClone
     ID3D11DepthStencilState* ours;
 };
 static GroundDssClone g_gDss[16] = {};
+// Fox's terrain vertex shaders (FINDINGS "Terrain vertex shaders ported"): colour pass (PackedMaterial, _Near) and
+// depth pre-pass / sun shadow (Depth, Shadow). Every instance Fox creates is kept.
+static const uint64_t kGroundTerrainVsBase[2] = { 0x63e7f14d2ee6a980ull, 0x71a334cc21c89253ull };
+static const uint64_t kGroundTerrainVsDepth[2] = { 0xd5c49820e663fd0eull, 0x0ea35b0afe76650bull };
+#define GROUND_TVS_SLOTS 8
+static ID3D11VertexShader* g_gTerrainVsBase[GROUND_TVS_SLOTS] = {};
+static ID3D11VertexShader* g_gTerrainVsDepth[GROUND_TVS_SLOTS] = {};
+// our stages (ground_terrain_vs.hlsl with TERRAIN_TESS): [0] colour variant, [1] depth variant
+static ID3D11VertexShader* g_gTessVs[2] = { NULL, NULL };
+static ID3D11HullShader* g_gTessHs[2] = { NULL, NULL };
+static ID3D11DomainShader* g_gTessDs[2] = { NULL, NULL };
+static int g_gTessReady = 0;
+static int g_gTessFailed = 0;
+static volatile LONG g_gTessLive = 0;      // latched once a frame at the camera-velocity draw: the next frame's depth
+                                          // pre-pass and colour pass must both take our path or both Fox's (EQUAL test)
+static volatile LONG g_gTessDraws = 0;     // terrain draws routed through our stages (log)
+static const uint64_t kGroundGrassVs = 0x1bd79dceb3e4db32ull;   // fox3ddf_fast_wave2_clone_vs (instanced grass)
+static ID3D11VertexShader* g_gFoxGrassVs[GROUND_TVS_SLOTS] = {};
+static ID3D11VertexShader* g_gGrassVs = NULL;   // ground_grass_vs.hlsl with GRASS_BEND
+static int g_gGrassFailed = 0;
+static volatile LONG g_gGrassLive = 0;      // latched once a frame like the tessellation switch
+static volatile LONG g_gGrassDraws = 0;
 static int g_gReady = 0;
 static int g_gFailed = 0;
 static double g_gLastT = -1.0;
@@ -102,10 +187,16 @@ static LONG g_gFrames = 0;
 static double g_gLogT = -100.0;
 static int g_gLoggedFirst = 0;
 static int g_gWarnedNoRtv = 0;
+// Idle above this camera height (amendment 3, 2026-10-13): the ACC sits at eye y ~1198 m, where there is no ground to
+// print; with footprints running there the deploy never finished (0 of 6, STATE "Footprints"). Idle = no passes and
+// no references held on Fox's G-buffer / depth, so Fox can tear its targets down for the mission load.
+static float g_gIdleAbove = 1150.0f;   // m (0 = never idle)
+static int g_gIdle = 0;
 
 struct GroundParams
 {
-    float g0[4], g1[4], g2[4], g3[4], g4[4], g5[4];
+    float g0[4], g1[4], g2[4], g3[4], g4[4], g5[4], g6[4], g7[4], g8[4];
+    float layAfgh[16], layMafr[16];
     float soft[256];
 };
 
@@ -128,6 +219,7 @@ static void ground_ini_line(const char* line, const char* val)
     else if (strstr(line, "debug")) g_gDebug = i;
     else if (strstr(line, "ground_test")) g_gTest = i;
     else if (strstr(line, "block_height")) g_gBlockH = f;
+    else if (strstr(line, "idle_above")) g_gIdleAbove = f;
     else if (strstr(line, "softness"))
     {
         // index:value pairs; the five known indices go to their sliders, the rest to the extra table
@@ -155,6 +247,28 @@ static void ground_ini_line(const char* line, const char* val)
     else if (strstr(line, "soft_grass")) g_gSoftGrass = f;
     else if (strstr(line, "soft_other")) g_gSoftOther = f;
     else if (strstr(line, "soft_road")) g_gSoftRoad = f;
+    else if (strstr(line, "tess_edge")) g_gTessEdge = f;
+    else if (strstr(line, "tessellation")) g_gTess = i != 0;
+    else if (strstr(line, "grass_bend")) g_gGrass = i != 0;
+    else if (strstr(line, "grass_angle")) g_gGrassAngle = f;
+    else if (strstr(line, "grass_radius")) g_gGrassRadius = f;
+    else if (strstr(line, "grass_recover")) g_gGrassRecover = f;
+    else if (strstr(line, "terrain_layers")) g_gLayers = i != 0;
+    else if (strstr(line, "layers_afgh") || strstr(line, "layers_mafr"))
+    {
+        float* dst = strstr(line, "layers_afgh") ? g_gLayerAfgh : g_gLayerMafr;
+        const char* q = val;
+        for (int k = 0; k < 16 && *q; ++k)
+        {
+            while (*q == ' ' || *q == ',' || *q == '\t') ++q;
+            if (*q == 0 || *q == '\n' || *q == '\r') break;
+            dst[k] = (float)atof(q);
+            while (*q && *q != ',') ++q;
+        }
+    }
+    else if (strstr(line, "body_height")) g_gLieHeight = f;
+    else if (strstr(line, "body_press")) g_gLiePress = f;
+    else if (strstr(line, "contact_from_below")) g_gUnder = i != 0;
 }
 
 static int ground_armed(void)
@@ -205,7 +319,7 @@ static void ground_on_create_ps(ID3D11PixelShader* ps, uint64_t h)
 // From the DrawIndexed hook: at Fox's terrain draws the three G-buffer targets are bound; keep them.
 static void ground_note_gbuffer(ID3D11DeviceContext* ctx)
 {
-    if (!ground_armed() || t_lastPsCtx != ctx || t_lastPs == NULL)
+    if (!ground_armed() || g_gIdle || t_lastPsCtx != ctx || t_lastPs == NULL)
     {
         return;
     }
@@ -219,6 +333,53 @@ static void ground_note_gbuffer(ID3D11DeviceContext* ctx)
         return;
     }
     InterlockedIncrement(&g_gGbufDraws);
+    // terrain tables for the layer lookup (amendment 5): the four PS textures, refreshed when they change; the
+    // constants copied on the GPU (identical for every patch of a map, FINDINGS "Terrain layers")
+    if (g_gLayers && g_gTerrPsCb != NULL && g_gTerrVsCb != NULL)
+    {
+        ID3D11ShaderResourceView* t[5] = {};
+        ctx->PSGetShaderResources(4, 5, t);   // t4 .. t8
+        ID3D11ShaderResourceView* want[4] = { t[0], t[2], t[3], t[4] };
+        if (want[0] != NULL && want[1] != NULL && want[2] != NULL && want[3] != NULL &&
+            (want[0] != g_gTerrSrv[0] || want[1] != g_gTerrSrv[1] || want[2] != g_gTerrSrv[2] || want[3] != g_gTerrSrv[3]))
+        {
+            AcquireSRWLockExclusive(&g_groundLock);
+            for (int i = 0; i < 4; ++i)
+            {
+                ground_rel(g_gTerrSrv[i]);
+                g_gTerrSrv[i] = want[i];
+                want[i]->AddRef();
+            }
+            ReleaseSRWLockExclusive(&g_groundLock);
+        }
+        for (int i = 0; i < 5; ++i) ground_rel(t[i]);
+        ID3D11Buffer* pcb = NULL;
+        ID3D11Buffer* vcb = NULL;
+        UINT pF = 0, pN = 0, vF = 0, vN = 0;
+        ID3D11DeviceContext1* c1 = NULL;
+        if (SUCCEEDED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), (void**)&c1)) && c1 != NULL)
+        {
+            c1->PSGetConstantBuffers1(4, 1, &pcb, &pF, &pN);
+            c1->VSGetConstantBuffers1(5, 1, &vcb, &vF, &vN);
+            c1->Release();
+        }
+        if (pcb != NULL && vcb != NULL)
+        {
+            D3D11_BUFFER_DESC pd = {}, vd = {};
+            pcb->GetDesc(&pd);
+            vcb->GetDesc(&vd);
+            if (pd.ByteWidth >= pF * 16 + 64 && vd.ByteWidth >= vF * 16 + 208)
+            {
+                D3D11_BOX bp = { pF * 16, 0, 0, pF * 16 + 64, 1, 1 };
+                D3D11_BOX bv = { vF * 16, 0, 0, vF * 16 + 208, 1, 1 };
+                ctx->CopySubresourceRegion(g_gTerrPsCb, 0, 0, 0, 0, pcb, 0, &bp);
+                ctx->CopySubresourceRegion(g_gTerrVsCb, 0, 0, 0, 0, vcb, 0, &bv);
+                InterlockedExchange(&g_gTerrSeen, 1);
+            }
+        }
+        ground_rel(pcb);
+        ground_rel(vcb);
+    }
     ID3D11RenderTargetView* rtv[3] = { NULL, NULL, NULL };
     ctx->OMGetRenderTargets(3, rtv, NULL);
     if (rtv[0] != NULL && rtv[1] != NULL && rtv[2] != NULL &&
@@ -236,16 +397,6 @@ static void ground_note_gbuffer(ID3D11DeviceContext* ctx)
     for (int i = 0; i < 3; ++i)
     {
         if (rtv[i] != NULL) rtv[i]->Release();
-    }
-}
-
-template <typename T>
-static void ground_rel(T*& p)
-{
-    if (p != NULL)
-    {
-        p->Release();
-        p = NULL;
     }
 }
 
@@ -359,7 +510,8 @@ static int ground_road_mask(ID3D11Device* dev, ID3D11RenderTargetView* rt0)
 static void ground_decal_replay(ID3D11DeviceContext* ctx, void* fn, int instanced, UINT count, UINT instances, UINT start,
     INT base, UINT startInstance)
 {
-    if (!ground_armed() || !g_groundOn || fn == NULL || t_lastPsCtx != ctx || t_lastPs == NULL || !ground_is_decal(t_lastPs))
+    if (!ground_armed() || !g_groundOn || g_gIdle || fn == NULL || t_lastPsCtx != ctx || t_lastPs == NULL ||
+        !ground_is_decal(t_lastPs))
     {
         return;
     }
@@ -409,6 +561,394 @@ static void ground_decal_replay(ID3D11DeviceContext* ctx, void* fn, int instance
     ground_rel(dev);
 }
 
+// From HookCreateVertexShader (every Fox vertex shader): keep the four terrain vertex shaders.
+static void ground_on_create_vs(const void* bytecode, SIZE_T length, ID3D11VertexShader* vs)
+{
+    if (!ground_armed() || vs == NULL || bytecode == NULL || length == 0 || g_inCreateMagenta)
+    {
+        return;
+    }
+    uint64_t h = fnv1a64(bytecode, (size_t)length);
+    ID3D11VertexShader** set = NULL;
+    if (h == kGroundTerrainVsBase[0] || h == kGroundTerrainVsBase[1]) set = g_gTerrainVsBase;
+    else if (h == kGroundGrassVs) set = g_gFoxGrassVs;
+    else if (h == kGroundVelVs[0] || h == kGroundVelVs[1]) set = g_gVelVs;
+    else if (h == kGroundTerrainVsDepth[0] || h == kGroundTerrainVsDepth[1]) set = g_gTerrainVsDepth;
+    if (set == NULL)
+    {
+        return;
+    }
+    AcquireSRWLockExclusive(&g_groundLock);
+    for (int i = 0; i < GROUND_TVS_SLOTS; ++i)
+    {
+        if (set[i] == vs) break;
+        if (set[i] == NULL)
+        {
+            vs->AddRef();
+            set[i] = vs;
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_groundLock);
+    char line[120];
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ground captured terrain VS %016llx", (unsigned long long)h);
+    log_core(line);
+}
+
+// 0 = not a terrain VS, 1 = colour variant, 2 = depth / shadow variant
+static int ground_terrain_kind(ID3D11VertexShader* vs)
+{
+    if (vs == NULL)
+    {
+        return 0;
+    }
+    for (int i = 0; i < GROUND_TVS_SLOTS && g_gTerrainVsBase[i] != NULL; ++i)
+    {
+        if (g_gTerrainVsBase[i] == vs) return 1;
+    }
+    for (int i = 0; i < GROUND_TVS_SLOTS && g_gTerrainVsDepth[i] != NULL; ++i)
+    {
+        if (g_gTerrainVsDepth[i] == vs) return 2;
+    }
+    return 0;
+}
+
+// Our tessellation stages (both variants). Compiled at the first footprint frame after the switch is turned on.
+static int ground_tess_prepare(ID3D11Device* dev)
+{
+    if (g_gTessReady || g_gTessFailed)
+    {
+        return g_gTessReady;
+    }
+    double t0 = water_now();
+    int ok = 1;
+    for (int v = 0; v < 2 && ok; ++v)
+    {
+        D3D_SHADER_MACRO m[3] = { { "TERRAIN_TESS", "1" }, { v ? "TERRAIN_DEPTH" : "TERRAIN_BASE", "1" }, { NULL, NULL } };
+        ID3DBlob* vb = water_compile_entry("ground_terrain_vs.hlsl", "vs_5_0", m, "vs_cp");
+        ID3DBlob* hb = water_compile_entry("ground_terrain_vs.hlsl", "hs_5_0", m, "hs_main");
+        ID3DBlob* db = water_compile_entry("ground_terrain_vs.hlsl", "ds_5_0", m, "ds_main");
+        g_inCreateMagenta = 1;
+        if (vb != NULL) dev->CreateVertexShader(vb->GetBufferPointer(), vb->GetBufferSize(), NULL, &g_gTessVs[v]);
+        if (hb != NULL) dev->CreateHullShader(hb->GetBufferPointer(), hb->GetBufferSize(), NULL, &g_gTessHs[v]);
+        if (db != NULL) dev->CreateDomainShader(db->GetBufferPointer(), db->GetBufferSize(), NULL, &g_gTessDs[v]);
+        g_inCreateMagenta = 0;
+        if (vb != NULL) vb->Release();
+        if (hb != NULL) hb->Release();
+        if (db != NULL) db->Release();
+        ok = g_gTessVs[v] != NULL && g_gTessHs[v] != NULL && g_gTessDs[v] != NULL;
+    }
+    char line[200];
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ground tessellation %s in %.0f ms",
+        ok ? "ready" : "FAILED, prints stay flat (normals only)", (water_now() - t0) * 1000.0);
+    log_core(line);
+    water_log_compiles("ground tessellation");
+    if (ok) g_gTessReady = 1;
+    else g_gTessFailed = 1;
+    return g_gTessReady;
+}
+
+static int ground_is_grass(ID3D11VertexShader* vs)
+{
+    for (int i = 0; vs != NULL && i < GROUND_TVS_SLOTS && g_gFoxGrassVs[i] != NULL; ++i)
+    {
+        if (g_gFoxGrassVs[i] == vs) return 1;
+    }
+    return 0;
+}
+
+// A grass draw with our VS (Fox's port + the bend; same input and output signature, so Fox's input layout and pixel
+// shader stay), our b12 / t5 / s0 on the VS stage, put back afterwards.
+static int ground_grass_draw(ID3D11DeviceContext* ctx, void* fn, int instanced, UINT count, UINT instances, UINT start,
+    INT base, UINT startInstance)
+{
+    ID3D11VertexShader* foxVs = t_lastVs;
+    foxVs->AddRef();
+    ID3D11Buffer* oCb = NULL;
+    UINT oF = 0, oN = 0;
+    ID3D11DeviceContext1* c1 = NULL;
+    if (SUCCEEDED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), (void**)&c1)) && c1 != NULL)
+    {
+        c1->VSGetConstantBuffers1(12, 1, &oCb, &oF, &oN);
+    }
+    else
+    {
+        ctx->VSGetConstantBuffers(12, 1, &oCb);
+    }
+    ID3D11ShaderResourceView* oSrv = NULL;
+    ID3D11SamplerState* oSmp = NULL;
+    ctx->VSGetShaderResources(5, 1, &oSrv);
+    ctx->VSGetSamplers(0, 1, &oSmp);
+    ctx->VSSetConstantBuffers(12, 1, &g_gCb);
+    ctx->VSSetShaderResources(5, 1, &g_gTrampleF.s);
+    ctx->VSSetSamplers(0, 1, &g_gSmp[0]);
+    ctx->VSSetShader(g_gGrassVs, NULL, 0);
+    if (instanced)
+    {
+        reinterpret_cast<DrawIndexedInstancedFn>(fn)(ctx, count, instances, start, base, startInstance);
+    }
+    else
+    {
+        reinterpret_cast<DrawIndexedFn>(fn)(ctx, count, start, base);
+    }
+    InterlockedIncrement(&g_gGrassDraws);
+    ctx->VSSetShader(foxVs, NULL, 0);
+    if (oCb != NULL && c1 != NULL) c1->VSSetConstantBuffers1(12, 1, &oCb, &oF, &oN);
+    else ctx->VSSetConstantBuffers(12, 1, &oCb);
+    ctx->VSSetShaderResources(5, 1, &oSrv);
+    ctx->VSSetSamplers(0, 1, &oSmp);
+    ground_rel(oCb);
+    ground_rel(oSrv);
+    ground_rel(oSmp);
+    ground_rel(foxVs);
+    if (c1 != NULL) c1->Release();
+    return 1;
+}
+
+// Inside the draw hook's JitterScope, in place of Fox's own call: a terrain draw (depth pre-pass, colour pass or sun
+// shadow) goes through our VS + HS + DS with Fox's constants (the jittered ones when DLAA is on) and Fox's pixel
+// shader. Returns 1 when it drew. Everything it touches is put back, Fox's VS first.
+static int ground_terrain_draw(ID3D11DeviceContext* ctx, void* fn, int instanced, UINT count, UINT instances, UINT start,
+    INT base, UINT startInstance)
+{
+    if ((!g_gTessLive && !g_gGrassLive) || fn == NULL || t_lastVsCtx != ctx || t_lastVs == NULL)
+    {
+        return 0;
+    }
+    if (g_gGrassLive && g_gGrassVs != NULL && ground_is_grass(t_lastVs))
+    {
+        return ground_grass_draw(ctx, fn, instanced, count, instances, start, base, startInstance);
+    }
+    if (!g_gTessLive)
+    {
+        return 0;
+    }
+    int kind = ground_terrain_kind(t_lastVs);
+    if (kind == 0)
+    {
+        return 0;
+    }
+    D3D11_PRIMITIVE_TOPOLOGY topo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    ctx->IAGetPrimitiveTopology(&topo);
+    ID3D11HullShader* oHs = NULL;
+    ID3D11DomainShader* oDs = NULL;
+    ID3D11GeometryShader* oGs = NULL;
+    ctx->HSGetShader(&oHs, NULL, NULL);
+    ctx->DSGetShader(&oDs, NULL, NULL);
+    ctx->GSGetShader(&oGs, NULL, NULL);
+    int free = topo == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST && oHs == NULL && oDs == NULL && oGs == NULL;
+    ground_rel(oHs);
+    ground_rel(oDs);
+    ground_rel(oGs);
+    ID3D11DeviceContext1* c1 = NULL;
+    if (!free || FAILED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), (void**)&c1)) || c1 == NULL)
+    {
+        return 0;
+    }
+    const int v = kind == 2 ? 1 : 0;
+    ID3D11VertexShader* foxVs = t_lastVs;
+    foxVs->AddRef();
+    // Fox's VS constants (b2 scene, b4 material, b5 object; bound as ranges) go to HS and DS as they are
+    static const UINT kSlots[3] = { 2, 4, 5 };
+    ID3D11Buffer* vcb[3] = {};
+    UINT vFirst[3] = {}, vNum[3] = {};
+    ID3D11Buffer* oHsCb[4] = {};
+    ID3D11Buffer* oDsCb[4] = {};
+    UINT hF[4] = {}, hN[4] = {}, dF[4] = {}, dN[4] = {};
+    for (int k = 0; k < 3; ++k)
+    {
+        c1->VSGetConstantBuffers1(kSlots[k], 1, &vcb[k], &vFirst[k], &vNum[k]);
+        c1->HSGetConstantBuffers1(kSlots[k], 1, &oHsCb[k], &hF[k], &hN[k]);
+        c1->DSGetConstantBuffers1(kSlots[k], 1, &oDsCb[k], &dF[k], &dN[k]);
+    }
+    c1->HSGetConstantBuffers1(12, 1, &oHsCb[3], &hF[3], &hN[3]);
+    c1->DSGetConstantBuffers1(12, 1, &oDsCb[3], &dF[3], &dN[3]);
+    ID3D11ShaderResourceView* oHsSrv = NULL;
+    ID3D11ShaderResourceView* oDsSrv[2] = {};
+    ID3D11SamplerState* oDsSmp = NULL;
+    ctx->HSGetShaderResources(6, 1, &oHsSrv);
+    ctx->DSGetShaderResources(5, 2, oDsSrv);
+    ctx->DSGetSamplers(0, 1, &oDsSmp);
+
+    for (int k = 0; k < 3; ++k)
+    {
+        if (vcb[k] != NULL)
+        {
+            c1->HSSetConstantBuffers1(kSlots[k], 1, &vcb[k], &vFirst[k], &vNum[k]);
+            c1->DSSetConstantBuffers1(kSlots[k], 1, &vcb[k], &vFirst[k], &vNum[k]);
+        }
+    }
+    ctx->HSSetConstantBuffers(12, 1, &g_gCb);
+    ctx->DSSetConstantBuffers(12, 1, &g_gCb);
+    ctx->HSSetShaderResources(6, 1, &g_gTiles.s);
+    ID3D11ShaderResourceView* dsSrv[2] = { g_gPrintF.s, g_gTiles.s };
+    ctx->DSSetShaderResources(5, 2, dsSrv);
+    ctx->DSSetSamplers(0, 1, &g_gSmp[0]);
+    ctx->VSSetShader(g_gTessVs[v], NULL, 0);
+    ctx->HSSetShader(g_gTessHs[v], NULL, 0);
+    ctx->DSSetShader(g_gTessDs[v], NULL, 0);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST);
+    if (instanced)
+    {
+        reinterpret_cast<DrawIndexedInstancedFn>(fn)(ctx, count, instances, start, base, startInstance);
+    }
+    else
+    {
+        reinterpret_cast<DrawIndexedFn>(fn)(ctx, count, start, base);
+    }
+    InterlockedIncrement(&g_gTessDraws);
+
+    ctx->IASetPrimitiveTopology(topo);
+    ctx->HSSetShader(NULL, NULL, 0);
+    ctx->DSSetShader(NULL, NULL, 0);
+    ctx->VSSetShader(foxVs, NULL, 0);
+    ID3D11Buffer* none = NULL;
+    for (int k = 0; k < 4; ++k)
+    {
+        UINT slot = k < 3 ? kSlots[k] : 12;
+        // a NULL buffer comes back with count 0, which SetConstantBuffers1 rejects: plain NULL then
+        if (oHsCb[k] != NULL) c1->HSSetConstantBuffers1(slot, 1, &oHsCb[k], &hF[k], &hN[k]);
+        else ctx->HSSetConstantBuffers(slot, 1, &none);
+        if (oDsCb[k] != NULL) c1->DSSetConstantBuffers1(slot, 1, &oDsCb[k], &dF[k], &dN[k]);
+        else ctx->DSSetConstantBuffers(slot, 1, &none);
+        ground_rel(oHsCb[k]);
+        ground_rel(oDsCb[k]);
+    }
+    ctx->HSSetShaderResources(6, 1, &oHsSrv);
+    ctx->DSSetShaderResources(5, 2, oDsSrv);
+    ctx->DSSetSamplers(0, 1, &oDsSmp);
+    ground_rel(oHsSrv);
+    ground_rel(oDsSrv[0]);
+    ground_rel(oDsSrv[1]);
+    ground_rel(oDsSmp);
+    for (int k = 0; k < 3; ++k) ground_rel(vcb[k]);
+    ground_rel(foxVs);
+    c1->Release();
+    return 1;
+}
+
+// Rows 4..7 of cVSScene for the from-below map (GBufferVelocity_vs: clip = rows 4..7 x m_viewWorld x skinned position;
+// VERIFIED in the disassembly): orthographic from below x inverse camera view. View = rows 8..10 (world -> view in this
+// pass, VERIFIED: -R^T t = m_eyepos). Map texel (u, v) = cell (x0 + u, z0 + v); depth = (y - yMin) / range.
+// tests/emu/run_under_emu.bat: the soldier's two soles, 8 mm from the ground, on the desert capture.
+static void ground_under_projection(const float* sc, float x0, float z0, float yMin, float out[16])
+{
+    const float* R = sc + 8 * 4;
+    double inv[4][4] = {
+        { R[0], R[4], R[8], sc[80] },
+        { R[1], R[5], R[9], sc[81] },
+        { R[2], R[6], R[10], sc[82] },
+        { 0.0, 0.0, 0.0, 1.0 } };
+    double W = GROUND_UNDER_N * (double)g_gCell;
+    double O[4][4] = {
+        { 2.0 / W, 0.0, 0.0, -2.0 * x0 / W - 1.0 },
+        { 0.0, 0.0, -2.0 / W, 2.0 * z0 / W + 1.0 },
+        { 0.0, 1.0 / GROUND_UNDER_RANGE, 0.0, -yMin / GROUND_UNDER_RANGE },
+        { 0.0, 0.0, 0.0, 1.0 } };
+    for (int r = 0; r < 4; ++r)
+    {
+        for (int c = 0; c < 4; ++c)
+        {
+            double v = 0.0;
+            for (int k = 0; k < 4; ++k) v += O[r][k] * inv[k][c];
+            out[r * 4 + c] = (float)v;
+        }
+    }
+}
+
+static int ground_is_vel(ID3D11VertexShader* vs)
+{
+    for (int i = 0; vs != NULL && i < GROUND_TVS_SLOTS_EARLY && g_gVelVs[i] != NULL; ++i)
+    {
+        if (g_gVelVs[i] == vs) return 1;
+    }
+    return 0;
+}
+
+// After Fox's own object-velocity draw: the same draw into the from-below map (Fox's VS, bones, PS; our scene
+// constants, depth target, viewport, rasterizer and depth state; no colour target). The first one of a frame clears
+// the map and builds the constants from the CPU copy of Fox's scene upload (load_scene_upload).
+static void ground_under_replay(ID3D11DeviceContext* ctx, void* fn, int instanced, UINT count, UINT instances, UINT start,
+    INT base, UINT startInstance)
+{
+    if (!g_gUnderLive || fn == NULL || t_lastVsCtx != ctx || !ground_is_vel(t_lastVs) || g_gUnderDsv == NULL)
+    {
+        return;
+    }
+    ID3D11Buffer* scene = NULL;
+    UINT sF = 0, sN = 0;
+    ID3D11DeviceContext1* c1 = NULL;
+    if (FAILED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), (void**)&c1)) || c1 == NULL)
+    {
+        return;
+    }
+    c1->VSGetConstantBuffers1(2, 1, &scene, &sF, &sN);
+    // g_gFrames counts footprint frames (camera-velocity draws); the motion pass of this frame comes before that draw
+    LONG frame = g_gFrames;
+    if (g_gUnderPrepFrame != frame)
+    {
+        float r[kSceneCbBytes / 4];
+        int got = scene != NULL && sF == 0 && (load_scene_upload(ctx, scene, r) || load_scene_upload_any(scene, r));
+        if (!got)
+        {
+            ground_rel(scene);
+            c1->Release();
+            return;   // no CPU copy of this frame's camera: no map this frame
+        }
+        float cell = g_gCell;
+        float x0c = floorf(r[80] / cell) - GROUND_UNDER_N / 2, z0c = floorf(r[82] / cell) - GROUND_UNDER_N / 2;
+        float yMin = r[81] - GROUND_UNDER_RANGE * 0.5f;
+        ground_under_projection(r, x0c * cell, z0c * cell, yMin, r + 16);   // rows 4..7
+        ctx->UpdateSubresource(g_gUnderCb, 0, NULL, r, 0, 0);
+        ctx->ClearDepthStencilView(g_gUnderDsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+        g_gUnderOrigin[0] = x0c;
+        g_gUnderOrigin[1] = z0c;
+        g_gUnderOrigin[2] = yMin;
+        InterlockedExchange(&g_gUnderPrepFrame, frame);
+    }
+    ID3D11RenderTargetView* rtv[8] = {};
+    ID3D11DepthStencilView* dsv = NULL;
+    ctx->OMGetRenderTargets(8, rtv, &dsv);
+    D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
+    UINT nvp = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+    ctx->RSGetViewports(&nvp, vp);
+    ID3D11RasterizerState* rs = NULL;
+    ctx->RSGetState(&rs);
+    ID3D11DepthStencilState* dss = NULL;
+    UINT sref = 0;
+    ctx->OMGetDepthStencilState(&dss, &sref);
+
+    ctx->OMSetRenderTargets(0, NULL, g_gUnderDsv);
+    D3D11_VIEWPORT uv = { 0.0f, 0.0f, (float)GROUND_UNDER_N, (float)GROUND_UNDER_N, 0.0f, 1.0f };
+    ctx->RSSetViewports(1, &uv);
+    ctx->RSSetState(g_gRs);
+    ctx->OMSetDepthStencilState(g_gUnderDss, 0);
+    ctx->VSSetConstantBuffers(2, 1, &g_gUnderCb);
+    if (instanced)
+    {
+        reinterpret_cast<DrawIndexedInstancedFn>(fn)(ctx, count, instances, start, base, startInstance);
+    }
+    else
+    {
+        reinterpret_cast<DrawIndexedFn>(fn)(ctx, count, start, base);
+    }
+    InterlockedIncrement(&g_gUnderDraws);
+    InterlockedIncrement(&g_gUnderTotal);
+
+    if (scene != NULL) c1->VSSetConstantBuffers1(2, 1, &scene, &sF, &sN);
+    else ctx->VSSetConstantBuffers(2, 1, &scene);
+    ctx->OMSetRenderTargets(8, rtv, dsv);
+    ctx->RSSetViewports(nvp, vp);
+    ctx->RSSetState(rs);
+    ctx->OMSetDepthStencilState(dss, sref);
+    for (int i = 0; i < 8; ++i) ground_rel(rtv[i]);
+    ground_rel(dsv);
+    ground_rel(rs);
+    ground_rel(dss);
+    ground_rel(scene);
+    c1->Release();
+}
+
 static void ground_tex_release(GroundTex* g)
 {
     if (g->u) g->u->Release();
@@ -455,6 +995,7 @@ static int ground_prepare(ID3D11Device* dev)
     g_gCs[0] = ground_cs(dev, "reset_main");
     g_gCs[1] = ground_cs(dev, "contact_main");
     g_gCs[2] = ground_cs(dev, "cell_main");
+    g_gCs[3] = ground_cs(dev, "under_main");
     ID3DBlob* vb = water_compile_entry("ground_prints.hlsl", "vs_5_0", mps, "vs_main");
     ID3DBlob* pb = water_compile_entry("ground_prints.hlsl", "ps_5_0", mps, "ps_main");
     g_inCreateMagenta = 1;
@@ -463,12 +1004,14 @@ static int ground_prepare(ID3D11Device* dev)
     g_inCreateMagenta = 0;
     if (vb != NULL) vb->Release();
     if (pb != NULL) pb->Release();
-    int ok = g_gCs[0] && g_gCs[1] && g_gCs[2] && g_gVs && g_gPs;
+    int ok = g_gCs[0] && g_gCs[1] && g_gCs[2] && g_gCs[3] && g_gVs && g_gPs;
     ok = ok && ground_tex(dev, &g_gGround, GROUND_GN, GROUND_GN, DXGI_FORMAT_R32_FLOAT, 0);
     ok = ok && ground_tex(dev, &g_gPrint, GROUND_GN, GROUND_GN, DXGI_FORMAT_R32_UINT, 0);
     ok = ok && ground_tex(dev, &g_gMeta, GROUND_GN, GROUND_GN, DXGI_FORMAT_R32_UINT, 1);
     ok = ok && ground_tex(dev, &g_gPrintF, GROUND_GN, GROUND_GN, DXGI_FORMAT_R16_FLOAT, 1);
     ok = ok && ground_tex(dev, &g_gTiles, GROUND_TN, GROUND_TN, DXGI_FORMAT_R32_UINT, 1);
+    ok = ok && ground_tex(dev, &g_gTrample, GROUND_GN, GROUND_GN, DXGI_FORMAT_R32_UINT, 0);
+    ok = ok && ground_tex(dev, &g_gTrampleF, GROUND_GN, GROUND_GN, DXGI_FORMAT_R16_FLOAT, 1);
     if (ok)
     {
         D3D11_BUFFER_DESC bd = {};
@@ -486,6 +1029,42 @@ static int ground_prepare(ID3D11Device* dev)
         sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
         sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
         ok = ok && SUCCEEDED(dev->CreateSamplerState(&sd, &g_gSmp[1]));
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+        ok = ok && SUCCEEDED(dev->CreateSamplerState(&sd, &g_gSmp[2]));
+        D3D11_BUFFER_DESC tb = {};
+        tb.Usage = D3D11_USAGE_DEFAULT;
+        tb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        tb.ByteWidth = 64;
+        ok = ok && SUCCEEDED(dev->CreateBuffer(&tb, NULL, &g_gTerrPsCb));
+        tb.ByteWidth = 208;
+        ok = ok && SUCCEEDED(dev->CreateBuffer(&tb, NULL, &g_gTerrVsCb));
+        // contact from below: the map (D32 written, R32_FLOAT read), its scene constants and depth state
+        tb.ByteWidth = 480;
+        ok = ok && SUCCEEDED(dev->CreateBuffer(&tb, NULL, &g_gUnderCb));
+        D3D11_TEXTURE2D_DESC ud = {};
+        ud.Width = ud.Height = GROUND_UNDER_N;
+        ud.MipLevels = ud.ArraySize = 1;
+        ud.Format = DXGI_FORMAT_R32_TYPELESS;
+        ud.SampleDesc.Count = 1;
+        ud.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+        ok = ok && SUCCEEDED(dev->CreateTexture2D(&ud, NULL, &g_gUnderTex));
+        if (ok)
+        {
+            D3D11_DEPTH_STENCIL_VIEW_DESC dv = {};
+            dv.Format = DXGI_FORMAT_D32_FLOAT;
+            dv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+            D3D11_SHADER_RESOURCE_VIEW_DESC sv = {};
+            sv.Format = DXGI_FORMAT_R32_FLOAT;
+            sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+            sv.Texture2D.MipLevels = 1;
+            ok = SUCCEEDED(dev->CreateDepthStencilView(g_gUnderTex, &dv, &g_gUnderDsv)) &&
+                 SUCCEEDED(dev->CreateShaderResourceView(g_gUnderTex, &sv, &g_gUnderSrv));
+        }
+        D3D11_DEPTH_STENCIL_DESC ds = {};
+        ds.DepthEnable = TRUE;
+        ds.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+        ds.DepthFunc = D3D11_COMPARISON_LESS;   // the lowest surface over each cell wins
+        ok = ok && SUCCEEDED(dev->CreateDepthStencilState(&ds, &g_gUnderDss));
         D3D11_RASTERIZER_DESC rd = {};
         rd.FillMode = D3D11_FILL_SOLID;
         rd.CullMode = D3D11_CULL_NONE;
@@ -614,9 +1193,10 @@ struct GroundSaved
 {
     ID3D11ComputeShader* cs;
     ID3D11Buffer* csCb[2];
-    ID3D11ShaderResourceView* csSrv[9];
-    ID3D11UnorderedAccessView* csUav[5];
-    ID3D11SamplerState* csSmp[2];
+    ID3D11ShaderResourceView* csSrv[10];
+    ID3D11UnorderedAccessView* csUav[7];
+    ID3D11SamplerState* csSmp[3];
+    ID3D11Buffer* csCbT[2];   // CS b3 / b5 (terrain tables)
     ID3D11RenderTargetView* rtv[8];
     ID3D11DepthStencilView* dsv;
     ID3D11VertexShader* vs;
@@ -637,25 +1217,45 @@ struct GroundSaved
     UINT sm;
     ID3D11DepthStencilState* dss;
     UINT sref;
+    // Fox binds b2 (cPSScene) as a range of a larger buffer (PSSetConstantBuffers1): keep first / count so the
+    // restore binds the same range, not the buffer's start (amendment 3)
+    ID3D11DeviceContext1* c1;
+    UINT csFirst[2], csNum[2], psFirst[2], psNum[2];
 };
 
 static void ground_save(ID3D11DeviceContext* c, GroundSaved& s)
 {
     memset(&s, 0, sizeof(s));
+    if (FAILED(c->QueryInterface(__uuidof(ID3D11DeviceContext1), (void**)&s.c1)))
+    {
+        s.c1 = NULL;
+    }
     c->CSGetShader(&s.cs, NULL, NULL);
-    c->CSGetConstantBuffers(2, 1, &s.csCb[0]);
-    c->CSGetConstantBuffers(12, 1, &s.csCb[1]);
-    c->CSGetShaderResources(0, 9, s.csSrv);
-    c->CSGetUnorderedAccessViews(0, 5, s.csUav);
-    c->CSGetSamplers(0, 2, s.csSmp);
+    if (s.c1 != NULL)
+    {
+        s.c1->CSGetConstantBuffers1(2, 1, &s.csCb[0], &s.csFirst[0], &s.csNum[0]);
+        s.c1->CSGetConstantBuffers1(12, 1, &s.csCb[1], &s.csFirst[1], &s.csNum[1]);
+        s.c1->PSGetConstantBuffers1(2, 1, &s.psCb[0], &s.psFirst[0], &s.psNum[0]);
+        s.c1->PSGetConstantBuffers1(12, 1, &s.psCb[1], &s.psFirst[1], &s.psNum[1]);
+    }
+    else
+    {
+        c->CSGetConstantBuffers(2, 1, &s.csCb[0]);
+        c->CSGetConstantBuffers(12, 1, &s.csCb[1]);
+        c->PSGetConstantBuffers(2, 1, &s.psCb[0]);
+        c->PSGetConstantBuffers(12, 1, &s.psCb[1]);
+    }
+    c->CSGetShaderResources(0, 10, s.csSrv);
+    c->CSGetUnorderedAccessViews(0, 7, s.csUav);
+    c->CSGetSamplers(0, 3, s.csSmp);
+    c->CSGetConstantBuffers(3, 1, &s.csCbT[0]);
+    c->CSGetConstantBuffers(5, 1, &s.csCbT[1]);
     c->OMGetRenderTargets(8, s.rtv, &s.dsv);
     c->VSGetShader(&s.vs, NULL, NULL);
     c->PSGetShader(&s.ps, NULL, NULL);
     c->GSGetShader(&s.gs, NULL, NULL);
     c->HSGetShader(&s.hs, NULL, NULL);
     c->DSGetShader(&s.ds, NULL, NULL);
-    c->PSGetConstantBuffers(2, 1, &s.psCb[0]);
-    c->PSGetConstantBuffers(12, 1, &s.psCb[1]);
     c->PSGetShaderResources(0, 9, s.psSrv);
     c->PSGetSamplers(0, 2, s.psSmp);
     c->IAGetInputLayout(&s.il);
@@ -669,23 +1269,40 @@ static void ground_save(ID3D11DeviceContext* c, GroundSaved& s)
 
 static void ground_restore(ID3D11DeviceContext* c, GroundSaved& s)
 {
-    ID3D11UnorderedAccessView* nu[5] = {};
-    c->CSSetUnorderedAccessViews(0, 5, nu, NULL);
+    ID3D11UnorderedAccessView* nu[7] = {};
+    c->CSSetUnorderedAccessViews(0, 7, nu, NULL);
     c->CSSetShader(s.cs, NULL, 0);
-    c->CSSetConstantBuffers(2, 1, &s.csCb[0]);
-    c->CSSetConstantBuffers(12, 1, &s.csCb[1]);
-    c->CSSetShaderResources(0, 9, s.csSrv);
-    UINT keep[5] = { (UINT)-1, (UINT)-1, (UINT)-1, (UINT)-1, (UINT)-1 };
-    c->CSSetUnorderedAccessViews(0, 5, s.csUav, keep);
-    c->CSSetSamplers(0, 2, s.csSmp);
+    if (s.c1 != NULL)
+    {
+        // a NULL buffer comes back with count 0, which SetConstantBuffers1 rejects: pass plain NULL ranges then
+        for (int i = 0; i < 2; ++i)
+        {
+            UINT slot = i == 0 ? 2 : 12;
+            if (s.csCb[i] != NULL) s.c1->CSSetConstantBuffers1(slot, 1, &s.csCb[i], &s.csFirst[i], &s.csNum[i]);
+            else c->CSSetConstantBuffers(slot, 1, &s.csCb[i]);
+            if (s.psCb[i] != NULL) s.c1->PSSetConstantBuffers1(slot, 1, &s.psCb[i], &s.psFirst[i], &s.psNum[i]);
+            else c->PSSetConstantBuffers(slot, 1, &s.psCb[i]);
+        }
+    }
+    else
+    {
+        c->CSSetConstantBuffers(2, 1, &s.csCb[0]);
+        c->CSSetConstantBuffers(12, 1, &s.csCb[1]);
+        c->PSSetConstantBuffers(2, 1, &s.psCb[0]);
+        c->PSSetConstantBuffers(12, 1, &s.psCb[1]);
+    }
+    c->CSSetShaderResources(0, 10, s.csSrv);
+    UINT keep[7] = { (UINT)-1, (UINT)-1, (UINT)-1, (UINT)-1, (UINT)-1, (UINT)-1, (UINT)-1 };
+    c->CSSetUnorderedAccessViews(0, 7, s.csUav, keep);
+    c->CSSetSamplers(0, 3, s.csSmp);
+    c->CSSetConstantBuffers(3, 1, &s.csCbT[0]);
+    c->CSSetConstantBuffers(5, 1, &s.csCbT[1]);
     c->OMSetRenderTargets(8, s.rtv, s.dsv);
     c->VSSetShader(s.vs, NULL, 0);
     c->PSSetShader(s.ps, NULL, 0);
     c->GSSetShader(s.gs, NULL, 0);
     c->HSSetShader(s.hs, NULL, 0);
     c->DSSetShader(s.ds, NULL, 0);
-    c->PSSetConstantBuffers(2, 1, &s.psCb[0]);
-    c->PSSetConstantBuffers(12, 1, &s.psCb[1]);
     c->PSSetShaderResources(0, 9, s.psSrv);
     c->PSSetSamplers(0, 2, s.psSmp);
     c->IASetInputLayout(s.il);
@@ -695,9 +1312,11 @@ static void ground_restore(ID3D11DeviceContext* c, GroundSaved& s)
     c->OMSetBlendState(s.bs, s.bf, s.sm);
     c->OMSetDepthStencilState(s.dss, s.sref);
     ground_rel(s.cs);
-    for (int i = 0; i < 2; ++i) { ground_rel(s.csCb[i]); ground_rel(s.psCb[i]); ground_rel(s.csSmp[i]); ground_rel(s.psSmp[i]); }
+    for (int i = 0; i < 2; ++i) { ground_rel(s.csCb[i]); ground_rel(s.psCb[i]); ground_rel(s.csSmp[i]); ground_rel(s.psSmp[i]); ground_rel(s.csCbT[i]); }
+    ground_rel(s.csSmp[2]);
     for (int i = 0; i < 9; ++i) { ground_rel(s.csSrv[i]); ground_rel(s.psSrv[i]); }
-    for (int i = 0; i < 5; ++i) ground_rel(s.csUav[i]);
+    ground_rel(s.csSrv[9]);
+    for (int i = 0; i < 7; ++i) ground_rel(s.csUav[i]);
     for (int i = 0; i < 8; ++i) ground_rel(s.rtv[i]);
     ground_rel(s.dsv);
     ground_rel(s.vs);
@@ -709,35 +1328,36 @@ static void ground_restore(ID3D11DeviceContext* c, GroundSaved& s)
     ground_rel(s.rs);
     ground_rel(s.bs);
     ground_rel(s.dss);
+    ground_rel(s.c1);
+}
+
+// Drop every reference we hold on Fox's own resources (G-buffer views, main depth, material target). Our own
+// textures stay. Called when going idle.
+static void ground_release_fox_refs(void)
+{
+    AcquireSRWLockExclusive(&g_groundLock);
+    for (int i = 0; i < 3; ++i) ground_rel(g_gRtv[i]);
+    for (int i = 0; i < 4; ++i) ground_rel(g_gTerrSrv[i]);
+    ReleaseSRWLockExclusive(&g_groundLock);
+    InterlockedExchange(&g_gTerrSeen, 0);
+    ground_rel(g_gDepthS);
+    ground_rel(g_gStencilS);
+    ground_rel(g_gDepthRes);
+    ground_rel(g_gMatS);
+    ground_rel(g_gMatRes);
 }
 
 // From HookDraw, before Fox's draw: at the camera-velocity draw, run the whole footprint frame.
 static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
 {
-    if (!ground_armed() || !g_groundOn || g_gFailed || orig == NULL || g_gCamVelPs == NULL || t_lastPsCtx != ctx ||
+    if (!ground_armed() || g_gFailed || orig == NULL || g_gCamVelPs == NULL || t_lastPsCtx != ctx ||
         t_lastPs != g_gCamVelPs)
     {
         return;
     }
-    ID3D11Device* dev = NULL;
-    ctx->GetDevice(&dev);
-    if (dev == NULL)
-    {
-        return;
-    }
-    if (!ground_prepare(dev))
-    {
-        dev->Release();
-        return;
-    }
-    // Fox's inputs at this draw: DSV = main depth, PS t3 = object velocity, PS b2 = cPSScene
-    ID3D11RenderTargetView* curRtv = NULL;
-    ID3D11DepthStencilView* dsv = NULL;
-    ID3D11ShaderResourceView* objVel = NULL;
+    // Fox's scene constants at this draw: PS b2 = cPSScene (a range of a larger buffer)
     ID3D11Buffer* scene = NULL;
     UINT sFirst = 0, sNum = 0;
-    ctx->OMGetRenderTargets(1, &curRtv, &dsv);
-    ctx->PSGetShaderResources(3, 1, &objVel);
     ID3D11DeviceContext1* c1 = NULL;
     if (SUCCEEDED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), (void**)&c1)) && c1 != NULL)
     {
@@ -748,6 +1368,66 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
     {
         ctx->PSGetConstantBuffers(2, 1, &scene);
     }
+    // idle: switched off in the menu, or the camera is up in the ACC (amendment 3). Eye = cPSScene r[80..82], the
+    // same source the DLAA camera-cut check uses; unknown eye = not idle.
+    int idle = !g_groundOn;
+    float eyeY = 0.0f;
+    if (!idle && g_gIdleAbove > 0.0f && scene != NULL && sFirst == 0)
+    {
+        float r[kSceneCbBytes / 4];
+        if (load_scene_upload(ctx, scene, r) || load_scene_upload_any(scene, r))
+        {
+            eyeY = r[81];
+            idle = eyeY > g_gIdleAbove;
+        }
+    }
+    if (idle != g_gIdle)
+    {
+        if (idle)
+        {
+            ground_release_fox_refs();
+        }
+        g_gIdle = idle;
+        char line[160];
+        sprintf_s(line, sizeof(line), idle ? "mgsvcs_core: ground idle (%s, eye y %.0f m): Fox's targets released"
+            : "mgsvcs_core: ground active again (%s, eye y %.0f m)", g_groundOn ? "camera height" : "switched off", eyeY);
+        log_core(line);
+    }
+    if (idle)
+    {
+        ground_rel(scene);
+        InterlockedExchange(&g_gTessLive, 0);
+        InterlockedExchange(&g_gGrassLive, 0);
+        InterlockedExchange(&g_gUnderLive, 0);
+        return;
+    }
+    ID3D11Device* dev = NULL;
+    ctx->GetDevice(&dev);
+    if (dev == NULL)
+    {
+        ground_rel(scene);
+        InterlockedExchange(&g_gTessLive, 0);
+        InterlockedExchange(&g_gGrassLive, 0);
+        InterlockedExchange(&g_gUnderLive, 0);
+        return;
+    }
+    if (!ground_prepare(dev))
+    {
+        ground_rel(scene);
+        dev->Release();
+        InterlockedExchange(&g_gTessLive, 0);
+        InterlockedExchange(&g_gGrassLive, 0);
+        InterlockedExchange(&g_gUnderLive, 0);
+        return;
+    }
+    LONG nextLive = 0;
+    LONG nextGrass = 0;
+    // Fox's other inputs at this draw: DSV = main depth, PS t3 = object velocity
+    ID3D11RenderTargetView* curRtv = NULL;
+    ID3D11DepthStencilView* dsv = NULL;
+    ID3D11ShaderResourceView* objVel = NULL;
+    ctx->OMGetRenderTargets(1, &curRtv, &dsv);
+    ctx->PSGetShaderResources(3, 1, &objVel);
     ID3D11RenderTargetView* gb[3] = { NULL, NULL, NULL };
     AcquireSRWLockShared(&g_groundLock);
     for (int i = 0; i < 3; ++i)
@@ -832,6 +1512,54 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
         LONG roads = InterlockedExchange(&g_gRoadDraws, 0);
         p.g5[0] = g_gSoftRoad;
         p.g5[1] = (roads > 0 && g_gRoadSrv != NULL) ? 1.0f : 0.0f;   // the road mask was drawn this frame
+        // real depth (amendment 4): stages ready + the switch on -> the next frame's terrain goes through them
+        if (g_gTess && ground_tess_prepare(dev) && g_gPrintF.s != NULL && g_gTiles.s != NULL)
+        {
+            nextLive = 1;
+            p.g2[3] = 0.0f;   // the geometry has the depth now: no parallax march in the decal
+        }
+        p.g5[2] = nextLive ? 1.0f : 0.0f;
+        p.g5[3] = g_gTessEdge;
+        // grass bend (ADR-0051): our grass VS compiled once the switch is on; latched for the next frame
+        if (g_gGrass && g_gGrassVs == NULL && !g_gGrassFailed)
+        {
+            static const D3D_SHADER_MACRO gm[] = { { "GRASS_BEND", "1" }, { NULL, NULL } };
+            ID3DBlob* gb = water_compile_entry("ground_grass_vs.hlsl", "vs_5_0", gm, "vs_main");
+            g_inCreateMagenta = 1;
+            if (gb != NULL) dev->CreateVertexShader(gb->GetBufferPointer(), gb->GetBufferSize(), NULL, &g_gGrassVs);
+            g_inCreateMagenta = 0;
+            if (gb != NULL) gb->Release();
+            g_gGrassFailed = g_gGrassVs == NULL;
+            log_core(g_gGrassVs != NULL ? "mgsvcs_core: ground grass bend ready" : "mgsvcs_core: ground grass bend FAILED to compile");
+        }
+        nextGrass = g_gGrass && g_gGrassVs != NULL;
+        // amendment 6: contact from below, when this frame's map was drawn
+        LONG under = InterlockedExchange(&g_gUnderDraws, 0);
+        // `frame` was just incremented: the map of this frame was prepared under frame - 1
+        int underNow = g_gUnderLive && under > 0 && g_gUnderPrepFrame == frame - 1 && g_gUnderSrv != NULL;
+        p.g8[0] = underNow ? 1.0f : 0.0f;
+        p.g8[1] = g_gUnderOrigin[0];
+        p.g8[2] = g_gUnderOrigin[1];
+        p.g8[3] = g_gUnderOrigin[2];
+        if ((now - g_gUnderLogT) > 30.0 && g_gUnder)
+        {
+            g_gUnderLogT = now;
+            char line[200];
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ground contact from below: %ld model draws replayed this frame, "
+                "%ld in all, map %s", (long)under, (long)g_gUnderTotal, underNow ? "used" : "not used (no camera copy / no draws)");
+            log_core(line);
+        }
+        // amendment 5: low bodies, rain, terrain layer tables
+        p.g7[0] = g_gLieHeight;
+        p.g7[1] = g_gLiePress;
+        p.g7[2] = g_waterRainLevel < 0.0f ? 0.0f : (g_waterRainLevel > 1.0f ? 1.0f : g_waterRainLevel);
+        AcquireSRWLockShared(&g_groundLock);
+        int terrOk = g_gTerrSeen && g_gTerrSrv[0] != NULL && g_gTerrSrv[1] != NULL && g_gTerrSrv[2] != NULL && g_gTerrSrv[3] != NULL;
+        ReleaseSRWLockShared(&g_groundLock);
+        p.g7[3] = (g_gLayers && terrOk) ? 1.0f : 0.0f;
+        memcpy(p.layAfgh, g_gLayerAfgh, sizeof(p.layAfgh));
+        memcpy(p.layMafr, g_gLayerMafr, sizeof(p.layMafr));
+        p.g6[0] = g_gGrassAngle; p.g6[1] = g_gGrassRadius; p.g6[2] = nextGrass ? 1.0f : 0.0f; p.g6[3] = g_gGrassRecover;
         p.g4[0] = (float)dd.Width; p.g4[1] = (float)dd.Height; p.g4[2] = 1.0f / dd.Width; p.g4[3] = 1.0f / dd.Height;
         memcpy(p.soft, g_gSoftExtra, sizeof(p.soft));
         p.soft[20] = g_gSoftSand;
@@ -843,28 +1571,7 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
         D3D11_BOX box = { sFirst * 16, 0, 0, sFirst * 16 + 480, 1, 1 };
         ctx->CopySubresourceRegion(g_gScene, 0, 0, 0, 0, scene, 0, &box);
 
-        // compute: reset -> contact -> cell
-        ID3D11Buffer* cbs[1] = { g_gScene };
-        ctx->CSSetConstantBuffers(2, 1, cbs);
-        ctx->CSSetConstantBuffers(12, 1, &g_gCb);
-        ID3D11ShaderResourceView* in[9] = { g_gDepthS, p.g5[1] > 0.0f ? g_gRoadSrv : NULL, objVel, NULL, NULL, NULL, NULL, NULL, g_gMatS };
-        ID3D11ShaderResourceView* none[9] = {};
-        ID3D11UnorderedAccessView* uav[5] = { g_gGround.u, g_gPrint.u, g_gMeta.u, g_gPrintF.u, g_gTiles.u };
-        ID3D11UnorderedAccessView* nu[5] = {};
-        ctx->CSSetShaderResources(0, 9, in);
-        ctx->CSSetUnorderedAccessViews(0, 5, uav, NULL);
-        ctx->CSSetShader(g_gCs[0], NULL, 0);
-        ctx->Dispatch(GROUND_GN / 8, GROUND_GN / 8, 1);
-        ctx->CSSetShader(g_gCs[1], NULL, 0);
-        ctx->Dispatch((dd.Width + 7) / 8, (dd.Height + 7) / 8, 1);
-        const UINT zero4[4] = { 0, 0, 0, 0 };
-        ctx->ClearUnorderedAccessViewUint(g_gTiles.u, zero4);
-        ctx->CSSetShader(g_gCs[2], NULL, 0);
-        ctx->Dispatch(GROUND_GN / 8, GROUND_GN / 8, 1);
-        ctx->CSSetUnorderedAccessViews(0, 5, nu, NULL);
-        ctx->CSSetShaderResources(0, 9, none);
-
-        // decal into Fox's G-buffer RT0 / RT1, from copies of both
+        // G-buffer copies first: the contact pass reads the normals (low bodies), the decal both
         ID3D11Resource* r0 = NULL;
         ID3D11Resource* r1 = NULL;
         gb[0]->GetResource(&r0);
@@ -873,6 +1580,48 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
         ctx->CopyResource(g_gNrmCopy, r1);
         ground_rel(r0);
         ground_rel(r1);
+
+        // compute: reset -> contact -> cell
+        ID3D11Buffer* cbs[1] = { g_gScene };
+        ctx->CSSetConstantBuffers(2, 1, cbs);
+        ctx->CSSetConstantBuffers(12, 1, &g_gCb);
+        ctx->CSSetConstantBuffers(3, 1, &g_gTerrPsCb);
+        ctx->CSSetConstantBuffers(5, 1, &g_gTerrVsCb);
+        ctx->CSSetSamplers(0, 3, g_gSmp);
+        ID3D11ShaderResourceView* terr[4] = {};
+        AcquireSRWLockShared(&g_groundLock);
+        for (int k = 0; k < 4; ++k)
+        {
+            terr[k] = p.g7[3] > 0.0f ? g_gTerrSrv[k] : NULL;
+            if (terr[k] != NULL) terr[k]->AddRef();
+        }
+        ReleaseSRWLockShared(&g_groundLock);
+        ID3D11ShaderResourceView* in[10] = { g_gDepthS, p.g5[1] > 0.0f ? g_gRoadSrv : NULL, objVel, g_gNrmCopyS, terr[0], terr[1],
+            terr[2], terr[3], g_gMatS, p.g8[0] > 0.0f ? g_gUnderSrv : NULL };
+        ID3D11ShaderResourceView* none[10] = {};
+        ID3D11UnorderedAccessView* uav[7] = { g_gGround.u, g_gPrint.u, g_gMeta.u, g_gPrintF.u, g_gTiles.u, g_gTrample.u,
+            g_gTrampleF.u };
+        ID3D11UnorderedAccessView* nu[7] = {};
+        ctx->CSSetShaderResources(0, 10, in);
+        ctx->CSSetUnorderedAccessViews(0, 7, uav, NULL);
+        ctx->CSSetShader(g_gCs[0], NULL, 0);
+        ctx->Dispatch(GROUND_GN / 8, GROUND_GN / 8, 1);
+        ctx->CSSetShader(g_gCs[1], NULL, 0);
+        ctx->Dispatch((dd.Width + 7) / 8, (dd.Height + 7) / 8, 1);
+        if (p.g8[0] > 0.0f)
+        {
+            ctx->CSSetShader(g_gCs[3], NULL, 0);
+            ctx->Dispatch(GROUND_UNDER_N / 8, GROUND_UNDER_N / 8, 1);
+        }
+        const UINT zero4[4] = { 0, 0, 0, 0 };
+        ctx->ClearUnorderedAccessViewUint(g_gTiles.u, zero4);
+        ctx->CSSetShader(g_gCs[2], NULL, 0);
+        ctx->Dispatch(GROUND_GN / 8, GROUND_GN / 8, 1);
+        ctx->CSSetUnorderedAccessViews(0, 7, nu, NULL);
+        ctx->CSSetShaderResources(0, 10, none);
+        for (int k = 0; k < 4; ++k) ground_rel(terr[k]);
+
+        // decal into Fox's G-buffer RT0 / RT1, from the copies taken above
         ID3D11RenderTargetView* outs[2] = { gb[0], gb[1] };
         ctx->OMSetRenderTargets(2, outs, NULL);
         ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
@@ -933,6 +1682,9 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
     ground_rel(depthRes);
     for (int i = 0; i < 3; ++i) ground_rel(gb[i]);
     dev->Release();
+    InterlockedExchange(&g_gTessLive, nextLive);   // the next frame's terrain draws: all ours or all Fox's
+    InterlockedExchange(&g_gGrassLive, nextGrass);
+    InterlockedExchange(&g_gUnderLive, (g_gUnder && g_gReady && g_gUnderDsv != NULL && !g_gIdle) ? 1 : 0);
 }
 
 static void ground_menu_section(void)
@@ -961,7 +1713,65 @@ static void ground_menu_section(void)
     ImGui::SliderFloat("Rim##ground", &g_gRim, 0.0f, 1.5f, "%.2f");
     ImGui::SliderFloat("Compacted colour##ground", &g_gCompact, 0.5f, 1.0f, "%.2f");
     ImGui::SliderFloat("Prints last (s)##ground", &g_gFade, 10.0f, 1200.0f, "%.0f");
+    bool under = g_gUnder != 0;
+    if (ImGui::Checkbox("Contact from below (3D)##ground", &under))
+    {
+        g_gUnder = under ? 1 : 0;
+    }
+    menu_help("Every moving model (Snake, soldiers, animals, vehicles) is also drawn from under the ground, so prints get "
+        "the real sole, hoof, tyre or body shape and appear even where the camera cannot see the feet (grass, behind "
+        "Snake). Off: prints from what the camera sees.");
+    if (g_gUnder)
+    {
+        ImGui::TextDisabled("%ld model draws so far", (long)g_gUnderTotal);
+    }
+    ImGui::SliderFloat("Crawling / lying bodies press##ground", &g_gLiePress, 0.0f, 1.0f, "%.2f");
+    menu_help("A crawling or lying body (its back up to the height below) presses a whole trough, not only its outline. "
+        "0 = off.");
+    ImGui::SliderFloat("Body height (m)##ground_lie", &g_gLieHeight, 0.2f, 0.8f, "%.2f");
+    bool tess = g_gTess != 0;
+    if (ImGui::Checkbox("Real depth (tessellation)##ground", &tess))
+    {
+        g_gTess = tess ? 1 : 0;
+    }
+    menu_help("The ground itself is split into small triangles where there are prints, so the dents have real depth: "
+        "they cast shadows, Snake's feet sink in, and they hold up seen along the ground. Only near you and only where "
+        "something was pressed; the rest of the terrain is Fox's. Turns on from the next frame.");
+    bool grass = g_gGrass != 0;
+    if (ImGui::Checkbox("Grass bends and stays flattened##ground", &grass))
+    {
+        g_gGrass = grass ? 1 : 0;
+    }
+    menu_help("Grass leans away from legs, hooves and wheels moving through it and stays pressed where something "
+        "passed or lay, then slowly rises again. Uses the same contact map as the prints.");
+    if (g_gGrass)
+    {
+        ImGui::SliderFloat("Flattened up to (rad)##grass", &g_gGrassAngle, 0.2f, 1.5f, "%.2f");
+        ImGui::SliderFloat("Rises again in (s)##grass", &g_gGrassRecover, 3.0f, 300.0f, "%.0f");
+        ImGui::TextDisabled(g_gGrassFailed ? "Grass shader failed to load: see mgsvcs_core.log." : "%ld grass draws bent so far",
+            (long)g_gGrassDraws);
+    }
+    if (g_gTess)
+    {
+        ImGui::SliderFloat("Detail (m)##ground_tess", &g_gTessEdge, 0.02f, 0.15f, "%.3f");
+        if (g_gTessFailed)
+        {
+            ImGui::TextDisabled("Tessellation shaders failed to load: see mgsvcs_core.log.");
+        }
+        else
+        {
+            ImGui::TextDisabled("%ld terrain draws through it so far", (long)g_gTessDraws);
+        }
+    }
     ImGui::SeparatorText("How soft each ground is (0 = no prints)");
+    bool layers = g_gLayers != 0;
+    if (ImGui::Checkbox("Ground types from the terrain layers (sand, mud, rock)##ground", &layers))
+    {
+        g_gLayers = layers ? 1 : 0;
+    }
+    menu_help("Reads which of the map's terrain textures is on top at each spot (as Fox's terrain shader does): mud prints "
+        "deeper and darker than dry earth, sand deeper than gravel, bare rock and stones take none. Afghanistan and Africa "
+        "tables in mgsvcs.ini (layers_afgh / layers_mafr, 16 values, +2 = mud). Off: the coarse classes below.");
     ImGui::SliderFloat("Sand / dusty dirt##ground", &g_gSoftSand, 0.0f, 1.0f, "%.2f");
     ImGui::SliderFloat("Soil / earth / mud##ground", &g_gSoftSoil, 0.0f, 1.0f, "%.2f");
     ImGui::SliderFloat("Grass##ground", &g_gSoftGrass, 0.0f, 1.0f, "%.2f");

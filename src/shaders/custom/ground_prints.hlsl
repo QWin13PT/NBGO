@@ -32,7 +32,9 @@
 #define TN (GN / TILE)
 
 // meta bits
-#define M_TAG       0x00FFFFFFu
+#define M_TAG       0x003FFFFFu   // world cell >> 11, 11 bits per axis (a 100 km world before tags repeat)
+#define M_MUD       (1u << 23)   // the cell's ground is mud (terrain layer table): deeper, darker prints
+#define M_UFREE     (1u << 22)   // seen from below with nothing low over it (contact from below may print here)
 #define M_FREE      (1u << 24)   // ground seen free (sticky until the texel is reset)
 #define M_DYN_NOW   (1u << 25)   // something moving stands on / just above this cell this frame
 #define M_DYN_PREV  (1u << 26)
@@ -67,7 +69,12 @@ cbuffer cGround : register(b12)
     float4 g2;   // x rim, y bump gain, z compacted albedo, w parallax steps
     float4 g3;   // x debug view, y ground test (0 softness per material index, 1 any static surface), z block height (m), w decal on
     float4 g4;   // xy screen size, zw 1 / size
-    float4 g5;   // x softness under Fox's terrain decals (roads), y road mask valid
+    float4 g5;   // x softness under Fox's terrain decals (roads), y road mask valid, z tessellation live, w edge (m)
+    float4 g6;   // grass bend (ground_grass_vs.hlsl): x max angle (rad), y sample radius (m), z on, w recovery (s)
+    float4 g7;   // x low-body height (m), y low-body press, z rain level (0..1), w terrain layer tables on
+    float4 g8;   // contact from below (amendment 6): x live, yz window origin cell (x, z), w lowest height (m)
+    float4 g_layerAfgh[4];   // softness per terrain layer, Afghanistan atlas (FINDINGS "Terrain layers"); +2 = mud
+    float4 g_layerMafr[4];   // the same for Africa
     float4 g_soft[64];     // ground test 0: softness per G-buffer material index (256 values, 0 = not ground)
 };
 
@@ -180,14 +187,82 @@ int2 WinLo(float3 eye)
 
 uint TagOf(int2 worldCell)
 {
-    uint2 hi = uint2(worldCell >> GN_LOG2) & 0xFFFu;
-    return hi.x | (hi.y << 12);
+    uint2 hi = uint2(worldCell >> GN_LOG2) & 0x7FFu;
+    return hi.x | (hi.y << 11);
 }
 
 int2 WorldCellOfTexel(int2 t, int2 lo)
 {
     return lo + ((t - lo) & GMASK);
 }
+
+// ---------------------------------------------------------------- terrain layers (ADR-0043 amendment 5)
+// Fox's terrain pixel shader picks, per pixel, the strongest of four layers from its select map (4 layer ids per
+// texel) and weight map (FINDINGS "Terrain layers"); the same rule here, from copies of its tables taken at a terrain
+// draw. The layer then indexes a per-map table (sand, mud, rock ...) instead of the coarse G-buffer class.
+#if defined(GROUND_CS)
+cbuffer cTerrainPs : register(b3)    // copy of Fox's terrain cPSMaterial: [0] tiles / atlas tile, [1].xy offset, [3].xy tile map size
+{
+    float4 g_tm[4];
+};
+cbuffer cTerrainVs : register(b5)    // copy of Fox's terrain cVSObject: localParam[1] scale, [2] offset (rows 10, 11)
+{
+    float4 g_tvo[13];
+};
+Texture2D<float4> t_tileMap   : register(t4);
+Texture2D<float4> t_weightMap : register(t5);
+Texture2D<float4> t_selectMap : register(t6);
+Texture2D<float4> t_layerIdx  : register(t7);   // 16 x 1: layer -> G-buffer material index (R)
+SamplerState s_pointWrap : register(s2);
+
+// Dominant layer at a world point, -1 when the map is unknown. Map: layer 0's class is 20 in Afghanistan, 21 in Africa.
+int TerrainLayer(float2 xz, out int map)
+{
+    map = -1;
+    float cls0 = round(t_layerIdx.Load(int3(0, 0, 0)).r * 255.0);
+    map = cls0 == 20.0 ? 0 : (cls0 == 21.0 ? 1 : -1);
+    if (map < 0 || g_tvo[10].x == 0.0 || g_tvo[10].z == 0.0)
+    {
+        return -1;
+    }
+    float2 p = (xz - g_tvo[11].xz) / g_tvo[10].xz;      // map uv, as Fox's VS outputs it
+    float2 snap = floor(p * g_tm[3].xy) / g_tm[3].xy;
+    float3 tile = floor(t_tileMap.SampleLevel(s_pointWrap, snap, 0).xyz * 255.4);
+    float2 a = frac(p * g_tm[0].xy * exp2(-tile.z)) + tile.xy;
+    a = a * g_tm[0].zw + g_tm[1].xy;
+    float4 ids = floor(t_selectMap.SampleLevel(s_pointWrap, p, 0) * 255.4);
+    float4 w = floor(t_weightMap.SampleLevel(s_linearWrap, a, 0) * 256.0);
+    float4 key = w + ids / 256.0;                       // weight, then layer id breaks ties
+    float best = max(max(key.x, key.y), max(key.z, key.w));
+    return (int)round(frac(best) * 256.0);
+}
+
+// Softness from the layer table (+2 encodes mud), or -1 to keep the class softness. Only for terrain pixels: Fox
+// writes table[dominant layer] as the G-buffer class of a terrain pixel, so a pixel whose class differs (a rock or a
+// cliff model sharing class 19 on top of sand) is not terrain and keeps its class softness (tests/terrain_layer_check.py:
+// 99.98 % agreement where Fox's class is not 19; the 19 misses are rock models).
+float LayerSoftness(float2 xz, uint gidx, out bool mud)
+{
+    mud = false;
+    if (g7.w < 0.5)
+    {
+        return -1.0;
+    }
+    int map;
+    int layer = TerrainLayer(xz, map);
+    if (layer < 0 || layer > 15)
+    {
+        return -1.0;
+    }
+    if ((uint)round(t_layerIdx.Load(int3(layer, 0, 0)).r * 255.0) != gidx)
+    {
+        return -1.0;   // not terrain (or another layer won at a blend edge): the class decides
+    }
+    float v = map == 0 ? g_layerAfgh[layer >> 2][layer & 3] : g_layerMafr[layer >> 2][layer & 3];
+    mud = v >= 2.0;
+    return mud ? v - 2.0 : v;
+}
+#endif
 
 // Softness of a static ground pixel (0 = not deformable ground). Terrain writes the material index of its dominant
 // layer (inMaterialIndicesTexture, FINDINGS "Terrain layers"): 20 sand / dirt, 21 soil, 19 rock / stones, 42 grass.
@@ -216,11 +291,18 @@ bool StaticGround(uint2 px, float d, bool dyn)
 }
 
 #if defined(GROUND_CS)
+Texture2D<float4> t_normalCs : register(t3);   // copy of G-buffer RT1 (view normal), for the low-body test
+Texture2D<float>  t_under    : register(t9);   // contact from below: lowest moving surface per cell, (y - g8.w) / kUnderRange
+static const float kUnderRange = 60.0;          // m of height the from-below map covers (mgsvcs_ground.h GROUND_UNDER_RANGE)
+static const float kMudDepth = 1.5;            // mud prints this much deeper than the same softness elsewhere
+static const float kRainSoften = 0.4;          // softness x (1 + this x rain level)
 RWTexture2D<float> u_ground : register(u0);   // ground height (world y) of the cell
 RWTexture2D<uint>  u_print  : register(u1);   // print depth (m) as asuint: atomic max on positive floats
 RWTexture2D<uint>  u_meta   : register(u2);
 RWTexture2D<float> u_printF : register(u3);   // cell_main: filterable copy
 RWTexture2D<uint>  u_tiles  : register(u4);   // cell_main: tile activity (cleared by the plugin first)
+RWTexture2D<uint>  u_trample  : register(u5);   // grass bend (ADR-0051): how pressed the cell is, 0..1 as asuint (atomic max)
+RWTexture2D<float> u_trampleF : register(u6);   // cell_main: filterable copy for the grass vertex shader
 
 [numthreads(8, 8, 1)]
 void reset_main(uint3 id : SV_DispatchThreadID)
@@ -232,6 +314,7 @@ void reset_main(uint3 id : SV_DispatchThreadID)
         u_meta[t] = tag;
         u_print[t] = 0u;
         u_ground[t] = 0.0;
+        u_trample[t] = 0u;
     }
 }
 
@@ -257,12 +340,25 @@ void contact_main(uint3 id : SV_DispatchThreadID)
     bool dyn = t_objVel.Load(int3(px, 0)).r > 0.5;
     int2 t = int2(floor(p.xz / g0.x)) & GMASK;
     float soft = GroundSoftness(px, d, dyn);
+    bool mud = false;
+    if (soft > 0.0)
+    {
+        // terrain layer table (amendment 5): replaces the coarse class where the map is known (roads stay as the mask
+        // set them: never softer than the class result under a road)
+        float ls = LayerSoftness(p.xz, (uint)round(t_mat.Load(int3(px, 0)).b * 255.0), mud);
+        if (ls >= 0.0)
+        {
+            soft = (g5.y > 0.5 && t_road.Load(int3(px, 0)).a > 0.01) ? min(soft, ls) : ls;
+        }
+        // rain softens soil, sand and mud
+        soft = saturate(soft * (1.0 + kRainSoften * g7.z));
+    }
     if (soft > 0.0)
     {
         uint level = clamp((uint)round(soft * 7.0), 1u, 7u);
-        u_ground[t] = p.y;
-        InterlockedAnd(u_meta[t], ~M_SOFT);
-        InterlockedOr(u_meta[t], M_GND_NOW | (level << M_SOFT_SHIFT));
+        u_ground[t] = p.y + (g5.z > 0.5 ? asfloat(u_print[t]) : 0.0);   // undo our own dent (tessellation live)
+        InterlockedAnd(u_meta[t], ~(M_SOFT | M_MUD));
+        InterlockedOr(u_meta[t], M_GND_NOW | (level << M_SOFT_SHIFT) | (mud ? M_MUD : 0u));
         return;
     }
     if (!dyn)
@@ -276,12 +372,118 @@ void contact_main(uint3 id : SV_DispatchThreadID)
     {
         InterlockedOr(u_meta[t], M_DYN_NOW);   // blocks "seen free" for this cell this frame and the next
     }
+    // Grass bend (ADR-0051): a body part below the block height that moves (object motion > 0.75 px, Fox's 8-bit or
+    // float velocity: ba = 0.5 + motion / 128), or stands on ground seen free, presses the grass round it: a 30 cm
+    // disc, strongest at the leg. Wind-swayed trunks barely move at their base and never stand on free ground.
+    if (g6.z > 0.5 && known && h > -g1.y && h < g3.z)
+    {
+        float2 mv = (t_objVel.Load(int3(px, 0)).ba - 0.5) * 128.0;
+        bool moving = dot(mv, mv) > 0.5625;
+        if (moving || ((m & M_FREE) != 0u && h < g1.x))
+        {
+            float strength = 1.0 - 0.5 * saturate(h / max(g3.z, 0.01));
+            [unroll]
+            for (int dz = -2; dz <= 2; ++dz)
+            {
+                [unroll]
+                for (int dx = -2; dx <= 2; ++dx)
+                {
+                    float r = length(float2(dx, dz)) / 2.83;
+                    uint dummy;
+                    InterlockedMax(u_trample[(t + int2(dx, dz) * 3) & GMASK], asuint(strength * (1.0 - 0.6 * r)), dummy);
+                }
+            }
+        }
+    }
     float cellSoft = (float)((m & M_SOFT) >> M_SOFT_SHIFT) / 7.0;
+    float deep = (m & M_MUD) != 0u ? kMudDepth : 1.0;
+    if (g8.x > 0.5)
+    {
+        return;   // contact from below draws the prints (under_main)
+    }
     if (known && (m & M_FREE) != 0u && cellSoft > 0.0 && h > -g1.y && h < g1.x)
     {
         float press = saturate((g1.x - h) / (0.5 * g1.x)) * cellSoft;
         uint dummy;
-        InterlockedMax(u_print[t], asuint(press * g1.z), dummy);
+        InterlockedMax(u_print[t], asuint(press * g1.z * deep), dummy);
+    }
+    // Low bodies (amendment 5): a crawling or lying body shows its back 20-40 cm up, so only its outline would reach
+    // the contact band. Surfaces that face up (world normal y > 0.5) below g7.x press the ground under them, softer
+    // than a foot (weight spread). A standing leg faces sideways and adds nothing.
+    else if (known && (m & M_FREE) != 0u && cellSoft > 0.0 && h >= g1.x && h < g7.x)
+    {
+        float3 nW = ViewDirToWorld(DecodeNormal(t_normalCs.Load(int3(px, 0)).xyz));
+        if (nW.y > 0.5)
+        {
+            float press = saturate((g7.x - h) / (0.5 * g7.x)) * cellSoft * g7.y;
+            uint dummy;
+            InterlockedMax(u_print[t], asuint(press * g1.z * deep), dummy);
+        }
+    }
+}
+
+// Contact from below (amendment 6): Fox's object-velocity draws (every moving animated model with its current bones)
+// replayed with an orthographic camera looking up from under the ground (mgsvcs_ground.h ground_under_replay); each
+// texel of t_under is one contact cell, holding the lowest moving surface above it. A surface within the contact height
+// of the recorded ground presses the cell: true sole, hoof, tyre and body shapes, whatever the camera sees. A cell takes
+// prints only after it was seen from below with nothing low over it (a tree trunk never is), as on screen.
+[numthreads(8, 8, 1)]
+void under_main(uint3 id : SV_DispatchThreadID)
+{
+    if (g8.x < 0.5)
+    {
+        return;
+    }
+    int2 cell = int2(g8.y, g8.z) + int2(id.xy);
+    int2 t = cell & GMASK;
+    uint m = u_meta[t];
+    if ((m & M_TAG) != TagOf(cell))
+    {
+        return;
+    }
+    float d = t_under.Load(int3(id.xy, 0));
+    if (d >= 1.0)
+    {
+        InterlockedOr(u_meta[t], M_UFREE);
+        return;
+    }
+    if ((m & M_GND_KNOWN) == 0u)
+    {
+        return;   // ground never seen: no reference height
+    }
+    float h = g8.w + d * kUnderRange - u_ground[t];
+    if (h > g3.z)
+    {
+        InterlockedOr(u_meta[t], M_UFREE);   // only high things over it (a canopy, a torso): free underneath
+        return;
+    }
+    if ((m & M_UFREE) == 0u)
+    {
+        return;
+    }
+    // grass: anything low over the cell presses it (a 30 cm disc as on screen)
+    if (g6.z > 0.5 && h > -g1.y)
+    {
+        float strength = 1.0 - 0.5 * saturate(h / max(g3.z, 0.01));
+        [unroll]
+        for (int dz = -2; dz <= 2; ++dz)
+        {
+            [unroll]
+            for (int dx = -2; dx <= 2; ++dx)
+            {
+                float r = length(float2(dx, dz)) / 2.83;
+                uint dummy;
+                InterlockedMax(u_trample[(t + int2(dx, dz) * 3) & GMASK], asuint(strength * (1.0 - 0.6 * r)), dummy);
+            }
+        }
+    }
+    float cellSoft = (float)((m & M_SOFT) >> M_SOFT_SHIFT) / 7.0;
+    if (cellSoft > 0.0 && h > -g1.y && h < g1.x)
+    {
+        float deep = (m & M_MUD) != 0u ? kMudDepth : 1.0;
+        float press = saturate((g1.x - h) / (0.5 * g1.x)) * cellSoft;
+        uint dummy;
+        InterlockedMax(u_print[t], asuint(press * g1.z * deep), dummy);
     }
 }
 
@@ -309,6 +511,15 @@ void cell_main(uint3 id : SV_DispatchThreadID)
         u_print[t] = asuint(pd);
     }
     u_printF[t] = pd;
+    // grass bend: the pressed grass rises again over g6.w seconds
+    float tr = asfloat(u_trample[t]);
+    if (tr > 0.0)
+    {
+        tr *= exp(-g0.z / max(g6.w, 1.0));
+        tr = tr < 1e-3 ? 0.0 : tr;
+        u_trample[t] = asuint(tr);
+    }
+    u_trampleF[t] = tr;
     if (pd > 0.0)
     {
         uint dummy;
@@ -318,6 +529,8 @@ void cell_main(uint3 id : SV_DispatchThreadID)
 #endif   // GROUND_CS
 
 #if defined(GROUND_PS)
+static const float kMudDarken = 0.8;    // mud prints: extra albedo multiplier at the bottom
+static const float kRainDarken = 0.15;  // rain: up to this much darker in prints
 // ---------------------------------------------------------------- decal
 struct VsOut
 {
@@ -481,7 +694,11 @@ PsOut ps_main(VsOut i)
     float3 nOut = normalize(nF + tilt * g2.y);
     float depthHere = saturate(PrintAt(hit) / max(g1.z, 1e-4));
 
-    o.albedo = float4(albH.rgb * lerp(1.0, g2.z, depthHere), albH.a);
+    // mud (cell flag) and rain darken the pressed soil further (wet, compacted)
+    int2 tc = int2(floor(hit / g0.x)) & GMASK;
+    bool mudCell = (t_metaR.Load(int3(tc, 0)) & M_MUD) != 0u;
+    float compact = g2.z * (mudCell ? kMudDarken : 1.0) * (1.0 - kRainDarken * g7.z);
+    o.albedo = float4(albH.rgb * lerp(1.0, compact, depthHere), albH.a);
     o.normal = float4(EncodeNormal(WorldDirToView(nOut)), nrmH.a);
     if (dbg == 1)
     {
