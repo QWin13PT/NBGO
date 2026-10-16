@@ -443,6 +443,7 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "river3_fine_ripples", &g_river3FineRipples, 0.0f },
     { "water", "river3_standing_waves", &g_river3Standing, 0.0f },
     { "water", "river3_v_wakes", &g_river3VWake, 0.0f },
+    { "water", "river3_plant_foam", &g_river3PlantFoam, 0.0f },
     { "water", "river3_v_wake_speed", &g_river3VWakeSpeed, 0.0f },
     { "water", "river3_flow_stretch", &g_river3FlowStretch, 0.0f },
     { "water", "river3_flow_phase", &g_river3FlowPhase, 0.0f },
@@ -495,6 +496,7 @@ static MenuIntSetting g_menuInts[] = {
     { "water", "river3_flow_layer", &g_river3Layer, 0 },
     { "water", "river3_soft_shadow", &g_river3SoftShadow, 0 },
     { "water", "river3_model_rivers", &g_waterRiverModels, 0 },
+    { "water", "river3_soft_plants", &g_river3SoftPlants, 0 },
     { "water", "caustics_light", &g_waterCausticLight, 0 },
     { "water", "caustics_river_sync", &g_waterCaRiverSync, 0 },
     { "water", "caustics_river_waves", &g_waterCaRiverWaves, 0 },
@@ -1914,6 +1916,19 @@ static void menu_draw_ui(void)
                         ImGui::SliderFloat("Surface deformation (rocks, legs)##water", &g_river3Slope, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Ripples (waves from bodies)##water", &g_river3Ripples, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Fine ripples (rings round the legs, 4 cm)##water", &g_river3FineRipples, 0.0f, 16.0f, "%.1f");
+                        {
+                            bool sp = g_river3SoftPlants != 0;
+                            if (ImGui::Checkbox("Plants in the water are soft (no ripples, little foam)##water", &sp))
+                            {
+                                g_river3SoftPlants = sp ? 1 : 0;
+                            }
+                            menu_help("Grass, reeds and foliage standing in the river let the water flow through them: they make no ripples, "
+                                "waves or wakes, and only a little foam where the current combs through them. Off = they count as rocks.");
+                            if (g_river3SoftPlants)
+                            {
+                                ImGui::SliderFloat("Foam through plants##water", &g_river3PlantFoam, 0.0f, 1.0f, "%.2f");
+                            }
+                        }
                         {
                             bool rm = g_waterRiverModels != 0;
                             if (ImGui::Checkbox("Also the rivers and ponds built as models##water", &rm))

@@ -39,6 +39,11 @@ RWBuffer<int> g_centre : register(u6);
 RWTexture2D<float4> g_flow : register(u7);       // vel_main
 RWTexture2D<uint> g_contact : register(u7);      // obs_main only: waterline contact map, 512 x 512 (0.25 m cells)
 RWTexture2D<uint> g_ripContact : register(u4);   // obs_main only: fine ripple contact, 512 x 512 (4 cm cells round the camera)
+// Plants (ADR-0037 amendment 20; human 2026-10-16: "the plants shouldn't produce ripples, and should produce less foam since they are
+// not a hard obstacle"): Fox's G-buffer material index tells them apart (43 = grass / foliage, analysis/materials.md).
+Texture2D<float4> g_matIn : register(t9);        // obs_main only: Fox's "specular" G-buffer target, z = material index / 255 (unbound: none)
+RWTexture2D<uint> g_plant : register(u3);        // obs_main only: 1 where a plant stands in / over the water this frame (256^2, cleared)
+static const float kPlantMaterial = 43.0;
 
 static const int2 kDir[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };   // L R B T (world x, z)
 
@@ -81,6 +86,34 @@ void obs_main(uint3 id : SV_DispatchThreadID)
     }
     float above = wp.y - TerrainHeight(wp.xz);
     float dy = wp.y - rm.w;                 // height above the river surface
+    if (r13.x > 0.5)
+    {
+        uint2 md;
+        g_matIn.GetDimensions(md.x, md.y);
+        if (md.x > 0u)
+        {
+            uint2 mp = min(uint2((float2(px) + 0.5) / float2(dim) * float2(md)), md - 1u);
+            float mi = g_matIn.Load(int3(mp, 0)).z * 255.0;
+            if (abs(mi - kPlantMaterial) < 0.5)
+            {
+                // a plant: the water flows through it; it starts no waves, ripples or wakes and is no rock (only a little foam, from
+                // the plant map). Counted for the log: [30] plant pixels over the river, [31] of them standing in the water
+                if (r3.w > 0.5)
+                {
+                    InterlockedAdd(g_centre[30], 1);
+                }
+                if (dy > -0.3 && dy < r2.y)
+                {
+                    g_plant[TexelOf(c)] = 1u;
+                    if (r3.w > 0.5)
+                    {
+                        InterlockedAdd(g_centre[31], 1);
+                    }
+                }
+                return;
+            }
+        }
+    }
     if (r3.w > 0.5)
     {
         // why rocks are (not) found (log "river v3 obstacle test"): [18] pixels over the river; [20..29] the pixels standing more

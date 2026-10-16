@@ -487,7 +487,7 @@ int main(int argc, char** argv)
                 g_dev->CreateShaderResourceView(t, nullptr, &r3Srv[i]);
             }
             float foamAmt = getenv("EMU_R3_FOAM_AMT") ? (float)atof(getenv("EMU_R3_FOAM_AMT")) : 0.8f;
-            float rc[52] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
+            float rc[56] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
                 1.0f, getenv("EMU_R3_CHOP") ? (float)atof(getenv("EMU_R3_CHOP")) : 0.12f,
                 getenv("EMU_R3_DEBUG") ? (float)atof(getenv("EMU_R3_DEBUG")) : 0.0f, tessTime,
                 0, 1.0f / 60.0f, getenv("EMU_R3_DISP") ? (float)atof(getenv("EMU_R3_DISP")) : 1.0f, 1.0f,   // r5.z displacement scale: 0 must equal Fox
@@ -505,7 +505,8 @@ int main(int argc, char** argv)
                 getenv("EMU_R3_STRETCH") ? (float)atof(getenv("EMU_R3_STRETCH")) : 0.0f,
                 getenv("EMU_R3_PHASE") ? (float)atof(getenv("EMU_R3_PHASE")) : 0.0f,
                 getenv("EMU_R3_WAKE") ? (float)atof(getenv("EMU_R3_WAKE")) : 0.0f,
-                getenv("EMU_R3_WAKE_SPEED") ? (float)atof(getenv("EMU_R3_WAKE_SPEED")) : 0.35f };   // r12: flow look (stretch, phase by place), wakes (gain, wave speed)
+                getenv("EMU_R3_WAKE_SPEED") ? (float)atof(getenv("EMU_R3_WAKE_SPEED")) : 0.35f,   // r12: flow look (stretch, phase by place), wakes (gain, wave speed)
+                0.0f, 0.0f, 0.0f, 0.0f };   // r13: plants (no G-buffer material offline)
             if (getenv("EMU_R3_RIP"))
             {
                 std::ifstream rf(getenv("EMU_R3_RIP"), std::ios::binary);

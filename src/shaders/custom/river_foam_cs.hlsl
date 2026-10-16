@@ -16,6 +16,7 @@ Texture2D<float4> g_geomIn : register(t2);   // x depth, y kind, zw authored flo
 Texture2D<float4> g_flowIn : register(t6);   // xy velocity, z Bernoulli, w Froude
 Texture2D<float> g_foamPrev : register(t7);
 Texture2D<float4> g_waveIn : register(t8);   // 512^2 fine wave field: w = activity
+Texture2D<uint> g_plantIn : register(t9);    // 256^2: 1 where a plant stands in the water this frame (river_sim_cs obs_main; unbound = none)
 RWTexture2D<float> g_foamOut : register(u0);
 
 float FoamAt(int2 c, int2 lo)
@@ -72,6 +73,8 @@ void main(uint3 id : SV_DispatchThreadID)
     float act = 0.25 * (g_waveIn.Load(int3(f0, 0)).w + g_waveIn.Load(int3(f0 + int2(1, 0), 0)).w +
                         g_waveIn.Load(int3(f0 + int2(0, 1), 0)).w + g_waveIn.Load(int3(f0 + int2(1, 1), 0)).w);
     float shore = (1.0 - smoothstep(0.02, 0.12, G.x)) * saturate(speed) * r7.x * 0.4;
-    float src = 0.9 * impact + 1.2 * act + shore;
+    // plants (ADR-0037 amendment 20): the current combing through reeds and grass makes a little foam, much less than a rock face
+    float plant = (r13.y > 0.0 && g_plantIn.Load(int3(t, 0)) != 0u) ? saturate(speed / 1.5) * r13.y : 0.0;
+    float src = 0.9 * impact + 1.2 * act + shore + plant;
     g_foamOut[id.xy] = saturate(F + src * r6.z * dt);
 }

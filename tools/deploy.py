@@ -396,6 +396,8 @@ MENU_SAVED_KEYS = {
     ("water", "river3_standing_waves"),
     ("water", "river3_soft_shadow"),
     ("water", "river3_model_rivers"),
+    ("water", "river3_soft_plants"),
+    ("water", "river3_plant_foam"),
     ("water", "river3_v_wakes"),
     ("water", "river3_v_wake_speed"),
     ("water", "river3_flow_stretch"),

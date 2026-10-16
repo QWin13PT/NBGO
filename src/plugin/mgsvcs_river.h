@@ -46,6 +46,8 @@ static float g_river3FlowStretch = 0.0f;    // flow look (amendment 16): ripples
 static float g_river3VWake = 6.0f;           // wakes: the V behind rocks and legs from the wake simulation (river_wake_cs.hlsl, ADR-0037
                                             // amendment 18); slope gain, 0 = off (the pass does not run)
 static float g_river3VWakeSpeed = 0.35f;     // wakes: speed of the short waves that draw the V (m/s): the V's half angle = asin(this / current)
+static int g_river3SoftPlants = 1;          // plants (G-buffer material 43) are soft: no waves / ripples / wakes / rock foam (amendment 20)
+static float g_river3PlantFoam = 0.3f;      // foam where the current runs through plants (0 = none; a rock face is ~0.9 x the speed term)
 static int g_river3SoftShadow = 1;          // sun shadow on the river filtered like the ground (water_shadow.hlsli; ADR-0037 amendments 10, 17);
                                             // 0 = Fox's one comparison tap (the exact port)
 static float g_river3FlowPhase = 0.0f;      // flow look: each place runs the flow-map cycle at its own time, 0 = one cycle for the river
@@ -89,6 +91,7 @@ static River3Tex g_r3Wave[2] = {};                          // wave field, fine 
 static River3Tex g_r3Contact = {};                          // fine waterline contact map (512^2 R32_UINT), cleared every frame
 static River3Tex g_r3Bow = {};                              // fine steady bow height around the contact (512^2 R16_FLOAT, river_wave_cs u1)
 static River3Tex g_r3Surf = {};                             // fine surface map (512^2): xy tilt, z water fraction, w foam (what the pixel shader reads)
+static River3Tex g_r3Plant = {};            // 256^2 R32_UINT: plants standing in the water this frame (obs_main u3, foam t9), cleared
 static ID3D11ComputeShader* g_r3SurfCs = NULL;              // river_surf_cs.hlsl
 static ID3D11ComputeShader* g_r3WakeCs = NULL;             // river_wake_cs.hlsl (optional: no wakes)
 static River3Tex g_r3Wake[2] = {};                          // wake field, fine grid (512^2 R16G16_FLOAT: height, vertical velocity), ping-pong
@@ -142,7 +145,7 @@ static ID3D11ComputeShader* g_r3Cs[R3_CS_COUNT] = {};
 static ID3D11ComputeShader* g_r3ScrollCs = NULL;            // river_scroll_cs.hlsl: filtered scroll rate per river material
 static ID3D11Texture2D* g_r3FlowMapStage = NULL;            // river map copy for the world-flow statistics in the log
 #define R3_SCROLL_SLOT 28
-#define R3_CB_FLOATS 52
+#define R3_CB_FLOATS 56
 static ID3D11DomainShader* g_river3Ds = NULL;
 static ID3D11PixelShader* g_river3OverlayPs = NULL;         // per-pixel pass over Fox's surface (debug views today)
 static int g_river3Ready = 0;
@@ -568,6 +571,11 @@ static int river3_prepare_locked(ID3D11Device* dev)
     {
         g_r3SurfCs = NULL;
     }
+    if (!river3_make_tex(dev, &g_r3Plant, DXGI_FORMAT_R32_UINT, 1, 1))
+    {
+        g_r3Plant.u = NULL;   // no plant map: plants keep counting as rocks
+        g_r3Plant.s = NULL;
+    }
     if (g_r3WakeCs != NULL &&
         (!river3_make_tex(dev, &g_r3Wake[0], DXGI_FORMAT_R16G16_FLOAT, 1, 1, NULL, 0, R3_F) ||
          !river3_make_tex(dev, &g_r3Wake[1], DXGI_FORMAT_R16G16_FLOAT, 1, 1, NULL, 0, R3_F)))
@@ -805,6 +813,8 @@ static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
     c[49] = g_river3FlowPhase;          // r12.y: flow look, flow-map cycle offset by place
     c[50] = river3_wake_on() ? g_river3VWake : 0.0f;   // r12.z: wakes, slope gain (river_wake_cs, river_surf_cs)
     c[51] = g_river3VWakeSpeed;          // r12.w: wakes, speed of the short waves (m/s)
+    c[52] = (g_river3SoftPlants && g_r3Plant.u != NULL && g_sunMatSrv[0] != NULL) ? 1.0f : 0.0f;   // r13.x: plants are soft
+    c[53] = c[52] > 0.5f ? g_river3PlantFoam : 0.0f;   // r13.y: foam where the current runs through plants
 }
 
 // Fine ripples (river_ripple_cs): need their shaders and textures and the surface shader (they are drawn as its normal detail)
@@ -1146,7 +1156,16 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
     };
     // 1) obstacles: Fox's depth above the terrain heightmap, near the river surface (+ the waterline contact map for the waves)
     setSrv(g_waterRiverFlowSrv, depth, NULL, NULL, 1);
-    setUav(NULL, g_r3Obs.u, NULL, NULL, ripOn ? g_r3RipContact.u : NULL, NULL, g_r3CentreU, wavesOn ? g_r3Contact.u : NULL);
+    const int plantsOn = g_river3SoftPlants && g_r3Plant.u != NULL && g_sunMatSrv[0] != NULL;
+    if (g_r3Plant.u != NULL)
+    {
+        const UINT zero4p[4] = { 0, 0, 0, 0 };
+        ctx->ClearUnorderedAccessViewUint(g_r3Plant.u, zero4p);
+    }
+    ID3D11ShaderResourceView* matIn = plantsOn ? g_sunMatSrv[0] : NULL;   // Fox's G-buffer material index (this frame's sun draw)
+    ctx->CSSetShaderResources(9, 1, &matIn);
+    setUav(NULL, g_r3Obs.u, NULL, plantsOn ? g_r3Plant.u : NULL, ripOn ? g_r3RipContact.u : NULL, NULL, g_r3CentreU,
+        wavesOn ? g_r3Contact.u : NULL);
     ctx->CSSetShader(g_r3Cs[R3_OBS], NULL, 0);
     ctx->Dispatch((dd.Width / 2 + 7) / 8, (dd.Height / 2 + 7) / 8, 1);
     if (diag)
@@ -1267,6 +1286,8 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
         ID3D11ShaderResourceView* in[8] = { NULL, g_r3Bed.s, g_r3Geom.s, NULL, NULL, NULL, g_r3Flow.s, g_r3Foam[prev].s };   // t1 bed (plunge), t2 geom, t6 flow, t7 previous foam
         ctx->CSSetShaderResources(0, 8, in);
         ctx->CSSetShaderResources(8, 1, &g_r3Wave[g_r3WaveCur].s);                                                        // t8 wave field (activity)
+        ID3D11ShaderResourceView* plantIn = plantsOn ? g_r3Plant.s : NULL;
+        ctx->CSSetShaderResources(9, 1, &plantIn);                                                                         // t9 plants in the water
         ctx->CSSetUnorderedAccessViews(0, 1, &g_r3Foam[next].u, NULL);
         ctx->CSSetShader(g_r3FoamCs, NULL, 0);
         ctx->Dispatch(g256, g256, 1);
@@ -1709,6 +1730,10 @@ static void river3_poll(ID3D11DeviceContext* ctx)
             v[18], v[20] + v[21] + v[22] + v[23] + v[24] + v[25] + v[26] + v[27] + v[28] + v[29], g_river3ObsMin, v[20], v[21], v[22], v[23],
             v[24], v[25], v[26], v[27], v[28], v[29], g_river3ObsTop, v[17]);
         log_core(line);
+        // plants (amendment 20): depth pixels Fox's G-buffer marks as grass / foliage (material 43); soft = not rocks, no ripples
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: river v3 plants (5 s): %d plant px over the river, %d standing in the water (soft plants %s)",
+            v[30], v[31], (g_river3SoftPlants && g_sunMatSrv[0] != NULL) ? "on" : (g_river3SoftPlants ? "on, but no G-buffer material yet" : "off"));
+        log_core(line);
         {
             // how far the visible river bed is from Fox's terrain heightmap (depth pixels under the river surface, 10 cm bins from -1.5 m)
             int total = 0;
@@ -1880,6 +1905,8 @@ static int river3_ini_line(const char* line, const char* val)
     else if (strstr(line, "river3_wet")) g_river3Wet = water_clampf(val, 0.0f, 2.0f);
     else if (strstr(line, "river3_v_wake_speed")) g_river3VWakeSpeed = water_clampf(val, 0.1f, 1.5f);
     else if (strstr(line, "river3_v_wakes")) g_river3VWake = water_clampf(val, 0.0f, 16.0f);
+    else if (strstr(line, "river3_soft_plants")) g_river3SoftPlants = atoi(val) != 0;
+    else if (strstr(line, "river3_plant_foam")) g_river3PlantFoam = water_clampf(val, 0.0f, 1.0f);
     else if (strstr(line, "river3_model_rivers")) g_waterRiverModels = atoi(val) != 0;
     else if (strstr(line, "river3_soft_shadow")) g_river3SoftShadow = atoi(val) != 0;
     else if (strstr(line, "river3_standing_waves")) g_river3Standing = water_clampf(val, 0.0f, 6.0f);

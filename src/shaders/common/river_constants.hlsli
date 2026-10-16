@@ -29,6 +29,9 @@ cbuffer cRiverSim : register(b8)
                  // y each place runs the flow-map cycle at its own time (0 = one cycle for the whole river),
                  // z wakes: V behind rocks and legs from the wake simulation (river_wake_cs.hlsl), slope gain (0 = off),
                  // w wakes: speed of the short waves that draw the V (m/s; the V's half angle is asin(w / current speed))
+    float4 r13;  // plants in the water (ADR-0037 amendment 20): x 1 = plants (Fox's G-buffer material 43: grass, reeds, foliage) are
+                 // soft: no waves, ripples, wakes, spray or rock foam from them, the water flows through; 0 = they count as rocks
+                 // (as before); y foam where the current runs through plants (river_foam_cs; 0 = none), zw unused
 };
 
 #endif
