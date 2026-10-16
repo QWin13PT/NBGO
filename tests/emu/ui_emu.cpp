@@ -42,6 +42,7 @@ static int tone_armed(void) { return g_toneProbe; }
 static int gi_armed(void) { return 1; }
 static int grade_armed(void) { return 0; }
 static int water_armed(void) { return 1; }
+static int g_river3 = 1;   // water page: Rivers (river v3 on / off)
 static void water_apply_preset(int) {}
 static void water_apply_ocean_preset(int) {}
 // mgsvcs_menu.h pieces the menu uses

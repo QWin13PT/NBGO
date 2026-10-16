@@ -269,6 +269,16 @@ static UiRow g_uiWaterRows[] = {
         [](void) -> int { return ui_onoff(g_waterLive); },
         [](int v) { g_waterLive = v ? 1 : 0; },
         NULL, NULL, NULL, 0 },
+    { NULL, "Rivers",
+        "Improved: the current flows round rocks and legs, the water piles up and dips at rocks, ripples follow the flow and "
+        "foam forms where it hits. Game: Fox's rivers.", "medium", kUiGameImproved, 2, 1,
+        [](void) -> int { return water_armed(); },
+        [](void) -> int { return ui_onoff(g_river3); },
+        [](int v) {
+            g_river3 = v ? 1 : 0;
+            ini_set_int("water", "river3_enable", g_river3);   // the river's own saved switch ([water] river3_enable)
+        },
+        NULL, NULL, NULL, 1, NULL },
     { NULL, "Water detail",
         "Performance turns off the costly extras: ocean reflections, sun glitter, spray, the legs' wakes and the river's "
         "fine ripples. Quality turns them all on.", "high at QUALITY", kUiWaterDetail, 2, 1,
