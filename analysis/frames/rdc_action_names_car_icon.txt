@@ -1,0 +1,25 @@
+EID 17718: ID3D11DeviceContext::DrawIndexed()  numIndices 6 numInstances 0 flags ActionFlags.Indexed|Drawcall
+EID 17730: ID3D11DeviceContext::Draw()  numIndices 4 numInstances 0 flags ActionFlags.Drawcall
+EID 17793: ID3D11DeviceContext::DrawIndexed()  numIndices 6 numInstances 0 flags ActionFlags.Indexed|Drawcall
+EID 17810: ID3D11DeviceContext::DrawIndexed()  numIndices 6 numInstances 0 flags ActionFlags.Indexed|Drawcall
+EID 17821: ID3D11DeviceContext::DrawIndexed()  numIndices 6 numInstances 0 flags ActionFlags.Indexed|Drawcall
+EID 17834: ID3D11DeviceContext::DrawIndexed()  numIndices 6 numInstances 0 flags ActionFlags.Indexed|Drawcall
+EID 17886: ID3D11DeviceContext::DrawIndexed()  numIndices 54 numInstances 0 flags ActionFlags.Indexed|Drawcall
+EID 18189: ID3D11DeviceContext::Draw()  numIndices 3 numInstances 0 flags ActionFlags.Drawcall
+  event 17794: ID3D11DeviceContext::IASetVertexBuffers
+  event 17795: ID3D11DeviceContext::PSSetShaderResources
+  event 17796: ID3D11DeviceContext::PSSetSamplers
+  event 17797: ID3D11DeviceContext::IASetInputLayout
+  event 17798: ID3D11DeviceContext::VSSetShader
+  event 17799: ID3D11DeviceContext::PSSetShader
+  event 17800: ID3D11DeviceContext::Map
+  event 17801: ID3D11DeviceContext::Unmap
+  event 17802: ID3D11DeviceContext::Map
+  event 17803: ID3D11DeviceContext::Unmap
+  event 17804: ID3D11DeviceContext::Map
+  event 17805: ID3D11DeviceContext::Unmap
+  event 17806: ID3D11DeviceContext::Map
+  event 17807: ID3D11DeviceContext::Unmap
+  event 17808: ID3D11DeviceContext::IASetPrimitiveTopology
+  event 17809: ID3D11DeviceContext::IASetIndexBuffer
+  event 17810: ID3D11DeviceContext::DrawIndexed

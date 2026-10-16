@@ -38,6 +38,13 @@ static int g_bikeSpawnProbe = 1;      // spawn recon (mgsvcs_bikespawn.h): its L
 // without it the bike layer builds and runs, just without the spawn menu
 static void (*g_bikeSpawnMenuFn)(void) = NULL;       // developer tests: the spawn probe
 static void (*g_bikeSpawnMainMenuFn)(void) = NULL;   // main section: "Spawn the motorcycle"
+static int g_bikeEngineSound = 1;     // [bike] engine_sound: the synthesized engine (mgsvcs_bike_audio.h), menu, saved
+static float g_bikeEngineVol = 0.7f;  // [bike] engine_volume
+static void bike_audio_frame(double now, float v, float eyeDist);
+static void bike_audio_menu(void);
+static void bike_icon_menu(void);
+static int g_bikeIcon = 1;            // [bike] icon: our motorcycle icon at the bike's prompt (mgsvcs_bike_icon.h)
+static double g_biNearT = -100.0;     // last time the bike was drawn within 9 m of the camera
 static int g_bsExtra = 1;             // [bike] extra: free roam loads the map's bike pack when installed (mgsvcs_bikespawn.h)
 static int g_bikeDevTests = 0;        // F1 push / Shift+F1 tip-over only when on (review: F1 by accident shoved the bike)
 static float g_bikeBrake = 8.0f;      // m/s^2 while S / left trigger is held and moving forward (0 = game brakes only)
@@ -177,6 +184,9 @@ static void bike_ini_line(const char* line, const char* val)
     int i = atoi(val);
     if (strstr(line, "enable")) g_bikeEnable = i != 0;
     else if (strstr(line, "spawn_probe")) g_bikeSpawnProbe = i != 0;
+    else if (strstr(line, "icon")) g_bikeIcon = i != 0;
+    else if (strstr(line, "engine_sound")) g_bikeEngineSound = i != 0;
+    else if (strstr(line, "engine_volume")) g_bikeEngineVol = f;
     else if (strstr(line, "extra")) g_bsExtra = i != 0;
     else if (strstr(line, "lean_gain")) g_bikeGain = f;
     else if (strstr(line, "lean_max")) g_bikeMaxDeg = f;
@@ -1162,6 +1172,10 @@ static void bike_note_draw(ID3D11DeviceContext* ctx, UINT count, UINT start, INT
     double now = water_now();
     float ex = t_bikeObj[3] - t_bikeEye[0], ey = t_bikeObj[7] - t_bikeEye[1], ez = t_bikeObj[11] - t_bikeEye[2];
     float eyeDist = sqrtf(ex * ex + ey * ey + ez * ez);
+    if (eyeDist < 9.0f)
+    {
+        g_biNearT = now;   // the HUD icon swap: Snake is at the bike (shadow passes see it from far away)
+    }
     AcquireSRWLockExclusive(&g_bikeLock);
     double dt = now - g_bike.t;
     float pd = 0.0f;
@@ -1289,6 +1303,7 @@ static void bike_note_draw(ID3D11DeviceContext* ctx, UINT count, UINT start, INT
     ReleaseSRWLockExclusive(&g_bikeLock);
     bike_scan_track(t_bikeObj, vel, yr);
     bike_body_frame(t_bikeObj);
+    bike_audio_frame(now, vel[0] * t_bikeObj[2] + vel[1] * t_bikeObj[6] + vel[2] * t_bikeObj[10], eyeDist);
     if (g_bikeDebug && now - g_bikeLogT > 2.0)
     {
         g_bikeLogT = now;
@@ -3674,6 +3689,8 @@ static void bike_menu_section(void)
         }
     }
     bike_check("Roll the front wheel##bike", "spin", &g_bikeSpin);
+    bike_audio_menu();
+    bike_icon_menu();
     AcquireSRWLockShared(&g_bikeLock);
     float lean = g_bike.lean, sp = sqrtf(g_bike.vel[0] * g_bike.vel[0] + g_bike.vel[2] * g_bike.vel[2]);
     float yr = g_bike.yawRate;
@@ -3691,3 +3708,7 @@ static void bike_menu_section(void)
     bike_body_menu();
     bike_recon_menu(valid, sp);
 }
+
+#include "mgsvcs_bike_engine.h"   // the synthesized engine (shared with tests/emu/bike_engine_emu.cpp)
+#include "mgsvcs_bike_audio.h"    // ... played in game
+#include "mgsvcs_bike_icon.h"     // the motorcycle icon at the bike's prompt

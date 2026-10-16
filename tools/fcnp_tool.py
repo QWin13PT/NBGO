@@ -62,6 +62,28 @@ class Fcnp:
         if rot is not None:
             struct.pack_into("<4f", self.d, e["off"] + 0x40, *rot)
 
+    def set_parent(self, name: str, parent: str) -> None:
+        """Re-parent a point to another bone whose name the file already holds (some point already uses it): the
+        record's value hash + offset are copied from that point's record, the offset re-based (in place)."""
+        recs = self.entries[-1]["off"] + ENTRY
+        k = next(i for i, e in enumerate(self.entries) if e["name"] == name)
+        j = next(i for i, e in enumerate(self.entries) if e.get("parent") == parent)
+        src, dst = recs + j * 0x14, recs + k * 0x14
+        h, off = struct.unpack_from("<II", self.d, src + 12)
+        struct.pack_into("<II", self.d, dst + 12, h, off + (src - dst))
+        self.entries[k]["parent"] = parent
+
+    def rename_parent_string(self, old: str, new: str) -> None:
+        """Overwrite a parent-name string in place (new must not be longer). The record's 32-bit hash is left as it
+        was (its function is unknown), so the game finds the parent by the new text only if it reads the text."""
+        if len(new) > len(old):
+            raise ValueError("new name longer than the old one")
+        at = self.d.index(old.encode("ascii") + b"\0")
+        self.d[at:at + len(old)] = new.encode("ascii") + b"\0" * (len(old) - len(new))
+        for e in self.entries:
+            if e.get("parent") == old:
+                e["parent"] = new
+
     def save(self, path: str) -> None:
         open(path, "wb").write(self.d)
 

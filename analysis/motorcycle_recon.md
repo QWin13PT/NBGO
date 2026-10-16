@@ -739,3 +739,62 @@ spawn path with stock content only, before any pack is built.
 - So: an extra body with vehicleTypeIndex 2 / proxy 1 in a map whose own 4WDs are type 1 works, and the pack-list wrap
   (first in-game use of that route) loads a new pack into free roam.
 - Open: Afghanistan variant (type 1) not tried yet; uninstall the T9 test pack (stock 4WD back) and recheck both maps.
+
+## Engine sound (2026-10-16)
+- No motorcycle sound in the game: vehicle banks are plv / wav / smt / slv / nmt / sav / mbt / nbt only; the bike's
+  Prologue pack (s10010_s06) carries no sound; the `p11_*` Prologue banks in the name dictionary are in no archive
+  (the five `e2f*.dat` are ASF/WMV videos, header 30 26 b2 75 8e 66 cf 11). Human chose: synthesized.
+- `src/plugin/mgsvcs_bike_engine.h` (plain C++, shared by the plugin and the preview): Bonneville-style 360-degree
+  parallel twin (one firing per revolution, A/B imbalance = throb), pulse -> pipe comb -> throttle-opened muffler +
+  chest band, intake noise, tappets, chain whine, overrun pops; BikeDrivetrain = 5 gears (overall 12.2 / 8.4 / 6.4 /
+  5.4 / 4.9, wheel 0.33 m), clutch slip launch, throttle cut on upshifts, blip on downshifts, free revving stopped.
+- Preview: `tests\emu\run_bike_engine_emu.bat` -> `game_dumps/bike_build/engine_preview.wav` / `.png` (scripted ride).
+  1st render fix: gear hunting while braking (no closed-throttle upshift below 92 % redline).
+- In game (built + deployed 2026-10-16, UNTESTED): `src/plugin/mgsvcs_bike_audio.h` (included at the end of
+  mgsvcs_bike.h): game thread once per frame -> BikeDrivetrain (forward speed, W / RT, S / LT) -> revs; audio thread
+  on its own XAudio2 voice (XAudio2_9.dll + ole32 CoInitializeEx loaded at run time; offline check: without COM init
+  CreateMasteringVoice = CO_E_NOTINITIALIZED), 3 x 10 ms buffers, fades out when the game stops updating (pause /
+  loading / no bike). On while Snake is seated (+2 s), volume = engine_volume x min(1, 6 m / camera distance).
+  Menu: "Engine sound", "Engine volume" (saved). Pack X2 (`tools/bike_build_extra.py`): the bike's SoundPackage
+  points at `mgsvcs_bike_silent.sdf` (loadBanks empty) instead of vehicle_plv_media.sdf. Open: whether the 4WD engine
+  is really gone (Africa loads the plv bank for its own 4WDs); no panning yet.
+- 1st in-game sound test (Africa, X2): the 4WD engine still plays (Africa's own 4WDs load vehicle_100_plv_media) with
+  our twin on top, "buggy, not continuous". Fixes: no camera-distance fall-off (the frame's first bike draw can be a
+  shadow pass with the sun's far "camera" = volume ~0 on some frames, HYPOTHESIS); revs from the physics body's
+  forward speed; log "bike engine sound:" every 2 s (rpm, gear, speed source, underruns, updates/s).
+- X3 packs: Africa's bike gets proxyVehicleTypeIndex 2 (test: is the 4WD engine chosen by the proxy type? Africa never
+  loads the Soviet 4WD bank). Afghanistan unchanged (type 1 / proxy 1; Afghanistan never loads the plv bank).
+
+## HUD icon (2026-10-16)
+- car_icon.rdc (`tools/rdc_ui_draws.py`, `tools/rdc_draw_verts.py`): the HUD is drawn into the 1920 x 1080 target 2285
+  from ~EID 17718. The "get in" prompt = two 6-index quads (EIDs 17810 / 17821, same corners, different strength)
+  sampling texture 7175 at PS t0: a 128 x 128 BC3 (6 mips) atlas of four vehicle icons (horse | truck / APC | 4WD),
+  UV 0.5-1.0 x 0.5-1.0 = the 4WD cell, screen x 1036-1150 y 731-845. Key boxes ("E") come from a 512 x 512 key atlas.
+  No motorcycle icon exists in the game (no rideable motorcycle).
+- `tools/bike_icon.py`: our icon = the Triumph's side silhouette (wheel meshes 4 / 5 replaced by rings + hub, mirrors
+  left out, gaps closed, a 1.08 R clearance round the wheels) in the game's style (white, anti-aliased, soft shadow,
+  64 px wide, rows 14-51, facing left); `--emit-header` -> `src/plugin/mgsvcs_bike_icon_data.h` (+ the atlas's coarse
+  alpha signature). Preview `game_dumps/bike_build/bike_icon_atlas_mock.png`.
+- Plugin `mgsvcs_bike_icon.h` (+ pure `mgsvcs_bike_icon_match.h`): at creation, 128 x 128 BC3 textures with initial
+  data are decoded and matched (offline `tests\emu\run_bike_icon_emu.bat`: real atlas worst cell 1, others > 250);
+  our RGBA8 copy has the motorcycle over the 4WD cell. Draws of 6 indices / vertices with that atlas at t0 get our copy
+  while the bike was drawn within 9 m of the camera in the last 0.25 s. Built + deployed, UNTESTED in game.
+- 1st in-game icon test (human: "still shows the 4WD"): no "atlas found" line = nothing recognised at creation (the HUD
+  textures are probably created before the device hook, or without initial data). Added draw-time recognition: a
+  6-index draw near the bike with an unchecked 128 x 128 BC3 at t0 queues it; at the final blit (immediate context)
+  one queued texture per frame is copied to staging, read and checked; every check is logged ("bike icon: checked").
+- 2nd icon test: still no check logged. The icon draws are plain DrawIndexed(6) (car_icon.rdc EID 17810), so the queue
+  should fill; the read-back was guarded by "immediate context" at the final blit, which is most likely a deferred
+  context (nothing ran). Now the read-back runs after ExecuteCommandList on the immediate context (like the hair /
+  snapshot read-backs), plus a 5 s diagnostic line at the bike: 6-index draws looked at / queued / checked.
+- 3rd / 4th icon tests: the read-back works (dumps mgsvcs_bike_icon_1/2.bc3 decode to two soft glow textures,
+  correctly rejected), but near the bike no 6-index draw ever had the vehicle atlas (nor the action-icon atlas 7167) at
+  t0, while the key atlas (512 x 512) did. Now the search runs on every 6-index draw anywhere (any 4WD's prompt, up to
+  256 textures), the swap still only at the bike. Need: a screenshot of the bike's prompt (which icon, where).
+- MGSV Modding Wiki (human pointed to it, 2026-10-16), relevant pages: V_Framework_UI (game UI = window -> .uilb layout
+  -> .uif model -> mesh nodes with "Base_Texture" / "Mask_Texture" slots; SetUvShift(mesh, cell, gridSize) "shows one
+  cell of an icon sheet" = what the 4WD prompt does with the 2 x 2 vehicle atlas; SetTextureName / GetIconFtexPath
+  could swap it at UI level), UILB / UIGB (layout / graph formats, mostly unknown), FTEX(S) + FtexTool (texture
+  format), Wwise / Creating_a_Custom_Sound_Bank / How_to_add_custom_sounds (a real game sound bank for the engine
+  later). V_FrameWork (an Infinite Heaven add-on) is NOT installed here (only IHHook), so its Lua UI calls are not
+  available without installing it.

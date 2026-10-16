@@ -31,13 +31,16 @@ sys.path.insert(0, TOOLS)
 from bike_build_test import GZS, legacy_hash, run  # noqa: E402
 from fox2_edit import Fox2  # noqa: E402
 
-TAG = "X1"
+TAG = "X3"   # X1: first verified extra pack (2026-10-16); X2: silent 4WD engine bank; X3: Africa proxy 2 (sound test)
 SRC_TAG = "T9"
 SRC = os.path.join(ROOT, "game_dumps", "bike_build", SRC_TAG, "Assets", "tpp", "pack", "vehicle")
 OUT = os.path.join(ROOT, "game_dumps", "bike_build", TAG)
 MOD = os.path.join(ROOT, "game_dumps", "bike_build", TAG + "_mod")
 PACK_DIR = "Assets/tpp/pack/vehicle"
-VARIANTS = (("afgh", 1), ("mafr", 2))   # (map, vehicleTypeIndex)
+# (map, vehicleTypeIndex, proxyVehicleTypeIndex). X2 in Africa still played the 4WD engine although the bike's pack loads
+# no bank: Africa's own 4WDs load vehicle_100_plv_media, and the engine sound is probably chosen by the proxy type (1 =
+# western 4WD). X3 test: Africa's bike gets proxy 2 (Soviet 4WD, whose bank Africa never loads); Afghanistan unchanged.
+VARIANTS = (("afgh", 1, 1), ("mafr", 2, 2))
 
 RENAME = {
     "/Assets/tpp/mecha/plv/Scenes/plv0_main0_def.fmdl": "/Assets/tpp/mecha/mgsvcs_bike/Scenes/mgb0_main0_def.fmdl",
@@ -48,6 +51,11 @@ RENAME = {
     "/Assets/tpp/parts/mecha/plv/plv0_main0_def.parts": "/Assets/tpp/parts/mecha/mgsvcs_bike/mgb0_main0_def.parts",
 }
 BODY_SRC = "/Assets/tpp/level_asset/vehicle/veh_rl_west_lv.fox2"
+# the 4WD's sound package loads the bank vehicle_100_plv_media (its engine); the bike gets a package that loads no bank,
+# so the 4WD engine has nothing to play where only our pack would load it (impacts come from plv.phsd, untouched). The
+# plugin plays the bike's own engine (src/plugin/mgsvcs_bike_engine.h).
+SOUND_SRC = "/Assets/tpp/sound/package/vehicle_plv_media.sdf"
+SOUND_SILENT = "/Assets/tpp/sound/package/mgsvcs_bike_silent.sdf"
 
 
 def body_path(v: str) -> str:
@@ -107,7 +115,7 @@ def entries_of(xml: str) -> list[str]:
     return re.findall(r'<Entry FilePath="([^"]+)"', open(xml, encoding="utf-8").read())
 
 
-def build(v: str, vtype: int) -> list[str]:
+def build(v: str, vtype: int, proxy: int) -> list[str]:
     name = "mgsvcs_bike_" + v
     pack = os.path.join(OUT, *PACK_DIR.split("/"))
     made = []
@@ -118,6 +126,8 @@ def build(v: str, vtype: int) -> list[str]:
         for e in entries_of(os.path.join(SRC, "veh_rl_west_lv." + ext + ".xml")):
             if e == BODY_SRC:
                 ne = body_path(v)
+            elif e == SOUND_SRC:
+                ne = SOUND_SILENT
             else:
                 ne = RENAME.get(e, e)
             src = local(src_dir, e)
@@ -130,12 +140,18 @@ def build(v: str, vtype: int) -> list[str]:
                 n = rename_strings(f, RENAME)
                 f.save(dst)
                 print("  %s: %d path references renamed" % (os.path.basename(ne), n))
+            elif e == SOUND_SRC:
+                f = Fox2(dst)
+                f.set_array(f.find("SoundDataFileInfo"), "loadBanks", [])
+                f.save(dst)
+                print("  %s: loads no sound bank (silent 4WD engine)" % os.path.basename(ne))
             elif e == BODY_SRC:
                 f = Fox2(dst)
-                n = rename_strings(f, {**RENAME, **body_names(v)})
+                n = rename_strings(f, {**RENAME, **body_names(v), SOUND_SRC: SOUND_SILENT})
                 set_u8(f, "TppVehicle2BodyData", "vehicleTypeIndex", vtype)
+                set_u8(f, "TppVehicle2BodyData", "proxyVehicleTypeIndex", proxy)
                 f.save(dst)
-                print("  %s: %d references renamed, vehicleTypeIndex %d" % (os.path.basename(ne), n, vtype))
+                print("  %s: %d references renamed, vehicleTypeIndex %d, proxy %d" % (os.path.basename(ne), n, vtype, proxy))
         xml = os.path.join(pack, "%s.%s.xml" % (name, ext))
         write_xml(xml, "%s.%s" % (name, ext), kind, out_entries)
         run([GZS, xml])
@@ -155,7 +171,7 @@ def build(v: str, vtype: int) -> list[str]:
     return made
 
 
-def verify(v: str, vtype: int) -> None:
+def verify(v: str, vtype: int, proxy: int) -> None:
     """re-read the built files: no reference to a renamed stock path is left, the body points at our parts"""
     from fox2_dump import strings
     base = os.path.join(OUT, *PACK_DIR.split("/"), "mgsvcs_bike_%s_fpkd" % v)
@@ -175,6 +191,12 @@ def verify(v: str, vtype: int) -> None:
     parts = struct.unpack_from("<Q", body.prop(bd, "partsFile").values, 0)[0]
     assert body.names[parts] == RENAME["/Assets/tpp/parts/mecha/plv/plv0_main0_def.parts"], body.names[parts]
     assert body.prop(bd, "vehicleTypeIndex").values[0] == vtype
+    assert body.prop(bd, "proxyVehicleTypeIndex").values[0] == proxy
+    sp = body.find("SoundPackage")
+    snd = struct.unpack_from("<Q", body.prop(sp, "soundDataFile").values, 0)[0]
+    assert body.names[snd] == SOUND_SILENT, body.names[snd]
+    sdf = Fox2(local(base, SOUND_SILENT))
+    assert sdf.prop(sdf.find("SoundDataFileInfo"), "loadBanks").count == 0
     print("  verified: no stale references, partsFile ->", body.names[parts])
 
 
@@ -186,16 +208,16 @@ def main() -> None:
     if os.path.isdir(MOD):
         shutil.rmtree(MOD)
     os.makedirs(os.path.join(MOD, *PACK_DIR.split("/")))
-    for v, t in VARIANTS:
-        print("mgsvcs_bike_%s (vehicleTypeIndex %d)" % (v, t))
-        for p in build(v, t):
+    for v, t, px in VARIANTS:
+        print("mgsvcs_bike_%s (vehicleTypeIndex %d, proxy %d)" % (v, t, px))
+        for p in build(v, t, px):
             shutil.copy(p, os.path.join(MOD, *PACK_DIR.split("/")))
             print("  %s %d bytes" % (os.path.relpath(p, ROOT), os.path.getsize(p)))
-        verify(v, t)
+        verify(v, t, px)
     open(os.path.join(MOD, "readme.txt"), "w").write(
         "Motorcycle extra vehicle %s (local test build, not for distribution - contains modified game assets).\n"
         "Adds two NEW packs (nothing replaced): mgsvcs_bike_afgh / mgsvcs_bike_mafr. The MGSV CS plugin loads the map's\n"
-        "pack in free roam and spawns the bike from its menu.\n" % TAG)
+        "pack in free roam and spawns the bike from its menu. X2: the 4WD engine sound is off (the plugin plays its own).\n" % TAG)
     print("MakeBite folder:", os.path.relpath(MOD, ROOT))
 
 
