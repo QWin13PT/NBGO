@@ -1,0 +1,29 @@
+rdc_dof_sprite capture=C:\Users\Miguel\Desktop\MGSV Modding\captures\inbox\dof_cut_frame4014.rdc
+EID 8800 DOF_ScatterSprite_ps.hlsl
+  aperture t0 res=1537 64x64 mips=5 fmt=B8G8R8A8_UNORM saved analysis\raw\dof_dof_cut_frame4014_aperture_{rgb,a}.png
+  VS DOF_ScatterSprite_vs.hlsl blob -> analysis\raw\dof_src\786feb31ca8af0d0_DOF_ScatterSprite_vs.dxbc
+    cb 'cVSObject' size=208
+      [ 0] 0.831721  -0.105963  -0.544988  -346.929
+      [ 1] 0.219563  0.964372  0.147576  -872.651
+      [ 2] 0.509934  -0.242401  0.825354  -1992.79
+      [ 3] 0  0  0  1
+      [ 4] 0.831721  -0.105963  -0.544988  -346.929
+      [ 5] 0.219563  0.964372  0.147576  -872.651
+      [ 6] 0.509934  -0.242401  0.825354  -1992.79
+      [ 7] 0  0  0  1
+      [ 8] 0  0  2.01856e-39  0
+      [ 9] 0.2  0.177778  0.003125  0.00555556
+      [10] 0  1  -6  20
+      [11] 0.00078125  0.00138889  256  0.0625
+      [12] 64  256  1.02748  4
+    cb 'cVSSystem' size=64
+      [ 0] 0  0  0  0
+      [ 1] 160  90  0  0
+      [ 2] 160  90  0.00625  0.0111111
+      [ 3] 0.292824  -0.839989  0.456807  1
+  viewport 160x90, numIndices=15360
+EID 9526 DOF_ScatterCompositeFinal_ps.hlsl
+  in t0 res=2402 saved
+  in t1 res=2259 saved
+  out res=2146 saved
+DONE_DOFSPRITE

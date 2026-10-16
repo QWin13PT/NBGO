@@ -1,0 +1,1198 @@
+rdc_find_dof capture=C:\Users\Miguel\Desktop\MGSV Modding\captures\inbox\dof_cut_frame5215.rdc
+draws+dispatches=2230
+grade EID=21547
+
+=== pass order (runs of the same shader)
+  EID 66..66 x1 PS 55224d23bf5545d7 VolFog_TppVolFog_ps.hlsl                     out res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 127..1071 x233 PS f8cd8ae4c72bd212 NewTerrain_Depth_ps.hlsl                     out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1126..1146 x3 PS ebcfd0e10163faed fox3ddf_blin_lym_subnm_dirty_ps.hlsl         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1163..1178 x3 PS f421f5c5bce62fb3 fox3ddf_blin_2mt_vr_ps.hlsl                  out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1196..1196 x1 PS e5b3cfd062f48714 fox3ddf_blin_layer_mul_ps.hlsl               out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1214..1234 x3 PS ebcfd0e10163faed fox3ddf_blin_lym_subnm_dirty_ps.hlsl         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1251..1251 x1 PS f421f5c5bce62fb3 fox3ddf_blin_2mt_vr_ps.hlsl                  out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1270..1270 x1 PS 4781c76bb58e327e fox3ddf_blin_ic_4mt_sbn_dirty_ps.hlsl        out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1288..1288 x1 PS 1ad8e8a82838934e fox3ddf_blin_ic_lym_4mt_dirty_vr_ps.hlsl     out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1305..1305 x1 PS d0d56994bd2ac2ef fox3ddf_eye_vr_ps.hlsl                       out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1318..1318 x1 PS f584c2d64814d826 fox3ddf_skin_ps.hlsl                         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1336..1348 x2 PS 4781c76bb58e327e fox3ddf_blin_ic_4mt_sbn_dirty_ps.hlsl        out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1366..1366 x1 PS 1ad8e8a82838934e fox3ddf_blin_ic_lym_4mt_dirty_vr_ps.hlsl     out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1380..1380 x1 PS a0b09ac81d5b3d60 fox3ddf_blin_ic_nu_dirty_ps.hlsl             out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1394..1402 x2 PS 58ad6c5529053fd0 fox3ddf_cloth_dirty_ps.hlsl                  out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1416..1416 x1 PS e64f598f4847d2e5 fox3ddf_cloth_nc_dirty_ps.hlsl               out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1435..1435 x1 PS a0b09ac81d5b3d60 fox3ddf_blin_ic_nu_dirty_ps.hlsl             out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1449..1457 x2 PS 58ad6c5529053fd0 fox3ddf_cloth_dirty_ps.hlsl                  out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1475..1475 x1 PS a0b09ac81d5b3d60 fox3ddf_blin_ic_nu_dirty_ps.hlsl             out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1493..1493 x1 PS 1ad8e8a82838934e fox3ddf_blin_ic_lym_4mt_dirty_vr_ps.hlsl     out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1507..1507 x1 PS a0b09ac81d5b3d60 fox3ddf_blin_ic_nu_dirty_ps.hlsl             out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1521..1529 x2 PS 58ad6c5529053fd0 fox3ddf_cloth_dirty_ps.hlsl                  out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1543..1543 x1 PS e64f598f4847d2e5 fox3ddf_cloth_nc_dirty_ps.hlsl               out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1562..1562 x1 PS a0b09ac81d5b3d60 fox3ddf_blin_ic_nu_dirty_ps.hlsl             out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1576..1584 x2 PS 58ad6c5529053fd0 fox3ddf_cloth_dirty_ps.hlsl                  out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1602..1602 x1 PS 1ad8e8a82838934e fox3ddf_blin_ic_lym_4mt_dirty_vr_ps.hlsl     out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1616..1616 x1 PS a0b09ac81d5b3d60 fox3ddf_blin_ic_nu_dirty_ps.hlsl             out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1630..1638 x2 PS 58ad6c5529053fd0 fox3ddf_cloth_dirty_ps.hlsl                  out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1652..1652 x1 PS e64f598f4847d2e5 fox3ddf_cloth_nc_dirty_ps.hlsl               out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1671..1671 x1 PS a0b09ac81d5b3d60 fox3ddf_blin_ic_nu_dirty_ps.hlsl             out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1685..1693 x2 PS 58ad6c5529053fd0 fox3ddf_cloth_dirty_ps.hlsl                  out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1711..1775 x7 PS 383dea6b53d9bf9b fox3ddf_skin_tension_dirty_ps.hlsl           out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1793..1793 x1 PS 4781c76bb58e327e fox3ddf_blin_ic_4mt_sbn_dirty_ps.hlsl        out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1811..1811 x1 PS 1ad8e8a82838934e fox3ddf_blin_ic_lym_4mt_dirty_vr_ps.hlsl     out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1830..1838 x2 PS 0d1b1fe1299cf4a7 fox3ddf_blin_dirty_ps.hlsl                   out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1858..1858 x1 PS a7a8dc1baf0f5760 tpp3ddf_MetalicBacteria_vr_ps.hlsl           out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1876..1876 x1 PS 216ecb4da0982682 fox3ddf_blin_ps.hlsl                         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1894..1894 x1 PS e5b3cfd062f48714 fox3ddf_blin_layer_mul_ps.hlsl               out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1907..1907 x1 PS 915d8372cc5772b9 fox3ddf_blin_2mt_layerm_vr_ps.hlsl           out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1924..1931 x2 PS f421f5c5bce62fb3 fox3ddf_blin_2mt_vr_ps.hlsl                  out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1944..1944 x1 PS 216ecb4da0982682 fox3ddf_blin_ps.hlsl                         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1962..1969 x2 PS f421f5c5bce62fb3 fox3ddf_blin_2mt_vr_ps.hlsl                  out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 1987..1987 x1 PS 915d8372cc5772b9 fox3ddf_blin_2mt_layerm_vr_ps.hlsl           out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2006..2026 x3 PS ebcfd0e10163faed fox3ddf_blin_lym_subnm_dirty_ps.hlsl         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2040..2040 x1 PS e6fb7e8d720cfbc6 fox3ddf_blin_layer_mul_dirty_ps.hlsl         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2057..2072 x3 PS f421f5c5bce62fb3 fox3ddf_blin_2mt_vr_ps.hlsl                  out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2091..2091 x1 PS ebcfd0e10163faed fox3ddf_blin_lym_subnm_dirty_ps.hlsl         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2108..2108 x1 PS f421f5c5bce62fb3 fox3ddf_blin_2mt_vr_ps.hlsl                  out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2127..2127 x1 PS a0b09ac81d5b3d60 fox3ddf_blin_ic_nu_dirty_ps.hlsl             out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2145..2153 x2 PS 0d1b1fe1299cf4a7 fox3ddf_blin_dirty_ps.hlsl                   out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2171..2171 x1 PS c5047dc27ee752f3 fox3ddf_blin_2mt_dirty_vr_ps.hlsl            out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2189..2213 x3 PS a0b09ac81d5b3d60 fox3ddf_blin_ic_nu_dirty_ps.hlsl             out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2226..2226 x1 PS 862a443e01f9c536 fox3ddf_blin_vr_ps.hlsl                      out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2244..2286 x4 PS a0b09ac81d5b3d60 fox3ddf_blin_ic_nu_dirty_ps.hlsl             out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2305..2345 x5 PS 383dea6b53d9bf9b fox3ddf_skin_tension_dirty_ps.hlsl           out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2362..2362 x1 PS f584c2d64814d826 fox3ddf_skin_ps.hlsl                         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2375..2375 x1 PS d0d56994bd2ac2ef fox3ddf_eye_vr_ps.hlsl                       out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2393..2443 x6 PS 383dea6b53d9bf9b fox3ddf_skin_tension_dirty_ps.hlsl           out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2460..2460 x1 PS f584c2d64814d826 fox3ddf_skin_ps.hlsl                         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2473..2473 x1 PS b8c2be8faec8e647 fox3ddf_blin_incidence_ps.hlsl               out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2490..2490 x1 PS 087e8d5322d850be fox3ddf_skin_vr_ps.hlsl                      out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2508..2508 x1 PS 383dea6b53d9bf9b fox3ddf_skin_tension_dirty_ps.hlsl           out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2526..2533 x2 PS ace87975f2009d61 fox3ddf_blin_3mt_vr_ps.hlsl                  out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2552..2552 x1 PS 04ebc51f10641a30 fox3ddf_blin_3mt_dirty_vr_ps.hlsl            out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2569..2583 x3 PS ace87975f2009d61 fox3ddf_blin_3mt_vr_ps.hlsl                  out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2599..2605 x2 PS 3e68e4739c410e76 fox3ddf_blin_subnorm_ps.hlsl                 out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2621..2653 x4 PS 216ecb4da0982682 fox3ddf_blin_ps.hlsl                         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2669..2675 x2 PS 3e68e4739c410e76 fox3ddf_blin_subnorm_ps.hlsl                 out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2691..2810 x12 PS 216ecb4da0982682 fox3ddf_blin_ps.hlsl                         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2823..2823 x1 PS 37df845f62670a7e fox3ddf_blin_layerb_subnm_mu_ps.hlsl         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2839..2839 x1 PS 216ecb4da0982682 fox3ddf_blin_ps.hlsl                         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2855..2855 x1 PS 3e68e4739c410e76 fox3ddf_blin_subnorm_ps.hlsl                 out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 2871..3004 x17 PS 216ecb4da0982682 fox3ddf_blin_ps.hlsl                         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 3020..3026 x2 PS 9eb0160f77826c1a fox3ddf_blin_lym_subnm_nu_ps.hlsl            out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 3042..3048 x2 PS 216ecb4da0982682 fox3ddf_blin_ps.hlsl                         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 3064..3148 x15 PS 3e68e4739c410e76 fox3ddf_blin_subnorm_ps.hlsl                 out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 3164..3182 x4 PS 9eb0160f77826c1a fox3ddf_blin_lym_subnm_nu_ps.hlsl            out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 3198..3246 x9 PS 216ecb4da0982682 fox3ddf_blin_ps.hlsl                         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 3262..3262 x1 PS 3e68e4739c410e76 fox3ddf_blin_subnorm_ps.hlsl                 out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 3278..3314 x7 PS 9eb0160f77826c1a fox3ddf_blin_lym_subnm_nu_ps.hlsl            out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 3330..3396 x12 PS 25d6456f87b7799f fox3ddf_blin_subnorm_nmu_ps.hlsl             out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 3412..3442 x6 PS e90051490ece2088 fox3ddf_blin_layer_bl_2snm_nu_ps.hlsl        out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 3458..3516 x10 PS 216ecb4da0982682 fox3ddf_blin_ps.hlsl                         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 3532..3538 x2 PS 9eb0160f77826c1a fox3ddf_blin_lym_subnm_nu_ps.hlsl            out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 3554..3608 x10 PS 3e68e4739c410e76 fox3ddf_blin_subnorm_ps.hlsl                 out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 3624..3624 x1 PS 216ecb4da0982682 fox3ddf_blin_ps.hlsl                         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 3640..3670 x6 PS 9eb0160f77826c1a fox3ddf_blin_lym_subnm_nu_ps.hlsl            out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 3686..3746 x11 PS 25d6456f87b7799f fox3ddf_blin_subnorm_nmu_ps.hlsl             out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 3762..3762 x1 PS 9eb0160f77826c1a fox3ddf_blin_lym_subnm_nu_ps.hlsl            out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 3778..3800 x3 PS 7bd4efcca6a78e9e fox3ddf_blin_layer_bl_2snm_ps.hlsl           out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 3816..3846 x6 PS e90051490ece2088 fox3ddf_blin_layer_bl_2snm_nu_ps.hlsl        out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 3862..3908 x6 PS 216ecb4da0982682 fox3ddf_blin_ps.hlsl                         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 3962..3980 x3 PS e5b3cfd062f48714 fox3ddf_blin_layer_mul_ps.hlsl               out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 3998..3998 x1 PS d5e8cbe4ed6207cf fox3ddf_hair_ps.hlsl                         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 4015..4015 x1 PS f584c2d64814d826 fox3ddf_skin_ps.hlsl                         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 4028..4028 x1 PS d5e8cbe4ed6207cf fox3ddf_hair_ps.hlsl                         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 4049..4070 x3 PS e6fb7e8d720cfbc6 fox3ddf_blin_layer_mul_dirty_ps.hlsl         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 4090..4090 x1 PS 0d1b1fe1299cf4a7 fox3ddf_blin_dirty_ps.hlsl                   out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 4109..4131 x3 PS d5e8cbe4ed6207cf fox3ddf_hair_ps.hlsl                         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 4147..4267 x16 PS 1f8345d5773de1c5 fox3ddf_translucent_nc_ps.hlsl               out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 4283..4308 x3 PS 521c5b657f537f17 fox3ddf_normal_wave_ps.hlsl                  out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 4326..4342 x3 PS dcf053eddda7772b fox3ddf_blin_nc_ps.hlsl                      out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 4360..4376 x3 PS 563260f391c79db0 fox3ddf_fast_nrm_leaf_diralp_ps.hlsl         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 4392..4404 x2 PS 521c5b657f537f17 fox3ddf_normal_wave_ps.hlsl                  out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 4459..4471 x2 PS 35cd4989ab754e69 fox3ddf_translucent_clone_ps.hlsl            out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 4486..4486 x1 PS 6910aa19d4de79af fox3ddf_fast_wave2_clone_ps.hlsl             out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 4501..4513 x2 PS 35cd4989ab754e69 fox3ddf_translucent_clone_ps.hlsl            out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 4529..4547 x3 PS 221ccccf39f95d84 fox3ddf_blin_clone_ps.hlsl                   out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 4563..4587 x3 PS 6910aa19d4de79af fox3ddf_fast_wave2_clone_ps.hlsl             out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 4602..4637 x4 PS 35cd4989ab754e69 fox3ddf_translucent_clone_ps.hlsl            out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 4653..4653 x1 PS 6910aa19d4de79af fox3ddf_fast_wave2_clone_ps.hlsl             out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 4669..4699 x4 PS 221ccccf39f95d84 fox3ddf_blin_clone_ps.hlsl                   out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 4715..4742 x3 PS 6910aa19d4de79af fox3ddf_fast_wave2_clone_ps.hlsl             out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 4757..4757 x1 PS 35cd4989ab754e69 fox3ddf_translucent_clone_ps.hlsl            out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 4772..4789 x3 PS 6910aa19d4de79af fox3ddf_fast_wave2_clone_ps.hlsl             out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 4805..4805 x1 PS 221ccccf39f95d84 fox3ddf_blin_clone_ps.hlsl                   out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 4821..4864 x5 PS 6910aa19d4de79af fox3ddf_fast_wave2_clone_ps.hlsl             out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 4916..5590 x166 PS 4ee9adc038d68116 NewTerrain_PackedMaterial_ps.hlsl            out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 5598..5614 x5 PS b712a123bdfffa62 NewTerrain_PackedMaterial_Near_ps.hlsl       out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 5621..5769 x38 PS 4ee9adc038d68116 NewTerrain_PackedMaterial_ps.hlsl            out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 5776..5776 x1 PS b712a123bdfffa62 NewTerrain_PackedMaterial_Near_ps.hlsl       out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 5783..5795 x4 PS 4ee9adc038d68116 NewTerrain_PackedMaterial_ps.hlsl            out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 5802..5802 x1 PS b712a123bdfffa62 NewTerrain_PackedMaterial_Near_ps.hlsl       out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 5809..5878 x18 PS 4ee9adc038d68116 NewTerrain_PackedMaterial_ps.hlsl            out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 5932..6093 x18 PS f35dbee02ba20683 fox3ddf_blin_decal_ps.hlsl                   out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 6114..6114 x1 PS db522ced3ca71270 tpp3ddc_blin_rustdirty_nu_ps.hlsl            out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 6134..6134 x1 PS f35dbee02ba20683 fox3ddf_blin_decal_ps.hlsl                   out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 6187..6816 x71 PS c0083949156c6f00 NewTerrain_Decal_ps.hlsl                     out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 6832..6881 x5 PS 375663097f33f17b NewTerrain_DecalOrthogonal_ps.hlsl           out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 6935..6941 x2 PS b604358c817c57bd DecalOnModel_ps.hlsl                         out res=2177 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 6994..6994 x1 PS 865a6180420c2892 DownSampleDepth_ps.hlsl                      out res=2207 1280x720x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 7053..8523 x107 PS 2816917a8a906472 GBufferVelocity_ps.hlsl                      out res=2186 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 8577..8756 x13 PS af584845482421e8 GBufferMaskedVelocity_ps.hlsl                out res=2186 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 8809..8809 x1 PS 6c3754e98c3381c0 MotionBlurCameraVelocity_ps.hlsl             out res=2189 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 8830..8830 x1 PS 5c363c3d0a383466 SSAOLineIntegrals_ps.hlsl                    out res=2269 1280x720x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 8849..8849 x1 PS 3b519cd2a5d05a13 blur_Gaussian1D_Bilateral_X_ps.hlsl          out res=2272 1280x720x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 8862..8862 x1 PS 32da32effb4b8362 blur_Gaussian1D_Bilateral_Y_ps.hlsl          out res=2269 1280x720x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 8880..8880 x1 PS 5c6a1e771eacf073 SSAOAlphaToRGB_ps.hlsl                       out res=2491 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 8897..8897 x1 PS 0ed0c26e2772f89f CopyDepthBuffer_ps.hlsl                      out depth res=2500 2560x1440x1 a1 m1 D24S8_TYPELESS
+  EID 8921..8921 x1 PS 5d24a5d512d7ed88 AmbientObscuranceSSAO_ps.hlsl                out res=2503 1280x720x1 a1 m1 R16G16_TYPELESS
+  EID 8938..8938 x1 CS 5608f1fe758e82ae                                              out -
+  EID 8943..8943 x1 CS 5a2bfc0d4b77f337                                              out -
+  EID 8952..8952 x1 CS 627c7dcb7f702d48                                              out -
+  EID 9016..9313 x34 PS 53695f14e265f8db SH_SphereMap_ps.hlsl                         out res=1627 128x512x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9367..9367 x1 PS 15ec856fdd2eaa32 CopyRenderBuffer_ps.hlsl                     out res=1624 128x512x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9430..9430 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9437..9437 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9455..9455 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9462..9462 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9480..9480 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9487..9487 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9505..9505 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9512..9512 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9530..9530 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9537..9537 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9555..9555 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9562..9562 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9580..9580 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9587..9587 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9605..9605 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9612..9612 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9630..9630 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9637..9637 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9655..9655 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9662..9662 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9680..9680 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9687..9687 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9705..9705 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9712..9712 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9730..9730 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9737..9737 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9755..9755 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9762..9762 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9780..9780 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9787..9787 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9805..9805 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9812..9812 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9830..9830 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9837..9837 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9855..9855 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9862..9862 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9880..9880 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9887..9887 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9905..9905 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9912..9912 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9930..9930 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9937..9937 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9955..9955 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9962..9962 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9980..9980 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 9987..9987 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 10005..10005 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 10012..10012 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 10030..10030 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 10037..10037 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 10055..10055 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 10062..10062 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 10080..10080 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 10087..10087 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 10105..10105 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 10112..10112 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 10130..10130 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 10137..10137 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 10155..10155 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 10162..10162 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 10180..10180 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 10187..10187 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 10205..10205 x1 PS 27d495d68ff52a38 Stencil_Dummy_ps.hlsl                        out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 10212..10212 x1 PS fae7df54884b6754 SSLighting2_SH_MultiBlend_ps.hlsl            out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 10273..10273 x1 PS 15ec856fdd2eaa32 CopyRenderBuffer_ps.hlsl                     out res=2477 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 10290..10290 x1 PS 0e9ee951836c5a19 SSLighting2_SH_SkyLight_Encode_ps.hlsl       out res=2215 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 10310..10310 x1 PS 21753ba508632260 BilateralUpscale2x2_ps.hlsl                  out res=2192 2560x1440x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 10362..10366 x2 PS ba4c81e1f2d4e250 SSLighting2_Point_NoShadow_ps.hlsl           out res=2192 2560x1440x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 10425..10672 x28 PS e32814c9a94af525 ModelForward_ShadowOpaqueRigid_ps.hlsl       out depth res=2108 4096x4096x1 a1 m1 D24S8_TYPELESS
+  EID 10690..11192 x48 PS 29e94a77eb1318c0 ModelForward_ShadowOpaque_ps.hlsl            out depth res=2108 4096x4096x1 a1 m1 D24S8_TYPELESS
+  EID 11207..11207 x1 PS e32814c9a94af525 ModelForward_ShadowOpaqueRigid_ps.hlsl       out depth res=2108 4096x4096x1 a1 m1 D24S8_TYPELESS
+  EID 11224..11946 x65 PS 29e94a77eb1318c0 ModelForward_ShadowOpaque_ps.hlsl            out depth res=2108 4096x4096x1 a1 m1 D24S8_TYPELESS
+  EID 11961..11961 x1 PS e32814c9a94af525 ModelForward_ShadowOpaqueRigid_ps.hlsl       out depth res=2108 4096x4096x1 a1 m1 D24S8_TYPELESS
+  EID 12015..12036 x2 PS 8265127419a061ee ModelForward_Shadow_ps.hlsl                  out depth res=2108 4096x4096x1 a1 m1 D24S8_TYPELESS
+  EID 12088..12092 x2 PS fd5e07cb10796392 Lighting_Spot_NA_ps.hlsl                     out res=2192 2560x1440x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 12153..13288 x105 PS 29e94a77eb1318c0 ModelForward_ShadowOpaque_ps.hlsl            out depth res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+  EID 13342..13361 x2 PS 8265127419a061ee ModelForward_Shadow_ps.hlsl                  out depth res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+  EID 13413..13422 x3 PS 82d2e5555e600a59 NewTerrain_Shadow_ps.hlsl                    out depth res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+  EID 13476..13476 x1 PS e32814c9a94af525 ModelForward_ShadowOpaqueRigid_ps.hlsl       out depth res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+  EID 13492..14627 x105 PS 29e94a77eb1318c0 ModelForward_ShadowOpaque_ps.hlsl            out depth res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+  EID 14640..14903 x34 PS e32814c9a94af525 ModelForward_ShadowOpaqueRigid_ps.hlsl       out depth res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+  EID 14957..14976 x2 PS 8265127419a061ee ModelForward_Shadow_ps.hlsl                  out depth res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+  EID 15028..15037 x3 PS 82d2e5555e600a59 NewTerrain_Shadow_ps.hlsl                    out depth res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+  EID 15091..15091 x1 PS e32814c9a94af525 ModelForward_ShadowOpaqueRigid_ps.hlsl       out depth res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+  EID 15107..16138 x96 PS 29e94a77eb1318c0 ModelForward_ShadowOpaque_ps.hlsl            out depth res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+  EID 16151..17089 x131 PS e32814c9a94af525 ModelForward_ShadowOpaqueRigid_ps.hlsl       out depth res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+  EID 17144..17201 x6 PS 8265127419a061ee ModelForward_Shadow_ps.hlsl                  out depth res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+  EID 17253..17279 x7 PS 82d2e5555e600a59 NewTerrain_Shadow_ps.hlsl                    out depth res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+  EID 17333..17442 x15 PS e32814c9a94af525 ModelForward_ShadowOpaqueRigid_ps.hlsl       out depth res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+  EID 17457..17513 x7 PS 29e94a77eb1318c0 ModelForward_ShadowOpaque_ps.hlsl            out depth res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+  EID 17526..18547 x143 PS e32814c9a94af525 ModelForward_ShadowOpaqueRigid_ps.hlsl       out depth res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+  EID 18602..18708 x11 PS 8265127419a061ee ModelForward_Shadow_ps.hlsl                  out depth res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+  EID 18760..18827 x17 PS 82d2e5555e600a59 NewTerrain_Shadow_ps.hlsl                    out depth res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+  EID 18881..18890 x2 PS aa67a01aef7715ed TPPSunLightReflectMap_ps.hlsl                out res=155 128x256x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 18900..18900 x1 PS 40e08859fbe9f6bf SH_FresnelMap_ps.hlsl                        out res=155 128x256x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 18924..18924 x1 PS 23acf2fe6df577f3 SSLighting2_Stencil_ps.hlsl                  out res=2192 2560x1440x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 18933..18933 x1 PS 94ebfbaef8847e35 SunLight_DL_CS_ES_ps.hlsl                    out res=2192 2560x1440x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 18941..18941 x1 PS 23acf2fe6df577f3 SSLighting2_Stencil_ps.hlsl                  out res=2192 2560x1440x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 18949..18949 x1 PS ed19abbea3709f3e SunLight_DL_ES_ps.hlsl                       out res=2192 2560x1440x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 18970..18970 x1 PS 6cb4a4283fde13de CopyBuffer_ps.hlsl                           out res=2483 2560x1440x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 18984..18984 x1 CS 3f7a7aeb0804b67b                                              out -
+  EID 18991..18991 x1 CS d98bfc6a3d0993b4                                              out -
+  EID 19018..19018 x1 PS b94d5406d4afc98b DR_VolFog_TppTonemap_ps.hlsl                 out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19032..19032 x1 PS 0ed0c26e2772f89f CopyDepthBuffer_ps.hlsl                      out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19059..19059 x1 PS 050f90052bbd59ea Sky_Draw_TppBaked_ps.hlsl                    out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19114..19114 x1 PS 7e8e97ceb177a44a tpp3dfw_constant_sky_ps.hlsl                 out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19134..19134 x1 PS 2d68d4789ea6e1d9 tpp3dfw_generativeClouds_ps.hlsl             out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19189..19189 x1 PS ed59a1ba011bead4 LocalReflectionMask_ps.hlsl                  out res=2289 960x540x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19197..19197 x1 PS cdd86017d3631df2 LocalReflection_ps.hlsl                      out res=2289 960x540x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19216..19216 x1 PS 4eb2dfd9cc37bf44 blur_Gaussian1D_X_ps.hlsl                    out res=2292 960x540x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19229..19229 x1 PS d587a29619d49e72 blur_Gaussian1D_Y_ps.hlsl                    out res=2289 960x540x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19244..19244 x1 PS 95a8b93ff408435b HalfDownSample_ps.hlsl                       out res=2295 480x270x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19261..19261 x1 PS 4eb2dfd9cc37bf44 blur_Gaussian1D_X_ps.hlsl                    out res=2298 480x270x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19274..19274 x1 PS d587a29619d49e72 blur_Gaussian1D_Y_ps.hlsl                    out res=2295 480x270x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19289..19289 x1 PS 95a8b93ff408435b HalfDownSample_ps.hlsl                       out res=2301 240x135x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19306..19306 x1 PS 4eb2dfd9cc37bf44 blur_Gaussian1D_X_ps.hlsl                    out res=2304 240x135x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19319..19319 x1 PS d587a29619d49e72 blur_Gaussian1D_Y_ps.hlsl                    out res=2301 240x135x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19334..19334 x1 PS 95a8b93ff408435b HalfDownSample_ps.hlsl                       out res=2307 120x67x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19351..19351 x1 PS 4eb2dfd9cc37bf44 blur_Gaussian1D_X_ps.hlsl                    out res=2310 120x67x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19364..19364 x1 PS d587a29619d49e72 blur_Gaussian1D_Y_ps.hlsl                    out res=2307 120x67x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19379..19379 x1 PS 95a8b93ff408435b HalfDownSample_ps.hlsl                       out res=2313 60x33x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19396..19396 x1 PS 4eb2dfd9cc37bf44 blur_Gaussian1D_X_ps.hlsl                    out res=2316 60x33x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19409..19409 x1 PS d587a29619d49e72 blur_Gaussian1D_Y_ps.hlsl                    out res=2313 60x33x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19429..19429 x1 PS bdfd4a5c326018e2 LocalReflectionAddBuffer_ps.hlsl             out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19481..19481 x1 PS efc6e22534d65822 Prim_Poly_LitDP1_NS_VF_ps.hlsl               out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19496..19632 x18 PS e59743e74aace9d1 Prim_Poly_LitDP1_VF_EX_ps.hlsl               out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19688..19688 x1 PS d2b66fecc37f5cd7 Prim_Poly_Softblend_DL_VF_ps.hlsl            out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19704..19712 x2 PS 976ad5b7d4eda026 Prim_Poly_LitDP1TA_NS_VF_ps.hlsl             out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19726..19734 x2 PS e59743e74aace9d1 Prim_Poly_LitDP1_VF_EX_ps.hlsl               out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19748..19772 x4 PS 976ad5b7d4eda026 Prim_Poly_LitDP1TA_NS_VF_ps.hlsl             out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19786..19802 x3 PS e59743e74aace9d1 Prim_Poly_LitDP1_VF_EX_ps.hlsl               out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19816..19816 x1 PS 976ad5b7d4eda026 Prim_Poly_LitDP1TA_NS_VF_ps.hlsl             out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19829..19829 x1 PS 5bdd8598d620c2fd Prim_Poly_FastDraw_DL_VF_ps.hlsl             out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19844..19844 x1 PS e519156fc19a1d55 Primitive_Liquid2Final_ps.hlsl               out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19860..19860 x1 PS e59743e74aace9d1 Prim_Poly_LitDP1_VF_EX_ps.hlsl               out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19873..19885 x3 PS 5bdd8598d620c2fd Prim_Poly_FastDraw_DL_VF_ps.hlsl             out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19909..19909 x1 PS 383926b81618d730 fox3dfw_glass_cnmref_col_prim_ps.hlsl        out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19924..19924 x1 PS 5bdd8598d620c2fd Prim_Poly_FastDraw_DL_VF_ps.hlsl             out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19939..19947 x2 PS e59743e74aace9d1 Prim_Poly_LitDP1_VF_EX_ps.hlsl               out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19961..19961 x1 PS 976ad5b7d4eda026 Prim_Poly_LitDP1TA_NS_VF_ps.hlsl             out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19975..19983 x2 PS e59743e74aace9d1 Prim_Poly_LitDP1_VF_EX_ps.hlsl               out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 19997..19997 x1 PS 976ad5b7d4eda026 Prim_Poly_LitDP1TA_NS_VF_ps.hlsl             out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 20011..20035 x4 PS e59743e74aace9d1 Prim_Poly_LitDP1_VF_EX_ps.hlsl               out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 20046..20076 x6 PS d71c276429eb84c0 Prim_Poly_Softblend_VF_ps.hlsl               out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 20088..20088 x1 PS d2b66fecc37f5cd7 Prim_Poly_Softblend_DL_VF_ps.hlsl            out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 20098..20170 x13 PS d71c276429eb84c0 Prim_Poly_Softblend_VF_ps.hlsl               out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 20182..20182 x1 PS d2b66fecc37f5cd7 Prim_Poly_Softblend_DL_VF_ps.hlsl            out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 20192..20192 x1 PS d71c276429eb84c0 Prim_Poly_Softblend_VF_ps.hlsl               out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 20204..20204 x1 PS d2b66fecc37f5cd7 Prim_Poly_Softblend_DL_VF_ps.hlsl            out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 20214..20232 x4 PS d71c276429eb84c0 Prim_Poly_Softblend_VF_ps.hlsl               out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 20285..20285 x1 PS 15ec856fdd2eaa32 CopyRenderBuffer_ps.hlsl                     out res=2348 640x360x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 20303..20303 x1 PS 5d21d2f1771b061c Tonemap_Lum_Lacc_ps.hlsl                     out res=1440 128x128x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 20316..20316 x1 PS a47b0b056b0ecab3 blur_box2D_ps.hlsl                           out res=310 32x32x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 20334..20350 x2 PS c852433179703ced CopyReductionX4_ps.hlsl                      out res=2335 640x360x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 20366..20366 x1 PS e0d3afb9baf01d49 TonemapBrightpass_ps.hlsl                    out res=2335 640x360x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 20381..20381 x1 PS 6630cf9525bb2503 SSLensFlarePass1_ps.hlsl                     out res=2340 640x360x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 20395..20395 x1 PS 6857c97db8ef0be3 SSLensFlarePass2_ps.hlsl                     out res=2335 640x360x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 20412..20448 x4 PS b800b16deb225457 blur_kawase_ps.hlsl                          out res=2340 640x360x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 20465..20465 x1 PS 15ec856fdd2eaa32 CopyRenderBuffer_ps.hlsl                     out res=2345 640x360x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 20485..20485 x1 PS 971f77fd83bf5c66 DOF_ScatterBakeFirst_ps.hlsl                 out res=2378 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 20505..20537 x3 PS 37300a69322ca4fa DOF_ScatterBakeSecond_ps.hlsl                out res=2381 640x360x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 20561..20861 x41 PS 9b1b6badce717641 DOF_ScatterSprite_ps.hlsl                    out res=2411 160x90x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 20877..20901 x3 PS 14e4d2dad36cdcf4 DOF_ScatterGather1_ps.hlsl                   out res=2384 320x180x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 20920..20920 x1 PS 1195ae967e2dff6c DOF_ScatterCompositeNear_ps.hlsl             out res=2402 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 20941..21237 x41 PS 9b1b6badce717641 DOF_ScatterSprite_ps.hlsl                    out res=2411 160x90x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 21253..21253 x1 PS ac02eb0e69b5c8b9 DOF_ScatterCompositeFar_ps.hlsl              out res=2402 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+  EID 21271..21271 x1 PS 15ec856fdd2eaa32 CopyRenderBuffer_ps.hlsl                     out res=2259 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 21287..21287 x1 PS 7e121273c301f9d1 DOF_ScatterCompositeFinal_ps.hlsl            out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 21340..21340 x1 PS 15ec856fdd2eaa32 CopyRenderBuffer_ps.hlsl                     out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 21360..21416 x5 PS fb62c6449e873eac MotionBlurTile_ps.hlsl                       out res=2444 1280x720x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 21433..21433 x1 PS c1dd672f936ad3a1 MotionBlurTileNeighbour_ps.hlsl              out res=2459 80x45x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 21451..21451 x1 PS 404ba9066a74d176 MotionBlurBakeVelocityDepth_ps.hlsl          out res=2278 1280x720x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 21467..21467 x1 PS 15ec856fdd2eaa32 CopyRenderBuffer_ps.hlsl                     out res=2272 1280x720x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 21482..21494 x2 PS b9ed7ccf17b03fff MotionBlurMcGuire_ps.hlsl                    out res=2269 1280x720x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 21510..21510 x1 PS 15ec856fdd2eaa32 CopyRenderBuffer_ps.hlsl                     out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 21530..21530 x1 PS be56800959ea9697 ColorCorrection_BlndLut_Tex_Tex_ps.hlsl      out res=1578 256x16x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 21547..21547 x1 PS 47d41359f6b415ce Tonemap_ps.hlsl                              out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 21554..21554 x1 PS b728ad3ba40157d9 Fxaa.hlsl                                    out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 21605..21626 x3 PS 194a8c02df0ee052 Draw2D_ps.hlsl                               out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 21645..21868 x24 PS d7f0ff9cec9920e1 Draw2D_Ui2_BL_ps.hlsl                        out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 21919..21928 x2 PS 194a8c02df0ee052 Draw2D_ps.hlsl                               out res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+  EID 21979..21979 x1 PS 4ec0a8a72d2b4f2c GammaControl_ps.hlsl                         out res=2523 2560x1440x1 a1 m1 R8G8B8A8_SRGB
+
+=== DOF candidates (source name matches dof|bokeh|coc|focus|depthoffield)
+
+--- EID 20485..20485 x1 971f77fd83bf5c66 DOF_ScatterBakeFirst_ps.hlsl  ID3D11DeviceContext::Draw()
+    b0                            res=2514 buf
+    b1                            res=2515 buf
+    b2                            res=2516 buf
+    b3                            res=2517 buf
+    b4                            res=2518 buf
+    b5                            res=2519 buf
+    b6                            res=2520 buf
+    b7                            res=2521 buf
+    t0   inTexture                res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+    t1   inDepth                  res=2162 2560x1440x1 a1 m1 D32S8_TYPELESS
+    t2                            res=2183 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+    t3                            res=2183 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+    t4                            res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM
+    t5                            res=2186 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+    t6                            res=2183 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+    t7                            res=2345 640x360x1 a1 m1 B8G8R8A8_TYPELESS
+    t8                            res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+    t9                            res=2192 2560x1440x1 a1 m1 R16G16B16A16_TYPELESS
+    t10                           res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM
+    t11                           res=21049 64x64x1 a6 m5 BC1_SRGB
+    t12                           res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS
+    t13                           res=2162 2560x1440x1 a1 m1 D32S8_TYPELESS
+    t14                           res=2186 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+    t15                           res=123 8x8x1 a1 m1 B8G8R8A8_UNORM
+    out: res=2378 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+    viewport 1280x720
+    blend en=False col BlendMultiplier.One/BlendMultiplier.Zero op BlendOperation.Add
+    numIndices=3 numInstances=0 dispatch=(0, 0, 0)
+    cb2 'cPSScene' size=480 vars=g_psScene@0
+      [ 0] 1.61391  0.00823221  1.79552  -4976.32
+      [ 1] -0.196892  4.28461  0.157333  -1400.25
+      [ 2] -9.27892e-06  -7.32785e-07  8.34377e-06  0.0514399
+      [ 3] 0.742304  0.0586221  -0.667494  -115.14
+      [ 4] -2.41426  0  0  0
+      [ 5] 0  4.29202  0  0
+      [ 6] 0  0  -1.25002e-05  0.0500006
+      [ 7] 0  0  1  0
+      [ 8] -0.668491  -0.00340983  -0.743712  2061.22
+      [ 9] -0.045874  0.998274  0.0366572  -326.245
+      [10] 0.742304  0.0586221  -0.667494  -115.14
+      [11] 0  0  0  1
+      [12] 0.393905  0.022419  -0.35886  0.500608
+      [13] -0.229882  -0.393592  -0.276919  0.386348
+      [14] -0.276474  0.359204  -0.281032  0.392086
+      [15] 0  0  0  1
+      [16] 0.548808  0.685027  0.725642  0.0454545
+      [17] 0.423475  0.528613  0.559951  0.05
+      [18] 0.429765  0.536465  0.568268  0.371723
+      [19] 0.264193  0.0766331  0.0229585  1
+      [20] 1448.41  339.46  1468.06  1
+      [21] -0.414206  0.232991  0.0500006  -1.25002e-05
+      [22] 2560  1440  0.05  4000
+      [23] 3.04673e-05  1.8  5.48411e-05  0
+    cb5 'cPSObject' size=208 vars=g_psObject@0
+      [ 0] -0.668491  -0.00340983  -0.743712  2061.22
+      [ 1] -0.045874  0.998274  0.0366572  -326.245
+      [ 2] 0.742304  0.0586221  -0.667494  -115.14
+      [ 3] 0  0  0  1
+      [ 4] -0.668491  -0.00340983  -0.743712  2061.22
+      [ 5] -0.045874  0.998274  0.0366572  -326.245
+      [ 6] 0.742304  0.0586221  -0.667494  -115.14
+      [ 7] 0  0  0  1
+      [ 8] 0  0  2.01856e-39  0
+      [ 9] -0.00390625  0.00390625  -0.00694444  0.00694444
+      [10] 5.20325  5.21739  0.271426  0
+      [11] 0.0499881  0  20  6
+      [12] 1.13333  4  4.2019  1
+    cb0 'cPSSystem' size=64 vars=g_psSystem@0
+      [ 0] 0  0  0  0
+      [ 1] 1280  720  0  0
+      [ 2] 1280  720  0.00078125  0.00138889
+      [ 3] -0.822354  -0.254803  -0.508733  1
+    blob -> analysis\raw\dof_src\971f77fd83bf5c66_DOF_ScatterBakeFirst_ps.dxbc / .asm.txt
+
+--- EID 20505..20537 x3 37300a69322ca4fa DOF_ScatterBakeSecond_ps.hlsl  ID3D11DeviceContext::Draw()
+    b0                            res=2514 buf
+    b1                            res=2515 buf
+    b2                            res=2516 buf
+    b3                            res=2517 buf
+    b4                            res=2518 buf
+    b5                            res=2519 buf
+    b6                            res=2520 buf
+    b7                            res=2521 buf
+    t0   inTexture                res=2378 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+    t1   inTexture2               res=2390 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+    t2   inMaskTexture            res=2269 1280x720x1 a1 m1 B8G8R8A8_TYPELESS
+    t3                            res=2183 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+    t4                            res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM
+    t5                            res=2186 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+    t6                            res=2183 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+    t7                            res=2345 640x360x1 a1 m1 B8G8R8A8_TYPELESS
+    t8                            res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+    t9                            res=2192 2560x1440x1 a1 m1 R16G16B16A16_TYPELESS
+    t10                           res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM
+    t11                           res=21049 64x64x1 a6 m5 BC1_SRGB
+    t12                           res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS
+    t13                           res=2162 2560x1440x1 a1 m1 D32S8_TYPELESS
+    t14                           res=2186 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+    t15                           res=123 8x8x1 a1 m1 B8G8R8A8_UNORM
+    out: res=2381 640x360x1 a1 m1 R16G16B16A16_TYPELESS
+    viewport 640x360
+    blend en=False col BlendMultiplier.One/BlendMultiplier.Zero op BlendOperation.Add
+    numIndices=3 numInstances=0 dispatch=(0, 0, 0)
+    cb5 'cPSObject' size=208 vars=g_psObject@0
+      [ 0] -0.668491  -0.00340983  -0.743712  2061.22
+      [ 1] -0.045874  0.998274  0.0366572  -326.245
+      [ 2] 0.742304  0.0586221  -0.667494  -115.14
+      [ 3] 0  0  0  1
+      [ 4] -0.668491  -0.00340983  -0.743712  2061.22
+      [ 5] -0.045874  0.998274  0.0366572  -326.245
+      [ 6] 0.742304  0.0586221  -0.667494  -115.14
+      [ 7] 0  0  0  1
+      [ 8] 0  0  2.01856e-39  0
+      [ 9] -0.00390625  0.00390625  -0.00694444  0.00694444
+      [10] 5.20325  5.21739  0.271426  0
+      [11] 0.0499881  0  20  6
+      [12] 4  12  4.2019  1
+    cb0 'cPSSystem' size=64 vars=g_psSystem@0
+      [ 0] 0  0  0  0
+      [ 1] 640  360  0  0
+      [ 2] 640  360  0.0015625  0.00277778
+      [ 3] -0.822354  -0.254803  -0.508733  1
+    blob -> analysis\raw\dof_src\37300a69322ca4fa_DOF_ScatterBakeSecond_ps.dxbc / .asm.txt
+
+--- EID 20561..20861 x41 9b1b6badce717641 DOF_ScatterSprite_ps.hlsl  ID3D11DeviceContext::DrawIndexed()
+    b0                            res=2514 buf
+    b1                            res=2515 buf
+    b2                            res=2516 buf
+    b3                            res=2517 buf
+    b4                            res=2518 buf
+    b5                            res=2519 buf
+    b6                            res=2520 buf
+    b7                            res=2521 buf
+    t0   inTexture                res=1537 64x64x1 a1 m5 B8G8R8A8_UNORM
+    t1                            res=2396 320x180x1 a1 m1 R16G16B16A16_TYPELESS
+    t2                            res=2366 320x180x1 a1 m1 B8G8R8A8_TYPELESS
+    t3                            res=2183 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+    t4                            res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM
+    t5                            res=2186 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+    t6                            res=2183 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+    t7                            res=2345 640x360x1 a1 m1 B8G8R8A8_TYPELESS
+    t8                            res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+    t9                            res=2192 2560x1440x1 a1 m1 R16G16B16A16_TYPELESS
+    t10                           res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM
+    t11                           res=21049 64x64x1 a6 m5 BC1_SRGB
+    t12                           res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS
+    t13                           res=2162 2560x1440x1 a1 m1 D32S8_TYPELESS
+    t14                           res=2186 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+    t15                           res=123 8x8x1 a1 m1 B8G8R8A8_UNORM
+    out: res=2411 160x90x1 a1 m1 R16G16B16A16_TYPELESS
+    viewport 160x90
+    blend en=True col BlendMultiplier.One/BlendMultiplier.One op BlendOperation.Add
+    numIndices=15360 numInstances=0 dispatch=(0, 0, 0)
+    blob -> analysis\raw\dof_src\9b1b6badce717641_DOF_ScatterSprite_ps.dxbc / .asm.txt
+
+--- EID 20877..20901 x3 14e4d2dad36cdcf4 DOF_ScatterGather1_ps.hlsl  ID3D11DeviceContext::Draw()
+    b0                            res=2514 buf
+    b1                            res=2515 buf
+    b2                            res=2516 buf
+    b3                            res=2517 buf
+    b4                            res=2518 buf
+    b5                            res=2519 buf
+    b6                            res=2520 buf
+    b7                            res=2521 buf
+    t0   inTexture                res=2381 640x360x1 a1 m1 R16G16B16A16_TYPELESS
+    t1   inMaskTexture            res=2366 320x180x1 a1 m1 B8G8R8A8_TYPELESS
+    t2                            res=2366 320x180x1 a1 m1 B8G8R8A8_TYPELESS
+    t3                            res=2183 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+    t4                            res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM
+    t5                            res=2186 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+    t6                            res=2183 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+    t7                            res=2345 640x360x1 a1 m1 B8G8R8A8_TYPELESS
+    t8                            res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+    t9                            res=2192 2560x1440x1 a1 m1 R16G16B16A16_TYPELESS
+    t10                           res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM
+    t11                           res=21049 64x64x1 a6 m5 BC1_SRGB
+    t12                           res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS
+    t13                           res=2162 2560x1440x1 a1 m1 D32S8_TYPELESS
+    t14                           res=2186 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+    t15                           res=123 8x8x1 a1 m1 B8G8R8A8_UNORM
+    out: res=2384 320x180x1 a1 m1 R16G16B16A16_TYPELESS
+    viewport 320x180
+    blend en=False col BlendMultiplier.One/BlendMultiplier.Zero op BlendOperation.Add
+    numIndices=3 numInstances=0 dispatch=(0, 0, 0)
+    cb5 'cPSObject' size=208 vars=g_psObject@0
+      [ 0] -0.668491  -0.00340983  -0.743712  2061.22
+      [ 1] -0.045874  0.998274  0.0366572  -326.245
+      [ 2] 0.742304  0.0586221  -0.667494  -115.14
+      [ 3] 0  0  0  1
+      [ 4] -0.668491  -0.00340983  -0.743712  2061.22
+      [ 5] -0.045874  0.998274  0.0366572  -326.245
+      [ 6] 0.742304  0.0586221  -0.667494  -115.14
+      [ 7] 0  0  0  1
+      [ 8] 0  0  2.01856e-39  0
+      [ 9] 1  0  0  0
+      [10] 0  1  -6  20
+      [11] 0.00078125  0.00138889  16  0.25
+      [12] 4  12  4.2019  1
+    cb0 'cPSSystem' size=64 vars=g_psSystem@0
+      [ 0] 0  0  0  0
+      [ 1] 320  180  0  0
+      [ 2] 320  180  0.003125  0.00555556
+      [ 3] -0.822354  -0.254803  -0.508733  1
+    blob -> analysis\raw\dof_src\14e4d2dad36cdcf4_DOF_ScatterGather1_ps.dxbc / .asm.txt
+
+--- EID 20920..20920 x1 1195ae967e2dff6c DOF_ScatterCompositeNear_ps.hlsl  ID3D11DeviceContext::Draw()
+    b0                            res=2514 buf
+    b1                            res=2515 buf
+    b2                            res=2516 buf
+    b3                            res=2517 buf
+    b4                            res=2518 buf
+    b5                            res=2519 buf
+    b6                            res=2520 buf
+    b7                            res=2521 buf
+    t0   inTexture0               res=2378 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+    t1   inTexture1               res=2405 640x360x1 a1 m1 R16G16B16A16_TYPELESS
+    t2   inTexture2               res=2408 320x180x1 a1 m1 R16G16B16A16_TYPELESS
+    t3   inTexture3               res=2411 160x90x1 a1 m1 R16G16B16A16_TYPELESS
+    t4                            res=2269 1280x720x1 a1 m1 B8G8R8A8_TYPELESS
+    t5                            res=2162 2560x1440x1 a1 m1 D32S8_TYPELESS
+    t6   inTexture4               res=2384 320x180x1 a1 m1 R16G16B16A16_TYPELESS
+    t7                            res=2345 640x360x1 a1 m1 B8G8R8A8_TYPELESS
+    t8                            res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+    t9                            res=2192 2560x1440x1 a1 m1 R16G16B16A16_TYPELESS
+    t10                           res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM
+    t11                           res=21049 64x64x1 a6 m5 BC1_SRGB
+    t12                           res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS
+    t13                           res=2162 2560x1440x1 a1 m1 D32S8_TYPELESS
+    t14                           res=2186 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+    t15                           res=123 8x8x1 a1 m1 B8G8R8A8_UNORM
+    out: res=2402 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+    viewport 1280x720
+    blend en=False col BlendMultiplier.One/BlendMultiplier.Zero op BlendOperation.Add
+    numIndices=3 numInstances=0 dispatch=(0, 0, 0)
+    cb5 'cPSObject' size=208 vars=g_psObject@0
+      [ 0] -0.668491  -0.00340983  -0.743712  2061.22
+      [ 1] -0.045874  0.998274  0.0366572  -326.245
+      [ 2] 0.742304  0.0586221  -0.667494  -115.14
+      [ 3] 0  0  0  1
+      [ 4] -0.668491  -0.00340983  -0.743712  2061.22
+      [ 5] -0.045874  0.998274  0.0366572  -326.245
+      [ 6] 0.742304  0.0586221  -0.667494  -115.14
+      [ 7] 0  0  0  1
+      [ 8] 0  0  2.01856e-39  0
+      [ 9] 4  0  0  1
+      [10] 0  1  -6  20
+      [11] 0.0499881  0  20  6
+      [12] 1.13333  4  4.2019  1
+    cb0 'cPSSystem' size=64 vars=g_psSystem@0
+      [ 0] 0  0  0  0
+      [ 1] 1280  720  0  0
+      [ 2] 1280  720  0.00078125  0.00138889
+      [ 3] -0.822354  -0.254803  -0.508733  1
+    blob -> analysis\raw\dof_src\1195ae967e2dff6c_DOF_ScatterCompositeNear_ps.dxbc / .asm.txt
+
+--- EID 20941..21237 x41 9b1b6badce717641 DOF_ScatterSprite_ps.hlsl  ID3D11DeviceContext::DrawIndexed()
+    b0                            res=2514 buf
+    b1                            res=2515 buf
+    b2                            res=2516 buf
+    b3                            res=2517 buf
+    b4                            res=2518 buf
+    b5                            res=2519 buf
+    b6                            res=2520 buf
+    b7                            res=2521 buf
+    t0   inTexture                res=1537 64x64x1 a1 m5 B8G8R8A8_UNORM
+    t1                            res=2405 640x360x1 a1 m1 R16G16B16A16_TYPELESS
+    t2                            res=2408 320x180x1 a1 m1 R16G16B16A16_TYPELESS
+    t4                            res=2269 1280x720x1 a1 m1 B8G8R8A8_TYPELESS
+    t5                            res=2162 2560x1440x1 a1 m1 D32S8_TYPELESS
+    t6                            res=2384 320x180x1 a1 m1 R16G16B16A16_TYPELESS
+    t7                            res=2345 640x360x1 a1 m1 B8G8R8A8_TYPELESS
+    t8                            res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+    t9                            res=2192 2560x1440x1 a1 m1 R16G16B16A16_TYPELESS
+    t10                           res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM
+    t11                           res=21049 64x64x1 a6 m5 BC1_SRGB
+    t12                           res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS
+    t13                           res=2162 2560x1440x1 a1 m1 D32S8_TYPELESS
+    t14                           res=2186 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+    t15                           res=123 8x8x1 a1 m1 B8G8R8A8_UNORM
+    out: res=2411 160x90x1 a1 m1 R16G16B16A16_TYPELESS
+    viewport 160x90
+    blend en=True col BlendMultiplier.One/BlendMultiplier.One op BlendOperation.Add
+    numIndices=15360 numInstances=0 dispatch=(0, 0, 0)
+
+--- EID 21253..21253 x1 ac02eb0e69b5c8b9 DOF_ScatterCompositeFar_ps.hlsl  ID3D11DeviceContext::Draw()
+    b0                            res=2514 buf
+    b1                            res=2515 buf
+    b2                            res=2516 buf
+    b3                            res=2517 buf
+    b4                            res=2518 buf
+    b5                            res=2519 buf
+    b6                            res=2520 buf
+    b7                            res=2521 buf
+    t0   inTexture0               res=2390 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+    t1   inTexture1               res=2405 640x360x1 a1 m1 R16G16B16A16_TYPELESS
+    t2   inTexture2               res=2408 320x180x1 a1 m1 R16G16B16A16_TYPELESS
+    t3   inTexture3               res=2411 160x90x1 a1 m1 R16G16B16A16_TYPELESS
+    t4   inMask                   res=2269 1280x720x1 a1 m1 B8G8R8A8_TYPELESS
+    t5                            res=2162 2560x1440x1 a1 m1 D32S8_TYPELESS
+    t6                            res=2384 320x180x1 a1 m1 R16G16B16A16_TYPELESS
+    t7                            res=2345 640x360x1 a1 m1 B8G8R8A8_TYPELESS
+    t8                            res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+    t9                            res=2192 2560x1440x1 a1 m1 R16G16B16A16_TYPELESS
+    t10                           res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM
+    t11                           res=21049 64x64x1 a6 m5 BC1_SRGB
+    t12                           res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS
+    t13                           res=2162 2560x1440x1 a1 m1 D32S8_TYPELESS
+    t14                           res=2186 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+    t15                           res=123 8x8x1 a1 m1 B8G8R8A8_UNORM
+    out: res=2402 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+    viewport 1280x720
+    blend en=True col BlendMultiplier.InvDstAlpha/BlendMultiplier.One op BlendOperation.Add
+    numIndices=3 numInstances=0 dispatch=(0, 0, 0)
+    cb5 'cPSObject' size=208 vars=g_psObject@0
+      [ 0] -0.668491  -0.00340983  -0.743712  2061.22
+      [ 1] -0.045874  0.998274  0.0366572  -326.245
+      [ 2] 0.742304  0.0586221  -0.667494  -115.14
+      [ 3] 0  0  0  1
+      [ 4] -0.668491  -0.00340983  -0.743712  2061.22
+      [ 5] -0.045874  0.998274  0.0366572  -326.245
+      [ 6] 0.742304  0.0586221  -0.667494  -115.14
+      [ 7] 0  0  0  1
+      [ 8] 0  0  2.01856e-39  0
+      [ 9] 0.05  0.0444444  0.00078125  0.979167
+      [10] 1  0  -6  20
+      [11] 0.00078125  0.00138889  16  0.25
+      [12] 1.13333  4  4.2019  1
+    cb0 'cPSSystem' size=64 vars=g_psSystem@0
+      [ 0] 0  0  0  0
+      [ 1] 1280  720  0  0
+      [ 2] 1280  720  0.00078125  0.00138889
+      [ 3] -0.822354  -0.254803  -0.508733  1
+    blob -> analysis\raw\dof_src\ac02eb0e69b5c8b9_DOF_ScatterCompositeFar_ps.dxbc / .asm.txt
+
+--- EID 21287..21287 x1 7e121273c301f9d1 DOF_ScatterCompositeFinal_ps.hlsl  ID3D11DeviceContext::Draw()
+    b0                            res=2514 buf
+    b1                            res=2515 buf
+    b2                            res=2516 buf
+    b3                            res=2517 buf
+    b4                            res=2518 buf
+    b5                            res=2519 buf
+    b6                            res=2520 buf
+    b7                            res=2521 buf
+    t0   inTexture0               res=2402 1280x720x1 a1 m1 R16G16B16A16_TYPELESS
+    t1   inTexture1               res=2259 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+    t2                            res=2162 2560x1440x1 a1 m1 D32S8_TYPELESS
+    t3                            res=2411 160x90x1 a1 m1 R16G16B16A16_TYPELESS
+    t4                            res=2269 1280x720x1 a1 m1 B8G8R8A8_TYPELESS
+    t5                            res=2162 2560x1440x1 a1 m1 D32S8_TYPELESS
+    t6                            res=2384 320x180x1 a1 m1 R16G16B16A16_TYPELESS
+    t7                            res=2345 640x360x1 a1 m1 B8G8R8A8_TYPELESS
+    t8                            res=2105 8192x8192x1 a1 m1 D24S8_TYPELESS
+    t9                            res=2192 2560x1440x1 a1 m1 R16G16B16A16_TYPELESS
+    t10                           res=5099 256x2x1 a1 m1 B8G8R8A8_UNORM
+    t11                           res=21049 64x64x1 a6 m5 BC1_SRGB
+    t12                           res=1710 512x256x1 a1 m1 R16G16B16A16_TYPELESS
+    t13                           res=2162 2560x1440x1 a1 m1 D32S8_TYPELESS
+    t14                           res=2186 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+    t15                           res=123 8x8x1 a1 m1 B8G8R8A8_UNORM
+    out: res=2146 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS
+    viewport 2560x1440
+    blend en=False col BlendMultiplier.One/BlendMultiplier.Zero op BlendOperation.Add
+    numIndices=3 numInstances=0 dispatch=(0, 0, 0)
+    cb0 'cPSSystem' size=64 vars=g_psSystem@0
+      [ 0] 0  0  0  0
+      [ 1] 2560  1440  0  0
+      [ 2] 2560  1440  0.000390625  0.000694444
+      [ 3] -0.822354  -0.254803  -0.508733  1
+    blob -> analysis\raw\dof_src\7e121273c301f9d1_DOF_ScatterCompositeFinal_ps.dxbc / .asm.txt
+
+=== DOF draws one by one
+  EID 20487 ID3D11DeviceContext::ClearRenderTargetView()
+  EID 20488 ID3D11DeviceContext::ClearRenderTargetView()
+  EID 20489 ID3D11DeviceContext::ClearRenderTargetView()
+  EID 20507 ID3D11DeviceContext::ClearRenderTargetView()
+  EID 20508 ID3D11DeviceContext::ClearRenderTargetView()
+  EID 20509 ID3D11DeviceContext::ClearRenderTargetView()
+  EID 20523 ID3D11DeviceContext::ClearRenderTargetView()
+  EID 20524 ID3D11DeviceContext::ClearRenderTargetView()
+  EID 20525 ID3D11DeviceContext::ClearRenderTargetView()
+  EID 20541 ID3D11DeviceContext::ClearRenderTargetView()
+  EID 20543 ID3D11DeviceContext::ClearRenderTargetView()
+  EID 20598 ID3D11DeviceContext::ClearRenderTargetView()
+  EID 20600 ID3D11DeviceContext::ClearRenderTargetView()
+  EID 20692 ID3D11DeviceContext::ClearRenderTargetView()
+  EID 20694 ID3D11DeviceContext::ClearRenderTargetView()
+  EID 20903 ID3D11DeviceContext::ClearRenderTargetView()
+  EID 20905 ID3D11DeviceContext::ClearRenderTargetView()
+  EID 20924 ID3D11DeviceContext::ClearRenderTargetView()
+  EID 20978 ID3D11DeviceContext::ClearRenderTargetView()
+  EID 21070 ID3D11DeviceContext::ClearRenderTargetView()
+  EID 21255 ID3D11DeviceContext::ClearRenderTargetView()
+  EID 20485 DOF_ScatterBakeFirst_ps.hlsl
+      in  inTexture=2146(2D Render Target 2146), inDepth=2162(2D Depth Target 2162)
+      out 2378(2D Render Target 2378) 1280x720x1 a1 m1 R16G16B16A16_TYPELESS, 2390(2D Render Target 2390) 1280x720x1 a1 m1 R16G16B16A16_TYPELESS, 2269(2D Render Target 2269) 1280x720x1 a1 m1 B8G8R8A8_TYPELESS  writeMask=0xf
+      localParam[0..2] -0.00390625 0.00390625 -0.00694444 0.00694444 | 5.20325 5.21739 0.271426 0 | 0.0499881 0 20 6
+      saved analysis\raw\dof_dof_cut_frame5215_eid20485_DOF_ScatterBakeFirst_ps_{rgb,a}.png/.bin
+      saved analysis\raw\dof_dof_cut_frame5215_eid20485_DOF_ScatterBakeFirst_ps_{rgb,a}.png/.bin
+      saved analysis\raw\dof_dof_cut_frame5215_eid20485_DOF_ScatterBakeFirst_ps_{rgb,a}.png/.bin
+  EID 20505 DOF_ScatterBakeSecond_ps.hlsl
+      in  inTexture=2378(2D Render Target 2378), inTexture2=2390(2D Render Target 2390), inMaskTexture=2269(2D Render Target 2269)
+      out 2381(2D Render Target 2381) 640x360x1 a1 m1 R16G16B16A16_TYPELESS, 2393(2D Render Target 2393) 640x360x1 a1 m1 R16G16B16A16_TYPELESS, 2340(2D Render Target 2340) 640x360x1 a1 m1 B8G8R8A8_TYPELESS  writeMask=0xf
+      localParam[0..2] -0.00390625 0.00390625 -0.00694444 0.00694444 | 5.20325 5.21739 0.271426 0 | 0.0499881 0 20 6
+      saved analysis\raw\dof_dof_cut_frame5215_eid20505_DOF_ScatterBakeSecond_ps_{rgb,a}.png/.bin
+      saved analysis\raw\dof_dof_cut_frame5215_eid20505_DOF_ScatterBakeSecond_ps_{rgb,a}.png/.bin
+      saved analysis\raw\dof_dof_cut_frame5215_eid20505_DOF_ScatterBakeSecond_ps_{rgb,a}.png/.bin
+  EID 20521 DOF_ScatterBakeSecond_ps.hlsl
+      in  inTexture=2381(2D Render Target 2381), inTexture2=2393(2D Render Target 2393), inMaskTexture=2340(2D Render Target 2340)
+      out 2384(2D Render Target 2384) 320x180x1 a1 m1 R16G16B16A16_TYPELESS, 2396(2D Render Target 2396) 320x180x1 a1 m1 R16G16B16A16_TYPELESS, 2366(2D Render Target 2366) 320x180x1 a1 m1 B8G8R8A8_TYPELESS  writeMask=0xf
+      localParam[0..2] -0.00390625 0.00390625 -0.00694444 0.00694444 | 5.20325 5.21739 0.271426 0 | 0.0499881 0 20 6
+      saved analysis\raw\dof_dof_cut_frame5215_eid20521_DOF_ScatterBakeSecond_ps_{rgb,a}.png/.bin
+      saved analysis\raw\dof_dof_cut_frame5215_eid20521_DOF_ScatterBakeSecond_ps_{rgb,a}.png/.bin
+      saved analysis\raw\dof_dof_cut_frame5215_eid20521_DOF_ScatterBakeSecond_ps_{rgb,a}.png/.bin
+  EID 20537 DOF_ScatterBakeSecond_ps.hlsl
+      in  inTexture=2384(2D Render Target 2384), inTexture2=2396(2D Render Target 2396), inMaskTexture=2366(2D Render Target 2366)
+      out 2387(2D Render Target 2387) 160x90x1 a1 m1 R16G16B16A16_TYPELESS, 2399(2D Render Target 2399) 160x90x1 a1 m1 R16G16B16A16_TYPELESS, 2372(2D Render Target 2372) 160x90x1 a1 m1 B8G8R8A8_TYPELESS  writeMask=0xf
+      localParam[0..2] -0.00390625 0.00390625 -0.00694444 0.00694444 | 5.20325 5.21739 0.271426 0 | 0.0499881 0 20 6
+      saved analysis\raw\dof_dof_cut_frame5215_eid20537_DOF_ScatterBakeSecond_ps_{rgb,a}.png/.bin
+      saved analysis\raw\dof_dof_cut_frame5215_eid20537_DOF_ScatterBakeSecond_ps_{rgb,a}.png/.bin
+      saved analysis\raw\dof_dof_cut_frame5215_eid20537_DOF_ScatterBakeSecond_ps_{rgb,a}.png/.bin
+  EID 20561 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2411(2D Render Target 2411) 160x90x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20561_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20568 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2411(2D Render Target 2411) 160x90x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20568_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20575 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2411(2D Render Target 2411) 160x90x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20575_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20582 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2411(2D Render Target 2411) 160x90x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20582_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20589 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2411(2D Render Target 2411) 160x90x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20589_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20596 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2411(2D Render Target 2411) 160x90x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20596_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20613 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2408(2D Render Target 2408) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20613_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20620 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2408(2D Render Target 2408) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20620_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20627 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2408(2D Render Target 2408) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20627_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20634 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2408(2D Render Target 2408) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20634_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20641 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2408(2D Render Target 2408) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20641_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20648 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2408(2D Render Target 2408) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20648_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20655 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2408(2D Render Target 2408) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20655_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20662 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2408(2D Render Target 2408) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20662_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20669 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2408(2D Render Target 2408) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20669_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20676 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2408(2D Render Target 2408) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20676_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20683 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2408(2D Render Target 2408) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20683_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20690 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2408(2D Render Target 2408) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20690_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20707 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20707_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20714 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20714_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20721 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20721_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20728 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20728_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20735 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20735_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20742 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20742_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20749 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20749_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20756 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20756_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20763 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20763_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20770 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20770_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20777 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20777_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20784 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20784_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20791 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20791_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20798 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20798_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20805 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20805_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20812 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20812_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20819 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20819_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20826 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20826_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20833 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20833_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20840 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20840_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20847 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20847_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20854 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20854_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20861 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20861_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20877 DOF_ScatterGather1_ps.hlsl
+      in  inTexture=2381(2D Render Target 2381), inMaskTexture=2366(2D Render Target 2366)
+      out 2384(2D Render Target 2384) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 1 0 0 0 | 0 1 -6 20 | 0.00078125 0.00138889 16 0.25
+      saved analysis\raw\dof_dof_cut_frame5215_eid20877_DOF_ScatterGather1_ps_{rgb,a}.png/.bin
+  EID 20889 DOF_ScatterGather1_ps.hlsl
+      in  inTexture=2384(2D Render Target 2384), inMaskTexture=2372(2D Render Target 2372)
+      out 2387(2D Render Target 2387) 160x90x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 1 0 0 1 | 0 1 -6 20 | 0.00078125 0.00138889 16 0.25
+      saved analysis\raw\dof_dof_cut_frame5215_eid20889_DOF_ScatterGather1_ps_{rgb,a}.png/.bin
+  EID 20901 DOF_ScatterGather1_ps.hlsl
+      in  inTexture=2387(2D Render Target 2387), inMaskTexture=2366(2D Render Target 2366)
+      out 2384(2D Render Target 2384) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 4 0 0 1 | 0 1 -6 20 | 0.00078125 0.00138889 16 0.25
+      saved analysis\raw\dof_dof_cut_frame5215_eid20901_DOF_ScatterGather1_ps_{rgb,a}.png/.bin
+  EID 20920 DOF_ScatterCompositeNear_ps.hlsl
+      in  inTexture0=2378(2D Render Target 2378), inTexture1=2405(2D Render Target 2405), inTexture2=2408(2D Render Target 2408), inTexture3=2411(2D Render Target 2411), inTexture4=2384(2D Render Target 2384)
+      out 2402(2D Render Target 2402) 1280x720x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 4 0 0 1 | 0 1 -6 20 | 0.0499881 0 20 6
+      saved analysis\raw\dof_dof_cut_frame5215_eid20920_DOF_ScatterCompositeNear_ps_{rgb,a}.png/.bin
+  EID 20941 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2411(2D Render Target 2411) 160x90x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20941_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20948 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2411(2D Render Target 2411) 160x90x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20948_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20955 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2411(2D Render Target 2411) 160x90x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20955_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20962 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2411(2D Render Target 2411) 160x90x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20962_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20969 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2411(2D Render Target 2411) 160x90x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20969_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20976 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2411(2D Render Target 2411) 160x90x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20976_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20991 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2408(2D Render Target 2408) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20991_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 20998 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2408(2D Render Target 2408) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid20998_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21005 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2408(2D Render Target 2408) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21005_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21012 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2408(2D Render Target 2408) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21012_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21019 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2408(2D Render Target 2408) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21019_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21026 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2408(2D Render Target 2408) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21026_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21033 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2408(2D Render Target 2408) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21033_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21040 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2408(2D Render Target 2408) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21040_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21047 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2408(2D Render Target 2408) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21047_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21054 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2408(2D Render Target 2408) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21054_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21061 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2408(2D Render Target 2408) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21061_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21068 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2408(2D Render Target 2408) 320x180x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21068_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21083 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21083_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21090 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21090_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21097 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21097_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21104 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21104_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21111 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21111_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21118 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21118_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21125 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21125_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21132 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21132_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21139 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21139_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21146 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21146_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21153 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21153_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21160 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21160_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21167 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21167_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21174 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21174_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21181 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21181_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21188 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21188_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21195 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21195_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21202 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21202_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21209 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21209_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21216 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21216_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21223 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21223_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21230 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21230_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21237 DOF_ScatterSprite_ps.hlsl
+      in  inTexture=1537(2D Texture 1537)
+      out 2405(2D Render Target 2405) 640x360x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21237_DOF_ScatterSprite_ps_{rgb,a}.png/.bin
+  EID 21253 DOF_ScatterCompositeFar_ps.hlsl
+      in  inTexture0=2390(2D Render Target 2390), inTexture1=2405(2D Render Target 2405), inTexture2=2408(2D Render Target 2408), inTexture3=2411(2D Render Target 2411), inMask=2269(2D Render Target 2269)
+      out 2402(2D Render Target 2402) 1280x720x1 a1 m1 R16G16B16A16_TYPELESS  writeMask=0xf
+      localParam[0..2] 0.05 0.0444444 0.00078125 0.979167 | 1 0 -6 20 | 0.00078125 0.00138889 16 0.25
+      saved analysis\raw\dof_dof_cut_frame5215_eid21253_DOF_ScatterCompositeFar_ps_{rgb,a}.png/.bin
+  EID 21287 DOF_ScatterCompositeFinal_ps.hlsl
+      in  inTexture0=2402(2D Render Target 2402), inTexture1=2259(2D Render Target 2259)
+      out 2146(2D Render Target 2146) 2560x1440x1 a1 m1 B8G8R8A8_TYPELESS  writeMask=0xf
+      localParam[0..2] 
+      saved analysis\raw\dof_dof_cut_frame5215_eid21287_DOF_ScatterCompositeFinal_ps_{rgb,a}.png/.bin
+
+DONE_DOF

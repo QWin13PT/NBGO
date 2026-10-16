@@ -1,0 +1,12 @@
+rdc_dof_alpha capture=C:\Users\Miguel\Desktop\MGSV Modding\captures\inbox\light_campfire_night.rdc
+scene res=2237 1920x1080 B8G8R8A8_TYPELESS; combine EID 13377; bake EID 14380
+after combine: alpha min 0 max 28 mean 4.4; HDR pixels (a >= 46) 0 (0.00%)
+  alpha histogram by 32s: 2073600 0 0 0 0 0 0 0
+writers between combine and bake (changed alpha px, mean |da| on those, HDR px changed):
+  EID 13391 CopyDepthBuffer_ps.hlsl                             6051     1.7          0
+  EID 13418 Sky_Draw_TppBaked_ps.hlsl                           6051     1.7          0
+  EID 14130 NearFarUpScale2x2_ps.hlsl                          16703     8.6          0
+gameplay chain: 'bake' = DepthOfFieldBlurRatio EID 14380, alpha read just before it
+at bake: alpha equal to the combine on 2056897 px (99.19%); HDR px kept 0 of 0; HDR px now 0; alpha 0 on 91785 px
+saved analysis/raw/dofalpha_light_campfire_night_{combine,bake}.png
+DONE_DOFALPHA

@@ -1,0 +1,2 @@
+rdc_find_dof capture=C:\Users\Miguel\Desktop\MGSV Modding\captures\inbox\dof_cut_frame5010.rdc
+draws+dispatches=3029

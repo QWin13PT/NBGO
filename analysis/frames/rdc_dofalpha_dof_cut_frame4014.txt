@@ -1,0 +1,10 @@
+rdc_dof_alpha capture=C:\Users\Miguel\Desktop\MGSV Modding\captures\inbox\dof_cut_frame4014.rdc
+scene res=2146 2560x1440 B8G8R8A8_TYPELESS; combine EID 7545; bake EID 8724
+after combine: alpha min 13 max 36 mean 20.4; HDR pixels (a >= 46) 0 (0.00%)
+  alpha histogram by 32s: 3686242 158 0 0 0 0 0 0
+writers between combine and bake (changed alpha px, mean |da| on those, HDR px changed):
+  EID 7559 CopyDepthBuffer_ps.hlsl                          3245221     8.5          0
+  EID 7586 Sky_Draw_TppNoSky_ps.hlsl                        3253140     8.5          0
+  EID 7641 tpp3dfw_constant_sky_ps.hlsl                     3245221     8.5          0
+  EID 7936 LocalReflectionAddBuffer_ps.hlsl                 3245221     8.5          0
+  EID 7988 Prim_Poly_LitDP1_NS_VF_ps.hlsl                   3678481    20.4          0
