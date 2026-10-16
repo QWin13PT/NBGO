@@ -36,6 +36,9 @@ cbuffer cRiverSim : register(b8)
                  // w the dip one drop makes in the water level (m)
     float4 r14;  // region look (ADR-0037 amendment 22): xyz absorption of the water (1/m, RGB), w strength (0 = off: Fox's look)
     float4 r15;  // region look: xyz colour of the light the water scatters back (silt, tannin), w turbidity (1/m)
+    float4 r16;  // reflection chain (ADR-0037 amendment 24, water_reflect.hlsli; drawn by the MGSVCS_R3_CHAIN variant of the river
+                 // surface shader): x 1 = debug view of the links, y share of the real sky where the sky map has seen it,
+                 // z 1 = rays blocked by what the sun's shadow map holds mirror its underside (reflection occlusion), w unused
 };
 
 #endif

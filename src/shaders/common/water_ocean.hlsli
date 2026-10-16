@@ -12,6 +12,7 @@
 
 #include "water_common.hlsli"
 #include "voxel_water.hlsli"   // lighting session (ADR-0039): voxel reflections behind the SSR
+#include "water_reflect.hlsli" // the reflection chain shared with the rivers: SSR -> voxel world -> sky
 
 #ifndef MGSVCS_OCEAN_SHADOW
 #define MGSVCS_OCEAN_SHADOW 1
@@ -116,28 +117,9 @@ float3 SceneLinear(float2 uv, float3 tmParam)
     return WTppTonemapInverse(WGammaDecode(s), tmParam);
 }
 
-// Screen-space reflection against Fox's scene depth (t13, no water in it). Returns rgb + hit weight.
-// The march is the shared one of water_common.hlsli (WSsrTrace: world-space steps growing to the distance, the crossing
-// bisected and accepted only when the gap closes, so a ray no longer jumps through a leg or a cliff), 40 steps to a distance
-// that grows with the view distance (40..600 m). Kept from the ocean's own march: the "still behind at the end" case, where
-// the ray went behind something solid whose hidden side the camera cannot see (the platform's underside, a leg): what is in
-// front is used, a bit dimmer, instead of the sky. roughBlur (uv) softens the hit by the local wave roughness.
-float4 TraceSsr(float3 wp, float3 r, float viewZ, float roughBlur, float3 tmParam)
-{
-    const int kSteps = 40;
-    float maxDist = clamp(viewZ * 2.0, 40.0, 600.0);
-    float4 s = WSsrTrace(g_foxDepth, g_sceneCopy, float2(1.0, 1.0), wp, r, 0.5, maxDist, kSteps, roughBlur);
-    if (s.w > 0.0)
-    {
-        return float4(WTppTonemapInverse(WGammaDecode(s.rgb), tmParam), s.w);
-    }
-    if (s.w < 0.0)
-    {
-        // still behind the scene at the end of the march: what is in front, a bit dimmer (hidden sides face away from the light)
-        return float4(WTppTonemapInverse(WGammaDecode(s.rgb), tmParam) * 0.6, -s.w * 0.8);
-    }
-    return 0.0;
-}
+// Screen-space reflection: the chain's first link (water_reflect.hlsli WaterReflect: the shared march WSsrTrace, 40 steps
+// to a distance that grows with the view distance, 40..600 m, softened by the local wave roughness; a ray still behind
+// something solid at the end of the march (the platform's underside, a leg) takes what is in front, a bit dimmer).
 
 // Sun glint: a tiny wave facet that mirrors the sun straight into the eye. Each 11 cm cell of sea holds a few
 // micro-facets whose normals scatter around the wave normal with the sub-pixel slope variance; a cell glints
@@ -171,7 +153,7 @@ float SunGlint(float3 wpos, float3 N, float3 V, float3 L, float slopeVar, float 
 // Sky seen in direction r. Fox draws its sky after the ocean (VERIFIED, water2_ocean_mb pre-ocean frame),
 // so the scene copy has no sky. Instead: Fox's own far fog in that screen direction (the haze the sky
 // fades into at the horizon) over Fox's hand-tuned sky reflection colours (palette kept).
-float3 SkyRadiance(float3 r, float3 foxSkyZenith, float3 foxSkyHorizon, float3 tmParam)
+float3 SkyRadiance(float3 r, float3 foxSkyZenith, float3 foxSkyHorizon, float3 tmParam, out float seen)
 {
     float up = saturate(r.y);
     float3 sky = lerp(foxSkyHorizon, foxSkyZenith, sqrt(up));
@@ -183,23 +165,7 @@ float3 SkyRadiance(float3 r, float3 foxSkyZenith, float3 foxSkyHorizon, float3 t
     float haze = saturate(1.0 - up * 3.0);
     sky = lerp(sky, fog.rgb + sky * fog.a, haze);
     // the real sky (sun glow, clouds, dusk colours) wherever the sky map has seen this direction (water_skypano_cs.hlsl)
-    uint pw, ph;
-    g_skyPano.GetDimensions(pw, ph);
-    if (pw > 0u)
-    {
-        float2 puv = WSkyPanoUv(normalize(float3(r.x, max(r.y, 0.0), r.z)));
-        float4 row = g_skyRows.SampleLevel(g_samplerLinearClamp, float2(0.5, puv.y), 0);   // what this elevation looks like
-        if (row.a > 0.0)
-        {
-            sky = lerp(sky, WTppTonemapInverse(WGammaDecode(row.rgb), tmParam), saturate(row.a));
-        }
-        float4 p = g_skyPano.SampleLevel(g_samplerLinearClamp, puv, 0);                     // this very direction, where seen
-        if (p.a > 0.0)
-        {
-            sky = lerp(sky, WTppTonemapInverse(WGammaDecode(p.rgb), tmParam), saturate(p.a));
-        }
-    }
-    return sky;
+    return WSkyPanoOver(g_skyPano, g_skyRows, r, sky, W_REFL_HDR, tmParam, seen);
 }
 
 // ---------------------------------------------------------------- main
@@ -379,41 +345,42 @@ OceanOut OceanMain(OceanIn i)
         body = Ed * 0.33 * bbW / (aW + bbW) * g_w15.w;
     }
 
-    // ---- reflection: SSR, then sky
-    float3 sky = SkyRadiance(R, skyZenith, skyHorizon, tmParam);
-    float skyVis = 1.0;
-#if MGSVCS_OCEAN_SHADOW
-    if (W_ONLINE && g_w11.z > 0.5)
-    {
-        // Reflection occlusion: where the reflected ray runs into something the sun's shadow map knows (the
-        // platform above, a leg), the water mirrors that thing's shaded underside, not the bright sky. Screen-
-        // space reflection cannot see the underside of the platform from above, so before, those rays fell
-        // back to the sky: bright patches inside the platform's shadow, flipping with every wave.
-        // from a mostly flat reflection: occlusion is a large-scale property, and the per-wave ray made
-        // neighbouring pixels flip between "platform" and "sky" every frame (flicker inside the shadow)
-        float3 Rflat = normalize(float3(-V.x, abs(V.y), -V.z));
-        float3 Ro = normalize(lerp(Rflat, R, 0.25));
-        skyVis = WReflectionSkyVisibility(g_foxShadow, float3(xzRest.x, yRest, xzRest.y), Ro, L);
-        sky = lerp(skyHorizon * 0.15, sky, skyVis);
-    }
-#endif
-    // voxel world in front of the sky (lighting session, ADR-0039): cliffs, platforms and legs that are off screen or behind
-    // the camera, which screen-space reflection cannot see; 0 when the voxel lighting is off (unbound)
-    {
-        float4 vr = VxWaterReflect(wp, R, g_eyepos.xyz, 0.02 + sqrt(slopeVar) * 0.5, 120.0);
-        sky = vr.rgb + (1.0 - vr.a) * sky;
-    }
-    float3 refl = sky;
-    float ssrHit = 0.0;
-    // SSR only where the reflection is strong enough to see (Fresnel): looking down at the sea the
-    // water reflects ~2-4 % and the march would cost the most for nothing (preview: 12 of 20 ms).
-    if (s.copy && s.ssr > 0.5)
-    {
-        // softened by the sub-pixel wave roughness, more with distance to what is reflected
-        float4 ssr = TraceSsr(wp, R, viewZ, saturate(sqrt(slopeVar) * 0.08), tmParam);
-        refl = lerp(sky, ssr.rgb, ssr.a);
-        ssrHit = ssr.a;
-    }
+    // ---- reflection: the chain shared with the rivers (water_reflect.hlsli): SSR -> voxel world -> sky
+    float skySeen;
+    float3 sky = SkyRadiance(R, skyZenith, skyHorizon, tmParam, skySeen);
+    WReflIn ri;
+    ri.wp = wp;
+    ri.R = R;
+    ri.space = W_REFL_HDR;
+    ri.tm = tmParam;
+    // SSR only where the reflection is strong enough to see (Fresnel): looking down at the sea the water reflects ~2-4 % and
+    // the march would cost the most for nothing (preview: 12 of 20 ms). Softened by the sub-pixel wave roughness.
+    ri.ssrOn = s.copy && s.ssr > 0.5;
+    ri.texScale = float2(1.0, 1.0);
+    ri.jitter = 0.5;
+    ri.ssrSteps = 40;
+    ri.ssrMax = clamp(viewZ * 2.0, 40.0, 600.0);
+    ri.ssrBlur = saturate(sqrt(slopeVar) * 0.08);
+    // voxel world (lighting session, ADR-0039): cliffs, platforms and legs off screen or behind the camera
+    ri.voxCone = 0.02 + sqrt(slopeVar) * 0.5;
+    ri.voxMax = 120.0;
+    ri.sky = sky;
+    ri.skyShare = 1.0;
+    ri.skySeen = skySeen;
+    // Reflection occlusion: where the reflected ray runs into something the sun's shadow map knows (the platform above, a
+    // leg), the water mirrors that thing's shaded underside, not the bright sky (screen space cannot see the underside of the
+    // platform from above). From a mostly flat reflection at the wave's rest position: occlusion is a large-scale property,
+    // and the per-wave ray made neighbouring pixels flip between "platform" and "sky" every frame (flicker inside the shadow).
+    ri.occlusion = MGSVCS_OCEAN_SHADOW && W_ONLINE && g_w11.z > 0.5;
+    ri.occP = float3(xzRest.x, yRest, xzRest.y);
+    ri.occR = normalize(lerp(normalize(float3(-V.x, abs(V.y), -V.z)), R, 0.25));
+    ri.L = L;
+    ri.blocked = skyHorizon * 0.15;
+    float4 links;
+    float skyVis;
+    float4 rc = WaterReflect(g_foxDepth, g_sceneCopy, g_foxShadow, ri, links, skyVis);
+    float3 refl = rc.rgb;   // coverage 1: the sea's sky share is whole
+    float ssrHit = links.x;
 
     // ---- refraction and absorption (what is under the surface)
     // Depth exaggeration: g_w13.y carries the ocean-present flag and, as its value, the depth scale (>= 1). Light path
@@ -573,6 +540,7 @@ OceanOut OceanMain(OceanIn i)
     else if (s.debugView == 5) col = float3(slopeVar * 20.0, jac < 0.5 ? 1.0 : 0.0, height * 0.5 + 0.5);
     else if (s.debugView == 8) col = float3(shadow, shadowBody, shadow);   // sun shadow (grey: surface, green: water body)
     else if (s.debugView == 9) col = float3(skyVis, ssrHit, 0.0);          // reflection: R = sky visible, G = SSR hit
+    else if (s.debugView == 10) col = WReflLinksColour(links);              // reflection chain: R SSR, G voxel, B real sky, grey Fox's sky
 
     // ---- Fox fog, tonemap, gamma, soft edge
     float4 fog = WFoxFog(g_foxFog, pixel, viewZ);

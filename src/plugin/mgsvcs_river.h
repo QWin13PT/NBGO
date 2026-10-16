@@ -55,6 +55,16 @@ static int g_river3Region = 0;              // 0 unknown (Mother Base, no terrai
 // absorption (1/m, RGB) and the colour of the light scattered back + turbidity (1/m), per region
 static const float kRiverRegionAbsorb[3][3] = { { 0.0f, 0.0f, 0.0f }, { 0.35f, 0.09f, 0.06f }, { 0.25f, 0.35f, 0.60f } };
 static const float kRiverRegionScatter[3][4] = { { 0.0f, 0.0f, 0.0f, 0.0f }, { 0.03f, 0.08f, 0.09f, 0.12f }, { 0.20f, 0.15f, 0.08f, 0.80f } };
+// Reflection chain (ADR-0037 amendment 24, water_reflect.hlsli; water review item R): the river reflects through the chain shared
+// with the sea - its SSR march, the voxel world, the REAL sky (the sky map, fed from the river's own scene copy) over Fox's sky
+// picture, and rays the sun's shadow map says are blocked mirror the shaded underside. Drawn by the MGSVCS_R3_CHAIN variant of the
+// surface shader, compiled the first time it is switched on. Off by default (a new layer): the river's own reflection, as approved.
+static int g_river3Chain = 0;
+static float g_river3RealSky = 1.0f;        // share of the real sky in the added reflection where the sky map has seen it (0..1)
+static int g_river3ReflOcclusion = 1;       // rays blocked by what the sun's shadow map holds mirror its underside
+static ID3D11PixelShader* g_river3ChainPs[2] = { NULL, NULL };   // [0] Fox's tiled river, [1] river models
+static int g_river3ChainTried = 0;
+static int g_river3ChainLogged = 0;
 static int g_river3BulletHits = 0;          // bullets / grenades hitting the river make waves and rings (amendment 21; 0 = off)
 static float g_river3RainRipples = 0.0f;    // raindrops ring on the river while it rains (amendment 21; 0 = off, 1 = 25 drops / m^2 / s)
 static float g_river3RainLevel = 0.0f;      // 0..1: follows Fox's rain (its rain lighting combine drawn in the last second), ~3 s fades
@@ -161,7 +171,7 @@ static ID3D11ComputeShader* g_r3Cs[R3_CS_COUNT] = {};
 static ID3D11ComputeShader* g_r3ScrollCs = NULL;            // river_scroll_cs.hlsl: filtered scroll rate per river material
 static ID3D11Texture2D* g_r3FlowMapStage = NULL;            // river map copy for the world-flow statistics in the log
 #define R3_SCROLL_SLOT 28
-#define R3_CB_FLOATS 64
+#define R3_CB_FLOATS 68
 static ID3D11DomainShader* g_river3Ds = NULL;
 static ID3D11PixelShader* g_river3OverlayPs = NULL;         // per-pixel pass over Fox's surface (debug views today)
 static int g_river3Ready = 0;
@@ -870,6 +880,9 @@ static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
         c[62] = kRiverRegionScatter[rg][2];
         c[63] = kRiverRegionScatter[rg][3];
     }
+    c[64] = g_waterDebug == 10 ? 1.0f : 0.0f;   // r16.x: the reflection chain's debug view (water View "Reflection chain")
+    c[65] = g_river3RealSky;                    // r16.y: share of the real sky
+    c[66] = (float)g_river3ReflOcclusion;       // r16.z: blocked rays mirror the underside
 }
 
 // Fine ripples (river_ripple_cs): need their shaders and textures and the surface shader (they are drawn as its normal detail)
@@ -1546,11 +1559,54 @@ static int river3_model_active(void)
     return g_river3Surface && g_river3ModelPs != NULL && g_r3SurfCs != NULL && river3_surface_ready();
 }
 
+// The reflection chain's surface shaders (MGSVCS_R3_CHAIN), compiled the first time the chain is on (~2 s each; then the shader
+// cache). Returns 1 when the variant for this kind of river is ready.
+static int river3_chain_ready(ID3D11DeviceContext* ctx, int model)
+{
+    if (!g_river3Chain)
+    {
+        return 0;
+    }
+    if (!g_river3ChainTried)
+    {
+        g_river3ChainTried = 1;
+        ID3D11Device* dev = NULL;
+        ctx->GetDevice(&dev);
+        if (dev != NULL)
+        {
+            const D3D_SHADER_MACRO m0[] = { { "MGSVCS_RIVER_RIPPLE", "1" }, { "MGSVCS_RIVER_V3", "1" }, { "MGSVCS_R3_CHAIN", "1" }, { NULL, NULL } };
+            const D3D_SHADER_MACRO m1[] = { { "MGSVCS_RIVER_RIPPLE", "1" }, { "MGSVCS_RIVER_V3", "1" }, { "MGSVCS_RIVER_MODEL", "1" },
+                { "MGSVCS_R3_CHAIN", "1" }, { NULL, NULL } };
+            const D3D_SHADER_MACRO* mm[2] = { m0, m1 };
+            g_inCreateMagenta = 1;
+            for (int k = 0; k < 2; ++k)
+            {
+                ID3DBlob* sb = water_compile("river3_surface_ps.hlsl", "ps_5_0", mm[k]);
+                if (sb != NULL)
+                {
+                    if (FAILED(dev->CreatePixelShader(sb->GetBufferPointer(), sb->GetBufferSize(), NULL, &g_river3ChainPs[k])))
+                    {
+                        g_river3ChainPs[k] = NULL;
+                    }
+                    sb->Release();
+                }
+            }
+            g_inCreateMagenta = 0;
+            water_log_compiles("river reflection chain");
+            dev->Release();
+        }
+        log_core(g_river3ChainPs[0] != NULL && g_river3ChainPs[1] != NULL ? "mgsvcs_core: river reflection chain ready" :
+            "mgsvcs_core: river reflection chain shaders missing (the river keeps its own reflection)");
+    }
+    return g_river3ChainPs[model ? 1 : 0] != NULL;
+}
+
 // Fox's river surface draw (the main view, PS ac5c) with our port of its pixel shader: same mesh, same state, v3 textures + b8 added.
 static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c, int model)
 {
     ID3D11PixelShader* oPs = NULL;
     ID3D11ShaderResourceView* oSrv[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
+    ID3D11ShaderResourceView* oSky[2] = { NULL, NULL };
     ID3D11Buffer* oCb8 = NULL;
     ctx->PSGetShader(&oPs, NULL, NULL);
     ctx->PSGetShaderResources(16, 6, oSrv);
@@ -1558,7 +1614,35 @@ static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* 
     ID3D11ShaderResourceView* srv[6] = { g_r3Flow.s, g_r3Bed.s, g_r3Geom.s, g_r3Foam[g_r3FoamCur].s, g_r3Surf.s,
         river3_ripples_on() ? g_r3RipState.s : NULL };                                                                     // t21 fine ripples
     ID3D11Buffer* oldSunCb = NULL;
-    g_origPSSet(ctx, model ? g_river3ModelPs : g_river3SurfacePs, NULL, 0);
+    int chain = river3_chain_ready(ctx, model);
+    if (chain)
+    {
+        // the real sky for the chain: the sky pixels of this draw's own scene copy (t3; Fox drew its sky before the river) folded
+        // into the sky map, once a frame (the sea does the same from its copy where both are in view)
+        ID3D11ShaderResourceView* frame = NULL;
+        ctx->PSGetShaderResources(3, 1, &frame);
+        ID3D11Device* dev = NULL;
+        ctx->GetDevice(&dev);
+        if (dev != NULL && frame != NULL)
+        {
+            water_sky_pano(ctx, dev, frame, 1);
+        }
+        gi_release((IUnknown**)&dev);
+        gi_release((IUnknown**)&frame);
+        ctx->PSGetShaderResources(27, 2, oSky);
+        ID3D11ShaderResourceView* sky[2] = { g_waterSkyPanoValid ? g_waterSkyPanoSrv[g_waterSkyPanoCur] : NULL,
+            g_waterSkyPanoValid ? g_waterSkyRowsSrv : NULL };
+        ctx->PSSetShaderResources(27, 2, sky);   // t27, t28 (river3_surface_ps.hlsl)
+        if (!g_river3ChainLogged)
+        {
+            g_river3ChainLogged = 1;
+            char line[160];
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: river drawn through the reflection chain (real sky %.2f, occlusion %s, sky map %s)",
+                g_river3RealSky, g_river3ReflOcclusion ? "on" : "off", g_waterSkyPanoValid ? "filled" : "empty");
+            log_core(line);
+        }
+    }
+    g_origPSSet(ctx, chain ? g_river3ChainPs[model ? 1 : 0] : (model ? g_river3ModelPs : g_river3SurfacePs), NULL, 0);
     ctx->PSSetShaderResources(16, 6, srv);
     ctx->PSSetConstantBuffers(8, 1, &g_river3Cb);
     ID3D11Buffer* sunCb = NULL;
@@ -1578,12 +1662,18 @@ static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* 
     g_origPSSet(ctx, oPs, NULL, 0);
     ctx->PSSetShaderResources(16, 6, oSrv);
     ctx->PSSetConstantBuffers(8, 1, &oCb8);
+    if (chain)
+    {
+        ctx->PSSetShaderResources(27, 2, oSky);
+    }
     gi_release((IUnknown**)&oPs);
     gi_release((IUnknown**)&oCb8);
     for (int i = 0; i < 6; ++i)
     {
         gi_release((IUnknown**)&oSrv[i]);
     }
+    gi_release((IUnknown**)&oSky[0]);
+    gi_release((IUnknown**)&oSky[1]);
 }
 
 // At one of Fox's own Liquid2Final draws (PS 8b4c, hidden or not): keep its liquid atlas and cubemap and copy its material / object
@@ -2017,6 +2107,9 @@ static int river3_ini_line(const char* line, const char* val)
     else if (strstr(line, "river3_streaks")) g_river3Streaks = water_clampf(val, 0.0f, 1.0f);
     else if (strstr(line, "river3_profile")) g_river3Profile = atoi(val) != 0;
     else if (strstr(line, "river3_whitewater")) g_river3FoxWhitewater = atoi(val) != 0;
+    else if (strstr(line, "river3_reflect_chain")) g_river3Chain = atoi(val) != 0;
+    else if (strstr(line, "river3_reflect_occlusion")) g_river3ReflOcclusion = atoi(val) != 0;
+    else if (strstr(line, "river3_real_sky")) g_river3RealSky = water_clampf(val, 0.0f, 1.0f);
     else if (strstr(line, "river3_reflections")) g_river3Reflect = water_clampf(val, 0.0f, 1.0f);
     else if (strstr(line, "river3_reflect_sky")) g_river3SkyRefl = water_clampf(val, 0.0f, 1.0f);
     else if (strstr(line, "river3_hide_fox_spray")) g_river3HideFoxSpray = atoi(val) != 0;

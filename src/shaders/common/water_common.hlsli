@@ -308,7 +308,7 @@ float WReflectionSkyVisibility(Texture2D shadowTex, float3 p, float3 r, float3 L
     float prevD = 0.0;
     float3 prevQ = p;
     bool havePrev = false;
-    [unroll]
+    [loop]   // not unrolled: 12 x two shadow-space transforms unrolled doubled the river shader's compile time (reflection chain)
     for (int k = 0; k < 12; ++k)
     {
         float3 q = p + r * min(h[k] * invUp, 400.0);

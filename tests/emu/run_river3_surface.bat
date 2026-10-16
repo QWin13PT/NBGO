@@ -108,5 +108,26 @@ set EMU_R3_OVERLAY=1
 set EMU_TAG=_v3
 "%OUT%\water_emu.exe" %CAP% "%OUT%" >nul
 python tests\emu\emu_png.py "%OUT%" %CAP% 960 540 captures/results
+REM 4) the reflection chain (ADR-0037 amendment 24, water_reflect.hlsli) on the river-model capture, whose scene copy has the sky in
+REM    view: the chain off (the approved river), on (sky map from the draw's own scene copy: EMU_R3_PANO) and its debug view;
+REM    chain_check.py: the real sky and the screen space must both answer, nothing outside the water may change
+set EMU_R3_OVERLAY=
+set EMU_PS_HASH=f108564bdf3ece9c
+set EMU_PS_DEFS=MGSVCS_RIVER_RIPPLE=1;MGSVCS_RIVER_V3=1;MGSVCS_RIVER_MODEL=1
+set EMU_TAG=_chainoff
+"%OUT%\water_emu.exe" %CAP3% "%OUT%" >nul
+set EMU_PS_DEFS=MGSVCS_RIVER_RIPPLE=1;MGSVCS_RIVER_V3=1;MGSVCS_RIVER_MODEL=1;MGSVCS_R3_CHAIN=1
+set EMU_R3_PANO=1
+set EMU_R3_R16=0,1,1
+set EMU_TAG=_chain
+"%OUT%\water_emu.exe" %CAP3% "%OUT%" >nul
+set EMU_R3_R16=1,1,1
+set EMU_TAG=_chaindbg
+"%OUT%\water_emu.exe" %CAP3% "%OUT%" >nul
+python tests\emu\chain_check.py "%OUT%" %CAP3% 960 540 captures/results
+if errorlevel 1 set ERR=1
+set EMU_R3_PANO=
+set EMU_R3_R16=
+set EMU_PS_HASH=
 popd
 exit /b %ERR%

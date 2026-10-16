@@ -487,7 +487,7 @@ int main(int argc, char** argv)
                 g_dev->CreateShaderResourceView(t, nullptr, &r3Srv[i]);
             }
             float foamAmt = getenv("EMU_R3_FOAM_AMT") ? (float)atof(getenv("EMU_R3_FOAM_AMT")) : 0.8f;
-            float rc[64] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
+            float rc[68] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
                 1.0f, getenv("EMU_R3_CHOP") ? (float)atof(getenv("EMU_R3_CHOP")) : 0.12f,
                 getenv("EMU_R3_DEBUG") ? (float)atof(getenv("EMU_R3_DEBUG")) : 0.0f, tessTime,
                 0, 1.0f / 60.0f, getenv("EMU_R3_DISP") ? (float)atof(getenv("EMU_R3_DISP")) : 1.0f, 1.0f,   // r5.z displacement scale: 0 must equal Fox
@@ -507,13 +507,20 @@ int main(int argc, char** argv)
                 getenv("EMU_R3_WAKE") ? (float)atof(getenv("EMU_R3_WAKE")) : 0.0f,
                 getenv("EMU_R3_WAKE_SPEED") ? (float)atof(getenv("EMU_R3_WAKE_SPEED")) : 0.35f,   // r12: flow look (stretch, phase by place), wakes (gain, wave speed)
                 0.0f, 0.0f, 0.0f, 0.0f,   // r13: plants (no G-buffer material offline), rain
-                0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };   // r14, r15: region look (EMU_R3_REGION below)
+                0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,     // r14, r15: region look (EMU_R3_REGION below)
+                0.0f, 1.0f, 1.0f, 0.0f };   // r16: reflection chain: debug view, real sky share, occlusion (EMU_R3_R16 below)
             if (getenv("EMU_R3_REGION"))
             {
                 // EMU_R3_REGION=ar,ag,ab,strength,sr,sg,sb,turbidity: the region look's absorption, strength, scatter colour, turbidity
                 sscanf_s(getenv("EMU_R3_REGION"), "%f,%f,%f,%f,%f,%f,%f,%f", &rc[56], &rc[57], &rc[58], &rc[59], &rc[60], &rc[61], &rc[62], &rc[63]);
                 printf("EMU_R3_REGION: absorption (%.2f %.2f %.2f) x %.2f, scatter (%.2f %.2f %.2f), turbidity %.2f\n",
                     rc[56], rc[57], rc[58], rc[59], rc[60], rc[61], rc[62], rc[63]);
+            }
+            if (getenv("EMU_R3_R16"))
+            {
+                // EMU_R3_R16=debug,realsky,occlusion: the reflection chain's settings (river3_surface_ps.hlsl with MGSVCS_R3_CHAIN=1)
+                sscanf_s(getenv("EMU_R3_R16"), "%f,%f,%f", &rc[64], &rc[65], &rc[66]);
+                printf("EMU_R3_R16: chain debug %.0f, real sky %.2f, occlusion %.0f\n", rc[64], rc[65], rc[66]);
             }
             if (getenv("EMU_R3_RIP"))
             {
@@ -1175,6 +1182,20 @@ int main(int argc, char** argv)
     // PS b9 of the swapped river surface, as the plugin binds them (water_shadow.hlsli: the water filtered like the ground).
     // Unset = b9 unbound = Fox's one tap (the port check).
     ID3D11Buffer* sunCb = nullptr;
+    // EMU_R3_PANO: the sky map (water_skypano_cs.hlsl) built from the first swapped river draw's own scene copy (t3) and depth, as the
+    // plugin feeds it with the reflection chain on; bound at t27 / t28 of the swapped draws
+    ID3D11ComputeShader* panoCs = nullptr;
+    ID3D11ComputeShader* rowsCs = nullptr;
+    ID3D11ShaderResourceView* panoSrv = nullptr;
+    ID3D11ShaderResourceView* rowsSrv = nullptr;
+    if (getenv("EMU_R3_PANO"))
+    {
+        ID3DBlob* pb = CompileOurs(L"src\\shaders\\custom\\water_skypano_cs.hlsl", "cs_5_0");
+        ID3DBlob* rb = CompileOurs(L"src\\shaders\\custom\\water_skypano_cs.hlsl", "cs_5_0", nullptr, "rows_main");
+        if (!pb || !rb) return 1;
+        g_dev->CreateComputeShader(pb->GetBufferPointer(), pb->GetBufferSize(), nullptr, &panoCs);
+        g_dev->CreateComputeShader(rb->GetBufferPointer(), rb->GetBufferSize(), nullptr, &rowsCs);
+    }
     if (getenv("EMU_SUN"))
     {
         float sv[12] = {};
@@ -1289,6 +1310,94 @@ int main(int argc, char** argv)
             if (sunCb)
             {
                 g_ctx->PSSetConstantBuffers(9, 1, &sunCb);   // EMU_SUN: the sun pass's shadow settings (water_shadow.hlsli)
+            }
+            if (panoCs && !panoSrv)
+            {
+                ID3D11ShaderResourceView* t3 = nullptr;
+                ID3D11ShaderResourceView* t13 = nullptr;
+                ID3D11Buffer* b0 = nullptr;
+                ID3D11Buffer* b2 = nullptr;
+                g_ctx->PSGetShaderResources(3, 1, &t3);
+                g_ctx->PSGetShaderResources(13, 1, &t13);
+                g_ctx->PSGetConstantBuffers(0, 1, &b0);
+                g_ctx->PSGetConstantBuffers(2, 1, &b2);
+                D3D11_TEXTURE2D_DESC td = {};
+                td.Width = 512; td.Height = 128; td.MipLevels = td.ArraySize = 1; td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; td.SampleDesc.Count = 1;
+                td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+                ID3D11Texture2D* pt[2] = {};
+                ID3D11ShaderResourceView* ps2[2] = {};
+                for (int k = 0; k < 2; ++k) { g_dev->CreateTexture2D(&td, nullptr, &pt[k]); g_dev->CreateShaderResourceView(pt[k], nullptr, &ps2[k]); }
+                ID3D11UnorderedAccessView* pu = nullptr;
+                g_dev->CreateUnorderedAccessView(pt[1], nullptr, &pu);
+                float pc[4] = { 0.25f, 1.0f / 3600.0f, 1.0f, 0.0f };   // first run: reset
+                std::vector<char> pcv((char*)pc, (char*)pc + sizeof(pc));
+                ID3D11Buffer* pcb = MakeBuffer(pcv, D3D11_BIND_CONSTANT_BUFFER);
+                D3D11_SAMPLER_DESC lsd = {};
+                lsd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+                lsd.AddressU = lsd.AddressV = lsd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+                lsd.MaxLOD = D3D11_FLOAT32_MAX;
+                ID3D11SamplerState* lin = nullptr;
+                g_dev->CreateSamplerState(&lsd, &lin);
+                ID3D11Buffer* ccb[11] = {};
+                ccb[0] = b0; ccb[2] = b2; ccb[10] = pcb;
+                g_ctx->CSSetConstantBuffers(0, 11, ccb);
+                ID3D11ShaderResourceView* cin[3] = { t3, t13, ps2[0] };
+                g_ctx->CSSetShaderResources(0, 3, cin);
+                g_ctx->CSSetSamplers(0, 1, &lin);
+                g_ctx->CSSetShader(panoCs, nullptr, 0);
+                g_ctx->CSSetUnorderedAccessViews(0, 1, &pu, nullptr);
+                g_ctx->Dispatch(512 / 8, 128 / 8, 1);
+                ID3D11ShaderResourceView* nsr[3] = {};
+                ID3D11UnorderedAccessView* nu = nullptr;
+                g_ctx->CSSetShaderResources(0, 3, nsr);
+                g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
+                panoSrv = ps2[1];
+                D3D11_TEXTURE2D_DESC rd2 = td;
+                rd2.Width = 1;
+                ID3D11Texture2D* rt2 = nullptr;
+                ID3D11UnorderedAccessView* ru = nullptr;
+                g_dev->CreateTexture2D(&rd2, nullptr, &rt2);
+                g_dev->CreateShaderResourceView(rt2, nullptr, &rowsSrv);
+                g_dev->CreateUnorderedAccessView(rt2, nullptr, &ru);
+                g_ctx->CSSetShader(rowsCs, nullptr, 0);
+                g_ctx->CSSetShaderResources(0, 1, &panoSrv);
+                g_ctx->CSSetUnorderedAccessViews(0, 1, &ru, nullptr);
+                g_ctx->Dispatch(1, 1, 1);
+                g_ctx->CSSetShaderResources(0, 3, nsr);
+                g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
+                // how much of the hemisphere this view saw, and its mean colour (the sky pixels of the capture's scene copy)
+                D3D11_TEXTURE2D_DESC sd2 = td;
+                sd2.BindFlags = 0; sd2.Usage = D3D11_USAGE_STAGING; sd2.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                ID3D11Texture2D* st = nullptr;
+                g_dev->CreateTexture2D(&sd2, nullptr, &st);
+                g_ctx->CopyResource(st, pt[1]);
+                D3D11_MAPPED_SUBRESOURCE m;
+                int seen = 0;
+                double mean[3] = { 0, 0, 0 };
+                if (SUCCEEDED(g_ctx->Map(st, 0, D3D11_MAP_READ, 0, &m)))
+                {
+                    auto h2f = [](unsigned short h) { unsigned e = (h >> 10) & 31, f = h & 1023; float v = e == 0 ? f / 1024.0f * powf(2.0f, -14.0f) : (1 + f / 1024.0f) * powf(2.0f, (float)e - 15.0f); return (h & 0x8000) ? -v : v; };
+                    for (int y = 0; y < 128; ++y)
+                        for (int x = 0; x < 512; ++x)
+                        {
+                            const unsigned short* q = (const unsigned short*)((const char*)m.pData + y * m.RowPitch) + x * 4;
+                            if (h2f(q[3]) < 0.5f) continue;
+                            ++seen;
+                            for (int c = 0; c < 3; ++c) mean[c] += h2f(q[c]);
+                        }
+                    g_ctx->Unmap(st, 0);
+                }
+                printf("EMU_R3_PANO: sky map from the river draw's scene copy: %d of %d texels seen, mean colour (%.3f %.3f %.3f)\n", seen, 512 * 128,
+                    seen ? mean[0] / seen : 0.0, seen ? mean[1] / seen : 0.0, seen ? mean[2] / seen : 0.0);
+                if (t3) t3->Release();
+                if (t13) t13->Release();
+                if (b0) b0->Release();
+                if (b2) b2->Release();
+            }
+            if (panoSrv)
+            {
+                ID3D11ShaderResourceView* sk[2] = { panoSrv, rowsSrv };
+                g_ctx->PSSetShaderResources(27, 2, sk);   // t27, t28: the real sky for the reflection chain
             }
         }
         if (combinePs && dr.ps == "b94d5406d4afc98b")

@@ -66,7 +66,8 @@ static void river3_capture_fox_spray(ID3D11DeviceContext* ctx);
 static int g_waterEnable = 1;
 static volatile int g_waterLive = 1;   // 0 Fox, 1 ours
 static int g_waterHotkey = VK_F2;
-static int g_waterDebug = 0;           // 0 off, 1 normals, 2 foam, 3 reflection, 4 transmittance, 5 slope variance, 8 sun shadow, 9 reflection occlusion
+static int g_waterDebug = 0;           // 0 off, 1 normals, 2 foam, 3 reflection, 4 transmittance, 5 slope variance, 8 sun shadow, 9 reflection occlusion,
+                                       // 10 reflection chain links (sea and rivers: water_reflect.hlsli)
 static float g_waterIntensity = 1.0f;
 static float g_waterHeight = 1.0f;     // wave height scale
 static float g_waterChop = 1.1f;       // horizontal (choppy) displacement
@@ -1703,18 +1704,27 @@ static ID3D11Buffer* g_waterSkyPanoCb = NULL;
 static ID3D11SamplerState* g_waterSkyPanoSmp = NULL;
 static int g_waterSkyPanoCur = 0;
 static int g_waterSkyPanoValid = 0;
+static double g_waterSkyPanoT = -1.0;                              // last update (once a frame: the sea and the rivers both feed it)
 static ID3D11ComputeShader* g_waterSkyRowsCs = NULL;              // rows_main: mean per elevation row, unseen rows filled
 static ID3D11Texture2D* g_waterSkyRowsTex = NULL;                 // 1 x 128 RGBA16F
 static ID3D11ShaderResourceView* g_waterSkyRowsSrv = NULL;
 static ID3D11UnorderedAccessView* g_waterSkyRowsUav = NULL;
 
-// At the first main-view ocean draw of a frame, right after water_copy_scene (Fox's PS bindings of that draw are live: b0, b2, t13).
-static void water_sky_pano(ID3D11DeviceContext* ctx, ID3D11Device* dev)
+// At the first main-view ocean draw of a frame, right after water_copy_scene, from that copy; or at a river surface draw with the
+// reflection chain on (forRiver), from Fox's own scene copy of that draw (t3). Fox's PS bindings of the draw are live: b0, b2, t13.
+// Once a frame at most.
+static void water_sky_pano(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11ShaderResourceView* frame, int forRiver)
 {
-    if (!g_waterSkyRefl || g_waterSkyPanoFailed || g_waterCopySrv == NULL)
+    if ((!g_waterSkyRefl && !forRiver) || g_waterSkyPanoFailed || frame == NULL)
     {
         return;
     }
+    double now = water_now();
+    if (g_waterSkyPanoT >= 0.0 && (now - g_waterSkyPanoT) < 0.004)
+    {
+        return;
+    }
+    g_waterSkyPanoT = now;
     if (g_waterSkyPanoCs == NULL)
     {
         g_inCreateMagenta = 1;
@@ -1792,7 +1802,7 @@ static void water_sky_pano(ID3D11DeviceContext* ctx, ID3D11Device* dev)
         ctx->CSGetSamplers(0, 1, &oSmp);
         ctx->CSGetUnorderedAccessViews(0, 1, &oUav);
         int prev = g_waterSkyPanoCur, next = 1 - g_waterSkyPanoCur;
-        ID3D11ShaderResourceView* in[3] = { g_waterCopySrv, depth, g_waterSkyPanoSrv[prev] };
+        ID3D11ShaderResourceView* in[3] = { frame, depth, g_waterSkyPanoSrv[prev] };
         ctx->CSSetShader(g_waterSkyPanoCs, NULL, 0);
         ctx->CSSetConstantBuffers(0, 1, &sys);
         ctx->CSSetConstantBuffers(2, 1, &scene);
@@ -3487,7 +3497,7 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
             river3_prof_end(ctx);
             if (g_waterCopyThisFrame)
             {
-                water_sky_pano(ctx, dev);   // the real sky for the reflections, from that copy (Fox drew its sky before the sea)
+                water_sky_pano(ctx, dev, g_waterCopySrv, 0);   // the real sky for the reflections, from that copy (Fox drew its sky before the sea)
             }
         }
         if (slot < 2)

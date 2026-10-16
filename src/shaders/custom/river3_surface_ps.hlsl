@@ -32,12 +32,16 @@
 #ifndef MGSVCS_RIVER_MODEL
 #define MGSVCS_RIVER_MODEL 0
 #endif
+#ifndef MGSVCS_R3_CHAIN
+#define MGSVCS_R3_CHAIN 0   // 1 = the reflection chain shared with the sea (water_reflect.hlsli) instead of the river's own reflection
+#endif
 #define RIVER_NO_TERRAIN
 #define RIVER_NO_MAP
 #include "water_common.hlsli"
 #include "river_common.hlsli"
 #include "river_lace.hlsli"
 #include "voxel_water.hlsli"   // lighting session (ADR-0039): voxel reflections behind the SSR
+#include "water_reflect.hlsli" // the reflection chain shared with the sea (MGSVCS_R3_CHAIN): SSR -> voxel world -> real sky
 
 Texture2D g_fxBase : register(t0);       // inBaseTexture
 Texture2D g_fxNormal : register(t1);     // inNormalTexture (wy = normal xy)
@@ -57,6 +61,8 @@ Texture2D g_fxShadow : register(t14);
 Texture2D<float4> g_r3Flow : register(t16);
 Texture2D<float4> g_r3Surf : register(t20);
 Texture2D<float4> g_r3Rip : register(t21);    // fine ripples (river_ripple_cs): x height (m; z 0), 4 cm texels, 20.48 m toroidal
+Texture2D<float4> g_r3SkyPano : register(t27); // the real sky map (water_skypano_cs.hlsl, fed from this draw's scene copy; unbound = none)
+Texture2D<float4> g_r3SkyRows : register(t28); // its mean per elevation row
 // The sun pass's shadow filter on the water (b9 = the sun settings; unbound = Fox's one tap, so the port check stays exact).
 // ADR-0037 amendment 10, back after the 9 October restore (amendment 17); switch [water] river3_soft_shadow (the plugin binds b9 or not).
 #define WSHADOW_TEX g_fxShadow
@@ -582,6 +588,9 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
     float3 ssrDbg = float3(0.0, 0.0, saturate(reflectionRate));
 #endif
     float3 Ng = normalize(i.tbn2);
+#if MGSVCS_R3_CHAIN
+    float3 chainDbg = 0.0;
+#endif
     if (r9.w > 0.0 && viewZ < 150.0 && Ng.y > 0.85)
     {
         // Water mirrors its surroundings by Fresnel's law (F0 = 0.02: 2 % looking straight down, 30-60 % at the low angles a
@@ -591,9 +600,50 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
         float3 Nr = normalize(lerp(N, Ng, 0.5));
         float Fp = 0.02 + 0.98 * FxPow5(saturate(dot(-E, Nr)));
         float wRef = saturate(Fp - reflectionRate * fresnel) * saturate(1.0 - mr * 2.5) * r9.w * saturate((150.0 - viewZ) / 50.0) * saturate((Ng.y - 0.85) * 10.0);
+        float3 Rr = E - 2.0 * dot(E, Nr) * Nr;
+#if MGSVCS_R3_CHAIN
         if (wRef > 0.01)
         {
-            float3 Rr = E - 2.0 * dot(E, Nr) * Nr;
+            // The reflection chain shared with the sea (water_reflect.hlsli; water review item R, ADR-0037 amendment 24): the same
+            // march (with the sea's "behind something solid" case), the voxel world behind it, then the REAL sky (the sky map, fed
+            // from this draw's own scene copy) over Fox's sky picture, and rays the sun's shadow map says are blocked (a cliff
+            // overhang, a bridge, a tree above the water) mirror the shaded underside instead of the sky. Fox's picture keeps its
+            // share (r9.y); the real sky takes r16.y where the map has seen it.
+            float seen;
+            float3 skyPic = WSkyPanoOver(g_r3SkyPano, g_r3SkyRows, Rr, cube, W_REFL_DISPLAY, 0.0, seen);
+            WReflIn ri;
+            ri.wp = i.world;
+            ri.R = Rr;
+            ri.space = W_REFL_DISPLAY;
+            ri.tm = 0.0;
+            ri.ssrOn = true;
+            ri.texScale = g_renderInfo.xy * g_renderBuffer.zw;   // viewport uv -> texture uv
+            ri.jitter = 0.5 + 0.35 * (WIgn(pixel) - 0.5);
+            ri.ssrSteps = 24;
+            ri.ssrMax = 80.0;
+            ri.ssrBlur = 0.0;
+            ri.voxCone = 0.05;
+            ri.voxMax = 60.0;
+            ri.sky = skyPic;
+            ri.skyShare = lerp(r9.y, r16.y, seen);
+            ri.skySeen = seen;
+            ri.occlusion = r16.z > 0.5;
+            ri.occP = i.world;
+            ri.occR = normalize(lerp(normalize(float3(E.x, abs(E.y), E.z)), Rr, 0.25));   // mostly the flat mirror ray: steady
+            ri.L = L;
+            ri.blocked = ambient * 0.3;   // the underside of what blocks the ray: lit by the sky only
+            float4 links;
+            float skyVis;
+            float4 rc = WaterReflect(g_fxDepth, g_fxScene, g_fxShadow, ri, links, skyVis);
+            col = col * (1.0 - wRef * rc.a) + wRef * rc.rgb + sunSpec * wRef * rc.a;   // the sun's glint stays whole
+            chainDbg = WReflLinksColour(links);
+#if MGSVCS_R3_SSR_DEBUG
+            ssrDbg.xy = float2(links.x, wRef);
+#endif
+        }
+#else
+        if (wRef > 0.01)
+        {
             float4 ssr = R3Ssr(i.world, Rr, 0.5 + 0.35 * (WIgn(pixel) - 0.5));
             // voxel world behind the SSR (lighting session, ADR-0039): banks and bridges off screen. The river works after
             // the tone curve, the voxel light is HDR: a soft shoulder brings it close (0 when the voxel lighting is off).
@@ -606,7 +656,17 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
             ssrDbg.xy = float2(ssr.a, wRef);
 #endif
         }
+#endif
     }
+#if MGSVCS_R3_CHAIN
+    if (r16.x > 0.5)
+    {
+        // debug view: which link of the reflection chain answered (red screen space, green voxel world, blue real sky, grey Fox's
+        // sky picture or a blocked ray; black: no added reflection here, or the chain is off)
+        oSub = 0.0;
+        return float4(WFoxGammaEncode(chainDbg), 1.0);
+    }
+#endif
 #endif
 
     // ---- fog, gamma, soft depth blend

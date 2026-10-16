@@ -455,6 +455,7 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "river3_v_wakes", &g_river3VWake, 0.0f },
     { "water", "river3_plant_foam", &g_river3PlantFoam, 0.0f },
     { "water", "river3_rain_ripples", &g_river3RainRipples, 0.0f },
+    { "water", "river3_real_sky", &g_river3RealSky, 0.0f },
     { "water", "river3_region_afghanistan", &g_river3RegionStrength[1], 0.0f },
     { "water", "river3_region_africa", &g_river3RegionStrength[2], 0.0f },
     { "water", "river3_v_wake_speed", &g_river3VWakeSpeed, 0.0f },
@@ -517,6 +518,8 @@ static MenuIntSetting g_menuInts[] = {
     { "water", "river3_soft_plants", &g_river3SoftPlants, 0 },
     { "water", "river3_bullet_hits", &g_river3BulletHits, 0 },
     { "water", "river3_region_look", &g_river3RegionLook, 0 },
+    { "water", "river3_reflect_chain", &g_river3Chain, 0 },
+    { "water", "river3_reflect_occlusion", &g_river3ReflOcclusion, 0 },
     { "water", "caustics_light", &g_waterCausticLight, 0 },
     { "water", "caustics_river_sync", &g_waterCaRiverSync, 0 },
     { "water", "caustics_river_waves", &g_waterCaRiverWaves, 0 },
@@ -793,6 +796,7 @@ static void water_new_layers_off(void)
     g_river3BulletHits = 0;
     g_river3RainRipples = 0.0f;
     g_river3RegionLook = 0;
+    g_river3Chain = 0;
     g_waterCaRiverSync = 0;
     g_waterCaRiverWaves = 0;
     g_waterCaReflSync = 0;
@@ -1808,7 +1812,7 @@ static void menu_draw_ui(void)
                     "interaction, reflection occlusion, the river's fine ripples and scene reflections, half the flow sweeps). "
                     "Quality turns them all on. Measure the difference in Performance (GPU time per pass) above.");
             }
-            ImGui::Combo("View##water", &g_waterDebug, "Final\0Normals\0Foam\0Reflection (red = SSR hit)\0Water transmittance\0Slope variance (ocean)\0River simulation (R foam, G speed, B active)\0Ripple field foam (river)\0Sun shadow (ocean)\0Reflection: R sky visible, G SSR hit (ocean)\0");
+            ImGui::Combo("View##water", &g_waterDebug, "Final\0Normals\0Foam\0Reflection (red = SSR hit)\0Water transmittance\0Slope variance (ocean)\0River simulation (R foam, G speed, B active)\0Ripple field foam (river)\0Sun shadow (ocean)\0Reflection: R sky visible, G SSR hit (ocean)\0Reflection chain: R SSR, G voxel, B real sky (sea + rivers)\0");
             if (ImGui::TreeNodeEx("Waves##water", ImGuiTreeNodeFlags_DefaultOpen))
             {
                 bool w3 = g_waterWaves3d != 0;
@@ -2053,6 +2057,36 @@ static void menu_draw_ui(void)
                                     ImGui::SliderFloat("Afghanistan: amount##water", &g_river3RegionStrength[1], 0.0f, 2.0f, "%.2f");
                                     ImGui::SliderFloat("Africa: amount##water", &g_river3RegionStrength[2], 0.0f, 2.0f, "%.2f");
                                     ImGui::Text("This map: %s", g_river3Region == 1 ? "Afghanistan" : (g_river3Region == 2 ? "Africa" : "not known yet"));
+                                }
+                            }
+                            {
+                                bool rc = g_river3Chain != 0;
+                                if (ImGui::Checkbox("Reflection chain: the real sky, blocked rays##water", &rc))
+                                {
+                                    g_river3Chain = rc ? 1 : 0;
+                                }
+                                menu_help("The river reflects through the same chain as the sea: what is on screen first, then the voxel world "
+                                    "(cliffs and bridges off screen), then the REAL sky (clouds, sunset colours, as the game drew them) instead of "
+                                    "Fox's fixed sky picture; under a cliff, a bridge or a tree the water mirrors its dark underside, not the sky. "
+                                    "The first time it is switched on the game pauses ~2 s (two shaders compile). Off = the river's own reflection.");
+                                if (g_river3Chain)
+                                {
+                                    ImGui::SliderFloat("Real sky in the reflection##water", &g_river3RealSky, 0.0f, 1.0f, "%.2f");
+                                    menu_help("How much of the real sky the water adds where it mirrors the sky (physically 1). 0 = only Fox's "
+                                        "picture's share, as before.");
+                                    bool ro = g_river3ReflOcclusion != 0;
+                                    if (ImGui::Checkbox("Blocked rays mirror the underside##water", &ro))
+                                    {
+                                        g_river3ReflOcclusion = ro ? 1 : 0;
+                                    }
+                                    menu_help("Where the reflected ray runs into something the sun's shadow map knows (a cliff overhang, a bridge, "
+                                        "a tree above the water), the water mirrors its shaded underside instead of the bright sky.");
+                                    if (ImGui::Button("Show which link answered##water"))
+                                    {
+                                        g_waterDebug = g_waterDebug == 10 ? 0 : 10;
+                                    }
+                                    menu_help("Debug view (also View below): red = what is on screen, green = the voxel world, blue = the real "
+                                        "sky, grey = Fox's sky picture or a blocked ray, black = no added reflection. Press again to go back.");
                                 }
                             }
                         {

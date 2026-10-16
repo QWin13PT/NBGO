@@ -50,7 +50,7 @@ Status: **DONE** (human verified, closed) · **PROVISIONAL** (works, may be repl
 | River v3 approved core (the 9 Oct river + menu defaults) | DONE | — |
 | River v3 new layers (model rivers, 2nd target, soft plants, bullets, rain, region look) + water menu | NEEDS TEST | Water > Rivers > "New layers": one at a time |
 | 2026-10-11 builds (shader cache, ocean timing + presets, one SSR march, water shadows) | NEEDS TEST | Two launches for the cache log; Mother Base reflections; shadow edge on the water |
-| Water reflection chain (review item R: SSR -> voxel -> sky, ready for DXR) | PARKED | After Lighting v1 (it feeds on the lighting's sky) |
+| Water reflection chain (review item R: SSR -> voxel -> real sky, blocked rays; ADR-0037 am. 24) | NEEDS TEST | Built 2026-10-16 (human: "do it" before Lighting v1). Water > Rivers > New layers > "Reflection chain", then View 10 to see which link answers; open river with sky in view vs under a cliff / bridge. DXR link reserved |
 | River spray | PARKED | Off by default; white glows with Fox's liquid shader |
 
 ### Image and post
