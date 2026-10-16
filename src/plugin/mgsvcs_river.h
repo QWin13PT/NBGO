@@ -48,6 +48,20 @@ static float g_river3VWake = 6.0f;           // wakes: the V behind rocks and le
 static float g_river3VWakeSpeed = 0.35f;     // wakes: speed of the short waves that draw the V (m/s): the V's half angle = asin(this / current)
 static int g_river3SoftPlants = 1;          // plants (G-buffer material 43) are soft: no waves / ripples / wakes / rock foam (amendment 20)
 static float g_river3PlantFoam = 0.3f;      // foam where the current runs through plants (0 = none; a rock face is ~0.9 x the speed term)
+// Region looks (ADR-0037 amendment 22): the river water of each map, seen through its depth. Off by default (a new layer).
+static int g_river3RegionLook = 0;          // 0 = Fox's look everywhere; 1 = each map's water below
+static float g_river3RegionStrength[3] = { 0.0f, 1.0f, 1.0f };   // [1] Afghanistan, [2] Africa: how much of the look (0..2)
+static int g_river3Region = 0;              // 0 unknown (Mother Base, no terrain), 1 Afghanistan, 2 Africa: from Fox's terrain constants
+// absorption (1/m, RGB) and the colour of the light scattered back + turbidity (1/m), per region
+static const float kRiverRegionAbsorb[3][3] = { { 0.0f, 0.0f, 0.0f }, { 0.35f, 0.09f, 0.06f }, { 0.25f, 0.35f, 0.60f } };
+static const float kRiverRegionScatter[3][4] = { { 0.0f, 0.0f, 0.0f, 0.0f }, { 0.03f, 0.08f, 0.09f, 0.12f }, { 0.20f, 0.15f, 0.08f, 0.80f } };
+static int g_river3BulletHits = 0;          // bullets / grenades hitting the river make waves and rings (amendment 21; 0 = off)
+static float g_river3RainRipples = 0.0f;    // raindrops ring on the river while it rains (amendment 21; 0 = off, 1 = 25 drops / m^2 / s)
+static float g_river3RainLevel = 0.0f;      // 0..1: follows Fox's rain (its rain lighting combine drawn in the last second), ~3 s fades
+static ID3D11PixelShader* g_r3HitPs = NULL;        // water_hit_ps.hlsl: marks splash pixels over the river
+static ID3D11ComputeShader* g_r3HitsCs = NULL;     // river_hits_cs.hlsl: folds the marks into the contact maps
+static ID3D11BlendState* g_r3NoColourBs = NULL;    // the marker draw writes no colour
+static LONG g_r3HitDraws5s = 0;                    // splash draws marked (log)
 static int g_river3SoftShadow = 1;          // sun shadow on the river filtered like the ground (water_shadow.hlsli; ADR-0037 amendments 10, 17);
                                             // 0 = Fox's one comparison tap (the exact port)
 static float g_river3FlowPhase = 0.0f;      // flow look: each place runs the flow-map cycle at its own time, 0 = one cycle for the river
@@ -91,6 +105,8 @@ static River3Tex g_r3Wave[2] = {};                          // wave field, fine 
 static River3Tex g_r3Contact = {};                          // fine waterline contact map (512^2 R32_UINT), cleared every frame
 static River3Tex g_r3Bow = {};                              // fine steady bow height around the contact (512^2 R16_FLOAT, river_wave_cs u1)
 static River3Tex g_r3Surf = {};                             // fine surface map (512^2): xy tilt, z water fraction, w foam (what the pixel shader reads)
+static River3Tex g_r3HitWave = {};          // 512^2 R32_UINT: splash marks on the wave field's grid (0.25 m), cleared after use
+static River3Tex g_r3HitRip = {};           // 512^2 R32_UINT: splash marks on the fine ripples' grid (4 cm), cleared after use
 static River3Tex g_r3Plant = {};            // 256^2 R32_UINT: plants standing in the water this frame (obs_main u3, foam t9), cleared
 static ID3D11ComputeShader* g_r3SurfCs = NULL;              // river_surf_cs.hlsl
 static ID3D11ComputeShader* g_r3WakeCs = NULL;             // river_wake_cs.hlsl (optional: no wakes)
@@ -145,7 +161,7 @@ static ID3D11ComputeShader* g_r3Cs[R3_CS_COUNT] = {};
 static ID3D11ComputeShader* g_r3ScrollCs = NULL;            // river_scroll_cs.hlsl: filtered scroll rate per river material
 static ID3D11Texture2D* g_r3FlowMapStage = NULL;            // river map copy for the world-flow statistics in the log
 #define R3_SCROLL_SLOT 28
-#define R3_CB_FLOATS 56
+#define R3_CB_FLOATS 64
 static ID3D11DomainShader* g_river3Ds = NULL;
 static ID3D11PixelShader* g_river3OverlayPs = NULL;         // per-pixel pass over Fox's surface (debug views today)
 static int g_river3Ready = 0;
@@ -571,6 +587,30 @@ static int river3_prepare_locked(ID3D11Device* dev)
     {
         g_r3SurfCs = NULL;
     }
+    {
+        // river hits (amendment 21): the marker PS, the merge CS, the two mark grids and a blend state that writes no colour
+        ID3DBlob* hb = water_compile("water_hit_ps.hlsl", "ps_5_0", NULL);
+        if (hb == NULL || FAILED(dev->CreatePixelShader(hb->GetBufferPointer(), hb->GetBufferSize(), NULL, &g_r3HitPs)))
+        {
+            g_r3HitPs = NULL;
+        }
+        if (hb != NULL) hb->Release();
+        g_r3HitsCs = water_cs_entry(dev, "river_hits_cs.hlsl", NULL, "main");
+        D3D11_BLEND_DESC bd = {};
+        bd.IndependentBlendEnable = FALSE;
+        bd.RenderTarget[0].RenderTargetWriteMask = 0;
+        if (FAILED(dev->CreateBlendState(&bd, &g_r3NoColourBs)))
+        {
+            g_r3NoColourBs = NULL;
+        }
+        if (g_r3HitPs == NULL || g_r3HitsCs == NULL || g_r3NoColourBs == NULL ||
+            !river3_make_tex(dev, &g_r3HitWave, DXGI_FORMAT_R32_UINT, 0, 1, NULL, 0, R3_F) ||
+            !river3_make_tex(dev, &g_r3HitRip, DXGI_FORMAT_R32_UINT, 0, 1, NULL, 0, R3_F))
+        {
+            g_r3HitPs = NULL;
+            log_core("mgsvcs_core: river v3 hit shaders missing (no waves from bullets)");
+        }
+    }
     if (!river3_make_tex(dev, &g_r3Plant, DXGI_FORMAT_R32_UINT, 1, 1))
     {
         g_r3Plant.u = NULL;   // no plant map: plants keep counting as rocks
@@ -815,6 +855,21 @@ static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
     c[51] = g_river3VWakeSpeed;          // r12.w: wakes, speed of the short waves (m/s)
     c[52] = (g_river3SoftPlants && g_r3Plant.u != NULL && g_sunMatSrv[0] != NULL) ? 1.0f : 0.0f;   // r13.x: plants are soft
     c[53] = c[52] > 0.5f ? g_river3PlantFoam : 0.0f;   // r13.y: foam where the current runs through plants
+    c[54] = 25.0f * g_river3RainRipples * g_river3RainLevel;   // r13.z: raindrops per m^2 per second now (river_ripple_cs)
+    c[55] = 0.004f;                     // r13.w: the dip one drop makes (m)
+    {
+        // r14 / r15: region look (amendment 22): this map's water absorption x strength, its scatter colour and turbidity
+        int rg = (g_river3RegionLook && g_river3Region >= 1 && g_river3Region <= 2) ? g_river3Region : 0;
+        float st = rg != 0 ? g_river3RegionStrength[rg] : 0.0f;
+        c[56] = kRiverRegionAbsorb[rg][0];
+        c[57] = kRiverRegionAbsorb[rg][1];
+        c[58] = kRiverRegionAbsorb[rg][2];
+        c[59] = st;
+        c[60] = kRiverRegionScatter[rg][0];
+        c[61] = kRiverRegionScatter[rg][1];
+        c[62] = kRiverRegionScatter[rg][2];
+        c[63] = kRiverRegionScatter[rg][3];
+    }
 }
 
 // Fine ripples (river_ripple_cs): need their shaders and textures and the surface shader (they are drawn as its normal detail)
@@ -1174,6 +1229,23 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
         ctx->Dispatch((dd.Width / 4 + 7) / 8, (dd.Height / 4 + 7) / 8, 1);
     }
     clear();
+    {
+        ID3D11ShaderResourceView* noMat = NULL;
+        ctx->CSSetShaderResources(9, 1, &noMat);
+    }
+    // 1b) river hits (amendment 21): last frame's splash marks into this frame's contact maps (the waves / ripples read them next)
+    if (g_r3HitPs != NULL && g_r3HitWave.u != NULL && (wavesOn || ripOn))
+    {
+        setUav(g_r3HitWave.u, g_r3HitRip.u, wavesOn ? g_r3Contact.u : NULL, ripOn ? g_r3RipContact.u : NULL, NULL, NULL, g_r3CentreU, NULL);
+        ctx->CSSetShader(g_r3HitsCs, NULL, 0);
+        ctx->Dispatch(R3_F / 8, R3_F / 8, 1);
+        clear();
+    }
+    {
+        // rain on the river (amendment 21): fades in / out over ~3 s with Fox's rain (its rain lighting combine)
+        float target = (g_waterRainSeen > 0.0 && (water_now() - g_waterRainSeen) < 1.0) ? 1.0f : 0.0f;
+        g_river3RainLevel += (target - g_river3RainLevel) * (1.0f - expf(-dt / 3.0f));
+    }
     // 2) geometry: bed, persistent obstacles, depth, kinds, authored flow
     setSrv(g_waterRiverFlowSrv, NULL, NULL, NULL, 1);
     setUav(g_r3Bed.u, g_r3Obs.u, g_r3Geom.u, g_r3P.u, NULL, g_r3ObsStateU, g_r3CentreU, NULL);
@@ -1424,6 +1496,49 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
 static int river3_surface_active(void)
 {
     return g_river3Surface && g_river3SurfacePs != NULL && g_r3SurfCs != NULL && river3_surface_ready();
+}
+
+// After Fox's splash draw (Liquid2Final) over a river: draw it, then the same particles again with the hit marker (no colour, Fox's
+// depth test: a splash hidden behind a rock marks nothing). Returns 0 (Fox draws as usual) when hits are off or no river is near.
+static int river3_hits_after_splash(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c)
+{
+    if (!g_river3BulletHits || g_r3HitPs == NULL || g_r3NoColourBs == NULL || g_r3HitWave.u == NULL || !g_river3Ready ||
+        g_waterRiverFlowSrv == NULL || g_waterLastRiver3d < 0.0 || (water_now() - g_waterLastRiver3d) > 1.0)
+    {
+        return 0;
+    }
+    issue(ctx, fn, a, b, c);   // Fox's splash, unchanged
+    ID3D11PixelShader* oPs = NULL;
+    ID3D11ShaderResourceView* oT0 = NULL;
+    ID3D11Buffer* oB8 = NULL;
+    ID3D11BlendState* oBs = NULL;
+    float oBf[4];
+    UINT oMask = 0;
+    ctx->PSGetShader(&oPs, NULL, NULL);
+    ctx->PSGetShaderResources(0, 1, &oT0);
+    ctx->PSGetConstantBuffers(8, 1, &oB8);
+    ctx->OMGetBlendState(&oBs, oBf, &oMask);
+    g_origPSSet(ctx, g_r3HitPs, NULL, 0);
+    ctx->PSSetShaderResources(0, 1, &g_waterRiverFlowSrv);   // the river map (coverage + surface height)
+    ctx->PSSetConstantBuffers(8, 1, &g_river3Cb);
+    float bf[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    ctx->OMSetBlendState(g_r3NoColourBs, bf, 0xffffffff);
+    ID3D11UnorderedAccessView* hu[2] = { g_r3HitWave.u, g_r3HitRip.u };
+    UINT keep[2] = { (UINT)-1, (UINT)-1 };
+    ctx->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, NULL, NULL, 4, 2, hu, keep);
+    issue(ctx, fn, a, b, c);
+    ID3D11UnorderedAccessView* nu[2] = { NULL, NULL };
+    ctx->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, NULL, NULL, 4, 2, nu, keep);
+    g_origPSSet(ctx, oPs, NULL, 0);
+    ctx->PSSetShaderResources(0, 1, &oT0);
+    ctx->PSSetConstantBuffers(8, 1, &oB8);
+    ctx->OMSetBlendState(oBs, oBf, oMask);
+    gi_release((IUnknown**)&oPs);
+    gi_release((IUnknown**)&oT0);
+    gi_release((IUnknown**)&oB8);
+    gi_release((IUnknown**)&oBs);
+    InterlockedIncrement(&g_r3HitDraws5s);
+    return 1;
 }
 
 static int river3_model_active(void)
@@ -1730,6 +1845,11 @@ static void river3_poll(ID3D11DeviceContext* ctx)
             v[18], v[20] + v[21] + v[22] + v[23] + v[24] + v[25] + v[26] + v[27] + v[28] + v[29], g_river3ObsMin, v[20], v[21], v[22], v[23],
             v[24], v[25], v[26], v[27], v[28], v[29], g_river3ObsTop, v[17]);
         log_core(line);
+        // river hits / rain (amendment 21)
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: river v3 hits (5 s): %ld splash draws marked, %d wave cells and %d ripple cells hit; "
+            "rain level %.2f (raindrops %s)", g_r3HitDraws5s, v[62], v[63], g_river3RainLevel, g_river3RainRipples > 0.0f ? "on" : "off");
+        log_core(line);
+        g_r3HitDraws5s = 0;
         // plants (amendment 20): depth pixels Fox's G-buffer marks as grass / foliage (material 43); soft = not rocks, no ripples
         _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: river v3 plants (5 s): %d plant px over the river, %d standing in the water (soft plants %s)",
             v[30], v[31], (g_river3SoftPlants && g_sunMatSrv[0] != NULL) ? "on" : (g_river3SoftPlants ? "on, but no G-buffer material yet" : "off"));
@@ -1776,11 +1896,19 @@ static void river3_poll(ID3D11DeviceContext* ctx)
         // Fox's terrain constants of the map being played: localParam[1] = (map size x, height scale, map size z), [2] = offsets
         const float* f = (const float*)m.pData;
         static float lastScale = -1.0f;
+        {
+            // which map (region looks, amendment 22): Fox's terrain height scale is 566.6 m in Afghanistan, 266.3 m in Africa
+            float hs = f[10 * 4 + 1];
+            g_river3Region = (hs > 400.0f && hs < 700.0f) ? 1 : ((hs > 150.0f && hs < 400.0f) ? 2 : g_river3Region);
+        }
         if (f[10 * 4 + 1] != lastScale)
         {
             lastScale = f[10 * 4 + 1];
             sprintf_s(line, sizeof(line), "mgsvcs_core: river v3 terrain map: size %.0f x %.0f m, height scale %.3f m, offset %.3f m (Africa capture: 8192, 266.263, -32.023)",
                 f[10 * 4 + 0], f[10 * 4 + 2], f[10 * 4 + 1], f[11 * 4 + 1]);
+            log_core(line);
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: river v3 region: %s (region look %s)",
+                g_river3Region == 1 ? "Afghanistan" : (g_river3Region == 2 ? "Africa" : "unknown"), g_river3RegionLook ? "on" : "off");
             log_core(line);
         }
         ctx->Unmap(g_r3ObjStage, 0);
@@ -1905,6 +2033,11 @@ static int river3_ini_line(const char* line, const char* val)
     else if (strstr(line, "river3_wet")) g_river3Wet = water_clampf(val, 0.0f, 2.0f);
     else if (strstr(line, "river3_v_wake_speed")) g_river3VWakeSpeed = water_clampf(val, 0.1f, 1.5f);
     else if (strstr(line, "river3_v_wakes")) g_river3VWake = water_clampf(val, 0.0f, 16.0f);
+    else if (strstr(line, "river3_region_look")) g_river3RegionLook = atoi(val) != 0;
+    else if (strstr(line, "river3_region_afghanistan")) g_river3RegionStrength[1] = water_clampf(val, 0.0f, 2.0f);
+    else if (strstr(line, "river3_region_africa")) g_river3RegionStrength[2] = water_clampf(val, 0.0f, 2.0f);
+    else if (strstr(line, "river3_bullet_hits")) g_river3BulletHits = atoi(val) != 0;
+    else if (strstr(line, "river3_rain_ripples")) g_river3RainRipples = water_clampf(val, 0.0f, 4.0f);
     else if (strstr(line, "river3_soft_plants")) g_river3SoftPlants = atoi(val) != 0;
     else if (strstr(line, "river3_plant_foam")) g_river3PlantFoam = water_clampf(val, 0.0f, 1.0f);
     else if (strstr(line, "river3_model_rivers")) g_waterRiverModels = atoi(val) != 0;

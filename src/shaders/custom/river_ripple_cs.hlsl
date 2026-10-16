@@ -141,6 +141,42 @@ void mask_main(uint3 id : SV_DispatchThreadID)
     g_maskOut[id.xy] = saturate(m / 16.0 * 2.0);   // a cell fully inside a leg (or half its neighbours) reads 1
 }
 
+// Raindrops (ADR-0037 amendment 21): r13.z drops per m^2 per second while it rains, r13.w the dip one drop makes (m). Each 4 cm cell
+// draws a drop with probability rate x area x dt from a hash of (cell, frame); its shape spans the 5 x 5 cells round it: a crater in
+// the middle and a crown round it that hold the same water (a dip alone made the whole river's level sink in a long shower), so
+// it rings out as a small circle and the mean level stays put. RainDip returns how much this cell drops (negative = it rises).
+uint RainHash(int2 c, uint frame)
+{
+    uint h = (uint)c.x * 73856093u ^ (uint)c.y * 19349663u ^ frame * 83492791u;
+    h ^= h >> 13;
+    h *= 0x5bd1e995u;
+    h ^= h >> 15;
+    return h;
+}
+
+float RainDip(int2 c, float dt)
+{
+    // a drop's shape over 5 x 5 cells (20 cm): a Gaussian crater (sigma one cell) minus its mean, scaled so the centre is 1: the
+    // crown round it holds the crater's water
+    float p = r13.z * kRipCell * kRipCell * dt;   // expected drops in one cell this frame
+    uint frame = (uint)r5.x;
+    float dip = 0.0;
+    [unroll]
+    for (int j = -2; j <= 2; ++j)
+    {
+        [unroll]
+        for (int i = -2; i <= 2; ++i)
+        {
+            uint h = RainHash(c + int2(i, j), frame);
+            if (float(h & 0xFFFFFFu) * (1.0 / 16777216.0) < p)
+            {
+                dip += (exp(-0.5 * float(i * i + j * j)) - 0.24683) * (1.0 / 0.75317);
+            }
+        }
+    }
+    return dip * r13.w;
+}
+
 // ------------------------------------------------------------------ transport by the current + sources
 float4 CatmullRom(float t)
 {
@@ -200,6 +236,10 @@ void advect_main(uint3 id : SV_DispatchThreadID)
     if (r11.x > 0.0 && water > 0.0)
     {
         hp.x += r11.w * (dm + 0.5 * push * dt);
+        if (r13.z > 0.0)
+        {
+            hp.x -= RainDip(c, dt);   // raindrops (amendment 21)
+        }
     }
     g_zOut[id.xy] = hp;
 }

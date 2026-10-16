@@ -51,6 +51,9 @@ static int river3_ini_line(const char* line, const char* val);
 static void river3_overlay_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c);
 static int river3_surface_active(void);
 static int river3_model_active(void);   // river models (ADR-0037 amendment 19): our port of Fox's river-model PS is ready and on
+// River hits (ADR-0037 amendment 21, mgsvcs_river.h): after one of Fox's bullet / grenade splash draws (Liquid2Final), draw it again
+// with the hit marker so the river gets waves and rings there. Returns 1 when it drew Fox's splash itself (then do not draw again).
+static int river3_hits_after_splash(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c);
 static void river3_prof_begin(ID3D11DeviceContext* ctx, int slot);
 static void river3_prof_end(ID3D11DeviceContext* ctx);
 static void river3_record_scroll(ID3D11DeviceContext* ctx, int model);
@@ -213,7 +216,7 @@ static ID3D11DepthStencilState* g_waterSprayDss = NULL;
 static ID3D11BlendState* g_waterSprayBs = NULL;
 static int g_waterSprayReady = 0;
 static const UINT kWaterSprayN = 16384;
-static ID3D11PixelShader* g_waterFoxSplashPs[3] = { NULL, NULL, NULL };
+static ID3D11PixelShader* g_waterFoxSplashPs[5] = { NULL, NULL, NULL, NULL, NULL };   // [3] / [4]: other builds of [0] / [1] (2026-10-16)
 static ID3D11ComputeShader* g_waterCsRiverObs = NULL;
 static ID3D11ComputeShader* g_waterCsRiverCells = NULL;
 static ID3D11SamplerState* g_waterRiverFieldSmp = NULL;
@@ -1002,10 +1005,13 @@ static void water_on_create_ps(const void* bytecode, SIZE_T length, ID3D11PixelS
         return;
     }
     h = fnv1a64(bytecode, (size_t)length);
-    if (h == 0x8b4c56640bbdec9bULL || h == 0x433e697ab06b3eaaULL || h == 0x9bbc91adfb128cf6ULL)
+    if (h == 0x8b4c56640bbdec9bULL || h == 0x433e697ab06b3eaaULL || h == 0x9bbc91adfb128cf6ULL || h == 0xe519156fc19a1d55ULL ||
+        h == 0x31f6efcdbdf8253bULL)
     {
-        // Fox liquid splash / spray particles (Liquid2Final, LiqSprt2Final, unnamed mist; recon 2026-10-05)
-        int k = h == 0x8b4c56640bbdec9bULL ? 0 : (h == 0x433e697ab06b3eaaULL ? 1 : 2);
+        // Fox liquid splash / spray particles (Liquid2Final, LiqSprt2Final, unnamed mist; recon 2026-10-05); e519 / 31f6 = other
+        // builds of Liquid2Final / LiqSprt2Final (africa_water_shooting.rdc, 2026-10-16: the bullet splashes)
+        int k = h == 0x8b4c56640bbdec9bULL ? 0 : (h == 0x433e697ab06b3eaaULL ? 1 : (h == 0x9bbc91adfb128cf6ULL ? 2 :
+            (h == 0xe519156fc19a1d55ULL ? 3 : 4)));
         AcquireSRWLockExclusive(&g_waterLock);
         if (g_waterFoxSplashPs[k] != ps)
         {
@@ -3274,7 +3280,8 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
         water_note_main_depth(ctx);
         return 0;
     }
-    if (t_lastPs != NULL && (t_lastPs == g_waterFoxSplashPs[0] || t_lastPs == g_waterFoxSplashPs[1] || t_lastPs == g_waterFoxSplashPs[2]))
+    if (t_lastPs != NULL && (t_lastPs == g_waterFoxSplashPs[0] || t_lastPs == g_waterFoxSplashPs[1] || t_lastPs == g_waterFoxSplashPs[2] ||
+        t_lastPs == g_waterFoxSplashPs[3] || t_lastPs == g_waterFoxSplashPs[4]))
     {
         // at sea (our ocean drawn this second, no river recently): our wave impacts replace Fox's leg splashes
         double now = water_now();
@@ -3289,6 +3296,11 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
         }
         // at a river: river v3 throws spray at every rock and leg, so Fox's (placed at a few rocks only) goes
         if (river3_hides_fox_spray(now))
+        {
+            return 1;
+        }
+        // a bullet / grenade splash on a river: Fox's splash as it is, then the hit marker (waves and rings at that spot)
+        if ((t_lastPs == g_waterFoxSplashPs[0] || t_lastPs == g_waterFoxSplashPs[3]) && river3_hits_after_splash(ctx, issue, fn, a, b, c))
         {
             return 1;
         }

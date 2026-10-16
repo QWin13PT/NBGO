@@ -31,7 +31,11 @@ cbuffer cRiverSim : register(b8)
                  // w wakes: speed of the short waves that draw the V (m/s; the V's half angle is asin(w / current speed))
     float4 r13;  // plants in the water (ADR-0037 amendment 20): x 1 = plants (Fox's G-buffer material 43: grass, reeds, foliage) are
                  // soft: no waves, ripples, wakes, spray or rock foam from them, the water flows through; 0 = they count as rocks
-                 // (as before); y foam where the current runs through plants (river_foam_cs; 0 = none), zw unused
+                 // (as before); y foam where the current runs through plants (river_foam_cs; 0 = none),
+                 // z raindrops on the river (ADR-0037 amendment 21): drops per m^2 per second now (0 = off or not raining),
+                 // w the dip one drop makes in the water level (m)
+    float4 r14;  // region look (ADR-0037 amendment 22): xyz absorption of the water (1/m, RGB), w strength (0 = off: Fox's look)
+    float4 r15;  // region look: xyz colour of the light the water scatters back (silt, tannin), w turbidity (1/m)
 };
 
 #endif

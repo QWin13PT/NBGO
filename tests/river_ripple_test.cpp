@@ -278,7 +278,7 @@ int main(int argc, char** argv)
     R.cbScene = Cb(scene, sizeof(scene));
     // the plugin defaults: r0.x 0.5 m cells, r5.y dt, r10.z short-wave damping 1.5e-4 m^2/s, r11 = (gain 1, depth 0.3 m, damping
     // 0.2 /s, source 12 mm)
-    float rp[52] = {};
+    float rp[64] = {};   // cRiverSim r0..r15 (r13.zw: raindrops, set only by the rain case)
     rp[0] = 0.5f;
     rp[1] = 9.81f;
     rp[21] = 1.0f / 60.0f;
@@ -461,6 +461,49 @@ int main(int argc, char** argv)
             fails += ok ? 0 : 1;
         }
         printf("legs end at world (%.2f, %.2f)\n", lx[0], lz[0]);
+    }
+    // ---- D: raindrops (ADR-0037 amendment 21): 25 drops / m^2 / s (the plugin's rate at strength 1), 4 mm dips, 1 s of rain on still water: finite, a field of small
+    // rings (RMS between 0.02 and 3 mm), no single cell running away, and different drops every frame (the frame index in r5.x)
+    {
+        R.SetFlow(0.0f);
+        g_ctx->UpdateSubresource(R.contact.t, 0, nullptr, noContact.data(), 512 * 4, 0);
+        R.Reset(nullptr);
+        float rr[64];
+        memcpy(rr, rp, sizeof(rr));
+        rr[54] = 25.0f;
+        rr[55] = 0.004f;
+        int rainFrames = 60;
+        if (getenv("RIP_RAIN"))   // RIP_RAIN=<drops per m^2 per s>,<dip m>,<frames>: look at other rain (no pass / fail change)
+        {
+            sscanf_s(getenv("RIP_RAIN"), "%f,%f,%d", &rr[54], &rr[55], &rainFrames);
+        }
+        for (int f = 0; f < rainFrames; ++f)
+        {
+            rr[20] = (float)f;
+            g_ctx->UpdateSubresource(R.cbRiver, 0, nullptr, rr, 0, 0);
+            R.Step();
+        }
+        bool finite = R.Read(h);
+        double sum2 = 0.0;
+        float peak = 0.0f;
+        int moving = 0;
+        for (size_t i = 0; i < h.size(); ++i)
+        {
+            sum2 += (double)h[i] * h[i];
+            peak = std::fabs(h[i]) > peak ? std::fabs(h[i]) : peak;
+            moving += std::fabs(h[i]) > 1e-4f ? 1 : 0;
+        }
+        float rms = (float)std::sqrt(sum2 / (double)h.size());
+        bool ok = finite && rms > 2e-5f && rms < 3e-3f && peak < 0.02f && moving > (int)(h.size() / 10);
+        printf("rain: finite %s, RMS %.5f m, peak %.4f m, cells moving %.1f %% -> %s\n", finite ? "yes" : "NO", rms, peak,
+            100.0f * moving / (float)h.size(), ok ? "PASS" : "FAIL");
+        fails += ok ? 0 : 1;
+        if (FILE* fp = fopen((std::string(outDir) + "\\ripple_rain.f32").c_str(), "wb"))
+        {
+            fwrite(h.data(), 4, h.size(), fp);
+            fclose(fp);
+        }
+        g_ctx->UpdateSubresource(R.cbRiver, 0, nullptr, rp, 0, 0);
     }
     printf("RESULT: %s\n", fails == 0 ? "PASS" : "FAIL");
     return fails == 0 ? 0 : 1;

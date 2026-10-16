@@ -1,0 +1,49 @@
+// River hits (ADR-0037 amendment 21; human 2026-10-16: "bullets and rain hitting the water"). Drawn by the plugin right after
+// each of Fox's liquid splash draws (Primitive_Liquid2Final: the splash a bullet, a grenade or a fall throws up, captured in
+// africa_water_shooting.rdc), with Fox's own vertex shader, mesh, depth test and blend state; this pixel shader writes no colour.
+// Every splash pixel within ~1.2 m of the river surface (river map: coverage + surface height) marks the hit maps:
+//   u4  512^2 cells of 0.25 m (the wave field's grid, cell & 511), within 60 m of the camera
+//   u5  512^2 cells of 4 cm (the fine ripples' grid, cell & 511), within 9.5 m of the camera
+// river_hits_cs.hlsl folds them into the next frame's waterline contact maps: a splash that appears and goes is a contact that
+// arrives and leaves, which the wave field and the fine ripples already turn into waves and rings (and a little foam).
+// Linkage: the splash PS takes SV_Position in input register 0 (both Liquid2Final builds), so this PS reads only that.
+#define RIVER_NO_TERRAIN
+#include "water_common.hlsli"
+#include "river_common.hlsli"
+
+RWTexture2D<uint> g_hitWave : register(u4);
+RWTexture2D<uint> g_hitRip : register(u5);
+
+float3 HitEye()
+{
+    // cPSScene rows 8..10: the view in forward passes (these particles), the inverse in deferred ones
+    return WViewIsInverse() ? float3(g_view[0].w, g_view[1].w, g_view[2].w) : FoxEye();
+}
+
+void main(float4 pos : SV_Position)
+{
+    float viewZ = WViewZFromDepth(pos.z);
+    if (!(viewZ > 0.1 && viewZ < 80.0))
+    {
+        return;
+    }
+    float2 ndc = float2(pos.x / g_renderInfo.x * 2.0 - 1.0, 1.0 - pos.y / g_renderInfo.y * 2.0);
+    float3 v = float3(ndc.x * viewZ / g_proj[0].x, ndc.y * viewZ / g_proj[1].y, viewZ);
+    float3 eye = HitEye();
+    float3 wp = eye + WViewDirToWorld(v);
+    int2 c = int2(floor(wp.xz / 0.5));
+    float4 rm = RiverCell(c);
+    if (rm.z < 0.5 || abs(wp.y - rm.w) > 1.2)
+    {
+        return;   // not over a river, or high above it (a splash on a bank, spray in the air)
+    }
+    float2 d = abs(wp.xz - eye.xz);
+    if (max(d.x, d.y) < 60.0)
+    {
+        g_hitWave[uint2(int2(floor(wp.xz / 0.25)) & 511)] = 1u;
+    }
+    if (max(d.x, d.y) < 9.5)
+    {
+        g_hitRip[uint2(int2(floor(wp.xz / 0.04)) & 511)] = 1u;
+    }
+}

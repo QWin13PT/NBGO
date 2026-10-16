@@ -487,7 +487,7 @@ int main(int argc, char** argv)
                 g_dev->CreateShaderResourceView(t, nullptr, &r3Srv[i]);
             }
             float foamAmt = getenv("EMU_R3_FOAM_AMT") ? (float)atof(getenv("EMU_R3_FOAM_AMT")) : 0.8f;
-            float rc[56] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
+            float rc[64] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
                 1.0f, getenv("EMU_R3_CHOP") ? (float)atof(getenv("EMU_R3_CHOP")) : 0.12f,
                 getenv("EMU_R3_DEBUG") ? (float)atof(getenv("EMU_R3_DEBUG")) : 0.0f, tessTime,
                 0, 1.0f / 60.0f, getenv("EMU_R3_DISP") ? (float)atof(getenv("EMU_R3_DISP")) : 1.0f, 1.0f,   // r5.z displacement scale: 0 must equal Fox
@@ -506,7 +506,15 @@ int main(int argc, char** argv)
                 getenv("EMU_R3_PHASE") ? (float)atof(getenv("EMU_R3_PHASE")) : 0.0f,
                 getenv("EMU_R3_WAKE") ? (float)atof(getenv("EMU_R3_WAKE")) : 0.0f,
                 getenv("EMU_R3_WAKE_SPEED") ? (float)atof(getenv("EMU_R3_WAKE_SPEED")) : 0.35f,   // r12: flow look (stretch, phase by place), wakes (gain, wave speed)
-                0.0f, 0.0f, 0.0f, 0.0f };   // r13: plants (no G-buffer material offline)
+                0.0f, 0.0f, 0.0f, 0.0f,   // r13: plants (no G-buffer material offline), rain
+                0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };   // r14, r15: region look (EMU_R3_REGION below)
+            if (getenv("EMU_R3_REGION"))
+            {
+                // EMU_R3_REGION=ar,ag,ab,strength,sr,sg,sb,turbidity: the region look's absorption, strength, scatter colour, turbidity
+                sscanf_s(getenv("EMU_R3_REGION"), "%f,%f,%f,%f,%f,%f,%f,%f", &rc[56], &rc[57], &rc[58], &rc[59], &rc[60], &rc[61], &rc[62], &rc[63]);
+                printf("EMU_R3_REGION: absorption (%.2f %.2f %.2f) x %.2f, scatter (%.2f %.2f %.2f), turbidity %.2f\n",
+                    rc[56], rc[57], rc[58], rc[59], rc[60], rc[61], rc[62], rc[63]);
+            }
             if (getenv("EMU_R3_RIP"))
             {
                 std::ifstream rf(getenv("EMU_R3_RIP"), std::ios::binary);

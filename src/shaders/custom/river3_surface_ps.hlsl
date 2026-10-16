@@ -551,6 +551,19 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
     float T = 1.0 - zBlendFactor * (1.0 - transparency);
     float shadowFactor = saturate(1.0 - fresnel + shadow);
     float3 lit = (ambient + shadowFactor * diffuse) * tinted.rgb;
+#if MGSVCS_RIVER_V3
+    if (r14.w > 0.0)
+    {
+        // region look (amendment 22): the river bed is seen through a column of water as long as the view ray's path to it. Fox's
+        // river shows the bed as it is, whatever the depth; real water absorbs (red first in clear mountain water, blue first in
+        // silty, tannic water) and its silt scatters light back. Afghanistan clear and cold, Africa silty and warm (r14 / r15 per
+        // region, chosen by the plugin from the terrain map). Path in metres, capped at 15 m, scaled by the strength.
+        float path = clamp(sceneZ.x - viewZ, 0.0, 15.0) * r14.w;
+        float3 tr = exp(-(r14.xyz + r15.w) * path);
+        float3 inLight = ambient + shadowFactor * diffuse;   // the light in the water: sky and sun as the surface gets them
+        distortion = distortion * tr + r15.xyz * inLight * (1.0 - exp(-r15.w * path));
+    }
+#endif
     float3 baseLight = lerp(lit, distortion, T);
 #if MGSVCS_RIVER_V3
     baseLight *= 1.0 + ripLight * shadow;   // the rings' light bands on the bed need the sun (Fox's shadow term)

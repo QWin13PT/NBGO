@@ -445,6 +445,9 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "river3_standing_waves", &g_river3Standing, 0.0f },
     { "water", "river3_v_wakes", &g_river3VWake, 0.0f },
     { "water", "river3_plant_foam", &g_river3PlantFoam, 0.0f },
+    { "water", "river3_rain_ripples", &g_river3RainRipples, 0.0f },
+    { "water", "river3_region_afghanistan", &g_river3RegionStrength[1], 0.0f },
+    { "water", "river3_region_africa", &g_river3RegionStrength[2], 0.0f },
     { "water", "river3_v_wake_speed", &g_river3VWakeSpeed, 0.0f },
     { "water", "river3_flow_stretch", &g_river3FlowStretch, 0.0f },
     { "water", "river3_flow_phase", &g_river3FlowPhase, 0.0f },
@@ -498,6 +501,8 @@ static MenuIntSetting g_menuInts[] = {
     { "water", "river3_soft_shadow", &g_river3SoftShadow, 0 },
     { "water", "river3_model_rivers", &g_waterRiverModels, 0 },
     { "water", "river3_soft_plants", &g_river3SoftPlants, 0 },
+    { "water", "river3_bullet_hits", &g_river3BulletHits, 0 },
+    { "water", "river3_region_look", &g_river3RegionLook, 0 },
     { "water", "caustics_light", &g_waterCausticLight, 0 },
     { "water", "caustics_river_sync", &g_waterCaRiverSync, 0 },
     { "water", "caustics_river_waves", &g_waterCaRiverWaves, 0 },
@@ -1922,6 +1927,33 @@ static void menu_draw_ui(void)
                         ImGui::SliderFloat("Surface deformation (rocks, legs)##water", &g_river3Slope, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Ripples (waves from bodies)##water", &g_river3Ripples, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Fine ripples (rings round the legs, 4 cm)##water", &g_river3FineRipples, 0.0f, 16.0f, "%.1f");
+                        {
+                            bool rl = g_river3RegionLook != 0;
+                            if (ImGui::Checkbox("Region look: each map's own water##water", &rl))
+                            {
+                                g_river3RegionLook = rl ? 1 : 0;
+                            }
+                            menu_help("The river bed is seen through the water's depth: Afghanistan clear and cold (blue-green, the bed shows "
+                                "deep down), Africa silty and warm (brown, murky, the bed fades within a metre or two). Off = Fox's look.");
+                            if (g_river3RegionLook)
+                            {
+                                ImGui::SliderFloat("Afghanistan: amount##water", &g_river3RegionStrength[1], 0.0f, 2.0f, "%.2f");
+                                ImGui::SliderFloat("Africa: amount##water", &g_river3RegionStrength[2], 0.0f, 2.0f, "%.2f");
+                                ImGui::Text("This map: %s", g_river3Region == 1 ? "Afghanistan" : (g_river3Region == 2 ? "Africa" : "not known yet"));
+                            }
+                        }
+                        {
+                            bool bh = g_river3BulletHits != 0;
+                            if (ImGui::Checkbox("Bullets and grenades make waves and rings##water", &bh))
+                            {
+                                g_river3BulletHits = bh ? 1 : 0;
+                            }
+                            menu_help("Where a shot or an explosion splashes into a river, the water rings out from that spot (with Fox's "
+                                "own splash). Needs Ripples / Fine ripples on. Off = Fox's splash only.");
+                            ImGui::SliderFloat("Raindrops ring on the river##water", &g_river3RainRipples, 0.0f, 4.0f, "%.2f");
+                            menu_help("While it rains, drops ring on the river near you (fine ripples, ~10 m round the camera). 1 = steady "
+                                "rain, more = a downpour. 0 = off.");
+                        }
                         {
                             bool sp = g_river3SoftPlants != 0;
                             if (ImGui::Checkbox("Plants in the water are soft (no ripples, little foam)##water", &sp))
