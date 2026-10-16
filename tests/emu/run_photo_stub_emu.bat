@@ -1,5 +1,5 @@
 @echo off
-REM Offline check of the photo-mode code stubs (ADR-0042). Usage: tests\emu\run_photo_stub_emu.bat  (repo root; MSVC, capstone)
+REM Offline check of the photo-mode code stubs (ADR-0045). Usage: tests\emu\run_photo_stub_emu.bat  (repo root; MSVC, capstone)
 setlocal
 set "ROOT=%~dp0..\.."
 set "OUT=%TEMP%\mgsvcs_photo_emu"

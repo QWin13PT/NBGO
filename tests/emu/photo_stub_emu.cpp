@@ -13,6 +13,15 @@ static void log_core(const char* s) { printf("%s\n", s); }
 static int ll_readable(const void*, size_t) { return 1; }
 static char* read_whole_file(const char*) { return NULL; }
 #include "../../src/plugin/mgsvcs_photo.h"
+// defined in the plugin by mgsvcs_core.cpp / mgsvcs_photolua.h; not needed for the stub check
+static int photo_filter_get(void) { return 0; }
+static void photo_filter_set(int) {}
+static int photo_intensity_get(void) { return 1; }
+static void photo_intensity_set(int) {}
+static void photo_film_save(void) {}
+static void photo_film_restore(void) {}
+static int photo_lua_alive(void) { return 0; }
+static int photo_lua_paused(void) { return 0; }
 
 int main(int argc, char** argv)
 {

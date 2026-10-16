@@ -1,4 +1,4 @@
-// Photo mode (ADR-0042): its own window and hotkey, a free camera, pause, time of day, weather, Fox's DOF and FOV.
+// Photo mode (ADR-0045): its own window and hotkey, a free camera, pause, time of day, weather, Fox's DOF and FOV.
 //
 // Method and data from Otis_Inf's IGCS MGS5 camera (Injectable Generic Camera System, Cameras/MGS5,
 // Copyright (c) 2017-2019 Frans Bouma, BSD 2-Clause; see PRIOR_ART.md): byte patterns find six spots in the game's
@@ -460,6 +460,15 @@ static void ph_cam_update(PhCam* c, unsigned char* cam, float* fov)
         if (c->pitch > 1.55f) c->pitch = 1.55f;
         if (c->pitch < -1.55f) c->pitch = -1.55f;
     }
+    if (!io.WantTextInput)
+    {
+        // roll: Z / C, 45 degrees per second (Shift / Ctrl scale it like movement), held within +-90
+        const float rollRate = 0.785f * dt * (io.KeyShift ? 3.0f : 1.0f) * (io.KeyCtrl ? 0.25f : 1.0f);
+        if (ImGui::IsKeyDown(ImGuiKey_Z)) c->roll -= rollRate;
+        if (ImGui::IsKeyDown(ImGuiKey_C)) c->roll += rollRate;
+        if (c->roll > 1.5708f) c->roll = 1.5708f;
+        if (c->roll < -1.5708f) c->roll = -1.5708f;
+    }
     if (io.MouseWheel != 0.0f && !io.WantCaptureMouse && fov != NULL)
     {
         *fov *= io.MouseWheel > 0 ? 1.1f : 1.0f / 1.1f;
@@ -502,6 +511,32 @@ struct PhPhoto
 };
 
 static PhPhoto g_ph = {};
+
+// Pause through the game's own Lua (mgsvcs_photolua.h); IGCS's timestop byte is no longer used.
+static volatile int g_phPauseWant = 0;
+static int photo_lua_alive(void);    // mgsvcs_photolua.h
+static int photo_lua_paused(void);   // mgsvcs_photolua.h
+// Filters: VANILLA (Fox's image), BLACK & WHITE and MGS1 CODEC (photo_filter.hlsl), 80s MOVIE and E3 2013 (the Image
+// page's filters, ADR-0047, each with its Intensity). Opening photo mode starts on the filter the game is using; leaving
+// puts the game's filter and intensity back exactly as they were.
+enum { kPhFilterVanilla, kPhFilterBw, kPhFilter80s, kPhFilterE3, kPhFilterCodec, kPhFilterCount };
+static int g_phFilter = kPhFilterVanilla;
+static int g_phFilmSaved = 0;        // 1 = the game's filter state is saved (photo_film_save), put back on leaving
+static int photo_filter_get(void);   // mgsvcs_core.cpp, after mgsvcs_film.h: 0 off, 1 80s MOVIE, 2 E3 2013
+static void photo_filter_set(int v);
+static int photo_intensity_get(void);   // 0 LOW, 1 MEDIUM, 2 HIGH, -1 custom (sliders moved on the Image page)
+static void photo_intensity_set(int v);
+static void photo_film_save(void);
+static void photo_film_restore(void);
+// Frame: letterbox / crop and composition grid
+static int g_phAspect = 0;
+static int g_phGrid = 0;
+static const char* const kPhAspectNames[] = { "SCREEN", "2.39 : 1", "2 : 1", "1.85 : 1", "16 : 9", "3 : 2", "4 : 3",
+    "1 : 1", "4 : 5", "9 : 16" };
+static const float kPhAspects[] = { 0.0f, 2.39f, 2.0f, 1.85f, 16.0f / 9.0f, 1.5f, 4.0f / 3.0f, 1.0f, 0.8f, 9.0f / 16.0f };
+static const char* const kPhGridNames[] = { "OFF", "THIRDS", "GOLDEN RATIO", "CENTRE" };
+static const char* const kPhFilterNames[] = { "VANILLA", "BLACK & WHITE", "80s MOVIE", "E3 2013", "MGS1 CODEC" };
+static const char* const kPhIntensityNames[] = { "LOW", "MEDIUM", "HIGH", "CUSTOM" };
 
 static void ph_set_pause(int on)
 {
@@ -552,6 +587,12 @@ static void ph_enter(void)
         g_ph.fovValid = 1;
         g_phFovOverride = 1;
     }
+    photo_film_save();
+    g_phFilmSaved = 1;
+    {
+        const int f = photo_filter_get();   // start on the filter the game is using
+        g_phFilter = f == 1 ? kPhFilter80s : (f == 2 ? kPhFilterE3 : kPhFilterVanilla);
+    }
     log_core(cam != NULL ? "mgsvcs_core: photo mode on (free camera)" : "mgsvcs_core: photo mode on (camera not seen yet)");
 }
 
@@ -567,6 +608,12 @@ static void ph_leave(void)
     g_phDofOverride = 0;
     g_ph.holdTime = 0;
     ph_set_pause(0);
+    g_phPauseWant = 0;   // the Lua module unregisters the pause on its next update
+    if (g_phFilmSaved)
+    {
+        photo_film_restore();
+        g_phFilmSaved = 0;
+    }
     g_photoActive = 0;
     log_core("mgsvcs_core: photo mode off");
 }
@@ -830,6 +877,287 @@ static void ph_focus_queue(void)
     dl->AddCallback(ImDrawCallback_ResetRenderState, NULL);
 }
 
+// ---- filters (photo_filter.hlsl): the swapchain image is copied, then drawn back through the filter ----
+
+static ID3D11VertexShader* g_phFiltVs = NULL;
+static ID3D11PixelShader* g_phFiltPs = NULL;
+static ID3D11Buffer* g_phFiltCb = NULL;
+static ID3D11Texture2D* g_phCopyTex = NULL;
+static ID3D11ShaderResourceView* g_phCopySrv = NULL;
+static D3D11_TEXTURE2D_DESC g_phCopyDesc = {};
+static int g_phFiltFailed = 0;
+
+static int ph_filter_compile(ID3D11Device* dev)
+{
+    char* src = read_whole_file("mgsvcs_shaders\\photo_filter.hlsl");
+    ID3DBlob* vs = NULL;
+    ID3DBlob* ps = NULL;
+    ID3DBlob* err = NULL;
+    if (src == NULL)
+    {
+        log_core("mgsvcs_core: photo: filter shader missing (mgsvcs_shaders\\photo_filter.hlsl)");
+        return 0;
+    }
+    HRESULT h1 = D3DCompile(src, strlen(src), "photo_filter.hlsl", NULL, NULL, "vs_main", "vs_5_0",
+        D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &vs, &err);
+    if (err != NULL)
+    {
+        err->Release();
+        err = NULL;
+    }
+    HRESULT h2 = D3DCompile(src, strlen(src), "photo_filter.hlsl", NULL, NULL, "ps_main", "ps_5_0",
+        D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &ps, &err);
+    free(src);
+    if (FAILED(h1) || FAILED(h2))
+    {
+        log_core("mgsvcs_core: photo: filter compile failed");
+        if (err != NULL)
+        {
+            log_core((const char*)err->GetBufferPointer());
+        }
+    }
+    else
+    {
+        dev->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), NULL, &g_phFiltVs);
+        dev->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), NULL, &g_phFiltPs);
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = 16;
+        bd.Usage = D3D11_USAGE_DYNAMIC;
+        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        dev->CreateBuffer(&bd, NULL, &g_phFiltCb);
+    }
+    if (vs) vs->Release();
+    if (ps) ps->Release();
+    if (err) err->Release();
+    const int ok = g_phFiltVs != NULL && g_phFiltPs != NULL && g_phFiltCb != NULL;
+    log_core(ok ? "mgsvcs_core: photo: filters compiled" : "mgsvcs_core: photo: filters not available");
+    return ok;
+}
+
+static DXGI_FORMAT ph_typed(DXGI_FORMAT f)
+{
+    switch (f)
+    {
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS: return DXGI_FORMAT_B8G8R8A8_UNORM;
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS: return DXGI_FORMAT_R8G8B8A8_UNORM;
+    case DXGI_FORMAT_R10G10B10A2_TYPELESS: return DXGI_FORMAT_R10G10B10A2_UNORM;
+    case DXGI_FORMAT_R16G16B16A16_TYPELESS: return DXGI_FORMAT_R16G16B16A16_FLOAT;
+    default: return f;
+    }
+}
+
+// a same-size, same-format copy of the bound render target (recreated when the swapchain changes)
+static int ph_copy_target(ID3D11Device* dev, ID3D11DeviceContext* ctx)
+{
+    ID3D11RenderTargetView* rtv = NULL;
+    ID3D11Resource* res = NULL;
+    ID3D11Texture2D* tex = NULL;
+    int ok = 0;
+    ctx->OMGetRenderTargets(1, &rtv, NULL);
+    if (rtv == NULL)
+    {
+        return 0;
+    }
+    rtv->GetResource(&res);
+    rtv->Release();
+    if (res == NULL || FAILED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex)))
+    {
+        if (res) res->Release();
+        return 0;
+    }
+    res->Release();
+    D3D11_TEXTURE2D_DESC d;
+    tex->GetDesc(&d);
+    if (d.SampleDesc.Count == 1 && d.ArraySize == 1)
+    {
+        if (g_phCopyTex == NULL || g_phCopyDesc.Width != d.Width || g_phCopyDesc.Height != d.Height ||
+            g_phCopyDesc.Format != d.Format)
+        {
+            if (g_phCopySrv) { g_phCopySrv->Release(); g_phCopySrv = NULL; }
+            if (g_phCopyTex) { g_phCopyTex->Release(); g_phCopyTex = NULL; }
+            D3D11_TEXTURE2D_DESC c = d;
+            c.MipLevels = 1;
+            c.Usage = D3D11_USAGE_DEFAULT;
+            c.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            c.CPUAccessFlags = 0;
+            c.MiscFlags = 0;
+            if (SUCCEEDED(dev->CreateTexture2D(&c, NULL, &g_phCopyTex)))
+            {
+                D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+                sd.Format = ph_typed(d.Format);
+                sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+                sd.Texture2D.MipLevels = 1;
+                if (FAILED(dev->CreateShaderResourceView(g_phCopyTex, &sd, &g_phCopySrv)))
+                {
+                    g_phCopyTex->Release();
+                    g_phCopyTex = NULL;
+                }
+            }
+            g_phCopyDesc = d;
+        }
+        if (g_phCopyTex != NULL && g_phCopySrv != NULL && d.MipLevels == 1)
+        {
+            ctx->CopyResource(g_phCopyTex, tex);
+            ok = 1;
+        }
+    }
+    tex->Release();
+    return ok;
+}
+
+static void ph_filter_draw_cb(const ImDrawList*, const ImDrawCmd*)
+{
+    ImGui_ImplDX11_RenderState* rs = (ImGui_ImplDX11_RenderState*)ImGui::GetPlatformIO().Renderer_RenderState;
+    if (rs == NULL || rs->DeviceContext == NULL)
+    {
+        return;
+    }
+    ID3D11DeviceContext* ctx = rs->DeviceContext;
+    if (g_phFiltVs == NULL && !g_phFiltFailed && !ph_filter_compile(rs->Device))
+    {
+        g_phFiltFailed = 1;
+    }
+    if (g_phFiltFailed || !ph_copy_target(rs->Device, ctx))
+    {
+        return;
+    }
+    ImGuiIO& io = ImGui::GetIO();
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (SUCCEEDED(ctx->Map(g_phFiltCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m)))
+    {
+        struct { unsigned mode; float strength; float w, h; } p = {
+            g_phFilter == kPhFilterBw ? 1u : 2u, 1.0f, io.DisplaySize.x, io.DisplaySize.y };
+        memcpy(m.pData, &p, sizeof(p));
+        ctx->Unmap(g_phFiltCb, 0);
+    }
+    ID3D11Buffer* oldCb = NULL;
+    ctx->PSGetConstantBuffers(0, 1, &oldCb);  // ImGui does not save PS constant buffers
+    const D3D11_RECT full = { 0, 0, (LONG)io.DisplaySize.x, (LONG)io.DisplaySize.y };
+    ctx->RSSetScissorRects(1, &full);
+    ctx->IASetInputLayout(NULL);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->VSSetShader(g_phFiltVs, NULL, 0);
+    ctx->PSSetShader(g_phFiltPs, NULL, 0);
+    ctx->PSSetConstantBuffers(0, 1, &g_phFiltCb);
+    ctx->PSSetShaderResources(0, 1, &g_phCopySrv);
+    ctx->Draw(3, 0);
+    ID3D11ShaderResourceView* nullSrv = NULL;
+    ctx->PSSetShaderResources(0, 1, &nullSrv);
+    ctx->PSSetConstantBuffers(0, 1, &oldCb);
+    if (oldCb != NULL)
+    {
+        oldCb->Release();
+    }
+}
+
+static void ph_filter_queue(void)
+{
+    if (g_phFilter != kPhFilterBw && g_phFilter != kPhFilterCodec)
+    {
+        return;   // VANILLA = Fox's image; 80s MOVIE / E3 2013 run at Fox's grade (photo_filter_set)
+    }
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    dl->AddCallback(ph_filter_draw_cb, NULL);
+    dl->AddCallback(ImDrawCallback_ResetRenderState, NULL);
+}
+
+// ---- frame: the crop for the chosen aspect (black bars outside it) and the composition grid inside it ----
+
+static void ph_crop_rect(ImVec2 size, ImVec2* lo, ImVec2* hi)
+{
+    const float a = g_phAspect > 0 && g_phAspect < (int)(sizeof(kPhAspects) / sizeof(kPhAspects[0])) ?
+        kPhAspects[g_phAspect] : 0.0f;
+    *lo = ImVec2(0, 0);
+    *hi = size;
+    if (a <= 0.0f || size.x <= 0.0f || size.y <= 0.0f)
+    {
+        return;
+    }
+    if (a > size.x / size.y)
+    {
+        const float h = size.x / a;   // wider than the screen: bars above and below
+        lo->y = floorf((size.y - h) * 0.5f);
+        hi->y = lo->y + h;
+    }
+    else
+    {
+        const float w = size.y * a;   // narrower: bars left and right
+        lo->x = floorf((size.x - w) * 0.5f);
+        hi->x = lo->x + w;
+    }
+}
+
+static void ph_letterbox_queue(void)
+{
+    ImVec2 lo, hi;
+    const ImVec2 size = ImGui::GetIO().DisplaySize;
+    ph_crop_rect(size, &lo, &hi);
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    const ImU32 black = IM_COL32(0, 0, 0, 255);
+    if (lo.y > 0.0f) dl->AddRectFilled(ImVec2(0, 0), ImVec2(size.x, lo.y), black);
+    if (hi.y < size.y) dl->AddRectFilled(ImVec2(0, hi.y), size, black);
+    if (lo.x > 0.0f) dl->AddRectFilled(ImVec2(0, lo.y), ImVec2(lo.x, hi.y), black);
+    if (hi.x < size.x) dl->AddRectFilled(ImVec2(hi.x, lo.y), ImVec2(size.x, hi.y), black);
+}
+
+static void ph_grid_line(ImDrawList* dl, ImVec2 a, ImVec2 b)
+{
+    dl->AddLine(ImVec2(a.x + 1, a.y + 1), ImVec2(b.x + 1, b.y + 1), IM_COL32(0, 0, 0, 90), 1.0f);   // shadow
+    dl->AddLine(a, b, IM_COL32(255, 255, 255, 120), 1.0f);
+}
+
+static void ph_grid_queue(void)
+{
+    if (g_phGrid == 0)
+    {
+        return;
+    }
+    ImVec2 lo, hi;
+    ph_crop_rect(ImGui::GetIO().DisplaySize, &lo, &hi);
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    const float w = hi.x - lo.x, h = hi.y - lo.y;
+    if (g_phGrid == 1 || g_phGrid == 2)
+    {
+        const float f = g_phGrid == 1 ? 1.0f / 3.0f : 0.381966f;   // thirds, or the golden ratio's 1 - 1/phi
+        const float xs[2] = { lo.x + w * f, hi.x - w * f };
+        const float ys[2] = { lo.y + h * f, hi.y - h * f };
+        for (int i = 0; i < 2; i++)
+        {
+            ph_grid_line(dl, ImVec2(xs[i], lo.y), ImVec2(xs[i], hi.y));
+            ph_grid_line(dl, ImVec2(lo.x, ys[i]), ImVec2(hi.x, ys[i]));
+        }
+    }
+    else
+    {
+        const ImVec2 c((lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f);
+        const float arm = (h < w ? h : w) * 0.04f;
+        ph_grid_line(dl, ImVec2(c.x - arm, c.y), ImVec2(c.x + arm, c.y));
+        ph_grid_line(dl, ImVec2(c.x, c.y - arm), ImVec2(c.x, c.y + arm));
+    }
+}
+
+// a combo in the panel's style: the label above, the choice below (reads like the game's option rows)
+static int ph_choice(const char* label, const char* id, int* v, const char* const* names, int count)
+{
+    int changed = 0;
+    ImGui::TextUnformatted(label);
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::BeginCombo(id, names[*v]))
+    {
+        for (int i = 0; i < count; i++)
+        {
+            if (ImGui::Selectable(names[i], *v == i))
+            {
+                *v = i;
+                changed = 1;
+            }
+        }
+        ImGui::EndCombo();
+    }
+    return changed;
+}
+
 static void ph_controls(void)
 {
     g_phFocusHeld = 0;   // set again below while a lens slider is held
@@ -872,7 +1200,51 @@ static void ph_controls(void)
         ImGui::EndDisabled();
     }
 
+    ImGui::SeparatorText("IMAGE");
+    if (ph_choice("Filter", "##phfilter", &g_phFilter, kPhFilterNames, kPhFilterCount))
+    {
+        // the other filters work on Fox's own image
+        photo_filter_set(g_phFilter == kPhFilter80s ? 1 : (g_phFilter == kPhFilterE3 ? 2 : 0));
+    }
+    if (g_phFilter == kPhFilter80s || g_phFilter == kPhFilterE3)
+    {
+        int iv = photo_intensity_get();
+        iv = iv < 0 ? 3 : iv;   // CUSTOM: shown, not selectable
+        ImGui::Indent(12.0f);
+        if (ph_choice("Intensity", "##phintensity", &iv, kPhIntensityNames, 3))
+        {
+            photo_intensity_set(iv);
+        }
+        ImGui::Unindent(12.0f);
+    }
+    ph_choice("Aspect", "##phaspect", &g_phAspect, kPhAspectNames, (int)(sizeof(kPhAspectNames) / sizeof(kPhAspectNames[0])));
+    ph_choice("Grid", "##phgrid", &g_phGrid, kPhGridNames, (int)(sizeof(kPhGridNames) / sizeof(kPhGridNames[0])));
+
     ImGui::SeparatorText("TIME AND WEATHER");
+    {
+        // the game's own pause (TppPause, through our Lua module): world and enemies stop, the free camera keeps moving
+        const int alive = photo_lua_alive();
+        ImGui::BeginDisabled(!alive && !g_phPauseWant);
+        bool p = g_phPauseWant != 0;
+        if (ImGui::Checkbox("Pause the game##phl", &p))
+        {
+            g_phPauseWant = p ? 1 : 0;
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (!alive && !g_phPauseWant)
+        {
+            ImGui::TextDisabled("(load a checkpoint once to enable)");
+        }
+        else if (g_phPauseWant && photo_lua_paused())
+        {
+            ImGui::TextDisabled("PAUSED");
+        }
+        else if (g_phPauseWant)
+        {
+            ImGui::TextDisabled("pausing...");
+        }
+    }
     {
         unsigned char* clk = (unsigned char*)(size_t)g_phClock;
         if (!((g_phInstalled >> kPhTod) & 1) || clk == NULL || !ll_readable(clk, kPhClockSeconds + 4))
@@ -1082,11 +1454,16 @@ static void photo_draw(void)
     {
         g_phPanelHidden = !g_phPanelHidden;
     }
+    // background draw list, in this order: filter (part of the photo), focus zone (only while a lens slider is held),
+    // letterbox bars (part of the photo), grid (a guide: hidden with the panel)
+    ph_filter_queue();
+    ph_focus_queue();
+    ph_letterbox_queue();
     if (g_phPanelHidden)
     {
         return;
     }
-    ph_focus_queue();   // behind the panel: background draw list
+    ph_grid_queue();
     const float s = ImGui::GetFontSize() / 17.0f;
     ImGuiIO& io = ImGui::GetIO();
     // fixed in the bottom-right corner (human 2026-10-12): not movable, grows upwards with its content
@@ -1101,7 +1478,8 @@ static void photo_draw(void)
         ph_controls();
         ImGui::Separator();
         ImGui::TextDisabled("WASD move   Q/E down/up   Shift fast   Ctrl slow");
-        ImGui::TextDisabled("Right mouse: look   Wheel: zoom   H: hide panel");
+        ImGui::TextDisabled("Right mouse: look   Wheel: zoom   Z/C: roll");
+        ImGui::TextDisabled("H: hide panel (and grid) for the shot");
         if (ImGui::Button("EXIT PHOTO MODE##ph"))
         {
             g_photoWanted = 0;

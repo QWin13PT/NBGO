@@ -1,4 +1,4 @@
-// Photo mode focus overlay (ADR-0042): shows where Fox's depth of field is sharp while the user drags the focus.
+// Photo mode focus overlay (ADR-0045): shows where Fox's depth of field is sharp while the user drags the focus.
 // Drawn by mgsvcs_photo.h through an ImGui draw callback over the final image (ImGui's alpha blend state).
 // GAME_BUILD: 1.0.15.4
 // Inputs: Fox's scene depth (combine t11, reversed Z, 0 = sky) and a copy of cPSScene taken at the combine;
