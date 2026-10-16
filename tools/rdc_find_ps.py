@@ -5,7 +5,8 @@ Usage:
   set MGSVCS_PS=94ebfbaef8847e35,88bb7688e2536007,b94d5406d4afc98b
   set MGSVCS_RDC_QUIT=1
   "C:\\Program Files\\RenderDoc\\qrenderdoc.exe" --py tools\\rdc_find_ps.py
-Writes analysis/frames/rdc_ps_<capture>.txt and prints DONE_FIND_PS.
+Writes analysis/frames/rdc_ps_<capture>.txt (or MGSVCS_OUT, so a new search does not overwrite a tracked
+listing) and prints DONE_FIND_PS.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ ROOT = r"C:\Users\Miguel\Desktop\MGSV Modding"
 _env = os.environ.get("MGSVCS_RDC", "")
 RDC = os.path.join(ROOT, _env) if _env and not os.path.isabs(_env) else _env
 NAME = os.path.splitext(os.path.basename(RDC))[0]
-OUT = os.path.join(ROOT, "analysis", "frames", "rdc_ps_%s.txt" % NAME)
+OUT = os.environ.get("MGSVCS_OUT") or os.path.join(ROOT, "analysis", "frames", "rdc_ps_%s.txt" % NAME)
 WANT = {int(h, 16) for h in os.environ.get("MGSVCS_PS", "").split(",") if h.strip()}
 
 

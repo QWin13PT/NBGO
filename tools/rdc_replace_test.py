@@ -80,26 +80,30 @@ def flatten(actions, out):
 
 
 def save_rt(controller, rd, eid, path, log):
+    """The first output target at `eid`; with MGSVCS_ALL_TARGETS=1 every bound one (path_rt<i>.png, alpha kept)."""
     controller.SetFrameEvent(eid, True)
     pipe = controller.GetPipelineState()
     outs = pipe.GetOutputTargets()
-    rid = None
-    for o in outs:
+    every = os.environ.get("MGSVCS_ALL_TARGETS") == "1"
+    saved = 0
+    for i, o in enumerate(outs):
         r = getattr(o, "resource", None) or getattr(o, "resourceId", None)
-        if r is not None and int(r) != 0:
-            rid = r
+        if r is None or int(r) == 0:
+            continue
+        ts = rd.TextureSave()
+        ts.resourceId = r
+        ts.destType = rd.FileType.PNG
+        ts.alpha = rd.AlphaMapping.Preserve if every else rd.AlphaMapping.Discard
+        ts.mip = 0
+        ts.slice.sliceIndex = 0
+        p = path[:-4] + "_rt%d.png" % i if every else path
+        ok = controller.SaveTexture(ts, p)
+        log.write("saved %s ok=%s\n" % (p, ok))
+        saved += 1
+        if not every:
             break
-    if rid is None:
+    if saved == 0:
         log.write("no output target at EID %d\n" % eid)
-        return
-    ts = rd.TextureSave()
-    ts.resourceId = rid
-    ts.destType = rd.FileType.PNG
-    ts.alpha = rd.AlphaMapping.Discard
-    ts.mip = 0
-    ts.slice.sliceIndex = 0
-    ok = controller.SaveTexture(ts, path)
-    log.write("saved %s ok=%s\n" % (path, ok))
 
 
 def run(controller):
