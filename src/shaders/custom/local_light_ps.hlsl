@@ -78,8 +78,21 @@ float LlViewZ(float d)
     return g_scene[21].z / (d - g_scene[21].w);
 }
 
+// Distance along a ray (origin o, unit direction d) at which it enters the light body: the sphere of radius g_llP1.x around
+// the light's own centre c (view space). Large when the ray misses it. The shadow target may be lifted out of a housing
+// (VgFreeLightPos, up to 75 cm), so excluding only the last g_llP1.x before the target let a lantern's frame and cap shadow
+// the wall behind it (snapshot 20261014_155239): occluders inside the body never count, wherever the target is.
+float LlBodyEntry(float3 o, float3 d, float3 c)
+{
+    float3 oc = c - o;
+    float tc = dot(oc, d);
+    float h2 = dot(oc, oc) - tc * tc;
+    float r2 = g_llP1.x * g_llP1.x;
+    return h2 < r2 ? max(tc - sqrt(r2 - h2), 0.0) : 1e30;
+}
+
 // 1 = the light is visible from the point through the voxel world (g_llP1.w = how much it counts, 0 = off).
-float VoxelVisibility(float3 viewPos, float3 lightPosV, float3 N, float2 pxy)
+float VoxelVisibility(float3 viewPos, float3 lightPosV, float3 lightCentreV, float3 N, float2 pxy)
 {
     if (g_llP1.z <= 0.0)
     {
@@ -96,6 +109,9 @@ float VoxelVisibility(float3 viewPos, float3 lightPosV, float3 N, float2 pxy)
     float len = length(toL);
     float3 dir = toL / max(len, 1e-4);
     float stop = len - max(g_llP1.x, VgCellAt(eye, lw) * 1.5);   // skip the lantern's own voxels
+    float3 cw = float3(dot(g_scene[8].xyz, lightCentreV) + g_scene[8].w, dot(g_scene[9].xyz, lightCentreV) + g_scene[9].w,
+        dot(g_scene[10].xyz, lightCentreV) + g_scene[10].w);
+    stop = min(stop, LlBodyEntry(start, dir, cw) - VgCellAt(eye, cw) * 0.5);   // and the body round the real centre
     if (stop <= 0.05)
     {
         return 1.0;
@@ -108,13 +124,14 @@ float VoxelVisibility(float3 viewPos, float3 lightPosV, float3 N, float2 pxy)
 // toward the light centre in Fox's view space (x left, y up, z forward, VERIFIED with the sun pass); a ray sample
 // counts as blocked when the visible surface at its screen position is nearer to the camera than the sample by
 // more than the bias but less than the thickness (so thin things shadow, large far walls behind do not).
-float LocalLightVisibility(float3 viewPos, float3 lightPos, float3 N, float2 pxy)
+float LocalLightVisibility(float3 viewPos, float3 lightPos, float3 lightCentre, float3 N, float2 pxy)
 {
     float strength = g_llP0.x;
     float3 toLight = lightPos - viewPos;
     float len = length(toLight);
     float3 L = toLight / max(len, 1e-4);
     float rayLen = min(len - g_llP1.x, g_llP0.y);     // stop at the light body: its own housing must not shadow
+    rayLen = min(rayLen, LlBodyEntry(viewPos, L, lightCentre));   // round the real centre too (the target may be lifted)
     if (strength <= 0.0 || rayLen <= 0.05)
     {
         return 1.0;
@@ -270,7 +287,8 @@ Output main(float4 position : SV_Position, float4 clipPos : TEXCOORD0, float4 sa
         float lift = VgFreeLightPos(g_voxDens, g_voxSmp, g_scene[20].xyz, lw).y - lw.y;
         shadowPos = lightPos + g_scene[9].xyz * lift;   // world up, seen from the camera
     }
-    float shadow = min(LocalLightVisibility(viewPos, shadowPos, N, pxy), VoxelVisibility(viewPos, shadowPos, N, pxy));
+    float shadow = min(LocalLightVisibility(viewPos, shadowPos, lightPos, N, pxy),
+        VoxelVisibility(viewPos, shadowPos, lightPos, N, pxy));
     {
         float3 lightWorld = float3(dot(g_scene[8].xyz, lightPos) + g_scene[8].w, dot(g_scene[9].xyz, lightPos) + g_scene[9].w,
             dot(g_scene[10].xyz, lightPos) + g_scene[10].w);

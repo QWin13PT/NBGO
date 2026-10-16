@@ -401,8 +401,11 @@ static V3 directAt(V3 p, V3 n, float* sunVis = nullptr, V3* lampOut = nullptr, f
         float a = lampAtten(L, p, n, toL);
         if (a <= 0.0f)
             continue;
+        // the shadow ray stops short of the light body, as the game's ray pass does (rt_vis_cs: lamp distance - 0.25 m):
+        // stopping only 5 cm short let a lantern's own frame and cap block its light (snapshot 155239: 4 % of Fox's light
+        // on the wall next to it), and with it every bounce of that light
         float t, dist = std::sqrt(dot(L.pos - p, L.pos - p));
-        if (trace(p, toL, dist - 0.05f, t, true, tmin) < 0)
+        if (trace(p, toL, std::max(dist - 0.25f, tmin), t, true, tmin) < 0)
             lamps = lamps + L.col * a;
     }
     if (sunVis)
