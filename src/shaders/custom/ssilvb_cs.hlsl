@@ -29,7 +29,10 @@ cbuffer cMgsvcsGiParams : register(b12)
     float4 g_p3;   // x multi-bounce (0..1)
 };
 #define MGSVCS_GI_INTENSITY g_p0.x
-#define MGSVCS_GI_RADIUS g_p0.y
+// radius < 0 (ADR-0044 A2): the ray-traced GI owns the shade beyond |radius|, so it is a hard world-space limit: samples
+// farther than that from the pixel neither occlude nor bounce (the march's 20-pixel minimum alone reaches metres far away)
+#define MGSVCS_GI_RADIUS abs(g_p0.y)
+#define MGSVCS_GI_HARD_LIMIT (g_p0.y < 0.0)
 #define MGSVCS_GI_THICKNESS g_p0.z
 #define MGSVCS_GI_EXP g_p0.w
 #define MGSVCS_GI_BACKFACE g_p1.x
@@ -159,7 +162,12 @@ float3 HorizonSampling(bool directionIsRight, float3 posVS, float2 slideDir_Texe
         }
 
         float3 samplePosVS = pos_vs(sampleUV);
-        float3 pixelToSample = normalize(samplePosVS - posVS);
+        float3 toSample = samplePosVS - posVS;
+        if (MGSVCS_GI_HARD_LIMIT && dot(toSample, toSample) > MGSVCS_GI_RADIUS * MGSVCS_GI_RADIUS)
+        {
+            continue;   // nearer samples further along can still be in reach (a thin object in front)
+        }
+        float3 pixelToSample = normalize(toSample);
         float3 pixelToSampleBackface = normalize((samplePosVS - (viewDir * MGSVCS_GI_THICKNESS)) - posVS);
 
         float2 frontBackHorizon = float2(dot(pixelToSample, viewDir), dot(pixelToSampleBackface, viewDir));

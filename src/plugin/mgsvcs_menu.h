@@ -310,6 +310,7 @@ static MenuFloatSetting g_menuFloats[] = {
     { "ground", "soft_other", &g_gSoftOther, 0.0f },
     { "ground", "soft_road", &g_gSoftRoad, 0.0f },
     { "lighting", "contact_radius", &g_lmContactRadius, 1.0f },
+    { "lighting", "ray_contact_radius", &g_lmRayContactRadius, 0.1f },
     { "ao", "intensity", &g_aoIntensity, 0.0f },
     { "ao", "radius", &g_aoRadius, 0.0f },
     { "contact_shadows", "strength", &g_csStrength, 0.0f },
@@ -1046,6 +1047,11 @@ static void menu_draw_ui(void)
                 (double)g_giRadius);
             menu_help("Screen-space GI bounce and its AO only reach this far; beyond it the voxel band below owns ambient "
                 "light and bounce. Smaller = less double counting, larger = more screen-space detail.");
+            ImGui::SliderFloat("Ray contact band (m)##lm", &g_lmRayContactRadius, 0.0f, 1.0f, "%.2f");
+            ImGui::Text("Rays own the shade now: %s", lm_rays_own() ? "yes (AO = this band only)" : "no");
+            menu_help("ADR-0044 A2. While the ray-traced GI lights the shade, the screen-space AO and bounce only count what is "
+                "nearer than this (a hard limit), because the rays already see everything from 2 cm out; the game's GTAO is "
+                "left out of the shade then. 0 = as before (contact band above, your AO source).");
             if (g_vxEnable && !g_vxFailed)
             {
                 menu_live_toggle("Voxel world (needed by the voxel band)##lm", &g_vxLive);

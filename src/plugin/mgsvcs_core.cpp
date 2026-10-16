@@ -8961,8 +8961,11 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         if (giRun)
         {
             params[0] = g_giIntensity;
-            // Unified: contact band while a traced ambient (the voxel band, or the ray-traced GI, ADR-0044 B1) owns the rest
+            // Unified: contact band while a traced ambient (the voxel band, or the ray-traced GI, ADR-0044 B1) owns the rest;
+            // while the rays own it, the ray contact band as a hard world-space limit (negative radius, ssilvb_cs; ADR-0044 A2)
+            int raysOwn = lm_rays_own();
             params[1] = lm_gi_radius(g_giRadius, GetTickCount() - g_nfRanTick < 500 || GetTickCount() - g_rtResolveTick < 500);
+            params[1] = raysOwn ? -params[1] : params[1];
             params[2] = g_giThickness;
             params[3] = g_giExp;
             params[4] = g_giBackface;
@@ -8972,7 +8975,7 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
             params[8] = g_giLive == 2 ? 1.0f : (g_giLive == 3 ? 2.0f : (g_giLive == 5 ? 3.0f : 0.0f));   // views
             params[9] = g_giSaturation;
             params[10] = g_giAoStrength;
-            params[11] = (float)g_giAoSource;
+            params[11] = raysOwn ? 1.0f : (float)g_giAoSource;   // rays own the shade: the band-limited bitmask AO only
             params[12] = g_giMultiBounce;
             params[13] = g_giAmbient;
         }

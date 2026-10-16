@@ -40,3 +40,46 @@ Light-buffer units, before albedo / exposure. Gates: reference vs Fox where both
 | sky_twilight_africa | 0.991 | 0.999 | 47 % | - | 1.16 (51 %) | 1.05 (71 %) | 1.15 (63 %) | 1.07 (77 %) | 1.11 (64 %) |
 
 Read: distant open daylight terrain is close to physical (1.03-1.04); near geometry and characters are too bright (1.2-1.6, Snake ~2.0); nights under probes ~1.8-1.9 (campfire); sun-shadow agreement is low only where Fox has no shadow (beyond its cascades, grass at low sun). Details in FINDINGS "Light transport vs an offline reference".
+
+## 2026-10-14 — ADR-0044 B1/B3: ray-traced GI vs the offline reference (9 plugin snapshot pairs, 10:50-13:22)
+
+`python tools/snap_import.py` (128 spp, 960x540). Value = ambient as shown (x AO) / reference (sky + bounce), median, share within +-25 % in brackets. Fox = all effects off, ours = the human's settings (Global illumination RAY TRACED). Snapshots carry no cut-out flags (card opacity measured per material instead) and no sun gate.
+
+| Snapshot | where | Fox all | ours all | Fox 10-40 m | ours 10-40 m |
+|---|---|---|---|---|---|
+| 105016 | open, day | 0.92 (70 %) | 0.81 (50 %) | 0.88 | 0.78 |
+| 112249 | open, day | 1.08 (78 %) | 0.85 (62 %) | 1.08 | 0.82 |
+| 112309 | open, day | 1.10 (96 %) | 0.89 (80 %) | 1.11 | 0.90 |
+| 112323 | open, day | 1.10 (87 %) | 0.89 (85 %) | 1.12 | 0.86 |
+| 114700 | interior (no sky in view) | 0.90 (84 %) | **1.01 (97 %)** | 0.87 | 0.99 |
+| 114809 | open, day | 1.09 (75 %) | 0.93 (82 %) | 1.17 | 0.97 |
+| 114824 | open, near structure | 1.13 (66 %) | 0.91 (76 %) | 4.25 | 1.42 |
+| 132207 | Mother Base | 1.33 (33 %) | 1.19 (58 %) | 1.25 | 1.04 |
+| 132241 | Mother Base helipad | 1.32 (38 %) | 1.25 (49 %) | 2.65 | 2.41 |
+
+Read: indoors the rays now match the reference (the near-black hangar of the 09:30 snapshots is gone); where Fox is far off (114824 near band, Mother Base) ours is closer; in open daylight ours is 7-19 % darker than the reference (Fox 8-10 % brighter), and by the +-25 % share ours is worse than Fox in 3 of 5 open spots. Not trusted: 132241, the reference sees the open helipad deck as covered (sky visibility near 0, `ref_png/ref_sky_visibility.png`): phantom occluders from the "other" draws at Mother Base (HYPOTHESIS), to fix before Mother Base is used for calibration (A2).
+
+## 2026-10-14 (2) — A1 snapshots 15:52-15:57 vs the reference (64 spp; lantern room 16 spp)
+
+Ratio = shade / reference, median over all distances (share within +-25 %). "Rays only" = the light buffer after our ambient pass; "as shown" = x the combine's AO. Fox = all effects off.
+
+| Snapshot | scene | Fox as shown | ours rays only | ours as shown |
+|---|---|---|---|---|
+| 155211 | hut interior, day (128 spp) | 59.7 (2 %) | 16.0 | 15.3 |
+| 155239 | hut interior, dusk, lantern (16 spp) | 32.9 (5 %) | 16.0 | 15.7 |
+| 155247 | night, truck + floodlight | 0.98 (75 %) | 1.00 (72 %) | 0.98 (65 %) |
+| 155331 / 339 / 347 | open field, hazy / clear / overcast | 1.13-1.16 (55 %), 0-10 m 1.67-1.69 | 1.03-1.04 (84 %) | 0.98-0.99 (82-83 %) |
+| 155624 / 645 / 649 | open field, volumetric clouds on | 0.95 (80 %) | 0.98-0.99 (94-97 %) | 0.90-0.93 (75-81 %), 10-40 m 0.81-0.84 |
+| 155657 | overcast | 0.97 (81 %) | 0.99 (96 %) | 0.92 (80 %) |
+| 155423 | rain (camera moved between Fox and ours) | 0.97 (81 %) | 0.98 (91 %) | 0.96 (90 %) |
+
+Read: outdoors the rays are within 1-4 % of the reference; the AO multiplied on top cost 2-10 % (up to 19 % at 10-40 m): the stacking fixed in ADR-0044 amendment (3). The hut interior: reference sky 0.035 + bounce 0.013, physically plausible for a one-window room (daylight factor ~1-2 %); Fox lifts it ~60x, ours ~16x. Lantern room: lamp light is under-counted by the reference here: its shadow rays stopped 5 cm short of the lamp, so the lantern's own housing blocked its light (wall patch 0.27 vs Fox 6.25; fixed 2026-10-16 to stop 0.25 m short: 6.38, FINDINGS); re-scored with the fixed tracer afterwards.
+
+## 2026-10-16 — AO stacking fix checked (ADR-0044 amendment 3), plugin snapshots, 64 spp
+
+| Snapshot | scene | Fox as shown | ours rays only | ours as shown |
+|---|---|---|---|---|
+| 20261016_091541 | Africa grass, bike, rays on, fix live | 1.09 (81 %) | 1.00 (94.1 %) | 0.96 (94.2 %); 10-40 m 0.95 |
+| 20261015_234419 | Afghanistan, horse, rays OFF (screen-space GI only) | 0.96 (79 %) | (no ray pass: = Fox) | 1.56 (16 %) |
+
+Read: with the rays the AO now costs 4 % and no accuracy (before: 5-15 % and 15-20 points of the +-25 % share). Without the rays the screen-space GI (strength 6) on top of Fox's ambient overshoots by half.

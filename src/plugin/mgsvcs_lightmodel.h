@@ -48,6 +48,8 @@ static void lm_note_nested(const char* which)
 
 static int g_lightModel = 1;            // [lighting] model: 1 = Unified (ADR-0040), 0 = Legacy stack (deprecated)
 static float g_lmContactRadius = 1.0f;  // [lighting] contact_radius (m): reach of the screen-space GI / bitmask AO in Unified
+static float g_lmRayContactRadius = 0.1f;   // [lighting] ray_contact_radius (m): the same while the ray-traced GI owns the shade
+                                            // (hard world-space limit); 0 = as before (contact_radius, [gi] ao_source)
 
 // Hardware ray tracing test (ADR-0042 step 1b, mgsvcs_rt.h): a D3D12 device beside the game's, sharing textures and a fence,
 // tracing this frame's triangles. Debug view only; nothing in the lighting reads it yet.
@@ -146,11 +148,26 @@ static inline int lm_unified(void)
     return g_lightModel == 1;
 }
 
+// The ray-traced GI owns the shade (its light was applied recently). ADR-0044 A2: its rays see every blocker and lit surface
+// from 2 cm + 0.2 % of the distance out (rt_vis_cs tmin), so the screen-space AO / bounce keep only the ray contact band,
+// as a hard world-space limit, and the AO comes from that band alone (GTAO's own 2 m reach would stack on the rays again).
+// Measured on the 14 Oct snapshots before this: rays alone 0.98-1.04 of the reference outdoors, x the 1 m bitmask AO
+// 0.90-0.99 (10-40 m down to 0.81).
+static inline int lm_rays_own(void)
+{
+    return lm_unified() && g_lmRayContactRadius > 0.0f && GetTickCount() - g_rtResolveTick < 500;
+}
+
 // Screen-space GI gather radius actually used: capped to the contact band in Unified while the voxel band runs (it owns the
-// rest). ADR-0044: the voxel band is archived (off by default), and without it the screen-space GI keeps its full radius,
-// so switching the band off never leaves shade with bounce only within the contact band.
+// rest), or to the ray contact band while the rays own the shade. ADR-0044: the voxel band is archived (off by default), and
+// without it the screen-space GI keeps its full radius, so switching the band off never leaves shade with bounce only within
+// the contact band.
 static inline float lm_gi_radius(float userRadius, int bandRunning)
 {
+    if (lm_rays_own())
+    {
+        return userRadius > g_lmRayContactRadius ? g_lmRayContactRadius : userRadius;
+    }
     return (lm_unified() && bandRunning && userRadius > g_lmContactRadius) ? g_lmContactRadius : userRadius;
 }
 
@@ -255,6 +272,11 @@ static int lm_parse_key(const char* section, const char* line, const char* eq)
     else if (strstr(line, "model"))
     {
         g_lightModel = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "ray_contact_radius"))   // before contact_radius: that key is a substring of this one
+    {
+        g_lmRayContactRadius = (float)atof(eq + 1);
+        g_lmRayContactRadius = g_lmRayContactRadius < 0.0f ? 0.0f : (g_lmRayContactRadius > 1.0f ? 1.0f : g_lmRayContactRadius);
     }
     else if (strstr(line, "contact_radius"))
     {

@@ -187,6 +187,37 @@ the bounce radiance adds our change back (the rays bring the light as the game m
 always takes over (ambient = the rays' bounce + the sky they see, in Fox's units); (c) the FILL_HOLES blur searches rings
 16..128 half-res pixels out for pixels still without a result. RAY TRACED also turns on the denoiser.
 
+
+**Amendment 2026-10-14 (2): audit before new features (human: "A" before "C").** Review of the whole light + air system: the
+parts exist but do not form the chain step B describes. Model sky matched to Fox's brightness at three directions (visible
+change = shape only) and not read by the sky light (`g_atmoSkyLight` 0); clouds feed only the sun's shadow; the sky dome keeps
+Fox's fog (t12) while the ground gets ours; nights (Fox probes ~1.9x the reference) untouched; no brightness anchor (14 Oct
+log: RT GI vs Fox median 0.29-1.70); ~12 layers never judged in game. Options weighed: A connect + calibrate, B RT GI as owner,
+C atmosphere drives everything, D structural clean-up. Decision: A first, then C (C's physical sky level needs A's anchor, and
+C extends layers without a verdict). A1 guided test (`tests/human/a1_light_air_card.md`), A2 one anchor (Fox's sun, physical to
+0.1 % per the reference gate -> model sky via the sun-to-sky balance -> rays) with one correction factor from the reference,
+A3 model sky -> sky light, clouds -> sky light + fog, our fog over the sky dome, A4 a frozen "Lighting v1" preset (what passed);
+the rest archived per the keep-old-work rule. B's screen-edge strip stays a small separate item.
+
+**Amendment 2026-10-14 (3), A2 step 1: no AO stacked on the rays (human: "fix the AO stacking").** Measured first (11 plugin
+snapshot pairs, `tools/ref_run.py --spp 64`, bench_report): outdoors the ray-traced shade alone is 0.98-1.04 of the reference
+(84-97 % of pixels within +-25 %), but the shade as shown is 0.90-0.99, 10-40 m down to 0.81, because the combine still
+multiplied the rays by the screen-space bitmask AO of a 1 m band (contact share 0.5), although the rays already see every
+blocker from 2 cm + 0.2 % of the distance (`rt_vis_cs` tmin). Change: while the rays own the shade (`lm_rays_own`), the
+screen-space GI / AO keep only `[lighting] ray_contact_radius` (default 0.1 m) as a hard world-space limit (negative radius
+to `ssilvb_cs`, which skips farther samples; its 20-pixel march minimum alone reached metres far away), and the shade's AO is
+that band only (AO source forced to the bitmask: GTAO's 2 m reach would stack the same way). 0 = the previous behaviour.
+fxc /WX 0.6 s (was 0.35 s), plugin /WX, deployed; effect on the score UNVERIFIED (needs new snapshots: there is no offline
+emulator of the screen-space GI pass).
+VERIFIED 2026-10-16 (plugin snapshot 20261016_091541, Africa, rays on, 2560x1440): rays alone 1.00 (94.1 % within +-25 %), as shown 0.96 (94.2 %), 10-40 m 1.00 -> 0.95 (before the change 0.98-0.99 -> 0.90-0.93, share 94-97 % -> 75-81 %, 10-40 m down to 0.81); Fox 1.09 (81 %). A rays-off snapshot the same week (20261015_234419, screen-space GI only at strength 6 on Fox's ambient) scored 1.56x the reference (Fox 0.96): the screen-space GI strength is an A2 calibration item.
+
+**Amendment 2026-10-16, interior calibration (human: "Keep today's look").** Enclosed spaces are physically very dark (the
+reference puts a one-window hut at 1/16 of ours, 1/33-1/60 of Fox's; daylight factor ~1-2 %), while the human calls ours
+realistic. Options weighed: keep today's interior level, physical light + eye adaptation, halfway. Decision: outdoors is
+calibrated to the reference (A2); indoors keeps today's look, made a deliberate, tunable lift (driven by how enclosed a point
+is, e.g. the rays' sky visibility) instead of the side effect it is now (the bounce reads Fox's probe-lit ambient back
+through AMB_CAP). Eye adaptation stays for transitions only.
+
 ---
 
 ## ADR-0043 — Footprints and tracks: a world contact map from Fox's motion pass, pressed into the G-buffer before lighting
