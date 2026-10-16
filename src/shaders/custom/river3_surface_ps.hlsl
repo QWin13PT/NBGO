@@ -236,15 +236,11 @@ float3 R3FlowNormalGrad(float2 base, float scale, float2 uvDelta0, float2 uvDelt
 }
 #endif
 
-#if MGSVCS_RIVER_MODEL
+// Both of Fox's river shaders write a second, soft-blend target (outColorSub). The tiled port wrote only the first until
+// 2026-10-16 (human: "fix the tiled river second output too"); both kinds write it now.
 float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
-#else
-float4 main(RiverIn i) : SV_Target0
-#endif
 {
-#if MGSVCS_RIVER_MODEL
     oSub = 0.0;                                          // the soft-blend second target, set with the final colour below
-#endif
     float2 pixel = i.pos.xy - 0.5;                       // inVPos
     float viewZ = i.t1.z;
     float2 uv0 = i.uv0;
@@ -613,12 +609,10 @@ float4 main(RiverIn i) : SV_Target0
     float zb0 = saturate(db * (sceneZ.x - viewZ));
     float b0 = 1.0 - pow(1.0 - zb0, 3.0);
     float a0 = b0 * alpha;
-#if MGSVCS_RIVER_MODEL
     // the soft-blend second target: blended against the second depth layer (x 1.05, never behind the first)
     float zb1 = saturate(db * (min(sceneZ.y * 1.05, sceneZ.x) - viewZ));
     float b1 = 1.0 - pow(1.0 - zb1, 3.0);
     oSub = float4(fogged * (b1 * alpha), b1 * alpha);
-#endif
 #if MGSVCS_RIVER_V3
     if (r6.w > 0.0 && (r9.x < 0.5 || MGSVCS_RIVER_MODEL))   // the model shader has no whitewater material: always the drawn foam
     {
