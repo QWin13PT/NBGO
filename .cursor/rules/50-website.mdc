@@ -1,0 +1,111 @@
+---
+description: Landing page conventions (Next.js App Router + Motion + Tailwind)
+globs: website/**
+alwaysApply: false
+---
+
+# Landing page (`website/`)
+
+Stack: Next.js App Router, TypeScript strict, Tailwind CSS, Motion (`motion/react`). Static export. No other UI,
+animation, or state libraries without asking first.
+
+## Reuse before you create
+
+- **Before creating a component, search `src/components/` for one that already does the job.** Extend it with a prop or
+  variant instead of making a near-copy. Two components that differ only in colour, size, or layout direction are one
+  component with a prop.
+- If an existing component almost fits, generalise it in place and update its other call sites. Don't fork it.
+- Repeated markup (3+ times, or 2+ times across files) becomes a component. Repeated logic becomes a hook in
+  `src/hooks/`. Repeated class strings become a variant (see Styling).
+- Never hard-code content (titles, copy, media paths, feature lists) in a component. Sections and features live in
+  `content/features.md` (parsed by `src/lib/content.ts`); other copy (FAQ, site name, links, disclaimer) in
+  `src/content/`. Pass it down as props.
+- Don't rewrite the copy in `features.md` unless asked. It's reviewed by the author.
+- When you add a component, list it in `src/components/README.md` (one line: name, what it's for, key props). Read that
+  file first when looking for something to reuse.
+
+## Folder structure
+
+```
+website/
+  content/
+    features.md          # sections + features: the single source of truth, edited by hand
+  src/
+    app/                 # routes only: layout.tsx, page.tsx, metadata, globals.css
+    components/
+      ui/                # primitives, no domain knowledge: Button, Chip, Badge, MonoLabel, Container, Icon
+      media/             # CompareSlider, CompareToggle, VideoPlayer, MediaFrame, MediaPlaceholder, Lightbox
+      motion/            # Reveal, Stagger, DrawLine: the ONLY place that defines animation variants
+      sections/          # page-level blocks: Hero, SectionHeader, FeatureSection, FeatureRow, Gallery, Install, Faq, Footer
+      layout/            # Nav, ScrollProgress, MobileMenu
+    content/             # faq.ts, site.ts (name, links, disclaimer): the rest of the copy
+    hooks/               # useReducedMotionSafe, useScrollSpy, useMediaQuery...
+    lib/                 # pure helpers (cn, media paths), types.ts, content.ts (features.md parser)
+  public/media/<section-id>/
+```
+
+- `app/page.tsx` loads sections via `lib/content.ts` and composes them. It should be short: map over data, render section components.
+- Dependency direction: `sections` → `media` / `ui` / `motion` → nothing domain-specific. `ui/` never imports from
+  `sections/`.
+- One component per file, PascalCase file name = component name. Named exports, no default exports (except Next.js route
+  files).
+- Shared types (`Section`, `Feature`, `Media`, `AccentColor`) live in `lib/types.ts`. Media is a discriminated union
+  (`type: "compare" | "video" | "image" | "gallery"`) rendered by one `FeatureMedia` switch component.
+
+## Components
+
+- Keep components small (aim < 150 lines). Split by responsibility, not by arbitrary size.
+- Props: typed with an exported `type XProps`. Accept `className` on every visual component and merge it with `cn()`
+  (clsx + tailwind-merge).
+- Server Components by default. Add `"use client"` only to the interactive leaf, never to a whole section just because
+  one child is interactive: pass the server-rendered parts in as children.
+- Composition over configuration: prefer `children` / slots over 10 boolean props.
+- No inline styles except for dynamic values (e.g. the slider position, `--accent`).
+
+## Styling
+
+- Design tokens are CSS variables in `globals.css` (`--bg`, `--bg-raised`, `--line`, `--text`, `--text-dim`, `--brand`,
+  `--accent`), mapped in the Tailwind theme. **Never hard-code hex colours in components.**
+- Section accent: set `--accent` once on the section wrapper (from `features.md`); children use
+  `text-accent`, `border-accent`, `ring-accent`. No component takes a colour prop for the accent.
+- Variants via `cva` (class-variance-authority) for Button, Chip, Badge, MediaFrame. Don't hand-build conditional class
+  strings in multiple places.
+- Spacing and type scale come from Tailwind's scale. Section vertical rhythm comes from the `Container` / section
+  wrapper, not ad-hoc margins.
+
+## Motion
+
+- All animation variants and timings live in `components/motion/` (and a `lib/motion.ts` for shared easings and
+  durations). Sections use `<Reveal>`, `<Stagger>`, `<DrawLine>`, and don't define their own `initial` / `animate`
+  objects.
+- Animate only `transform` and `opacity` (and `scaleX` for lines). No animating `width`, `height`, `top`, `left`.
+- Scroll reveals run once (`viewport={{ once: true, amount: 0.3 }}`), 300–500 ms, subtle offsets (≤ 24 px).
+- Respect reduced motion: wrap the app in `<MotionConfig reducedMotion="user">` and check `useReducedMotion()` before
+  autoplaying video or running parallax.
+- Use `LazyMotion` + `m` components with `domAnimation` to keep the bundle small.
+
+## Media
+
+- Every image goes through one `MediaFrame` component (aspect ratio, rounded corners, hairline border, placeholder when
+  the file is missing). Never a raw `<img>`.
+- Video: one `VideoPlayer` component: muted, `playsInline`, loop, poster, plays only while in view, `preload="none"`
+  except the hero.
+- Before/after: one `CompareSlider` (with a `mode="toggle"` variant). Keyboard (arrows, Home/End), pointer and touch,
+  `role="slider"` with aria values. Labels come from props.
+
+## Accessibility and quality
+
+- Semantic HTML: one `h1` (hero), `h2` per section, `h3` per feature. Landmarks (`header`, `nav`, `main`, `footer`).
+- Every interactive element is reachable by keyboard and has a visible focus ring (`ring-accent`).
+- Images have meaningful `alt` from content; decorative ones use `alt=""`.
+- Contrast ≥ 4.5:1 for body text.
+- `npm run lint` and `tsc --noEmit` pass with zero warnings before you say a task is done. No `any`, no
+  `// @ts-ignore`, no unused exports.
+
+## Working style
+
+- Make the smallest change that does the job; don't refactor unrelated code in the same change.
+- Don't add dependencies without saying why and asking first.
+- After a visual change, say which section/component changed and how to see it (`npm run dev`, which anchor).
+- Copy tone: sell the experience, not the implementation. Technical terms are fine as selling points ("ray-traced",
+  "FFT ocean"); internals (hooks, shader hashes, G-buffer, Lua) never appear on the page.
