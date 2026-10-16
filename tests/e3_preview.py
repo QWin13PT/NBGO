@@ -33,12 +33,31 @@ POL_SAT = 2.0                             # sky: extra saturation at full weight
 POL_DARK = 0.55                           # sky: brightness taken away at full weight
 WARM_DESAT = 0.6                          # warm (yellow / orange) colours: chroma taken away at full weight
 WARM_SHADE = 0.0                          # extra warm-desaturation toward the shadows (0 = same at every brightness)
+WARM_HUE = (20.0, 27.0, 50.0, 65.0)       # hue band (degrees, linear RGB) the warm taming acts on: rises 20-27, falls 50-65.
+                                          # Sand, dry grass and the yellow sunlight sit at ~27-36; skin (~17) and fire (~15)
+                                          # below, foliage (70+) above, so faces and jungle keep their colour (2026-10-16)
 SHADE_DARK = 0.7                          # deep shade: brightness taken away (the demo's shadows had less sky fill / haze)
 SHADE_RB = (0.2, 0.28)                    # deep shade: red gain, blue cut (neutral grey instead of sky-blue fill)
 SHADE_BAND = (0.116, 0.696)               # "deep shade" = below this x the frame's average scene light (fades in between);
                                           # fitted at the horse spot (average 0.259) as 0.03 .. 0.18 absolute. Relative, so
                                           # nights (average ~0.02) keep their shadows: only what is dark for that frame
 INTENSITY = {"LOW": 0.4, "MEDIUM": 0.7, "HIGH": 1.0}
+
+
+def smooth(e0, e1, x):
+    t = np.clip((x - e0) / (e1 - e0), 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def hue_band(lin):
+    """1 inside WARM_HUE's band (HSV hue of linear RGB, red = 0, yellow = 60), 0 outside."""
+    mx = lin.max(-1)
+    mn = lin.min(-1)
+    d = np.maximum(mx - mn, 1e-6)
+    r, g, b = lin[..., 0], lin[..., 1], lin[..., 2]
+    h = np.where(mx == r, 60.0 * (g - b) / d, np.where(mx == g, 60.0 * ((b - r) / d + 2.0), 60.0 * ((r - g) / d + 4.0)))
+    h = np.mod(h, 360.0)
+    return smooth(WARM_HUE[0], WARM_HUE[1], h) * (1.0 - smooth(WARM_HUE[2], WARM_HUE[3], h))
 
 
 def e3_grade(c, strip, avg=0.259):
@@ -57,6 +76,7 @@ def e3_grade(c, strip, avg=0.259):
     ratio = (lin[..., 0] - lin[..., 2]) / np.maximum(lin[..., 0], 1e-4)
     t = np.clip((ratio - 0.85) / 0.12, 0, 1)
     warm = np.clip(ratio * 2.0, 0, 1) * (1.0 - t * t * (3 - 2 * t))   # near-pure orange (fire, lamps) keeps its colour
+    warm = warm * hue_band(lin)
     shade = 1.0 - np.clip(lum * 2.0, 0, 1)
     wd = np.clip(WARM_DESAT * warm * (1.0 + WARM_SHADE * shade), 0, 0.95)
     sat = (SAT + (POL_SAT - 1.0) * w) * (1.0 - wd)

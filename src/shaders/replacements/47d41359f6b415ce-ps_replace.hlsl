@@ -117,6 +117,20 @@ static const float kE3Sat = 1.04;
 static const float kE3PolSat = 2.0;
 static const float kE3PolDark = 0.55;
 static const float kE3WarmDesat = 0.6;   // warm (red over blue) colours lose this much chroma: the release's yellow light
+// Hue band of the warm taming (degrees, HSV hue of linear RGB): rises 20-27, falls 50-65. Sand, dry grass and the yellow
+// sunlight (~27-36) are tamed; skin (~17), fire (~15) and foliage (70+) keep their colour (2026-10-16, human: E3 2013 made
+// faces and the Africa jungle bluish).
+static const float4 kE3WarmHue = float4(20.0, 27.0, 50.0, 65.0);
+
+float e3_hue_band(float3 c)
+{
+    float mx = max(max(c.r, c.g), c.b);
+    float mn = min(min(c.r, c.g), c.b);
+    float d = max(mx - mn, 1e-6);
+    float h = mx == c.r ? 60.0 * (c.g - c.b) / d : (mx == c.g ? 60.0 * ((c.b - c.r) / d + 2.0) : 60.0 * ((c.r - c.g) / d + 4.0));
+    h = h < 0.0 ? h + 360.0 : h;
+    return smoothstep(kE3WarmHue.x, kE3WarmHue.y, h) * (1.0 - smoothstep(kE3WarmHue.z, kE3WarmHue.w, h));
+}
 static const float kE3ShadeDark = 0.7;    // deep shade darker and neutral (the demo's floor shadows: less sky fill / haze)
 static const float2 kE3ShadeRb = float2(0.2, 0.28);   // deep shade: red gain, blue cut
 static const float2 kE3ShadeBand = float2(0.116, 0.696);   // "deep shade" = below this x the frame's average scene light
@@ -141,6 +155,7 @@ float3 e3_grade(float3 c)
     float w = saturate((lin.b - lin.r) / max(lin.b, 1e-4) * 3.0) * saturate(lum * 2.5 - 0.25);
     float ratio = (lin.r - lin.b) / max(lin.r, 1e-4);
     float warm = saturate(ratio * 2.0) * (1.0 - smoothstep(0.85, 0.97, ratio));   // near-pure orange (fire, lamps) keeps its colour
+    warm *= e3_hue_band(lin);
     float sat = (kE3Sat + (kE3PolSat - 1.0) * w) * (1.0 - min(kE3WarmDesat * warm, 0.95));
     lin = saturate((lum + (lin - lum) * sat) * (1.0 - kE3PolDark * w));
     // deep shade, relative to the frame's average scene light (film_meter_cs.hlsl state z), so nights keep their shadows

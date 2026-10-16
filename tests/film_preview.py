@@ -212,11 +212,12 @@ def grain_post(out_srgb, lut, g=GRAIN):
     rng = np.random.default_rng(g["seed"])
     sig_px = g["sigma48"] * 48.0 / 11.5
     out = lin.copy()
-    norm = blur(rng.standard_normal((256, 256)), g["clump_px"]).std()
-    shared = blur(rng.standard_normal(lin.shape[:2]), g["clump_px"]) / norm
+    clump = (lambda n: blur(n, g["clump_px"])) if g["clump_px"] > 0 else (lambda n: n)   # FINE style: no clumping
+    norm = clump(rng.standard_normal((256, 256))).std()
+    shared = clump(rng.standard_normal(lin.shape[:2])) / norm
     for c in range(3):
         # Layers are separate emulsions, but grain is seen mostly as brightness: mix a shared part.
-        own = blur(rng.standard_normal(lin.shape[:2]), g["clump_px"]) / norm
+        own = clump(rng.standard_normal(lin.shape[:2])) / norm
         n = math.sqrt(1 - g["colour"]) * shared + math.sqrt(g["colour"]) * own
         d_loge = sig_px * g["layer"][c] * n / np.array(fm.DEFAULTS["neg_gamma"])[c]
         k = np.interp(lin[..., c], f, slope)

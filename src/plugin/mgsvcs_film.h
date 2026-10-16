@@ -44,6 +44,12 @@ static int g_filmGrainOn = 1;             // live: Image > Film grain (only with
 static float g_filmGrainAmount = 1.0f;    // 1 = RMS 0.0045 at Kodak's 48 um aperture (a fine 100-speed 35 mm stock)
 static float g_filmGrainFps = 24.0f;      // new grain pattern this many times a second (0 = every frame)
 static float g_filmGrainColour = 0.4f;    // share of grain that differs between the three layers
+// Grain style (2026-10-15, human: the film grain was far too strong, wanted it like The Last of Us Part II):
+// 0 FINE (default): brightness only, pixel-fine, a new pattern every frame, 0.35 of the film's strength (~1.8 levels in
+//   the mid-tones at 1440p); still carried by the film's slope, so weaker in highlights and deep blacks.
+// 1 FILM: the physical 5247 grain (colour, clumped, 24 patterns a second, ~5 levels).
+static int g_filmGrainStyle = 0;
+static const float kFilmGrainFine = 0.35f;
 static int g_filmFailed = 0;
 
 static const int kFilmLutN = 65;
@@ -73,6 +79,7 @@ static void film_ini_line(const char* line, const char* val)
     else if (strstr(line, "grain_amount")) g_filmGrainAmount = f < 0.0f ? 0.0f : (f > 4.0f ? 4.0f : f);
     else if (strstr(line, "grain_fps")) g_filmGrainFps = f < 0.0f ? 0.0f : (f > 120.0f ? 120.0f : f);
     else if (strstr(line, "grain_colour")) g_filmGrainColour = f < 0.0f ? 0.0f : (f > 1.0f ? 1.0f : f);
+    else if (strstr(line, "grain_style")) g_filmGrainStyle = i != 0 ? 1 : 0;
     else if (strstr(line, "grain")) g_filmGrainOn = i != 0;
 }
 
@@ -668,16 +675,17 @@ static void film_grain_pass(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rt
     gi_release((IUnknown**)&tex);
 
     // Density noise per pixel: RMS at 48 um x 48 / pixel size; a 35 mm 2.39 frame is ~22 mm wide over the image width.
-    const float sigmaPx = 0.0045f * g_filmGrainAmount * 48.0f * (float)td.Width / 22000.0f;
-    UINT seed = g_filmGrainFps > 0.0f ? (UINT)((double)GetTickCount() * g_filmGrainFps / 1000.0) : ++g_filmGrainFrame;
+    const int fine = g_filmGrainStyle == 0;
+    const float sigmaPx = 0.0045f * g_filmGrainAmount * (fine ? kFilmGrainFine : 1.0f) * 48.0f * (float)td.Width / 22000.0f;
+    UINT seed = (!fine && g_filmGrainFps > 0.0f) ? (UINT)((double)GetTickCount() * g_filmGrainFps / 1000.0) : ++g_filmGrainFrame;
     const int srgb = view == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || view == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
     float p[8];
     p[0] = sigmaPx;
-    p[1] = g_filmGrainColour;
+    p[1] = fine ? 0.0f : g_filmGrainColour;
     memcpy(&p[2], &seed, 4);
     p[3] = srgb ? 1.0f : 0.0f;
     p[4] = (float)kFilmTabN;
-    p[5] = 0.25f;   // neighbour weight: clumping over about half a pixel
+    p[5] = fine ? 0.0f : 0.25f;   // neighbour weight: FILM clumps over about half a pixel, FINE stays pixel-fine
     p[6] = 0.0f;
     p[7] = 0.0f;
     ctx->UpdateSubresource(g_filmGrainCb, 0, NULL, p, 0, 0);
