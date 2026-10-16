@@ -1,4 +1,6 @@
 """Read, preview and patch Fox Engine FMDL 2.04 models (MGSV TPP) from your own unpacked game files.
+Also reads FMDL 2.03 (Ground Zeroes): same blocks, but names are plain strings (block 12 -> sec1 block 3)
+instead of hashes (block 22); verified on GZ dog0_main0_def.fmdl, 2026-10-14.
 
 No Blender. Edits are in place (file size never changes), so the rest of the model stays byte-identical:
 bone names / positions / parents, and which bone each vertex follows.
@@ -27,7 +29,7 @@ import struct
 
 import numpy as np
 
-BONE, MESH, BONEGROUP, MFINFO, MFORMAT, VFORMAT, BUFOFF, NAMES = 0, 3, 5, 9, 10, 11, 14, 22
+BONE, MESH, BONEGROUP, MFINFO, MFORMAT, VFORMAT, STRINGS, BUFOFF, NAMES = 0, 3, 5, 9, 10, 11, 12, 14, 22
 
 
 class Fmdl:
@@ -48,9 +50,19 @@ class Fmdl:
             bid, off, ln = struct.unpack_from("<III", d, o)
             o += 12
             self.blk1[bid] = (s1 + off, ln)
+        self.version = struct.unpack_from("<f", d, 4)[0]
+        self.strings = None  # FMDL 2.03 (GZ): {u16 sec1 block, u16 length, u32 offset} into sec1 block 3
+        if NAMES not in self.blk and STRINGS in self.blk:
+            base = self.blk1[3][0]
+            self.strings = []
+            for i in range(self.cnt[STRINGS]):
+                _, ln, off = struct.unpack_from("<HHI", d, self.blk[STRINGS] + i * 8)
+                self.strings.append(bytes(d[base + off: base + off + ln]).decode("ascii", "replace"))
 
     # ---- names ---------------------------------------------------------------------------------------------
     def name_hash(self, idx: int) -> int:
+        if self.strings is not None:  # 2.03 has no hashes; tools/fmdl_names.ps1 hashes the strings if needed
+            return 0
         return struct.unpack_from("<Q", self.d, self.blk[NAMES] + idx * 8)[0]
 
     def set_name_hash(self, idx: int, h: int) -> None:
@@ -66,6 +78,7 @@ class Fmdl:
             o = self.bone_off(i)
             n, p, bb, fl = struct.unpack_from("<HhhH", self.d, o)
             out.append(dict(i=i, name_idx=n, hash=self.name_hash(n), parent=p, bbox=bb, flags=fl,
+                            name=self.strings[n] if self.strings is not None else None,
                             local=struct.unpack_from("<3f", self.d, o + 0x10),
                             world=struct.unpack_from("<3f", self.d, o + 0x20)))
         return out
@@ -192,17 +205,27 @@ VIEWS = {  # yaw, pitch in degrees; model space +Z forward, +X left, +Y up
     "side": (90, 0), "front": (0, 0), "top": (0, 90), "three": (55, 20), "rear3": (215, 20)}
 
 
-def render(f: Fmdl, out: str, view: str = "three", size: int = 900, names=None, highlight=None) -> dict:
+def render(f: Fmdl, out: str, view: str = "three", size: int = 900, names=None, highlight=None, deform=None,
+           markers=None, frame=None, title=None, show_bones=True, extra=None):
+    """deform(mesh, positions, bones, weights) -> posed positions (tools/bike_sim.py); markers = [(label, xyz, rgb)];
+    frame = fixed (lo, hi) of the projected view so several poses line up; extra = [(Fmdl, deform, rgb)] drawn in
+    one flat colour (a rider); returns the legend unless out is None, then (PIL image, frame)."""
     from PIL import Image, ImageDraw
-    yaw, pitch = (np.radians(a) for a in VIEWS[view])
+    if isinstance(view, tuple):
+        yaw, pitch = (np.radians(a) for a in view)
+    else:
+        yaw, pitch = (np.radians(a) for a in VIEWS[view])
     ry = np.array([[np.cos(yaw), 0, -np.sin(yaw)], [0, 1, 0], [np.sin(yaw), 0, np.cos(yaw)]])
     rx = np.array([[1, 0, 0], [0, np.cos(pitch), -np.sin(pitch)], [0, np.sin(pitch), np.cos(pitch)]])
     rot = rx @ ry
     tris, cols, legend = [], [], {}
     color_of = {}
     for m in f.meshes():
-        p = f.positions(m) @ rot.T
         bones, w = f.skin(m)
+        p = f.positions(m)
+        if deform is not None:
+            p = deform(m, p, bones, w)
+        p = p @ rot.T
         dom = bones[np.arange(len(bones)), np.argmax(w, axis=1)]
         for t in f.faces(m):
             b = int(dom[t[0]])
@@ -212,9 +235,21 @@ def render(f: Fmdl, out: str, view: str = "three", size: int = 900, names=None, 
                 legend[b] = color_of[b]
             tris.append(p[t])
             cols.append(color_of[b])
+    for ef, edef, rgb in (extra or []):
+        for m in ef.meshes():
+            bones, w = ef.skin(m)
+            p = ef.positions(m)
+            if edef is not None:
+                p = edef(m, p, bones, w)
+            p = p @ rot.T
+            for t in ef.faces(m):
+                tris.append(p[t])
+                cols.append(rgb)
     tris = np.array(tris)
     cols = np.array(cols)
     lo, hi = tris.reshape(-1, 3).min(0), tris.reshape(-1, 3).max(0)
+    if frame is not None:
+        lo, hi = frame
     scale = 0.86 * size / max(hi[0] - lo[0], hi[1] - lo[1])
     cx, cy = (lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2
     n = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
@@ -230,14 +265,24 @@ def render(f: Fmdl, out: str, view: str = "three", size: int = 900, names=None, 
         c = tuple(int(255 * min(1, v * shade[k])) for v in cols[k])
         dr.polygon(pts, fill=c)
     # bones: dot + index
-    for b in f.bones():
+    for b in (f.bones() if show_bones else []):
         x, y, _ = np.array(b["world"]) @ rot.T
         px, py = (x - cx) * scale + size / 2, size / 2 - (y - cy) * scale
         dr.ellipse([px - 4, py - 4, px + 4, py + 4], fill=(20, 20, 20))
         dr.text((px + 6, py - 6), str(b["i"]), fill=(20, 20, 20))
+    for label, xyz, rgb in (markers or []):
+        x, y, _ = np.array(xyz) @ rot.T
+        px, py = (x - cx) * scale + size / 2, size / 2 - (y - cy) * scale
+        dr.ellipse([px - 7, py - 7, px + 7, py + 7], outline=rgb, width=3)
+        dr.text((px + 9, py + 2), label, fill=rgb)
+    if title:
+        dr.text((size // 2 - 4 * len(title), 8), title, fill=(20, 20, 20))
+    if out is None:
+        return img, (lo, hi)
     y0 = 10
     for b, c in sorted(legend.items()):
-        nm = names.get("%x" % f.bones()[b]["hash"], f"bone {b}") if names and b >= 0 else f"bone {b}"
+        bb = f.bones()[b] if b >= 0 else {}
+        nm = bb.get("name") or (names.get("%x" % bb["hash"], f"bone {b}") if names and b >= 0 else f"bone {b}")
         dr.rectangle([10, y0, 24, y0 + 12], fill=tuple(int(255 * v) for v in c))
         dr.text((30, y0), f"{b}: {nm}", fill=(20, 20, 20))
         y0 += 16
@@ -259,7 +304,7 @@ def main() -> None:
     f = Fmdl(a.model)
     if a.cmd == "info":
         for b in f.bones():
-            nm = names.get("%x" % b["hash"], "#%x" % b["hash"])
+            nm = b["name"] or names.get("%x" % b["hash"], "#%x" % b["hash"])
             print("bone %2d %-18s parent=%2d world=(%s)" % (b["i"], nm, b["parent"],
                                                              ", ".join("%.3f" % v for v in b["world"])))
         for m in f.meshes():
