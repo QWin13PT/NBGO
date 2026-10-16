@@ -7,7 +7,7 @@ lines here. Checkpoint tag: `checkpoint/2026-10-16-before-cleanup` (whole tree, 
 ## Focus (agreed with the human 2026-10-16)
 
 1. **Save everything** — DONE 2026-10-16: one commit per area + tag, this file rewritten, HUMAN ACTION pruned.
-2. **One deploy, one test session** — next. One card, lighting items first, then the side projects' pending checks.
+2. **One deploy, one test session** — deployed 2026-10-16 (rebuilt from b74b2db), card `tests/human/step2_checkpoint_card.md`, waiting for the human. One card, lighting items first, then the side projects' pending checks.
    Anything not reached stays off by default and gets parked.
 3. **Lighting only** until the "Lighting v1" preset is frozen (ADR-0044 A2 -> A3 -> A4). Hair highlights, water
    reflections, clouds, DXR and the fate of soft shadows / shafts all depend on it.
@@ -31,8 +31,8 @@ Status: **DONE** (human verified, closed) · **PROVISIONAL** (works, may be repl
 | Thread | Status | Next step |
 |---|---|---|
 | One lighting system, plan A (A1 test card, A2 anchor, A3 wiring, A4 "Lighting v1") | WIP | A1 round 1 done. A2 step 1 VERIFIED (no AO stacked on the rays), step 2 committed (screen GI 6 -> 1.5). Then the A2 anchor with exposure (interiors are physically ~1-2 % of outdoors), A3, A4 |
-| Lamp housing shadow on the wall (`local_light_ps`) | NEEDS TEST | Built, **not deployed**: ships with the step 2 deploy |
-| Rain sky (`sky_overcast`, A3 step 1) | NEEDS TEST | Built, **not deployed**: ships with the step 2 deploy |
+| Lamp housing shadow on the wall (`local_light_ps`) | NEEDS TEST | Deployed (already in the 16:37 build; confirmed 2026-10-16): card A1 |
+| Rain sky (`sky_overcast`, A3 step 1) | NEEDS TEST | Deployed: card A3 |
 | Interior lift | NEEDS TEST | Deployed, off by default: A/B next to lamps (human chose "keep today's look" for interiors) |
 | Ray sky light, DXR (ADR-0042) | DONE (sky light) | Ray sun / lamp shadows and bounce built, newer layers off by default; judged inside plan A |
 | Soft sun shadows + light shafts (ADR-0032/0034) | PROVISIONAL | Work in game (2026-10-08). Keep, absorb or replace: decided by the lighting rework |
@@ -79,7 +79,7 @@ Status: **DONE** (human verified, closed) · **PROVISIONAL** (works, may be repl
 
 ## HUMAN ACTION REQUIRED
 
-**Step 2 test session.** The agent writes one card (`tests/human/`) and deploys once with the game closed. Order:
+**Step 2 test session (deployed 2026-10-16).** Card: `tests/human/step2_checkpoint_card.md`. Order:
 lamp shadow + rain sky + interior lift -> clouds on/off -> water new layers one at a time -> cutscene lens ->
 footprints (grass, contact from below, ground types) -> Ridgeback B2 -> bike icon / Afghanistan -> photo mode -> menu
 font. Older test lists (water rounds of 6-11 Oct, DLAA probes, Unified vs Legacy, voxel builds) are superseded; their
@@ -87,6 +87,6 @@ text is in `docs/state_history/STATE_2026-10-16.md`.
 
 ## Next
 
-1. Write the step 2 test card and deploy (game closed).
+1. Human runs the step 2 card.
 2. Read the log + snapshots after the human's run; mark each line above DONE / PARKED.
 3. Lighting A2 anchor -> A3 -> A4 "Lighting v1".
