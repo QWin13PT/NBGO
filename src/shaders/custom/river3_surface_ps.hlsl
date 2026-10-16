@@ -12,6 +12,12 @@
 //   - screen-space reflections of the lit scene (banks, rocks, Snake, lamps at night) over Fox's static cubemap (r9.w).
 //
 // Variants: MGSVCS_RIVER_RIPPLE 1 = reads Fox's screen-space ripple texture (t6): TlHnmRpl (ac5c) and TlRpl (b1c7).
+//           MGSVCS_RIVER_MODEL 1 = Fox's river-MODEL shader instead (Prim_TppRiverModelShHnmRpl_ps, f108564bdf3ece9c and
+//           a7f926bb5a2ec8a6; human 2026-10-16: "that water is not affected by our water system", captures africa_water*.rdc):
+//           the same shading without the second material (no second texture, no mask: t4 is the ripple texture), material rows
+//           [1] transparency / depth blend / reflection / distortion, [2] shadow rate / ripple power / ripple shifts, [3] normal uv
+//           scales xy, cubemap intensity z, oil w, [4] weather colour; inputs without the second uv (TBN in TEXCOORD5..7); the
+//           cubemap colour has its own intensity branch and the oil fringes; and the soft-blend second target (SV_Target1).
 //
 // Bindings: Fox's own for this draw (b0 system, b2 scene, b3 light, b4 material, b5 object; t0 base, t1 normal, t2 cube,
 // t3 scene copy, t4 second base, t5 mask, t6 ripple, t12 fog, t13 depth, t14 shadow; samplers s9 s10 s11 s15), plus for v3:
@@ -22,6 +28,9 @@
 #endif
 #ifndef MGSVCS_RIVER_V3
 #define MGSVCS_RIVER_V3 0
+#endif
+#ifndef MGSVCS_RIVER_MODEL
+#define MGSVCS_RIVER_MODEL 0
 #endif
 #define RIVER_NO_TERRAIN
 #define RIVER_NO_MAP
@@ -34,9 +43,13 @@ Texture2D g_fxBase : register(t0);       // inBaseTexture
 Texture2D g_fxNormal : register(t1);     // inNormalTexture (wy = normal xy)
 TextureCube g_fxCube : register(t2);     // inCubeMap
 Texture2D g_fxScene : register(t3);      // inDistortionTexture: Fox's copy of the frame so far
+#if MGSVCS_RIVER_MODEL
+Texture2D g_fxRipple : register(t4);     // inRippleTexture (screen-space ripples): the model shader has no second material
+#else
 Texture2D g_fxSecond : register(t4);     // inSecondBaseTexture
 Texture2D g_fxMask : register(t5);       // inMaskTexture
 Texture2D g_fxRipple : register(t6);     // inRippleTexture (screen-space ripples)
+#endif
 Texture2D g_fxFog : register(t12);
 Texture2D g_fxDepth : register(t13);
 Texture2D g_fxShadow : register(t14);
@@ -53,6 +66,26 @@ Texture2D<float4> g_r3Rip : register(t21);    // fine ripples (river_ripple_cs):
 #define MGSVCS_R3_SHADOW_DEBUG 0   // 1 = the sun shadow term as grey (emulator shadow runs)
 #endif
 
+#if MGSVCS_RIVER_MODEL
+// Fox's river-model PS input signature exactly (v0..v9), so it links with the model's own vertex shader
+struct RiverIn
+{
+    float4 color : COLOR0;
+    float4 pos : SV_Position;
+    float2 uv0 : TEXCOORD0;
+    float3 t1 : TEXCOORD1;      // z = view distance
+    float4 shadow : TEXCOORD2;  // xyz cascade-0 shadow position
+    float4 t3 : TEXCOORD3;
+    float3 world : TEXCOORD4;
+    float3 tbn0 : TEXCOORD5;
+    float3 tbn1 : TEXCOORD6;
+    float3 tbn2 : TEXCOORD7;
+};
+#define R3M_SCALE0 g_mat[3].x       // outNormalUvScale0
+#define R3M_SCALE1 g_mat[3].y       // outNormalUvScale1
+#define R3M_OIL g_mat[3].w          // outOilIntensity
+#define R3M_WEATHER g_mat[4].xyz    // outWeatherColor
+#else
 struct RiverIn
 {
     float4 color : COLOR0;
@@ -67,6 +100,11 @@ struct RiverIn
     float3 tbn1 : TEXCOORD7;
     float3 tbn2 : TEXCOORD8;
 };
+#define R3M_SCALE0 g_mat[6].x
+#define R3M_SCALE1 g_mat[6].y
+#define R3M_OIL g_mat[5].z
+#define R3M_WEATHER g_mat[7].xyz
+#endif
 
 // GammaDecodeIshiyama: Fox's cheap sRGB -> linear
 float3 FxDecode(float3 c)
@@ -198,18 +236,27 @@ float3 R3FlowNormalGrad(float2 base, float scale, float2 uvDelta0, float2 uvDelt
 }
 #endif
 
+#if MGSVCS_RIVER_MODEL
+float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
+#else
 float4 main(RiverIn i) : SV_Target0
+#endif
 {
+#if MGSVCS_RIVER_MODEL
+    oSub = 0.0;                                          // the soft-blend second target, set with the final colour below
+#endif
     float2 pixel = i.pos.xy - 0.5;                       // inVPos
     float viewZ = i.t1.z;
     float2 uv0 = i.uv0;
+#if !MGSVCS_RIVER_MODEL
     float2 uv1 = i.uv1;
+#endif
     float4 off = g_mat[0];                               // scroll offsets: layer 0 xy, layer 1 zw
-    float oil = g_mat[5].z;
+    float oil = R3M_OIL;
 
     // ---- normal: two scrolling layers
-    float3 n0 = FxNormalSample(off.xy + g_mat[6].x * uv0);
-    float3 n1 = FxNormalSample(off.zw + g_mat[6].y * uv0 * 0.97);
+    float3 n0 = FxNormalSample(off.xy + R3M_SCALE0 * uv0);
+    float3 n1 = FxNormalSample(off.zw + R3M_SCALE1 * uv0 * 0.97);
     float3 ln = normalize(n0 + n1);
 #if MGSVCS_RIVER_V3
     // derivatives first, outside any branch
@@ -275,8 +322,8 @@ float4 main(RiverIn i) : SV_Target0
                 float2 e1 = d1 - uvDir * (dot(d1 - uvC, uvDir) * sh);
                 float2 gx = dUdx - uvDir * (dot(dUdx, uvDir) * sh);   // uv gradients stretched like the coordinates
                 float2 gy = dUdy - uvDir * (dot(dUdy, uvDir) * sh);
-                float3 g0 = R3FlowNormalGrad(float2(0.13, 0.71), g_mat[6].x, e0, e1, w0, w1, float2(0.37, 0.19), gx, gy);
-                float3 g1 = R3FlowNormalGrad(float2(0.43, 0.29), g_mat[6].y * 0.97, e0, e1, w0, w1, float2(0.23, 0.41), gx, gy);
+                float3 g0 = R3FlowNormalGrad(float2(0.13, 0.71), R3M_SCALE0, e0, e1, w0, w1, float2(0.37, 0.19), gx, gy);
+                float3 g1 = R3FlowNormalGrad(float2(0.43, 0.29), R3M_SCALE1 * 0.97, e0, e1, w0, w1, float2(0.23, 0.41), gx, gy);
                 float3 g = normalize(g0 + g1);
                 // a stretched bump is that much less steep along the flow (direction in the normal map frame from the tangents)
                 float2 un = float2(dot(i.tbn0.xz, fdir), dot(i.tbn1.xz, fdir));
@@ -289,8 +336,8 @@ float4 main(RiverIn i) : SV_Target0
         }
         else
         {
-            float3 f0 = R3FlowNormal(float2(0.13, 0.71), g_mat[6].x, d0, d1, w0, w1, float2(0.37, 0.19));
-            float3 f1 = R3FlowNormal(float2(0.43, 0.29), g_mat[6].y * 0.97, d0, d1, w0, w1, float2(0.23, 0.41));
+            float3 f0 = R3FlowNormal(float2(0.13, 0.71), R3M_SCALE0, d0, d1, w0, w1, float2(0.37, 0.19));
+            float3 f1 = R3FlowNormal(float2(0.43, 0.29), R3M_SCALE1 * 0.97, d0, d1, w0, w1, float2(0.23, 0.41));
             flowN = normalize(f0 + f1);
         }
         ln = normalize(lerp(ln, flowN, flowFollow));
@@ -370,6 +417,16 @@ float4 main(RiverIn i) : SV_Target0
     }
 #endif
 
+#if MGSVCS_RIVER_MODEL
+    // ---- the model shader has one material: its rows directly
+    const float mr = 0.0;
+    float transparency = g_mat[1].x;
+    float transparencyDepthBlend = g_mat[1].y;
+    float reflectionRate = g_mat[1].z;
+    float distortionPower = g_mat[1].w;
+    float shadowRate = g_mat[2].x;
+    float3 weatherColor = R3M_WEATHER;
+#else
     // ---- second texture mask: where the second material (oil / whitewater look) replaces the first
     float2 pickUV = uv1 + Npre.xz * 0.04 * g_mat[5].y;
     float2 bUV = uv0 + g_mat[3].w * 4.0 * N.xz;
@@ -391,7 +448,8 @@ float4 main(RiverIn i) : SV_Target0
     float reflectionRate = inv * g_mat[1].z + mr * g_mat[3].z;
     float distortionPower = inv * g_mat[1].w + mr * g_mat[3].w;
     float shadowRate = inv * g_mat[2].x + mr * g_mat[5].x;
-    float3 weatherColor = g_mat[7].xyz;
+    float3 weatherColor = R3M_WEATHER;
+#endif
 
     // ---- sun shadow with Fox's distance correction
 #if MGSVCS_RIVER_V3
@@ -436,6 +494,30 @@ float4 main(RiverIn i) : SV_Target0
     float fresnel = 0.05 + 0.95 * FxPow5(EN);
     float3 R = E - 2.0 * dot(E, N) * N;
     float3 cube = FxDecode(g_fxCube.Sample(g_samplerLinearWrap, R).rgb);
+#if MGSVCS_RIVER_MODEL
+    // the model shader: a cubemap intensity above 1.1 takes the picture as it is; else Fox's exposure / sun tint / weather colour,
+    // plus the oil fringes on the reflection too
+    float cubeIntensity = g_mat[3].z;
+    if (cubeIntensity > 1.1)
+    {
+        cube = cubeIntensity * cube;
+    }
+    else
+    {
+        cube *= max(saturate(1.0 / (g_exposure.z * 10000.0)), 0.45);
+        float3 sunTint;
+        sunTint.x = sunColor.x + (sunColor.z - sunColor.x) * 0.6;
+        sunTint.y = sunColor.y + (sunColor.z - sunColor.y) * 0.8;
+        sunTint.z = sunColor.z;
+        sunTint = saturate(max(sunTint, float3(0.2, 0.2, 0.3)));
+        cube = weatherColor * (cube * sunTint);
+        float3 frC;
+        frC.x = frac(abs(N.x * 31.0 + N.z * 7.0));
+        frC.y = frac(abs(N.x * 22.0 + N.z * 19.0));
+        frC.z = frac(abs(N.x * 10.0 + N.z * 24.0));
+        cube += cube * frC * oil;
+    }
+#else
     cube *= max(saturate(1.0 / (g_exposure.z * 10000.0)), 0.45);
     float3 sunTint;
     sunTint.x = sunColor.x + (sunColor.z - sunColor.x) * 0.6;
@@ -443,6 +525,7 @@ float4 main(RiverIn i) : SV_Target0
     sunTint.z = sunColor.z;
     sunTint = saturate(max(sunTint, float3(0.2, 0.2, 0.3)));
     cube = weatherColor * (cube * sunTint);
+#endif
 
     float NL = saturate(dot(N, L));
     float fresnelD = 0.3 + 0.7 * FxPow5(NL);
@@ -458,10 +541,14 @@ float4 main(RiverIn i) : SV_Target0
     // ---- base colour: Fox's per-river texture (shifted by the normal) mixed with the second material
     float2 uvB = uv0 + N.xz * (distortionPower * 4.0);
     float4 baseTex = g_fxBase.Sample(g_samplerLinearWrap, uvB);
+#if MGSVCS_RIVER_MODEL
+    float3 waterColor = FxDecode(baseTex.rgb);
+#else
     float3 sec0 = g_fxSecond.Sample(g_samplerLinearWrap, g_mat[4].xy + g_mat[6].z * uvB).rgb;
     float4 sec1 = g_fxSecond.Sample(g_samplerLinearWrap, g_mat[4].zw + g_mat[6].w * uvB);
     float3 second = (1.0 - sec1.a) * sec0 + sec1.a * sec1.rgb;
     float3 waterColor = mr * FxDecode(second) + inv * FxDecode(baseTex.rgb);
+#endif
     float4 tinted = i.color * float4(waterColor, baseTex.a);
 
     // ---- compose
@@ -526,8 +613,14 @@ float4 main(RiverIn i) : SV_Target0
     float zb0 = saturate(db * (sceneZ.x - viewZ));
     float b0 = 1.0 - pow(1.0 - zb0, 3.0);
     float a0 = b0 * alpha;
+#if MGSVCS_RIVER_MODEL
+    // the soft-blend second target: blended against the second depth layer (x 1.05, never behind the first)
+    float zb1 = saturate(db * (min(sceneZ.y * 1.05, sceneZ.x) - viewZ));
+    float b1 = 1.0 - pow(1.0 - zb1, 3.0);
+    oSub = float4(fogged * (b1 * alpha), b1 * alpha);
+#endif
 #if MGSVCS_RIVER_V3
-    if (r6.w > 0.0 && r9.x < 0.5)
+    if (r6.w > 0.0 && (r9.x < 0.5 || MGSVCS_RIVER_MODEL))   // the model shader has no whitewater material: always the drawn foam
     {
         // fallback when Fox's whitewater is not used: foam lace and streaks over the water, lit like the water; foam sits right at the contact line, so only a few cm of fade
         float Fa = surf.w * winFade;

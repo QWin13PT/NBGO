@@ -37,10 +37,21 @@ cbuffer cFoxMaterial : register(b4)
 RWBuffer<uint> g_scroll : register(u2);
 #define SCROLL_SLOT 28
 
+// MGSVCS_RIVER_MODEL 1: Fox's river-model material has five rows; its normal uv scales are row 3 (the tiled river's row 6)
+#ifndef MGSVCS_RIVER_MODEL
+#define MGSVCS_RIVER_MODEL 0
+#endif
+#if MGSVCS_RIVER_MODEL
+#define SCROLL_SCALE_ROW 3
+#else
+#define SCROLL_SCALE_ROW 6
+#endif
+
 uint ScrollSlot()
 {
-    uint h = asuint(g_fm[6].x) * 73856093u ^ asuint(g_fm[6].y) * 19349663u ^ asuint(g_fm[6].z) * 83492791u ^
-        asuint(g_fm[6].w) * 2654435761u ^ asuint(g_fm[1].x) * 40503u ^ asuint(g_fm[1].z) * 97531u;
+    uint h = asuint(g_fm[SCROLL_SCALE_ROW].x) * 73856093u ^ asuint(g_fm[SCROLL_SCALE_ROW].y) * 19349663u ^
+        asuint(g_fm[SCROLL_SCALE_ROW].z) * 83492791u ^ asuint(g_fm[SCROLL_SCALE_ROW].w) * 2654435761u ^
+        asuint(g_fm[1].x) * 40503u ^ asuint(g_fm[1].z) * 97531u;
     return (h ^ (h >> 13)) & 63u;
 }
 

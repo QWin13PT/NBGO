@@ -494,6 +494,7 @@ static MenuIntSetting g_menuInts[] = {
     { "water", "river3_scroll", &g_river3Scroll, 0 },
     { "water", "river3_flow_layer", &g_river3Layer, 0 },
     { "water", "river3_soft_shadow", &g_river3SoftShadow, 0 },
+    { "water", "river3_model_rivers", &g_waterRiverModels, 0 },
     { "water", "caustics_light", &g_waterCausticLight, 0 },
     { "water", "caustics_river_sync", &g_waterCaRiverSync, 0 },
     { "water", "caustics_river_waves", &g_waterCaRiverWaves, 0 },
@@ -1913,6 +1914,15 @@ static void menu_draw_ui(void)
                         ImGui::SliderFloat("Surface deformation (rocks, legs)##water", &g_river3Slope, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Ripples (waves from bodies)##water", &g_river3Ripples, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Fine ripples (rings round the legs, 4 cm)##water", &g_river3FineRipples, 0.0f, 16.0f, "%.1f");
+                        {
+                            bool rm = g_waterRiverModels != 0;
+                            if (ImGui::Checkbox("Also the rivers and ponds built as models##water", &rm))
+                            {
+                                g_waterRiverModels = rm ? 1 : 0;
+                            }
+                            menu_help("Some water in Africa (ponds, slow river stretches) is a model mesh with its own Fox shader, which "
+                                "river v3 did not touch. On = the same flow, deformation, foam, wakes and caustics there. Off = Fox's own.");
+                        }
                         {
                             bool ss = g_river3SoftShadow != 0;
                             if (ImGui::Checkbox("Shadows on the water like on the ground##water", &ss))

@@ -3,6 +3,22 @@
 // as world cell mod 256; see water_river_tess.hlsli).
 // Reads Fox's river vertex layout (POSITION world, TEXCOORD0 uv, TEXCOORD1 normal, TEXCOORD2 tangent).
 #include "water_river_tess.hlsli"
+// MGSVCS_RIVER_MODEL 1: Fox's river MODELS (VS 1873e63e / 98832145, ADR-0037 amendment 19): the same vertex format and world-space
+// positions (their VS passes POSITION through as the world position), but normal and tangent are in object space and Fox rotates
+// them by the object's world matrix (cVSObject rows 4..6), so the steep-section test of the flow pass needs the rotated normal.
+#ifndef MGSVCS_RIVER_MODEL
+#define MGSVCS_RIVER_MODEL 0
+#endif
+#if MGSVCS_RIVER_MODEL
+cbuffer cVSObjectM : register(b5)
+{
+    float4 g_vsObjM[7];
+};
+float3 ModelToWorldDir(float3 d)
+{
+    return float3(dot(g_vsObjM[4].xyz, d), dot(g_vsObjM[5].xyz, d), dot(g_vsObjM[6].xyz, d));
+}
+#endif
 
 struct FlowVSIn
 {
@@ -35,7 +51,12 @@ FlowVSOut main(FlowVSIn i)
     o.pos = float4(m.x * 2.0 - 1.0, 1.0 - m.y * 2.0, 0.5, 1.0);
     o.world = i.pos;
     o.uv = i.uv;
+#if MGSVCS_RIVER_MODEL
+    o.normal = ModelToWorldDir(i.normal.xyz);
+    o.tangent = ModelToWorldDir(i.tangent.xyz);
+#else
     o.normal = i.normal.xyz;
     o.tangent = i.tangent.xyz;
+#endif
     return o;
 }

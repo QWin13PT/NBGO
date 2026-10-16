@@ -124,6 +124,8 @@ static ID3D11Buffer* g_river3CbCol[2] = { NULL, NULL };     // cRiverSim with th
 static int g_r3WaveCur = 0;
 static ID3D11ComputeShader* g_r3WaveCs = NULL;              // river_wave_cs.hlsl (optional)
 static ID3D11PixelShader* g_river3SurfacePs = NULL;         // river3_surface_ps.hlsl: Fox's TlHnmRpl river shader ported + v3 changes (optional)
+static ID3D11PixelShader* g_river3ModelPs = NULL;           // the same file, MGSVCS_RIVER_MODEL: Fox's river-model shader ported + v3 (optional)
+static ID3D11ComputeShader* g_r3ScrollRecModelCs = NULL;    // river_scroll_rec_cs.hlsl for river models (their material rows)
 static ID3D11Buffer* g_r3ObsState = NULL;
 static ID3D11UnorderedAccessView* g_r3ObsStateU = NULL;
 static ID3D11Buffer* g_r3Centre = NULL;                     // [0..1] camera cell, [8..16] counters for the log
@@ -523,6 +525,25 @@ static int river3_prepare_locked(ID3D11Device* dev)
         if (g_river3SurfacePs == NULL)
         {
             log_core("mgsvcs_core: river v3 surface shader missing (Fox's river shader stays)");
+        }
+        // Fox's river MODELS (ponds / rivers shipped as model meshes): the same port, model variant (ADR-0037 amendment 19)
+        const D3D_SHADER_MACRO modelMacros[] = { { "MGSVCS_RIVER_RIPPLE", "1" }, { "MGSVCS_RIVER_V3", "1" }, { "MGSVCS_RIVER_MODEL", "1" },
+            { NULL, NULL } };
+        ID3DBlob* mb = water_compile("river3_surface_ps.hlsl", "ps_5_0", modelMacros);
+        if (mb != NULL)
+        {
+            if (FAILED(dev->CreatePixelShader(mb->GetBufferPointer(), mb->GetBufferSize(), NULL, &g_river3ModelPs)))
+            {
+                g_river3ModelPs = NULL;
+            }
+            mb->Release();
+        }
+        const D3D_SHADER_MACRO recMacros[] = { { "MGSVCS_RIVER_MODEL", "1" }, { NULL, NULL } };
+        g_r3ScrollRecModelCs = water_cs_entry(dev, "river_scroll_rec_cs.hlsl", recMacros, "main");
+        if (g_river3ModelPs == NULL || g_r3ScrollRecModelCs == NULL)
+        {
+            g_river3ModelPs = NULL;
+            log_core("mgsvcs_core: river v3 river-model shaders missing (river models stay Fox's)");
         }
     }
     g_inCreateMagenta = 0;
@@ -1384,8 +1405,13 @@ static int river3_surface_active(void)
     return g_river3Surface && g_river3SurfacePs != NULL && g_r3SurfCs != NULL && river3_surface_ready();
 }
 
+static int river3_model_active(void)
+{
+    return g_river3Surface && g_river3ModelPs != NULL && g_r3SurfCs != NULL && river3_surface_ready();
+}
+
 // Fox's river surface draw (the main view, PS ac5c) with our port of its pixel shader: same mesh, same state, v3 textures + b8 added.
-static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c)
+static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c, int model)
 {
     ID3D11PixelShader* oPs = NULL;
     ID3D11ShaderResourceView* oSrv[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
@@ -1396,7 +1422,7 @@ static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* 
     ID3D11ShaderResourceView* srv[6] = { g_r3Flow.s, g_r3Bed.s, g_r3Geom.s, g_r3Foam[g_r3FoamCur].s, g_r3Surf.s,
         river3_ripples_on() ? g_r3RipState.s : NULL };                                                                     // t21 fine ripples
     ID3D11Buffer* oldSunCb = NULL;
-    g_origPSSet(ctx, g_river3SurfacePs, NULL, 0);
+    g_origPSSet(ctx, model ? g_river3ModelPs : g_river3SurfacePs, NULL, 0);
     ctx->PSSetShaderResources(16, 6, srv);
     ctx->PSSetConstantBuffers(8, 1, &g_river3Cb);
     ID3D11Buffer* sunCb = NULL;
@@ -1601,9 +1627,10 @@ static void river3_overlay_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* 
 
 // Records Fox's river material state (scroll offsets, scales, a stamp) for the scroll filter: ONE compute thread, dispatched at a
 // river draw while Fox's cPSMaterial is still bound at PS b4 (the flow pass used to write it from every pixel).
-static void river3_record_scroll(ID3D11DeviceContext* ctx)
+static void river3_record_scroll(ID3D11DeviceContext* ctx, int model)
 {
-    if (g_r3ScrollRecCs == NULL || river3_scroll_uav() == NULL)
+    ID3D11ComputeShader* rec = model ? g_r3ScrollRecModelCs : g_r3ScrollRecCs;
+    if (rec == NULL || river3_scroll_uav() == NULL)
     {
         return;
     }
@@ -1622,7 +1649,7 @@ static void river3_record_scroll(ID3D11DeviceContext* ctx)
     ctx->CSGetConstantBuffers(8, 1, &oCb8);
     ctx->CSGetUnorderedAccessViews(0, 1, &oUav);
     ID3D11UnorderedAccessView* su = river3_scroll_uav();
-    ctx->CSSetShader(g_r3ScrollRecCs, NULL, 0);
+    ctx->CSSetShader(rec, NULL, 0);
     ctx->CSSetConstantBuffers(4, 1, &mat);
     ctx->CSSetConstantBuffers(8, 1, &g_river3Cb);
     ctx->CSSetUnorderedAccessViews(0, 1, &su, NULL);
@@ -1853,6 +1880,7 @@ static int river3_ini_line(const char* line, const char* val)
     else if (strstr(line, "river3_wet")) g_river3Wet = water_clampf(val, 0.0f, 2.0f);
     else if (strstr(line, "river3_v_wake_speed")) g_river3VWakeSpeed = water_clampf(val, 0.1f, 1.5f);
     else if (strstr(line, "river3_v_wakes")) g_river3VWake = water_clampf(val, 0.0f, 16.0f);
+    else if (strstr(line, "river3_model_rivers")) g_waterRiverModels = atoi(val) != 0;
     else if (strstr(line, "river3_soft_shadow")) g_river3SoftShadow = atoi(val) != 0;
     else if (strstr(line, "river3_standing_waves")) g_river3Standing = water_clampf(val, 0.0f, 6.0f);
     else if (strstr(line, "river3_flow_stretch")) g_river3FlowStretch = water_clampf(val, 0.0f, 3.0f);

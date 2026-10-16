@@ -49,6 +49,25 @@ set EMU_TAG=_wwport
 "%OUT%\water_emu.exe" %CAP2% "%OUT%" >nul
 python tests\emu\port_check.py "%OUT%\emu_%CAP2%_ours_plain.bgra" "%OUT%\emu_%CAP2%_ours_wwport.bgra"
 if errorlevel 1 set ERR=1
+REM river MODELS (ADR-0037 amendment 19): our port with MGSVCS_RIVER_MODEL against Fox's Prim_TppRiverModelShHnmRpl (f108) on the
+REM africa_water capture (export: tools\rdc_export_draws.py, EIDs 14580-14878), both outputs (EMU_RT1: the soft-blend second target)
+set "CAP3=africa_water"
+set EMU_PS_FILE=
+set EMU_PS_DEFS=
+set EMU_PS_HASH=
+set EMU_RT1=1
+set EMU_TAG=_plain
+"%OUT%\water_emu.exe" %CAP3% "%OUT%" >nul
+set EMU_PS_FILE=src/shaders/custom/river3_surface_ps.hlsl
+set EMU_PS_DEFS=MGSVCS_RIVER_RIPPLE=1;MGSVCS_RIVER_V3=0;MGSVCS_RIVER_MODEL=1
+set EMU_PS_HASH=f108564bdf3ece9c
+set EMU_TAG=_modelport
+"%OUT%\water_emu.exe" %CAP3% "%OUT%" >nul
+python tests\emu\port_check.py "%OUT%\emu_%CAP3%_ours_plain.bgra" "%OUT%\emu_%CAP3%_ours_modelport.bgra"
+if errorlevel 1 set ERR=1
+python tests\emu\port_check.py "%OUT%\emu_%CAP3%_ours_plain_rt1.bgra" "%OUT%\emu_%CAP3%_ours_modelport_rt1.bgra"
+if errorlevel 1 set ERR=1
+set EMU_RT1=
 set EMU_PS_HASH=
 REM back to the river surface shader (the whitewater check above left its own file set: the v3 frame was black)
 set EMU_PS_FILE=src/shaders/custom/river3_surface_ps.hlsl

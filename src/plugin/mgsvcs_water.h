@@ -50,10 +50,11 @@ static void river3_poll(ID3D11DeviceContext* ctx);
 static int river3_ini_line(const char* line, const char* val);
 static void river3_overlay_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c);
 static int river3_surface_active(void);
+static int river3_model_active(void);   // river models (ADR-0037 amendment 19): our port of Fox's river-model PS is ready and on
 static void river3_prof_begin(ID3D11DeviceContext* ctx, int slot);
 static void river3_prof_end(ID3D11DeviceContext* ctx);
-static void river3_record_scroll(ID3D11DeviceContext* ctx);
-static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c);
+static void river3_record_scroll(ID3D11DeviceContext* ctx, int model);
+static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c, int model);
 static int river3_hides_fox_spray(double now);
 static void river3_spray_after_piece(ID3D11DeviceContext* ctx);
 static void river3_capture_fox_spray(ID3D11DeviceContext* ctx);
@@ -147,6 +148,16 @@ static float g_waterSweWaves = 0.6f;
 static float g_waterSweFoam = 1.0f;
 static const uint64_t kWaterRiverVsHash[2] = { 0x92210d1703fadd70ULL, 0x7764cb7bf24c6b10ULL };   // surface, overlay
 static ID3D11VertexShader* g_waterRiverVs[2] = { NULL, NULL };
+// Fox's river MODELS (Prim_TppRiverModelShHnmRpl, human 2026-10-16: "that water is not affected by our water system"; captures
+// africa_water*.rdc): rivers / ponds shipped as model meshes, drawn by their own VS / PS. Same vertex format as the tiled river.
+static const uint64_t kWaterRiverModelVsHash[2] = { 0x1873e63ed65651bbULL, 0x9883214591bdf719ULL };
+static const uint64_t kWaterRiverModelPsHash[2] = { 0xf108564bdf3ece9cULL, 0xa7f926bb5a2ec8a6ULL };   // the same shader, two builds
+static ID3D11VertexShader* g_waterRiverModelVs[2] = { NULL, NULL };
+static ID3D11PixelShader* g_waterRiverModelPs[2] = { NULL, NULL };
+static int g_waterRiverModels = 1;   // [water] river3_model_rivers: river v3 on the river models too (0 = Fox's own, as before)
+static ID3D11VertexShader* g_waterRiverFlowVsModel = NULL;   // the river map's VS for models (normal / tangent rotated to world)
+static ID3D11PixelShader* g_waterRiverFlowPsModel = NULL;    // the river map's PS for models (their material rows)
+static int g_waterLoggedRiverModel = 0;
 static int g_waterRiver3d = 1;
 static float g_waterRiverWaveAmp = 0.12f;     // m
 static float g_waterRiverWaveScale = 1.0f;    // wavelength multiplier
@@ -1006,6 +1017,23 @@ static void water_on_create_ps(const void* bytecode, SIZE_T length, ID3D11PixelS
             ps->AddRef();
         }
         ReleaseSRWLockExclusive(&g_waterLock);
+        return;
+    }
+    if (h == kWaterRiverModelPsHash[0] || h == kWaterRiverModelPsHash[1])
+    {
+        int k = h == kWaterRiverModelPsHash[0] ? 0 : 1;
+        AcquireSRWLockExclusive(&g_waterLock);
+        if (g_waterRiverModelPs[k] != ps)
+        {
+            if (g_waterRiverModelPs[k] != NULL)
+            {
+                g_waterRiverModelPs[k]->Release();
+            }
+            g_waterRiverModelPs[k] = ps;
+            ps->AddRef();
+        }
+        ReleaseSRWLockExclusive(&g_waterLock);
+        log_core("mgsvcs_core: water captured river-model PS");
         return;
     }
     if (h == 0xd7138b85de8a18b7ULL || h == 0xecc2ed5838132f1aULL)
@@ -2235,6 +2263,24 @@ static void water_on_create_vs(const void* bytecode, SIZE_T length, ID3D11Vertex
     river3_on_create_vs(h, vs);   // terrain VS (heightmap for the river bed)
     for (int k = 0; k < 2; ++k)
     {
+        if (h == kWaterRiverModelVsHash[k])
+        {
+            AcquireSRWLockExclusive(&g_waterLock);
+            if (g_waterRiverModelVs[k] != vs)
+            {
+                if (g_waterRiverModelVs[k] != NULL)
+                {
+                    g_waterRiverModelVs[k]->Release();
+                }
+                g_waterRiverModelVs[k] = vs;
+                vs->AddRef();
+            }
+            ReleaseSRWLockExclusive(&g_waterLock);
+            log_core("mgsvcs_core: water captured river-model VS");
+        }
+    }
+    for (int k = 0; k < 2; ++k)
+    {
         if (h == kWaterRiverVsHash[k])
         {
             AcquireSRWLockExclusive(&g_waterLock);
@@ -2287,6 +2333,27 @@ static int water_river3d_prepare_locked(ID3D11Device* dev)
         b = water_compile("water_river_flow_ps.hlsl", "ps_5_0", NULL);
         ok = ok && b != NULL && SUCCEEDED(dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), NULL, &g_waterRiverFlowPs));
         if (b != NULL) b->Release();
+        if (ok)
+        {
+            // river models: same input layout (same vertex format and VS input signature), own VS / PS variants (optional)
+            const D3D_SHADER_MACRO mm[] = { { "MGSVCS_RIVER_MODEL", "1" }, { NULL, NULL } };
+            ID3DBlob* mb = water_compile("water_river_flow_vs.hlsl", "vs_5_0", mm);
+            if (mb == NULL || FAILED(dev->CreateVertexShader(mb->GetBufferPointer(), mb->GetBufferSize(), NULL, &g_waterRiverFlowVsModel)))
+            {
+                g_waterRiverFlowVsModel = NULL;
+            }
+            if (mb != NULL) mb->Release();
+            mb = water_compile("water_river_flow_ps.hlsl", "ps_5_0", mm);
+            if (mb == NULL || FAILED(dev->CreatePixelShader(mb->GetBufferPointer(), mb->GetBufferSize(), NULL, &g_waterRiverFlowPsModel)))
+            {
+                g_waterRiverFlowPsModel = NULL;
+            }
+            if (mb != NULL) mb->Release();
+            if (g_waterRiverFlowVsModel == NULL || g_waterRiverFlowPsModel == NULL)
+            {
+                log_core("mgsvcs_core: river-model map shaders missing (river models stay Fox's)");
+            }
+        }
     }
     g_inCreateMagenta = 0;
     if (ok)
@@ -2489,7 +2556,7 @@ static int water_prepare_tess_locked(ID3D11Device* dev)
 // Draws the river surface Fox is drawing right now (its vertex / index buffers are bound and valid) top-down
 // into the world-anchored flow map, 4 instances for the 2x2 world tiles around the camera. Saves and
 // restores everything it touches except the input assembler buffers, which it only reads.
-static void water_river_draw_flow(ID3D11DeviceContext* ctx, UINT count, UINT start, INT base)
+static void water_river_draw_flow(ID3D11DeviceContext* ctx, UINT count, UINT start, INT base, int model)
 {
     if (!g_waterRiverFlowCleared)
     {
@@ -2497,7 +2564,7 @@ static void water_river_draw_flow(ID3D11DeviceContext* ctx, UINT count, UINT sta
         ctx->ClearRenderTargetView(g_waterRiverFlowRtv, zero);
         g_waterRiverFlowCleared = 1;
     }
-    river3_record_scroll(ctx);   // Fox's material state (one thread; the flow pass pixels no longer write it)
+    river3_record_scroll(ctx, model);   // Fox's material state (one thread; the flow pass pixels no longer write it)
     D3D11_PRIMITIVE_TOPOLOGY oTopo;
     ID3D11InputLayout* oIl = NULL;
     ID3D11VertexShader* oVs = NULL;
@@ -2538,11 +2605,11 @@ static void water_river_draw_flow(ID3D11DeviceContext* ctx, UINT count, UINT sta
     float bf[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ctx->IASetInputLayout(g_waterRiverFlowIl);
-    ctx->VSSetShader(g_waterRiverFlowVs, NULL, 0);
+    ctx->VSSetShader(model ? g_waterRiverFlowVsModel : g_waterRiverFlowVs, NULL, 0);
     ctx->GSSetShader(NULL, NULL, 0);
     ctx->HSSetShader(NULL, NULL, 0);
     ctx->DSSetShader(NULL, NULL, 0);
-    g_origPSSet(ctx, g_waterRiverFlowPs, NULL, 0);
+    g_origPSSet(ctx, model ? g_waterRiverFlowPsModel : g_waterRiverFlowPs, NULL, 0);
     ctx->VSSetConstantBuffers(12, 1, &g_waterCb);
     ctx->PSSetConstantBuffers(12, 1, &g_waterCb);
     ID3D11Buffer* r3cb = river3_cb();
@@ -2790,7 +2857,9 @@ static int water_is_main_pass(ID3D11DeviceContext* ctx, int river)
 }
 
 // Fox river surface / overlay draw (indexed triangle list) -> tessellated and displaced. Returns 1 if drawn.
-static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDrawFn issue, void* fn, UINT a, UINT b, INT c)
+// model = 1: a Fox river MODEL piece (VS 1873e63e / 98832145): into the river map and through river v3 like a tiled river surface,
+// drawn with our port of its own pixel shader (no tessellation, no debug overlay: those are built for the tiled river's inputs)
+static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDrawFn issue, void* fn, UINT a, UINT b, INT c, int model)
 {
     D3D11_PRIMITIVE_TOPOLOGY topo;
     ctx->IAGetPrimitiveTopology(&topo);
@@ -2798,7 +2867,7 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
     {
         return 0;
     }
-    int surface = t_lastVs == g_waterRiverVs[0];
+    int surface = model || t_lastVs == g_waterRiverVs[0];
     int handled = 0;
     int mainPass = water_is_main_pass(ctx, 1);
     AcquireSRWLockExclusive(&g_waterLock);
@@ -2865,18 +2934,32 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
         }
         if (surface && mainPass)
         {
-            water_river_draw_flow(ctx, a, b, c);   // this river piece into the map, while its buffers are valid
+            if (!model || (g_waterRiverFlowVsModel != NULL && g_waterRiverFlowPsModel != NULL))
+            {
+                water_river_draw_flow(ctx, a, b, c, model);   // this river piece into the map, while its buffers are valid
+            }
             g_waterRiverFlowValid = 1;
         }
-        int tessellate = g_waterRiver3d && water_prepare_tess_locked(dev);   // the older tessellated river (v2); river v3 runs without it
+        int tessellate = !model && g_waterRiver3d && water_prepare_tess_locked(dev);   // the older tessellated river (v2); river v3 runs without it
         if (!tessellate)
         {
             // Fox's surface, then river v3's per-pixel pass (debug views, or the foam look when the surface shader is off) over it.
             // The main view's surface draws (Fox's TlHnmRpl pixel shader, slot 2) use our port of that shader with the v3 changes.
-            if (surface && mainPass && river3_surface_active() && t_lastPs != NULL && t_lastPs == g_waterFoxPs[2])
+            if (model && mainPass && river3_model_active() && t_lastPs != NULL &&
+                (t_lastPs == g_waterRiverModelPs[0] || t_lastPs == g_waterRiverModelPs[1]))
             {
                 vxw_bind(ctx);   // lighting session (ADR-0039): voxel reflections behind the river SSR
-                river3_surface_draw(ctx, issue, fn, a, b, c);
+                river3_surface_draw(ctx, issue, fn, a, b, c, 1);
+                if (!g_waterLoggedRiverModel)
+                {
+                    g_waterLoggedRiverModel = 1;
+                    log_core("mgsvcs_core: river model drawn with river v3 (our port of Fox's river-model shader)");
+                }
+            }
+            else if (!model && surface && mainPass && river3_surface_active() && t_lastPs != NULL && t_lastPs == g_waterFoxPs[2])
+            {
+                vxw_bind(ctx);   // lighting session (ADR-0039): voxel reflections behind the river SSR
+                river3_surface_draw(ctx, issue, fn, a, b, c, 0);
             }
             else
             {
@@ -2884,7 +2967,10 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
             }
             if (surface && mainPass)
             {
-                river3_overlay_draw(ctx, issue, fn, a, b, c);
+                if (!model)
+                {
+                    river3_overlay_draw(ctx, issue, fn, a, b, c);
+                }
                 river3_spray_after_piece(ctx);
             }
             handled = 1;
@@ -3226,7 +3312,20 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
         {
             return 0;
         }
-        handled = water_river3d_draw(ctx, dev, issue, fn, a, b, c);
+        handled = water_river3d_draw(ctx, dev, issue, fn, a, b, c, 0);
+        dev->Release();
+        return handled;
+    }
+    if (indexed && g_waterRiverModels && river3_enabled() && !g_waterRiver && t_lastVsCtx == ctx && t_lastVs != NULL &&
+        (t_lastVs == g_waterRiverModelVs[0] || t_lastVs == g_waterRiverModelVs[1]))
+    {
+        // a Fox river MODEL piece: river v3 like the tiled river (ADR-0037 amendment 19)
+        ctx->GetDevice(&dev);
+        if (dev == NULL)
+        {
+            return 0;
+        }
+        handled = water_river3d_draw(ctx, dev, issue, fn, a, b, c, 1);
         dev->Release();
         return handled;
     }

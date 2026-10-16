@@ -456,6 +456,8 @@ River = translucent with refraction + depth (absorption) + cube/sky reflection; 
 
 ~~HYPOTHESIS: `a7f926bb5a2ec8a6` is glass~~ **Corrected 2026-10-05:** the plugin's asm dump names it `Prim_TppRiverModelShHnmRpl_ps` (river-model water), VS `9883214591bdf719`; 2 draws of 48 indices beside the river in the Africa captures. Same scaffolding as the river (scene copy t3, cube t2, ripple **t4**, depth, shadow).
 
+**River models (2026-10-16, VERIFIED, `rdc_water_africa_water*.txt`):** PS `f108564bdf3ece9c` = the same shader as `a7f926bb5a2ec8a6` (identical code, other debug line numbers), VS `1873e63ed65651bb`; in `africa_water.rdc` it draws ALL the water (35 pieces of 96 indices, half-resolution targets; reads the scene copy, a cubemap, Fox's screen ripples, fog, depth, shadow); vertex format = the tiled river's (stride 40), POSITION is world space (VS: outWorldPos = v0), normals rotated by cVSObject rows 4..6. Ported (ADR-0037 amendment 19).
+
 ### Recon round 2 (2026-10-05): Africa river, waterfall, rain — `rdc_water_{water_River_africa,water_waterfall_africa,rain_africa}.txt`, `rdc_pixels_*.txt`
 
 New tool: `tools/rdc_pixel_history.py` (which draws changed given pixels; per-draw PickPixel because RenderDoc PixelHistory crashed on these deferred-context captures). Note: PickPixel alternates between two values on consecutive draws in these frames (artefact); read changes across the sequence, not between neighbours.

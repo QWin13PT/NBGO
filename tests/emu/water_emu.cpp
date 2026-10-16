@@ -352,6 +352,23 @@ int main(int argc, char** argv)
         g_dev->CreateTexture2D(&d, before.empty() ? nullptr : &sd, &rt.tex);
     }
     SaveBgra(rt.tex, outDir + "\\emu_" + cap + "_before.bgra");
+    // EMU_RT1=1: a second colour target (same size and format, starting black) bound at slot 1 for every draw, saved as
+    // emu_<cap>_ours<tag>_rt1.bgra: checks the soft-blend second output (SV_Target1) of Fox's water shaders against a port
+    ID3D11Texture2D* rt1Tex = nullptr;
+    if (getenv("EMU_RT1"))
+    {
+        D3D11_TEXTURE2D_DESC d = {};
+        d.Width = g_tw;
+        d.Height = g_th;
+        d.MipLevels = 1;
+        d.ArraySize = 1;
+        d.Format = (DXGI_FORMAT)g_targetFmt;
+        d.SampleDesc.Count = 1;
+        d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        std::vector<char> zeros((size_t)g_tw * g_th * 4, 0);
+        D3D11_SUBRESOURCE_DATA sd = { zeros.data(), (UINT)g_tw * 4, 0 };
+        g_dev->CreateTexture2D(&d, &sd, &rt1Tex);
+    }
 
     // 3D river: EMU_TESS=<wave amplitude m> (0 = tessellate without displacement, must equal Fox)
     const char* tessEnv = getenv("EMU_TESS");
@@ -1339,7 +1356,13 @@ int main(int argc, char** argv)
             if (FAILED(g_dev->CreateDepthStencilView(g_tex[dr.dsv].tex, &dvd, &dsv)))
                 printf("DSV failed EID %d fmt %d\n", dr.eid, dr.dsvFmt);
         }
-        g_ctx->OMSetRenderTargets(1, &rtv, dsv);
+        ID3D11RenderTargetView* rtv1 = nullptr;
+        if (rt1Tex)
+        {
+            g_dev->CreateRenderTargetView(rt1Tex, &rvd, &rtv1);
+        }
+        ID3D11RenderTargetView* rtvs[2] = { rtv, rtv1 };
+        g_ctx->OMSetRenderTargets(rt1Tex ? 2 : 1, rtvs, dsv);
         if (dr.indexed)
             g_ctx->DrawIndexedInstanced(dr.count, dr.inst, dr.start, dr.base, dr.startInst);
         else
@@ -1360,6 +1383,10 @@ int main(int argc, char** argv)
     }
     std::string tag = getenv("EMU_TAG") ? getenv("EMU_TAG") : "";
     SaveBgra(rt.tex, outDir + "\\emu_" + cap + "_ours" + tag + ".bgra");
+    if (rt1Tex)
+    {
+        SaveBgra(rt1Tex, outDir + "\\emu_" + cap + "_ours" + tag + "_rt1.bgra");
+    }
     // reference after the same draws, from RenderDoc
     std::vector<char> after = ReadFile("ref_after.bin");
     if (!after.empty())
