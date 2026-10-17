@@ -590,3 +590,44 @@ A tool that turns a program's machine code (here `mgsvtpp.exe`) back into C-like
 ## MCP (Model Context Protocol)
 
 A standard way to plug a tool into an AI agent so the agent can call it directly, for example asking a decompiler "who uses this address?" instead of a human copying the answer back.
+
+## exe+RVA (address in the game exe)
+
+A place in `mgsvtpp.exe` written as an offset from where Windows loaded it ("relative virtual address"). The plugin adds
+the module base at run time. Ghidra prints full addresses (`0x14...`); subtract 0x140000000 to get the RVA.
+
+## Fox entity / property table
+
+An object from Fox's level data (`.fox2`), for example `TppAtmosphere` (sun and sky) or `TppTonemap`. Each class has a
+property table: name, type and byte offset of every setting, so "sunLux" is always the float at +0x24C of the object.
+Reading that offset in game gives the live value.
+
+## Material constant (`cPSMaterial[n]`)
+
+The small array of float4 values a Fox material hands to its shader, filled by the game's CPU code before the draw.
+Example: the combine's `cPSMaterial[0].xyz` is the tonemap curve (a, T, b).
+
+## Priority slot (override stack)
+
+Several parts of the game may want to set the same thing (level data, night-vision goggles, a cutscene). Fox gives each
+a numbered slot; the lowest slot number that holds a value wins, and clearing it falls back to the next one.
+
+## White point (tonemap)
+
+The brightest scene value the tone curve still maps to full display white. In Fox's TppTonemap it is the `range`
+setting: anything brighter is clipped.
+
+## Lux
+
+Unit of light falling on a surface. Direct midday sun is roughly 100,000 lux, a full moon about 0.1 lux. Fox's
+`TppAtmosphere.sunLux` defaults to 150,000.
+
+## Dominant light
+
+Fox picks one "strongest light near the camera" each frame and smooths its direction; effects such as particles are
+lit from that one direction. Not the same as the sun's shadow direction.
+
+## Protected (scrambled) code
+
+Part of the exe (every function we met at exe+6000000 or above) is deliberately scrambled by an anti-tamper tool, so it decompiles to odd
+arithmetic. We may read the data it writes; we never hook, patch or call it (hard rule 1).

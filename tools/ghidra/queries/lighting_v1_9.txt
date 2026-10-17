@@ -1,0 +1,7 @@
+# Lighting v1 round 9 (2026-10-17). The three constants the static initialiser at exe+1ff1cd0 builds the fallback
+# tonemap vector from (used when the TppTonemap render object is off or has no active slot), and who runs the
+# post-effect update exe+79f110.
+qwords 1420b6018 1
+qwords 1420a72c8 1
+qwords 1421f0260 2
+decomp 1406b7000

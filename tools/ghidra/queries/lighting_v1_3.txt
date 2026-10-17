@@ -1,0 +1,39 @@
+# Lighting v1 round 3 (2026-10-17). Readers of the dominant-light globals, the TppAtmosphere class and its users,
+# the TppTonemap effect (threshold / range) and the class that holds tonemapThreshold / tonemapRange /
+# exposureCompensation / colorCorrectionLUT. Static values of the obfuscated colour-correction slot constants.
+maxlines 400
+maxfuncs 8
+# Dominant light: defaults round the globals, and who reads the direction / enable / thresholds
+qwords 142a39040 8
+qwords 142beef80 2
+xrefs 142beef80
+xrefs 142a39048
+xrefs 142a39050
+xrefs 142a39054
+xrefs 142a39058
+# TppAtmosphere: class registration (property list), body class, and every user of the instance pointer
+decomp 140770b90
+decomp 140773300
+xrefs 142be14a0
+# TppSkyClouds3 class (enable bytes +0xD8/+0xD9, luminance scale +0xB8)
+str TppSkyClouds3
+# Tonemap effect: creator callback, Lua SetEnable, the class-info vtables
+decomp 140755390
+decomp 140755970
+qwords 1422012e8 4
+# The class with tonemapThreshold / tonemapRange / exposureCompensation / colorCorrectionLUT
+decomp 140782570
+# Exposure / bloom class (minExposure, maxExposure, exposureCompensation, bloom*)
+decomp 140719d50
+# Render-side names
+str TonemapFilter
+str TonemapFilterDx11
+str GrPluginTonemap
+str TONEMAP
+str tonemapSpeed
+str isTonemap
+# Colour-correction controller: obfuscated slot constants (static values, may be changed at run time)
+qwords 145930200 1
+qwords 1439eacf0 1
+qwords 145037618 1
+qwords 144b896e8 1

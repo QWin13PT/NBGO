@@ -1,0 +1,16 @@
+# Lighting v1 round 6 (2026-10-17). Who calls the TppTonemap render-object getter exe+70a780 (the render side should
+# read enable / threshold / range there); the object's constructor and the TppTonemap entity's update (both jump into
+# the protected exe+6xxxxxx region); the two names the dominant-light search looks up; TppAtmosphere constructor and
+# manager constructor; the colour-correction controller's users.
+maxlines 300
+maxfuncs 10
+xrefsd 14070a780
+decomp 1462f0ce0
+decomp 1464d8350
+decomp 1464e4c10
+disasm 141ff4870 24
+disasm 141ff48a0 12
+decomp 140b7e510
+decomp 14076d5c0
+decomp 1406b0bb0
+xrefs 142be1540

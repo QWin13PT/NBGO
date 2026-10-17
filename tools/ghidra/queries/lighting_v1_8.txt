@@ -1,0 +1,16 @@
+# Lighting v1 round 8 (2026-10-17). Loose ends of the tonemap chain: the startup value of the fallback vector
+# exe+2be5c20 (static init near exe+1ff1cf7), the active-slot readers, the static values behind the protected slot
+# indices in the TppTonemap entity apply (exe+64e4c10), the function that runs exe+79f2a0, and the full editor
+# viewport name the dominant-light search tries first.
+maxlines 200
+disasm 141ff1c90 40
+decomp 14070a8c0
+decomp 14070a790
+qwords 1457b0a68 1
+qwords 148987c60 1
+qwords 144f4e218 1
+qwords 144a4e900 1
+qwords 146363d48 1
+decomp 14079f110
+callers 14079f110
+qwords 1420fde30 4

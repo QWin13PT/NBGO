@@ -1,0 +1,17 @@
+# Lighting v1 round 7 (2026-10-17). exe+79f2a0 writes the tonemap vector into material constant 0 of the combine
+# (FUN_140276b70(material, index, float4)). Read how the render object turns threshold / range into that vector
+# (exe+70a7b0), its enable test / mode setter, the two protected setters the TppTonemap entity calls, the static
+# default vector at exe+2be5c20, the material-constant setter, and the dominant-light object names.
+maxlines 300
+maxfuncs 10
+decomp 14070a7b0
+decomp 14070a8e0
+decomp 14070a910
+decomp 1462f5140
+decomp 1462f0f40
+qwords 142be5c20 2
+xrefs 142be5c20
+decomp 140276b70
+callers 14079f2a0
+qwords 1420fde20 4
+decomp 1406ad870

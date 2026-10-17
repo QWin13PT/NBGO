@@ -110,8 +110,8 @@ entry point. The lighting-relevant ones: `SetDominantLightDirection`, `SetEneble
 light interpolation thresholds, `SetTppAtmosphereSunLightEnable`, `SetTppAtmosphereShadowEnable`,
 `SetTppAtmosphereInfluenceOfFog`, `SetEnableTppSkyClouds3`, `SetLuminanceScaleTppSkyClouds3`, `SetColorCorrectionLut` /
 `Parameter` (+ `Remove...`), `SetCameraRainDropRate`, and eleven `SetOcean*` setters. The C functions are listed in
-`analysis/raw/ghidra/r5_wind_thunder.txt`. Not decompiled yet. They are the CPU side of several terms ADR-0044 wants one
-owner for.
+`analysis/raw/ghidra/r5_wind_thunder.txt`. They are the CPU side of several terms ADR-0044 wants one owner for.
+Decompiled 2026-10-17 (with the tonemap constant chain): see `analysis/ghidra_lighting_recon.md`.
 
 ## 6. ACC deploy stall: `IsEndedSyncControl`
 
@@ -137,4 +137,5 @@ n s") during a stall. Hard rule 1 still applies: never force or skip the sync.
 4. **Thunder:** decompile `TppWeatherThunderEffect`'s update; log the flash value in a storm (L19).
 5. **ACC:** the vtable log line in §6.
 6. **Lighting v1:** a question file for the §5 setters and for the CPU code that fills the combine / tonemap constants
-   (`DECISIONS.md:1735`: the TppTonemap a, T, b "live cbuffer values we do not know yet").
+   (`DECISIONS.md:1735`: the TppTonemap a, T, b "live cbuffer values we do not know yet"). DONE (static) 2026-10-17:
+   `analysis/ghidra_lighting_recon.md` (questions `tools/ghidra/queries/lighting_v1*.txt`); its §3 lists the log lines.

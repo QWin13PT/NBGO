@@ -1,0 +1,42 @@
+# Lighting v1 round 2 (2026-10-17). Follow round 1: the functions the Lua setters call, the objects they reach, and
+# the data tables (Fox property info) round the atmosphere / tonemap / exposure parameter names.
+maxlines 250
+# Dominant light: what the Lua setters call (direction, search enable, time scale, fade angle, rotate angle)
+decomp 14079af00
+decomp 14079af10
+decomp 14079af20
+decomp 14079af30
+decomp 14079af50
+strd DominantLightSearch
+# TppAtmosphere: instance getter, the three setters, and the 3rd argument they all get
+decomp 1406b1c40
+decomp 1406b3e40
+decomp 1406b4c10
+decomp 1406b36d0
+decomp 14001d8d0
+str TppAtmosphere
+str TppAtmosphereBody
+str sunLightEnable
+str skyLightEnable
+str skyLightSunScale
+str sunColorOfCloudySky
+# TppSkyClouds3: the two setters and who else touches the global at exe+2be8628
+decomp 140732b30
+decomp 140732bc0
+xrefs 142be8628
+# Colour correction: the controller getter, the gate, and the slot setters (thunks into exe+60xxxxx)
+decomp 1406b5820
+decomp 140702c60
+decomp 146066e00
+decomp 146070140
+decomp 14604de90
+decomp 14604d630
+# Tonemap: the shader / pass names and the parameter names next to colorCorrectionLUT
+strd TppTonemap
+strd DR_VolFog_TppTonemap
+str tonemapThreshold
+str tonemapRange
+str colorCorrectionLUT
+str whitePointValue
+strd GrFilmicTonemapParameter
+str exposureCompensation

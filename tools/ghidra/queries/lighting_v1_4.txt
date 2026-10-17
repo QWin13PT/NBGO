@@ -1,0 +1,24 @@
+# Lighting v1 round 4 (2026-10-17). FUN_140077940's 4th argument is the property's byte offset in the entity, so
+# re-read the whole TppAtmosphere / TppSkyClouds3 property tables. Then: the dominant-light search update, the
+# TppTonemap render object (SetEnable writes +0x30 of it), the TppTonemap entity vtable, and the users of the
+# atmosphere manager pointer exe+2be14a0.
+maxlines 900
+maxfuncs 8
+decomp 140770b90
+maxlines 500
+decomp 140733910
+# Dominant light search (reads every Lua-set global) and who runs it
+decomp 14079a5c0
+callers 14079a5c0
+qwords 142a39060 2
+# TppTonemap: render-side object getter, entity vtable and its class-info functions
+decomp 14070a780
+qwords 142201260 12
+decomp 140755230
+decomp 140755340
+# TppAtmosphere manager users
+decomp 1406b13f0
+decomp 1406b16c0
+decomp 1406b0da0
+decomp 146038fb0
+decomp 14603ac20

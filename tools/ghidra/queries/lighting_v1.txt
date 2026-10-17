@@ -1,0 +1,30 @@
+# Lighting v1 round 1 (2026-10-17). The render-control Lua table (registration exe+6acf00, see
+# analysis/ghidra_recon.md §5): which global object and field each lighting setter writes. Then strings that may lead
+# to the CPU code filling the combine / tonemap constants (DR_VolFog_TppTonemap_ps, cPSMaterial[0].xyz = a, T, b).
+maxlines 200
+# SetDominantLightDirection, SetEnebleDominantLightSearch
+decomp 1406ae930
+decomp 1406aead0
+# Dominant light interpolation: fade angle, rotate angle, time scale
+decomp 1406b0590
+decomp 1406b05c0
+decomp 1406b0560
+# TppAtmosphere: ShadowEnable, SunLightEnable, InfluenceOfFog
+decomp 1406b06f0
+decomp 1406b0770
+decomp 1406b0670
+# TppSkyClouds3: Enable, LuminanceScale
+decomp 1406aea40
+decomp 1406aec90
+# Colour correction: SetColorCorrectionLut, SetColorCorrectionParameter, the two Remove labels, EnableColorCorrectionLutControl
+decomp 1406ae5d0
+decomp 1406ae6c0
+disasm 1406ae170 40
+disasm 1406ae210 40
+decomp 141c658e0
+# Strings: tonemap / exposure / atmosphere / dominant light / sky / colour correction class and parameter names
+strre (?i)^.*tonemap.*$
+strre (?i)^.*exposure.*$
+strre (?i)^c(PS|VS)(Material|Scene|Object|Global|Light|Fog|Sky).*$
+strre (?i)^.*(TppAtmosphere|DominantLight|TppSky|SkyClouds|SkyParameter|AtmosphereParameter).*$
+strre (?i)^.*(ColorCorrection|ToneMap|WhitePoint|Bloom|LightScale|SunLight|SunColor|SkyLight).*$

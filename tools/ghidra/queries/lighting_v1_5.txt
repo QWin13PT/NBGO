@@ -1,0 +1,22 @@
+# Lighting v1 round 5 (2026-10-17). The TppTonemap render object (global exe+2be5c10, getter exe+70a780: SetEnable
+# writes byte +0x30) and every function that uses it; the TppTonemap entity's virtual functions; the property offsets
+# Ghidra did not show (R9 before each CALL 0x140077940); which object the dominant-light search lights; the
+# TppAtmosphere creator, its vtable and the atmosphere system global exe+2bed420.
+maxlines 450
+maxfuncs 10
+xrefsd 142be5c10
+decomp 140755280
+decomp 1407555b0
+disasm 140755440 40
+# Property offsets: TppTonemap (exe+755630), TppNightVisionParam (exe+782570), TppDamageFilterExposure (exe+719d50)
+disasm 140755630 200
+disasm 140782570 120
+# Dominant-light search: the two names it looks up (static init near exe+1ff48d0)
+xrefs 142beef68
+xrefs 142beef60
+disasm 141ff48d0 60
+# TppAtmosphere entity: creator callback, property callback, and the system global used by exe+603ac20
+decomp 14076efc0
+xrefs 142bed420
+decomp 14076baf0
+decomp 14076be80
