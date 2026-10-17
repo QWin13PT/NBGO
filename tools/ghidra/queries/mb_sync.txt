@@ -1,0 +1,14 @@
+# ACC deploy stall (FINDINGS "ACC deploy stall"): what IsEndedSyncControl reads, who sets it, what keeps it false.
+maxfuncs 6
+strd IsEndedSyncControl
+strd IsResultSuccessedSyncControl
+strd StartSyncControl
+# Lua -> C pairs from the TppMotherBaseManagement registration (FUN_140a9b3e0): the sync functions themselves
+maxlines 400
+decomp 140a958d0
+decomp 140ab0ff0
+decomp 140a96c90
+decomp 140a95570
+decomp 140aacad0
+decomp 140a96cf0
+callees 140ab0ff0

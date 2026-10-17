@@ -165,11 +165,11 @@ shade** are art lifts, not physics.
 
 | # | Gap | Why it matters | How to answer | Needs the human |
 |---|---|---|---|---|
-| R1 | Does the game use weather id 5 (POURING)? | our state treats it as unknown | photo-mode weather list sweep with the log line of S0; grep mission Lua once packs are extracted | yes (one run) |
+| R1 | Does the game use weather id 5 (POURING)? | our state treats it as unknown | photo-mode weather list sweep with the log line of S0; grep mission Lua once packs are extracted | yes (one run); **PARTLY ANSWERED 2026-10-17 (static)**: Lua `RequestWeather` and the save restore both reject ids >= 5; random change not checked (`analysis/ghidra_recon.md` §1) |
 | R2 | Sandstorm, fog, heavy rain GPU frames | no capture exists for 3 of the 5 weathers | RenderDoc capture or plugin snapshot in AFGH sandstorm, MB fog, MAFR rain at noon | yes |
 | R3 | `DR_TonemapRainFilter_ps` in full | S2 ports it | `tools/rdc_dump_shader_asm.py` on `rain_africa.rdc` EID 19400 (offline) | no; **ANSWERED 2026-10-17**: `analysis/rain_combine_distant_sun_recon.md` |
 | R4 | Distant sun `ed19abbe…` | S5 needs cloud shadows beyond the cascades | asm dump from `phase2a_field_exhigh.rdc` EID 13219 (offline) | no; **ANSWERED 2026-10-17**: `analysis/rain_combine_distant_sun_recon.md` |
-| R5 | Wind and thunder live values | one wind; lightning | find `WindGlobal` / `TppWeatherThunder` objects by the photo-mode method (pattern scan near their string references) or through the Lua bridge (ADR-0046) | maybe (a storm) |
+| R5 | Wind and thunder live values | one wind; lightning | find `WindGlobal` / `TppWeatherThunder` objects by the photo-mode method (pattern scan near their string references) or through the Lua bridge (ADR-0046) | maybe (a storm); **PARTLY ANSWERED 2026-10-17 (static)**: live wind vector = `WindParameter`+0x40, sea wind at ocean global +0xD2C8..D2D4, thunder auto flag = effect slot 9 +0xC5; stable wind pointer and flash value still open (`analysis/ghidra_recon.md` §2-4) |
 | R6 | Sky before / after the sea | the sea's sky panorama assumes "after" | re-run `tools/rdc_find_sky.py` on `water2_ocean_mb.rdc` and compare EIDs with the ocean draws | no |
 | R7 | Durations clock, `interpTime` unit | transition shaping | log `blend` per frame through one photo-mode weather change (S0 log) | yes (one run) |
 | R8 | `generativeClouds` switch | only matters for GAME look of clouds | compare cbuffers of the 3 captures with it vs 4 without | no |

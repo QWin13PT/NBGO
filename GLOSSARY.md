@@ -582,3 +582,11 @@ Two arrows lying flat on a surface, following the texture's horizontal (tangent)
 ## Baked (pre-computed) lighting term
 
 A value worked out early, here in the G-buffer pass, and stored for later passes instead of being recomputed per light. Fox works out the hair highlight once, for one light, and every later light reuses that stored number.
+
+## Decompiler
+
+A tool that turns a program's machine code (here `mgsvtpp.exe`) back into C-like pseudocode. Easier to read than raw CPU instructions, but it is a guess at the logic: no original names or comments. Ghidra (free, from the NSA) and IDA (paid) are the common ones.
+
+## MCP (Model Context Protocol)
+
+A standard way to plug a tool into an AI agent so the agent can call it directly, for example asking a decompiler "who uses this address?" instead of a human copying the answer back.

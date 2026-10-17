@@ -1,0 +1,13 @@
+# Weather + clock round 2: manager -> state getter, validity check, Lua RequestWeather / SetWeatherDurations /
+# Set/GetCurrentClock, the two clock update paths, and who uses the manager global DAT_142bd3600.
+maxlines 300
+decomp 141bf0a20
+decomp 140535640
+decomp 1405361d0
+decomp 140537620
+decomp 140535230
+decomp 140535260
+decomp 1405365c0
+decomp 140537570
+decomp 140535380
+xrefs 142bd3600

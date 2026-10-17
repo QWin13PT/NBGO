@@ -1,0 +1,19 @@
+# R5 round 2. Wind: WindGlobalBody's Lua methods (SetSpeed, SetRotation, ResetWind, registered in FUN_1404a4d10),
+# WindGlobal's class callbacks (FUN_1404a5590, FUN_1404a56b0) and its vtable.
+maxlines 300
+maxfuncs 8
+decomp 1404a52c0
+decomp 1404a5170
+decomp 1404a5120
+decomp 1404a5590
+decomp 1404a56b0
+qwords 14216df08 16
+# Thunder: who uses the StrCode of "ThunderLightning" (global set in FUN_141ff3fc0) and of "ChangeGlobalWind"
+xrefsd 142bedcc8
+xrefsd 142beda20
+# TppWeatherEffectManager.SetWeatherThunderAutoGeneration, TppEffectUtility thunder spot light + ocean wind setters
+decomp 140703270
+decomp 1406b0610
+decomp 1406b0640
+decomp 1406afd30
+decomp 1406afda0

@@ -22,6 +22,7 @@
 | `terrain_height.py` | Reference port of Fox's terrain height lookup (`NewTerrain_Depth_vs`: tile table + R16 atlas) from a `rdc_export_draws.py` export of one terrain draw; `--at X Z` prints a height, `--verify` compares with an unprojected depth buffer (FINDINGS "River v3 recon": 82 % within 10 cm) |
 | `rdc_dump_dispatches.py` | Smaller dump of the five compute dispatches only |
 | `verify_lua_addresses.py` | Static check of a Lua 5.1 C API address table (IHHook's generated header) against `mgsvtpp.exe`: function start in `.pdata`, expected callees / Lua literals / `index2adr` calls / type-tag stores. No disassembler needed. `python -I tools/verify_lua_addresses.py <exe> <addresses.h> [patterns.h] [--md out.md]` → `analysis/frames/lua_api_addresses_1_0_15_4.md` |
+| `ghidra_query.py` + `ghidra/MgsvQuery.java` | Ask the Ghidra-analysed `mgsvtpp.exe` questions, headless and read-only: strings and who uses them (code, or `{name, function}` tables), byte patterns, decompiled functions, callers / callees, raw pointer search, memory words. Query files in `ghidra/queries/` (commands listed at the top of the `.java`). Needs the one-time Ghidra 12.1.4 + JDK 21 setup in `C:\Users\Miguel\Tools` and the project `C:\Users\Miguel\GhidraProjects\mgsvtpp_1_0_15_4` (2026-10-17). `python -I tools/ghidra_query.py tools/ghidra/queries/<name>.txt` → `analysis/raw/ghidra/<name>.txt` (gitignored: decompiled game code) |
 | `hooks/pre-commit.py` | Block dumps, binaries, and files over 1 MB |
 | `hooks/install_hooks.py` | Install the pre-commit hook into `.git/hooks` |
 

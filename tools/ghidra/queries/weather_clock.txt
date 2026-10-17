@@ -1,0 +1,14 @@
+# The weather and clock structs that photo mode and atmosphere S0 read (src/plugin/mgsvcs_photo.h:13-48): which object
+# owns them, their full layout, and the Lua entry points that change them.
+maxfuncs 6
+bytesd 44 8B 68 14 44 8B 60 10 F3 44 0F 10 80 D8 0E 00 00
+bytesd 48 8B 03 48 8B CB F3 0F 10 8D D4 0E 00 00 FF 50 10
+strre ^(TppWeatherManager|WeatherManager|TppWeatherClimateUpdator|TppWeatherRain|TppWeatherRainData|TppWeatherCloudShadow|TppWeatherCloudShadowSettings|requestWeatherType|requestWeatherInterp|requestWeatherParam|requestWeatherUserId|numWeathers|WeatherType|enableWeatherSH|RequestWeather|ForceRequestWeather)$
+strd TppWeatherManager
+strd requestWeatherType
+strd requestWeatherInterp
+strd CancelRequestWeather
+strd SetNewWeatherProbabilities
+strd GetCurrentClock
+strd SetCurrentClock
+strd SetClockTimeScale

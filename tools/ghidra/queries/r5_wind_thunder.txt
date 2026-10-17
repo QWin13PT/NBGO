@@ -1,0 +1,16 @@
+# R5 (analysis/world_state_research.md:172): where Fox keeps the wind and the thunder, and what writes them.
+# Strings first (with reference counts), then every function that uses the class / Lua names, decompiled.
+strre ^(Wind|WindGlobal|WindGlobalBody|WindArea|WindAreaBody|WindObject|WindParameter|ChangeGlobalWind|ResetWind|GkWind|SimWindControl|SimWindControlParam|SetOceanWindDirection|SetOceanWindSpeed|TppSandWind|TppSandWindDataBody)$
+strre ^(velocity|decayRate|influenceOfGlobal|rotTurbulentCycle|rotTurbulentRate|speedTurbulentCycle|speedTurbulentRate)$
+strre (ThunderLightning|TppWeatherThunder|SetThunderSpotLight|SetWeatherThunderAutoGeneration|TppTrapExecThunder)
+maxfuncs 8
+strd WindGlobal
+strd WindGlobalBody
+strd WindParameter
+strd ChangeGlobalWind
+strd ResetWind
+strd TppWeatherThunderBody
+strd TppWeatherThunderEffect
+strd ThunderLightning
+strd SetWeatherThunderAutoGeneration
+strd SetThunderSpotLightShadowEnable

@@ -1,0 +1,140 @@
+# CPU-side recon with Ghidra: weather, clock, wind, thunder, MB sync (2026-10-17)
+
+First static recon of the game's own code (not the GPU side) with a decompiler. It covers R1 and R5 of
+`analysis/world_state_research.md` §1.5, the weather / clock structs that photo mode and atmosphere S0 already read, and
+the ACC deploy stall (FINDINGS "ACC deploy stall"). No game run, no plugin / shader / INI change, nothing deployed.
+
+Exe: `mgsvtpp.exe` 1.0.15.4, SHA-256 `085c2f82d1c963c40b3d2d55786661dfee2b18cbbf388a710c00fa76c5e9bb45` (Steam copy).
+Addresses are written `exe+RVA` (add the module base at run time); `0x14...` VAs in the raw reports = 0x140000000 + RVA.
+
+Confidence tags as in the project rules. **VERIFIED (static)** = read in the decompiled code (what the code does, which
+Lua name calls which function, which field it reads / writes). What a field *means* in game, and its unit, stays
+**HYPOTHESIS** until a plugin log line confirms it.
+
+## Sources and how to repeat
+
+| What | Where |
+|---|---|
+| Tool | `tools/ghidra_query.py` + `tools/ghidra/MgsvQuery.java` (Ghidra 12.1.4 headless, read-only; ~20-60 s per run) |
+| Ghidra project | `C:\Users\Miguel\GhidraProjects\mgsvtpp_1_0_15_4` (auto-analysis of a checksummed copy of the exe, 2 h 42 min, 1.3 GB; 135,238 functions) |
+| Questions | `tools/ghidra/queries/{mb_sync,r5_wind_thunder,weather_clock}.txt` (round 1), `*_2.txt` (round 2), `round3.txt` |
+| Answers (decompiled game code, gitignored, never commit) | `analysis/raw/ghidra/<query name>.txt` |
+
+## 0. Method that unlocks the rest: Lua name -> C function
+
+Fox registers every Lua function with its name next to the C function, so one decompiled registration function gives a
+whole table (VERIFIED static). Three registration shapes seen:
+
+- `FUN_141a15690(table, "Name", cfunc, 1, 0, 0)` after `FUN_141a158e0(L, "TableName", ...)` (TppMotherBaseManagement,
+  WeatherManager, TppCommand.Weather).
+- `{ "Name", cfunc }` pairs on the stack, then `FUN_14006b8c0(L, "TableName", pairs)` (TppWeatherEffectManager).
+- Chained `FUN_1400f79d0(builder, "Name", cfunc)` on a class's Lua binding (the render-control table in §5, WindGlobalBody).
+
+Lua helpers named from IHHook's table (`analysis/frames/lua_api_addresses_1_0_15_4.md`): exe+1a11f70 = `lua_settop`
+(`settop(L, -2)` = pop one), exe+1a11770 = `lua_pushcclosure`, exe+1a116c0 = `lua_pcall`, exe+1a11590 = `lua_newuserdata`.
+
+Fox classes register through `FUN_14007d210(out, "ClassName", &classInfo)`; properties through
+`FUN_140077940(&classInfo, type, name)`. Type ids seen: 14 for `velocity`, 8 for the turbulence floats, which matches
+FoxKit's property enum (14 = Vector3, 8 = Float) - LIKELY.
+
+## 1. Weather manager and clock (photo mode / atmosphere S0 / R1 / R7 / R9)
+
+| Item | Where | Meaning | Confidence |
+|---|---|---|---|
+| Weather manager instance | global pointer at **exe+2bd3600** | `TppWeatherManager` (class registered exe+535e50); every `WeatherManager.*` Lua function reads it | VERIFIED (static) |
+| State block | manager **+0x80** (getter exe+1bf0a20 is just `return [this+0x80]`) | the struct photo mode's "weather" site captures, and the "clock object" of its ToD site (same block) | VERIFIED (static) |
+| Weather ids | state +0x10, +0x14, +0x18 (int) | +0x18 is what a save restore compares the saved weather against (target); layout agrees with photo mode's int[3] | VERIFIED (static) layout, HYPOTHESIS order of the first two |
+| Weather intensity | state +0x1C (float) | read as an amount in the sandstorm (3) and fog (4) branches of exe+7bedd0, `1 - x` elsewhere | HYPOTHESIS |
+| Rain amount? | state +0xED8 (float) | compared against a per-object threshold in the rain (2) branch of exe+7bedd0 | HYPOTHESIS |
+| Clock | state **+0xED0** (float, seconds since midnight) | `GetCurrentClock` returns `(int)` of it; `SetCurrentClock(h, m, s)` writes `(h*60+m)*60+s` | VERIFIED (static) |
+| Time scale | state +0xED4 (float) | per-frame update exe+537dd0: `clock += dt * scale`, wraps at 86400 | VERIFIED (static) |
+| Clock pause | state +0xEC8 (byte) | non-zero = no advance | VERIFIED (static) |
+| Night | `IsNight` exe+5356a0: `clock < 21873 or clock >= 65653` | night = **18:14:13 -> 06:04:33** (same values as `NIGHT_START_CLOCK` / `NIGHT_END_CLOCK`) | VERIFIED (static) |
+| Request controller | manager **+0x58** | `RequestWeather{userId, priority, weatherType, interpTime, fogDensity, fogType}` (exe+5361d0) -> exe+551430 (type, interp), exe+551b80 (fog density), exe+551bb0 (fog type) | VERIFIED (static) |
+| Durations table | controller +0x7C + id*8, +0x80 + id*8 (two ints per weather id) | written by `SetWeatherDurations` (exe+537620) | VERIFIED (static) write; HYPOTHESIS min / max |
+
+**R1 (weather id 5):** both request paths reject it. Lua `RequestWeather` only acts when `weatherType < 5`, and the save
+restore (exe+535380) only when the saved id `< 5`. VERIFIED (static) for those two paths. Not checked: the random weather
+change (`SetNewWeatherProbabilities` / exe+534960) and demo / trap requests. So "id 5 never happens" is LIKELY, not proven.
+
+**R7 (interpTime):** a float passed through unchanged. The restore path uses **20.0** (and 0.0 in one sub-case), which
+reads like seconds. HYPOTHESIS, still needs the S0 per-frame `blend` log.
+
+**R9 (fog density):** a fog request carries its own `fogDensity`. The restore path uses **0.03** with `FOG_TYPE_NORMAL`
+(1). Other constants: `FOG_TYPE_PARASITE` 0, `FOG_TYPE_EERIE` 2; `REQUEST_PRIORITY_NORMAL` 0, `EXTRA` 1, `PLAYER` 2,
+`FORCE` 3, `DEMO` 4. How 0.03 maps to `cPSScene[24..26]` is not known yet.
+
+## 2. Wind (R5)
+
+| Item | Where | Meaning | Confidence |
+|---|---|---|---|
+| Classes | `WindGlobal` (exe+4a5780), `WindGlobalBody` (exe+4a5030), `WindParameter` (exe+4a3220) | Fox entity classes; `WindParameter` declares `speed`, `rotation`, `velocity` (Vector3) and four turbulence floats | VERIFIED (static) |
+| Lua methods | on `WindGlobalBody` (exe+4a4d10): `SetSpeed` exe+4a52c0, `SetRotation` exe+4a5170, `ResetWind` exe+4a5120 | what mission / trap scripts call | VERIFIED (static) |
+| Chain | body +0x60 -> `WindGlobal`; `WindGlobal` +0x48 -> `WindParameter` (getter exe+49bee0, built on first use from +0x58 -> +0x18) | how to reach the live wind from a body | VERIFIED (static) |
+| **Live wind vector** | `WindParameter` **+0x40..+0x4C** (float4) | `SetSpeed(s)` (exe+4a3810) normalises it and scales to `s`; `SetRotation(q)` (exe+4a3710) sets the direction to `q` applied to a base axis, keeping the length | VERIFIED (static) behaviour; HYPOTHESIS m/s |
+| Other writers | exe+4a3190 (property load, likely from fox2 data), exe+4a64b0, exe+6a8700 | | VERIFIED (static) callers |
+| Trap | `ChangeGlobalWind` trap callback type (StrCode at exe+2beda20, vtable exe+2209548) | level triggers can change the wind | VERIFIED (static) |
+
+**Not found yet:** a global pointer to the active `WindGlobal`. The way to the live value is either (a) one more static
+round on its readers (exe+4a64b0, exe+6a8700) or (b) the photo-mode method: a byte-pattern stub in a function that reads
+`WindParameter+0x40` each frame and records the pointer.
+
+## 3. Thunder and lightning (R5, L19)
+
+| Item | Where | Meaning | Confidence |
+|---|---|---|---|
+| Weather effect manager | global pointer at **exe+2be5470** | `TppWeatherEffectManager`; effects in a 10-slot array at +0x18 (slot getter exe+702bc0; a slot with byte +0x34 set counts as absent) | VERIFIED (static) |
+| Auto lightning | `TppWeatherEffectManager.SetWeatherThunderAutoGeneration(b)` (exe+703270) sets byte **+0xC5** of effect **slot 9** | slot 9 = the thunder effect | VERIFIED (static) write; LIKELY slot 9 = `TppWeatherThunderEffect` |
+| Trap lightning | `ThunderLightning` trap callback type (StrCode at exe+2bedcc8, vtable exe+2209ef8: exe+77e2c0 / +77e490 / +77e520) | level triggers fire lightning too | VERIFIED (static) |
+| Flash light flags | `SetThunderSpotLightShadowEnable` -> global byte exe+2be1278; `...SpecularEnable` -> exe+2a35543 | the flash is a spot light that can cast shadows | VERIFIED (static) |
+| Same Lua table | `SetWeatherThunderAutoGeneration` sits next to `SetCloudShadowVisibility`, `SetSunMoonDecorationVisible`, `SetSunMoonDecorationDistance` | | VERIFIED (static) |
+
+**Not found yet:** the field that holds the flash's brightness while it lights. The next step is the thunder effect's
+update function (vtable of `TppWeatherThunderEffect`, class info exe+2be8230).
+
+## 4. Sea wind (L3)
+
+| Item | Where | Confidence |
+|---|---|---|
+| Ocean instance | global pointer at **exe+2be4dc0** (getter exe+6fb110) | VERIFIED (static) |
+| Wind direction | ocean **+0xD2C8, +0xD2CC** (two floats, Lua args 1 and 2 of `SetOceanWindDirection`) | VERIFIED (static) write; HYPOTHESIS x / z |
+| Wind speed | ocean **+0xD2D4** (float, `SetOceanWindSpeed`) | VERIFIED (static) write; HYPOTHESIS m/s |
+
+Both setters then call exe+6fb450 (probably "parameters changed"). These are plain reads from a global pointer, no code
+hook, so the plugin can read the sea's own wind directly instead of from the ocean material constants.
+
+## 5. A Lua table of render controls (for Lighting v1)
+
+One class binding (exe+6acf00; table name LIKELY `TppEffectUtility`) registers about 55 render controls, each a direct C
+entry point. The lighting-relevant ones: `SetDominantLightDirection`, `SetEnebleDominantLightSearch` (sic), the dominant
+light interpolation thresholds, `SetTppAtmosphereSunLightEnable`, `SetTppAtmosphereShadowEnable`,
+`SetTppAtmosphereInfluenceOfFog`, `SetEnableTppSkyClouds3`, `SetLuminanceScaleTppSkyClouds3`, `SetColorCorrectionLut` /
+`Parameter` (+ `Remove...`), `SetCameraRainDropRate`, and eleven `SetOcean*` setters. The C functions are listed in
+`analysis/raw/ghidra/r5_wind_thunder.txt`. Not decompiled yet. They are the CPU side of several terms ADR-0044 wants one
+owner for.
+
+## 6. ACC deploy stall: `IsEndedSyncControl`
+
+| Item | Where | Confidence |
+|---|---|---|
+| Lua -> C | `TppMotherBaseManagement` (registration exe+a9b3e0): `StartSyncControl` exe+ab0ff0, `IsEndedSyncControl` exe+a958d0, `IsResultSuccessedSyncControl` exe+a96c90, `IsActiveSync` exe+a95570, `SetActiveSync` exe+aacad0, `IsSynchronizeBusy` exe+a96cf0 | VERIFIED (static) |
+| Sync control object | `ctx = [exe+bfefa0() + 8]` (singleton at exe+2c3a8a0); object = `[[[ctx+0x98]+0x110]+0xAF8]` | VERIFIED (static) |
+| Its virtual functions | slot 0 = start(pause), slot 1 = start read-only, **slot 2 = is ended**, slot 3 = did it succeed; byte +8 = "active" | VERIFIED (static) |
+| `IsSynchronizeBusy` | `[[ctx+0x98]+0x60]`, virtual slot 0x350 | VERIFIED (static) |
+
+`StartSyncControl{readOnly, pause}` picks slot 1 when `readOnly` is true, else slot 0 with `pause`. The real "is it done"
+logic sits behind slot 2. A byte-pattern search for writers of +0xAF8 hits 22 unrelated structs, so static search is the
+wrong tool here. **Next:** a read-only plugin log line that follows the chain once and prints the object's vtable and
+slot-2 address. Ghidra then decompiles that one function, and a second log line can report the wait ("sync not ended,
+n s") during a stall. Hard rule 1 still applies: never force or skip the sync.
+
+## 7. Next steps (each one: read-only log line first, feature default off, one at a time)
+
+1. **Weather / clock log (S0 extension):** state +0x10/+0x14/+0x18/+0x1C/+0x20/+0xED0/+0xED4/+0xED8 every second through
+   one photo-mode weather change and one rain spell. Settles the HYPOTHESIS rows of §1 and R7.
+2. **Sea wind read:** log ocean +0xD2C8/+0xD2CC/+0xD2D4 next to what the water currently uses (L3).
+3. **Wind:** one more static round (readers of `WindParameter+0x40`) to find a stable pointer, then log the live vector.
+4. **Thunder:** decompile `TppWeatherThunderEffect`'s update; log the flash value in a storm (L19).
+5. **ACC:** the vtable log line in §6.
+6. **Lighting v1:** a question file for the §5 setters and for the CPU code that fills the combine / tonemap constants
+   (`DECISIONS.md:1735`: the TppTonemap a, T, b "live cbuffer values we do not know yet").

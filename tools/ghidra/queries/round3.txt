@@ -1,0 +1,22 @@
+# Round 3 (2026-10-17). Wind: WindParameter setters behind WindGlobalBody.SetSpeed / SetRotation / ResetWind, the
+# getter that turns a WindGlobal into its WindParameter, WindParameter's class callback.
+maxlines 250
+decomp 1404a3810
+decomp 1404a3710
+decomp 14049bee0
+decomp 14049be90
+decomp 1404a2e40
+callers 1404a3810
+callers 1404a3710
+# Thunder / wind trap callbacks: vtables registered for "ThunderLightning" and "ChangeGlobalWind"
+qwords 142209ef8 8
+qwords 142209548 8
+# Weather effect manager: effect slot lookup used by SetWeatherThunderAutoGeneration (slot 9)
+decomp 140702bc0
+# Ocean wind setters (TppEffectUtility.SetOceanWindDirection / SetOceanWindSpeed) and the ocean getter
+decomp 1406fb110
+decomp 1406fd2b0
+decomp 1406fd2e0
+# Clock: IsNight, and the root of the ACC sync chain
+decomp 1405356a0
+decomp 140bfefa0
