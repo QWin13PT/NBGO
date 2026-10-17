@@ -6,7 +6,7 @@ Architecture Decision Records. Newest first.
 
 ## ADR-0051 — Grass that bends and stays flattened: Fox's grass vertex shader ported, bent by the footprint contact map
 
-**Status:** accepted, built + deployed 2026-10-16 (human: "do the 3" = grass from the footprints follow-ups), off by default, untested in game
+**Status:** ARCHIVED 2026-10-17 (human: still not working after amendment 1; "remove that functionality for now"): off, menu entry in a collapsed 'Archived' node, code kept. Was: accepted, built + deployed 2026-10-16 (human: "do the 3" = grass from the footprints follow-ups), off by default, untested in game
 **Date:** 2026-10-16
 **Phase:** 8 (world extras), on the ADR-0043 contact map
 
@@ -46,6 +46,8 @@ the gameplay DOF. They run a separate sprite-scatter bokeh chain, `DOF_Scatter*`
   `offset * scaleFactor * localParam[2].xy` (per-pixel NDC steps, same in x and y). Its energy is normalised by
   `pi r^2 * 0.93`. The PS maps a round 64x64 aperture texture across the quad, so a taller quad gives an oval disc
   with the same texture.
+
+**Amendment 1 (2026-10-17, human screenshots: grass round every bush turned dark and spiky with the bend on):** wind-swayed bushes and shrubs write object velocity, so the screen trample marked the grass round them. Now foliage pixels (class 43 or RT2 translucency > 0.25) never press grass or ground (they still keep their cells from counting as free), the from-below replay skips the alpha-cut velocity VS (GBufferMaskedVelocity: leaves), and the default bend is 0.9 rad (1.2 laid the blades flat enough to turn dark).
 
 Kojima's cinematic camera work is the motivation for anamorphic. We have not confirmed any statement of his about
 anamorphic lenses, so the look is judged by eye, not matched to a reference.

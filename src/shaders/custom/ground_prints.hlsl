@@ -296,6 +296,8 @@ Texture2D<float>  t_under    : register(t9);   // contact from below: lowest mov
 static const float kUnderRange = 60.0;          // m of height the from-below map covers (mgsvcs_ground.h GROUND_UNDER_RANGE)
 static const float kMudDepth = 1.5;            // mud prints this much deeper than the same softness elsewhere
 static const float kRainSoften = 0.4;          // softness x (1 + this x rain level)
+static const uint kFoliageClass = 43u;           // G-buffer material class of grass / leaves (FINDINGS "Ground recon")
+static const float kFoliageTranslucent = 0.25;   // RT2 alpha above this = leaves, grass cards
 RWTexture2D<float> u_ground : register(u0);   // ground height (world y) of the cell
 RWTexture2D<uint>  u_print  : register(u1);   // print depth (m) as asuint: atomic max on positive floats
 RWTexture2D<uint>  u_meta   : register(u2);
@@ -371,6 +373,14 @@ void contact_main(uint3 id : SV_DispatchThreadID)
     if (!known || h < g3.z)
     {
         InterlockedOr(u_meta[t], M_DYN_NOW);   // blocks "seen free" for this cell this frame and the next
+    }
+    // Wind-swayed vegetation is "moving" to Fox too (bushes, shrubs, grass cards write object velocity): it keeps its
+    // cells from counting as free, but never presses grass or ground (human 2026-10-17: every bush flattened the
+    // grass round it). Foliage = class 43 or a see-through surface (RT2 alpha = translucency).
+    float4 mt = t_mat.Load(int3(px, 0));
+    if ((uint)round(mt.b * 255.0) == kFoliageClass || mt.a > kFoliageTranslucent)
+    {
+        return;
     }
     // Grass bend (ADR-0051): a body part below the block height that moves (object motion > 0.75 px, Fox's 8-bit or
     // float velocity: ba = 0.5 + motion / 128), or stands on ground seen free, presses the grass round it: a 30 cm

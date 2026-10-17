@@ -62,7 +62,7 @@ static float g_gTessEdge = 0.04f;     // [ground] tess_edge: target edge length 
 // Grass that bends and stays flattened (ADR-0051): Fox's grass VS swapped for our port + a bend from the trample field
 // of the contact map. Off by default (one new layer at a time).
 static int g_gGrass = 0;              // [ground] grass_bend
-static float g_gGrassAngle = 1.2f;    // [ground] grass_angle: radians at full trample (~70 degrees)
+static float g_gGrassAngle = 0.9f;    // [ground] grass_angle: radians at full trample (~50 degrees; 1.2 lay too flat, dark)
 static float g_gGrassRadius = 0.3f;   // [ground] grass_radius: m round a blade's root read for the push direction
 static float g_gGrassRecover = 30.0f; // [ground] grass_recover: s for flattened grass to rise again
 // Ground types from Fox's terrain layers (amendment 5): softness per layer of each map's atlas instead of the coarse
@@ -124,6 +124,7 @@ static ID3D11ComputeShader* g_gCs[4] = { NULL, NULL, NULL, NULL };   // reset, c
 // contact from below: Fox's two object-velocity VS (FINDINGS "DLAA resume": GBufferVelocity / GBufferMaskedVelocity)
 static const uint64_t kGroundVelVs[2] = { 0xe2ecdca3ad9fbcdaull, 0x54e130fd55ad719full };
 static ID3D11VertexShader* g_gVelVs[GROUND_TVS_SLOTS_EARLY] = {};
+static int g_gVelVsMasked[GROUND_TVS_SLOTS_EARLY] = {};   // 1 = GBufferMaskedVelocity (alpha-cut: foliage)
 static ID3D11Texture2D* g_gUnderTex = NULL;            // R32 typeless: D32 depth from below, read as R32_FLOAT
 static ID3D11DepthStencilView* g_gUnderDsv = NULL;
 static ID3D11ShaderResourceView* g_gUnderSrv = NULL;
@@ -134,6 +135,7 @@ static volatile LONG g_gUnderDraws = 0;                // replays since the last
 static volatile LONG g_gUnderPrepFrame = -1;           // footprint frame number the map was cleared for
 static float g_gUnderOrigin[3] = { 0.0f, 0.0f, 0.0f }; // origin cell x, z and lowest height of this frame's map
 static volatile LONG g_gUnderTotal = 0;
+static LONG g_gUnderUsed = 0, g_gUnderUnused = 0;   // footprint frames with / without this frame's map (per log window)
 static double g_gUnderLogT = -100.0;
 static ID3D11VertexShader* g_gVs = NULL;
 static ID3D11PixelShader* g_gPs = NULL;
@@ -586,6 +588,7 @@ static void ground_on_create_vs(const void* bytecode, SIZE_T length, ID3D11Verte
         {
             vs->AddRef();
             set[i] = vs;
+            if (set == g_gVelVs) g_gVelVsMasked[i] = h == kGroundVelVs[1];
             break;
         }
     }
@@ -874,6 +877,20 @@ static void ground_under_replay(ID3D11DeviceContext* ctx, void* fn, int instance
     if (!g_gUnderLive || fn == NULL || t_lastVsCtx != ctx || !ground_is_vel(t_lastVs) || g_gUnderDsv == NULL)
     {
         return;
+    }
+    // only the plain velocity VS: the alpha-cut one (GBufferMaskedVelocity) draws leaves and grass cards swaying in
+    // the wind, which must not press (human 2026-10-17)
+    {
+        ID3D11VertexShader* v = t_lastVs;
+        int masked = 0;
+        for (int i = 0; i < GROUND_TVS_SLOTS_EARLY && g_gVelVs[i] != NULL; ++i)
+        {
+            if (g_gVelVs[i] == v) masked = g_gVelVsMasked[i];
+        }
+        if (masked)
+        {
+            return;
+        }
     }
     ID3D11Buffer* scene = NULL;
     UINT sF = 0, sN = 0;
@@ -1456,7 +1473,7 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
         g_gAlbCopy->GetDesc(&ad);
         ok = ad.Width == dd.Width && ad.Height == dd.Height;   // the G-buffer we hold belongs to this view
     }
-    if (ok && g_gTest == 0)
+    if (ok)   // the material target: ground classes and the foliage test of the contact pass
     {
         ID3D11Resource* mr = NULL;
         gb[2]->GetResource(&mr);
@@ -1538,6 +1555,11 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
         // `frame` was just incremented: the map of this frame was prepared under frame - 1
         int underNow = g_gUnderLive && under > 0 && g_gUnderPrepFrame == frame - 1 && g_gUnderSrv != NULL;
         p.g8[0] = underNow ? 1.0f : 0.0f;
+        if (g_gUnderLive)
+        {
+            if (underNow) ++g_gUnderUsed;
+            else ++g_gUnderUnused;
+        }
         p.g8[1] = g_gUnderOrigin[0];
         p.g8[2] = g_gUnderOrigin[1];
         p.g8[3] = g_gUnderOrigin[2];
@@ -1545,8 +1567,10 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
         {
             g_gUnderLogT = now;
             char line[200];
-            _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ground contact from below: %ld model draws replayed this frame, "
-                "%ld in all, map %s", (long)under, (long)g_gUnderTotal, underNow ? "used" : "not used (no camera copy / no draws)");
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ground contact from below: map used in %ld of %ld frames "
+                "(last 30 s), %ld model draws replayed in all", g_gUnderUsed, g_gUnderUsed + g_gUnderUnused, (long)g_gUnderTotal);
+            g_gUnderUsed = 0;
+            g_gUnderUnused = 0;
             log_core(line);
         }
         // amendment 5: low bodies, rain, terrain layer tables
@@ -1737,19 +1761,22 @@ static void ground_menu_section(void)
     menu_help("The ground itself is split into small triangles where there are prints, so the dents have real depth: "
         "they cast shadows, Snake's feet sink in, and they hold up seen along the ground. Only near you and only where "
         "something was pressed; the rest of the terrain is Fox's. Turns on from the next frame.");
-    bool grass = g_gGrass != 0;
-    if (ImGui::Checkbox("Grass bends and stays flattened##ground", &grass))
+    // Grass bend (ADR-0051) ARCHIVED 2026-10-17 (human: "still doesn't work, remove it for now"): off, kept behind a
+    // collapsed node per the keep-old-work rule; nothing runs unless it is switched on here or in the INI.
+    if (ImGui::TreeNode("Archived: grass bend (not working)##ground_grass"))
     {
-        g_gGrass = grass ? 1 : 0;
-    }
-    menu_help("Grass leans away from legs, hooves and wheels moving through it and stays pressed where something "
-        "passed or lay, then slowly rises again. Uses the same contact map as the prints.");
-    if (g_gGrass)
-    {
-        ImGui::SliderFloat("Flattened up to (rad)##grass", &g_gGrassAngle, 0.2f, 1.5f, "%.2f");
-        ImGui::SliderFloat("Rises again in (s)##grass", &g_gGrassRecover, 3.0f, 300.0f, "%.0f");
-        ImGui::TextDisabled(g_gGrassFailed ? "Grass shader failed to load: see mgsvcs_core.log." : "%ld grass draws bent so far",
-            (long)g_gGrassDraws);
+        bool grass = g_gGrass != 0;
+        if (ImGui::Checkbox("Grass bends and stays flattened##ground", &grass))
+        {
+            g_gGrass = grass ? 1 : 0;
+        }
+        ImGui::TextDisabled("Archived: bushes and swaying foliage still disturb it. Off by default.");
+        if (g_gGrass)
+        {
+            ImGui::SliderFloat("Flattened up to (rad)##grass", &g_gGrassAngle, 0.2f, 1.5f, "%.2f");
+            ImGui::SliderFloat("Rises again in (s)##grass", &g_gGrassRecover, 3.0f, 300.0f, "%.0f");
+        }
+        ImGui::TreePop();
     }
     if (g_gTess)
     {
