@@ -1170,12 +1170,21 @@ static void menu_draw_ui(void)
         {
             ImGui::TextDisabled("Weather: not read (the photo-mode hooks are off or not found)");
         }
+        if (g_atmoFox.tick != 0 && GetTickCount() - g_atmoFox.tick < 2000 && g_atmoFox.lightDir[3] > 0.5f)
+        {
+            // world state S0 (log only): what Fox's frame says
+            const float* R = g_atmoFox.lightRaw;
+            ImGui::Text("Fox light: up %.2f, raw %.4g, exposure %.4g; fog rows %.3g %.3g / %.3g %.3g",
+                (double)g_atmoFox.lightDir[1], (double)(0.2126f * R[0] + 0.7152f * R[1] + 0.0722f * R[2]), (double)R[3],
+                (double)g_atmoFox.fog[0], (double)g_atmoFox.fog[1], (double)g_atmoFox.fog[4], (double)g_atmoFox.fog[5]);
+        }
         if (g_atmoOn)
         {
-            ImGui::SliderFloat("Diffuseness: cloudy##atmo", &g_atmoDiffuseOf[1], 0.0f, 1.0f, "%.2f");
-            ImGui::SliderFloat("Diffuseness: rain##atmo", &g_atmoDiffuseOf[2], 0.0f, 1.0f, "%.2f");
-            ImGui::SliderFloat("Diffuseness: sandstorm##atmo", &g_atmoDiffuseOf[3], 0.0f, 1.0f, "%.2f");
-            ImGui::SliderFloat("Diffuseness: fog##atmo", &g_atmoDiffuseOf[4], 0.0f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Diffuseness: cloudy##atmo", &g_atmoWx[1].diffuse, 0.0f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Diffuseness: rain##atmo", &g_atmoWx[2].diffuse, 0.0f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Diffuseness: sandstorm##atmo", &g_atmoWx[3].diffuse, 0.0f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Diffuseness: fog##atmo", &g_atmoWx[4].diffuse, 0.0f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Diffuseness: pouring##atmo", &g_atmoWx[5].diffuse, 0.0f, 1.0f, "%.2f");
             ImGui::SliderFloat("Softest ray sun size (rad)##atmo", &g_atmoConeMax, 0.02f, 0.6f, "%.2f");
             ImGui::SliderFloat("Softest shadow-map blur (x)##atmo", &g_atmoSoftMax, 1.0f, 12.0f, "%.1f");
             ImGui::SliderFloat("Shadow fade when fully diffuse##atmo", &g_atmoFadeMax, 0.0f, 1.0f, "%.2f");
@@ -1241,19 +1250,21 @@ static void menu_draw_ui(void)
                     "changes), 1 takes the physical colour (bluer shade under a clear sky, warm glow toward a low sun, cooler "
                     "on the other side); it applies to the visible sky and to the sky light alike, so they always agree. "
                     "Brightness stays matched to the game's.");
-                ImGui::SliderFloat("Haze: cloudy##atmo", &g_atmoHazeOf[1], 1.0f, 20.0f, "%.1f");
-                ImGui::SliderFloat("Haze: rain##atmo", &g_atmoHazeOf[2], 1.0f, 20.0f, "%.1f");
-                ImGui::SliderFloat("Haze: sandstorm##atmo", &g_atmoHazeOf[3], 1.0f, 30.0f, "%.1f");
-                ImGui::SliderFloat("Haze: fog##atmo", &g_atmoHazeOf[4], 1.0f, 30.0f, "%.1f");
+                ImGui::SliderFloat("Haze: cloudy##atmo", &g_atmoWx[1].haze, 1.0f, 20.0f, "%.1f");
+                ImGui::SliderFloat("Haze: rain##atmo", &g_atmoWx[2].haze, 1.0f, 20.0f, "%.1f");
+                ImGui::SliderFloat("Haze: sandstorm##atmo", &g_atmoWx[3].haze, 1.0f, 30.0f, "%.1f");
+                ImGui::SliderFloat("Haze: fog##atmo", &g_atmoWx[4].haze, 1.0f, 30.0f, "%.1f");
+                ImGui::SliderFloat("Haze: pouring##atmo", &g_atmoWx[5].haze, 1.0f, 30.0f, "%.1f");
                 bool ovc = g_atmoSkyOvercast != 0;
                 if (ImGui::Checkbox("Overcast hands the sky back to the game's##atmo", &ovc))
                 {
                     g_atmoSkyOvercast = ovc ? 1 : 0;
                 }
-                ImGui::SliderFloat("Overcast: cloudy##atmo", &g_atmoOvercastOf[1], 0.0f, 1.0f, "%.2f");
-                ImGui::SliderFloat("Overcast: rain##atmo", &g_atmoOvercastOf[2], 0.0f, 1.0f, "%.2f");
-                ImGui::SliderFloat("Overcast: sandstorm##atmo", &g_atmoOvercastOf[3], 0.0f, 1.0f, "%.2f");
-                ImGui::SliderFloat("Overcast: fog##atmo", &g_atmoOvercastOf[4], 0.0f, 1.0f, "%.2f");
+                ImGui::SliderFloat("Overcast: cloudy##atmo", &g_atmoWx[1].overcast, 0.0f, 1.0f, "%.2f");
+                ImGui::SliderFloat("Overcast: rain##atmo", &g_atmoWx[2].overcast, 0.0f, 1.0f, "%.2f");
+                ImGui::SliderFloat("Overcast: sandstorm##atmo", &g_atmoWx[3].overcast, 0.0f, 1.0f, "%.2f");
+                ImGui::SliderFloat("Overcast: fog##atmo", &g_atmoWx[4].overcast, 0.0f, 1.0f, "%.2f");
+                ImGui::SliderFloat("Overcast: pouring##atmo", &g_atmoWx[5].overcast, 0.0f, 1.0f, "%.2f");
                 menu_help("ADR-0044 A3. The physical sky has no clouds, so in bad weather it drew a clear sky (blue top, a yellow "
                     "band in rain). It now hands back to the game's own overcast sky by this much per weather (or by the game's own "
                     "overcast value, if larger). Not while the volumetric clouds draw: they are the overcast then.");
@@ -1288,10 +1299,11 @@ static void menu_draw_ui(void)
             ImGui::SliderFloat("Strength##fog", &g_atmoFogStrength, 0.0f, 3.0f, "%.2f");
             ImGui::SliderFloat("Clear-air haze##fog", &g_atmoFogHaze, 0.0f, 30.0f, "%.1f");
             ImGui::SliderFloat("Game's own fog kept##fog", &g_atmoFoxFogKeep, 0.0f, 1.0f, "%.2f");
-            ImGui::SliderFloat("Ground fog: cloudy##fog", &g_atmoFogGround[1], 0.0f, 30.0f, "%.1f");
-            ImGui::SliderFloat("Ground fog: rain##fog", &g_atmoFogGround[2], 0.0f, 30.0f, "%.1f");
-            ImGui::SliderFloat("Ground fog: sandstorm##fog", &g_atmoFogGround[3], 0.0f, 50.0f, "%.1f");
-            ImGui::SliderFloat("Ground fog: fog##fog", &g_atmoFogGround[4], 0.0f, 50.0f, "%.1f");
+            ImGui::SliderFloat("Ground fog: cloudy##fog", &g_atmoWx[1].fogGround, 0.0f, 30.0f, "%.1f");
+            ImGui::SliderFloat("Ground fog: rain##fog", &g_atmoWx[2].fogGround, 0.0f, 30.0f, "%.1f");
+            ImGui::SliderFloat("Ground fog: sandstorm##fog", &g_atmoWx[3].fogGround, 0.0f, 50.0f, "%.1f");
+            ImGui::SliderFloat("Ground fog: fog##fog", &g_atmoWx[4].fogGround, 0.0f, 50.0f, "%.1f");
+            ImGui::SliderFloat("Ground fog: pouring##fog", &g_atmoWx[5].fogGround, 0.0f, 50.0f, "%.1f");
             ImGui::SliderFloat("Sun glow (forward scattering)##fog", &g_atmoFogG, 0.0f, 0.95f, "%.2f");
             ImGui::SliderFloat("Lamps in fog##fog", &g_atmoFogLamps, 0.0f, 3.0f, "%.2f");
             ImGui::SliderFloat("Sky light in fog##fog", &g_atmoFogSky, 0.0f, 3.0f, "%.2f");
@@ -1356,21 +1368,21 @@ static void menu_draw_ui(void)
                 ImGui::SliderFloat("New-sample share##clouds", &g_cloudsFresh, 0.05f, 1.0f, "%.2f");
                 if (ImGui::TreeNode("Per weather##clouds"))
                 {
-                    static const char* names[5] = { "Clear", "Cloudy", "Rain", "Sandstorm", "Fog" };
-                    for (int k = 0; k < 5; ++k)
+                    static const char* names[kAtmoWxCount] = { "Clear", "Cloudy", "Rain", "Sandstorm", "Fog", "Pouring" };
+                    for (int k = 0; k < kAtmoWxCount; ++k)
                     {
                         char lab[64];
                         ImGui::Text("%s", names[k]);
                         sprintf_s(lab, sizeof(lab), "Coverage##cw%d", k);
-                        ImGui::SliderFloat(lab, &g_cloudsWx[k][0], 0.0f, 1.0f, "%.2f");
+                        ImGui::SliderFloat(lab, &g_atmoWx[k].cloud[0], 0.0f, 1.0f, "%.2f");
                         sprintf_s(lab, sizeof(lab), "Type (flat .. towering)##cw%d", k);
-                        ImGui::SliderFloat(lab, &g_cloudsWx[k][1], 0.0f, 1.0f, "%.2f");
+                        ImGui::SliderFloat(lab, &g_atmoWx[k].cloud[1], 0.0f, 1.0f, "%.2f");
                         sprintf_s(lab, sizeof(lab), "Rain darkness##cw%d", k);
-                        ImGui::SliderFloat(lab, &g_cloudsWx[k][2], 0.0f, 1.0f, "%.2f");
+                        ImGui::SliderFloat(lab, &g_atmoWx[k].cloud[2], 0.0f, 1.0f, "%.2f");
                         sprintf_s(lab, sizeof(lab), "Cirrus##cw%d", k);
-                        ImGui::SliderFloat(lab, &g_cloudsWx[k][3], 0.0f, 1.0f, "%.2f");
+                        ImGui::SliderFloat(lab, &g_atmoWx[k].cloud[3], 0.0f, 1.0f, "%.2f");
                         sprintf_s(lab, sizeof(lab), "Base height (m)##cw%d", k);
-                        ImGui::SliderFloat(lab, &g_cloudsWx[k][4], 200.0f, 4000.0f, "%.0f");
+                        ImGui::SliderFloat(lab, &g_atmoWx[k].cloud[4], 200.0f, 4000.0f, "%.0f");
                     }
                     ImGui::TreePop();
                 }

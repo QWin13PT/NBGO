@@ -92,7 +92,7 @@ static int g_rtDenoise = 0;
 struct AtmoState
 {
     int known;          // the weather struct was readable this frame
-    int weather[3];     // current, transition, target (0 clear, 1 cloudy, 2 rain, 3 sandstorm, 4 fog)
+    int weather[3];     // current, transition, target (0 clear, 1 cloudy, 2 rain, 3 sandstorm, 4 fog, 5 pouring)
     float blend;        // 0..1 from current to target
     float todHours;     // time of day, hours (-1 unknown)
     float diffuse;      // d: 0 clear .. 1 fully diffuse
@@ -105,7 +105,55 @@ struct AtmoState
 
 static AtmoState g_atmo = { 0, { 0, 0, 0 }, 0.0f, -1.0f, 0.0f, 0.01f, 1.0f, 0.0f, 1.0f, 1.0f };
 static int g_atmoOn = 0;                                                   // weather-aware shadows
-static float g_atmoDiffuseOf[5] = { 0.0f, 0.55f, 0.85f, 0.9f, 0.8f };      // d per weather id (clear, cloudy, rain, sand, fog)
+// One weather table (ADR-0044 amendment 2026-10-17, world state S0; analysis/world_state_research.md 4.3): every per-weather
+// quantity in one place, indexed by Fox's weather id (TppDefine.WEATHER: 0 SUNNY, 1 CLOUDY, 2 RAINY, 3 SANDSTORM, 4 FOGGY,
+// 5 POURING). Rows 0..4 hold exactly the values of the separate tables before S0 (no visible change). Row 5 is new
+// (HYPOTHESIS: a heavier rain); before S0 the id was rejected, so a downpour read as "weather unknown" = clear. Sandstorm and
+// fog mix cloud and aerosol optical depth in d / haze / overcast; plan C derives those from the two instead.
+static const int kAtmoWxCount = 6;
+struct AtmoWx
+{
+    float diffuse;     // d: 0 = the sun is a sharp disc .. 1 = its light spread over the whole sky (shadows soften and fade)
+    float haze;        // haze (Mie) multiplier of the model air (1 = clear)
+    float overcast;    // how much the sky copy hands back to Fox's own overcast sky (ADR-0044 A3)
+    float fogGround;   // ground fog of the volumetric fog (x 1e-3 / m)
+    float fogHeight;   // its height (m)
+    float cloud[5];    // volumetric clouds: coverage, type (0 stratus .. 1 cumulonimbus), wetness (rain darkness), cirrus, base (m)
+};
+static AtmoWx g_atmoWx[kAtmoWxCount] = {
+    //  d      haze   overc  fog    fog h     cover  type   wet    cirrus base
+    { 0.0f,  1.0f,  0.0f,  0.0f,  50.0f, { 0.32f, 0.55f, 0.00f, 0.70f, 1500.0f } },   // 0 clear
+    { 0.55f, 2.0f,  0.6f,  0.3f,  60.0f, { 0.62f, 0.65f, 0.25f, 0.40f, 1400.0f } },   // 1 cloudy
+    { 0.85f, 3.0f,  1.0f,  2.0f,  40.0f, { 0.97f, 0.40f, 0.90f, 0.00f, 900.0f } },    // 2 rain
+    { 0.9f,  8.0f,  0.7f,  10.0f, 80.0f, { 0.35f, 0.45f, 0.00f, 0.30f, 1800.0f } },   // 3 sandstorm
+    { 0.8f,  12.0f, 1.0f,  20.0f, 40.0f, { 0.75f, 0.15f, 0.30f, 0.00f, 500.0f } },    // 4 fog
+    { 0.9f,  4.0f,  1.0f,  3.0f,  40.0f, { 1.00f, 0.60f, 1.00f, 0.00f, 700.0f } },    // 5 pouring (new)
+};
+
+static inline int atmo_wx_ok(int id)
+{
+    return id >= 0 && id < kAtmoWxCount;
+}
+
+// One field of the table for a state: current -> target by Fox's blend (as every consumer blended its own table before S0)
+static inline float atmo_wx_mix(const AtmoState& s, float AtmoWx::*field)
+{
+    const int a = atmo_wx_ok(s.weather[0]) ? s.weather[0] : 0;
+    const int b = atmo_wx_ok(s.weather[2]) ? s.weather[2] : a;
+    return g_atmoWx[a].*field + (g_atmoWx[b].*field - g_atmoWx[a].*field) * s.blend;
+}
+
+// World state S0, log only (no consumer reads these yet): what Fox's own frame says, copied by atmo_sky_cs.hlsl pass 0 into
+// spare rows of the state buffer and read back with the menu's gain (mgsvcs_atmo.h atmo_readback). The day / night signal, the
+// brightness anchor (S1) and the per-weather fog calibration (recon R9) start from these numbers.
+struct AtmoFox
+{
+    float lightDir[4];    // state [0]: world direction of the light the sun pass draws (sun by day, moon by night), w = valid
+    float lightRaw[4];    // state [17]: cPSLight[1].rgb (Fox light units, before exposure), w = cPSScene[23].z (exposure)
+    float fog[16];        // state [18..21]: cPSScene[24..27] (fogParam x3, fog colour) of the ambient pass's scene constants
+    DWORD tick;           // last readback that carried them (0 = never)
+};
+static AtmoFox g_atmoFox = {};
 static float g_atmoConeMax = 0.25f;                                        // ray sun cone at d = 1 (radians, ~14 degrees)
 static float g_atmoSoftMax = 6.0f;                                         // shadow-map softness multiplier at d = 1
 static float g_atmoFadeMax = 0.6f;                                         // shadow strength lost at d = 1
@@ -113,13 +161,13 @@ static float g_atmoFadeMax = 0.6f;                                         // sh
 static int g_atmoSkyOn = 1;                                                // compute the model sky every frame
 static int g_atmoSkyLight = 0;                                             // sky light (voxel band, rays) reads the model sky
 static int g_atmoSkyView = 0;                                              // comparison discs (model | Fox) over the image
-static float g_atmoHazeOf[5] = { 1.0f, 2.0f, 3.0f, 8.0f, 12.0f };          // haze (Mie) multiplier per weather id
+// (haze per weather: g_atmoWx[].haze)
 // ADR-0044 A3 (human 2026-10-16: "fix the rain sky"): the model sky has no clouds, so under overcast the physical sky drew a
 // clear-sky gradient (A1 snapshot 155423, rain: blue top, a yellow-green band). The sky copy hands back to the game's own
 // overcast sky by how overcast it is: the larger of the game's flattening (cPSObject[10].x) and this per weather, unless our
 // volumetric clouds draw (they are the overcast then).
 static int g_atmoSkyOvercast = 1;                                          // [lighting] sky_overcast (0 = as before)
-static float g_atmoOvercastOf[5] = { 0.0f, 0.6f, 1.0f, 0.7f, 1.0f };       // clear, cloudy, rain, sandstorm, fog
+// (the amount per weather: g_atmoWx[].overcast)
 static float g_atmoMatchRate = 0.05f;                                      // share of the new match taken per frame
 static float g_atmoDome = 0.0f;                                            // visible sky: 0 Fox's, 1 the model's scattering
 static float g_atmoColour = 0.5f;                                          // 0 Fox's sky colour .. 1 the model's (sky + sky light)
@@ -129,8 +177,7 @@ static float g_atmoSunset = 18.5f;                                         // an
 // stage 4: volumetric fog + distance haze (atmo_fog_cs.hlsl) from the same air
 static int g_atmoFogOn = 0;                                                // our fog in the combine (replaces the light shafts)
 static float g_atmoFogHaze = 3.0f;                                         // clear haze near the ground (x 1e-5 / m)
-static float g_atmoFogGround[5] = { 0.0f, 0.3f, 2.0f, 10.0f, 20.0f };      // ground fog per weather (x 1e-3 / m)
-static float g_atmoFogHeight[5] = { 50.0f, 60.0f, 40.0f, 80.0f, 40.0f };   // its height per weather (m)
+// (ground fog and its height per weather: g_atmoWx[].fogGround / .fogHeight)
 static float g_atmoFogDist = 1000.0f;                                      // marched distance (m; steps widen with distance)
 static int g_atmoFogSteps = 24;
 static float g_atmoFogLamps = 1.0f;                                        // lamps light the fog
@@ -163,8 +210,8 @@ static inline int cloud_shadow_valid(void)
 
 static const char* atmo_weather_name(int id)
 {
-    static const char* names[5] = { "clear", "cloudy", "rain", "sandstorm", "fog" };
-    return id >= 0 && id < 5 ? names[id] : "?";
+    static const char* names[kAtmoWxCount] = { "clear", "cloudy", "rain", "sandstorm", "fog", "pouring" };
+    return atmo_wx_ok(id) ? names[id] : "?";
 }
              // edge-aware denoiser on the ray results (per frame, no history)
 static int g_rtLamp = 0;                // ray-traced lamp shadows (lamps Fox draws without a shadow map: our lamp PS)

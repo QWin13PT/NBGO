@@ -146,7 +146,7 @@ static void Unbind()
 }
 
 // Fox weather ids 0 clear, 1 cloudy, 2 rain, 3 sandstorm, 4 fog -> cloud weather (coverage, type, wetness, cirrus) + haze
-// (the haze per weather is the atmosphere module's g_atmoHazeOf, mgsvcs_lightmodel.h)
+// (the game's values per weather now live in one table, g_atmoWx in mgsvcs_lightmodel.h)
 struct Wx { float cov, type, wet, cirrus, haze, base; };
 static const Wx kWx[5] = {
     { 0.32f, 0.55f, 0.00f, 0.70f, 1.0f, 1500.0f },   // clear: fair-weather cumulus + cirrus

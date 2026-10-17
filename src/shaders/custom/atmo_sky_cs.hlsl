@@ -1,7 +1,8 @@
 // Atmosphere sky model (ADR-0030 extended, stage 3): the Hillaire 2020 sky, computed every frame at Fox's ambient upsample (where
 // the near-field pass runs), in five small passes chosen by ATMO_PASS:
 //   0 SUN    1 thread : the world direction to the sun / moon (the copy of the last sun pass's cPSLight is in that frame's view
-//                       space: turned with that frame's camera rows, then this frame's rows are kept) -> state [0]; rows [1..3]
+//                       space: turned with that frame's camera rows, then this frame's rows are kept) -> state [0]; rows [1..3];
+//                       world state S0 (log only): Fox's raw light colour + exposure -> [17], cPSScene fog rows 24..27 -> [18..21]
 //   1 TRANS  256 x 64 : transmittance to the top of the atmosphere
 //   2 MS     32 x 32  : multiple scattering (paper section 5.5: second order, then the 1 / (1 - f_ms) geometric series)
 //   3 VIEW   192 x 108: sky view (single scattering of the sun + multiple scattering), camera ATMO_CAM_H above the ground
@@ -134,6 +135,13 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
     g_state[2] = g_scene[9];
     g_state[3] = g_scene[10];
     g_state[7] = float4(1.0, 0.0, 0.0, 0.0);
+    // world state S0 (ADR-0044 amendment 2026-10-17), read back for the log only: Fox's raw light colour (cPSLight[1], before
+    // exposure) + exposure (cPSScene[23].z), and the scene's fog rows [24..27] (fogParam x3, fog colour)
+    g_state[17] = g_flags.x > 0.5 ? float4(g_light[1].xyz, g_scene[23].z) : float4(0.0, 0.0, 0.0, g_scene[23].z);
+    g_state[18] = g_scene[24];
+    g_state[19] = g_scene[25];
+    g_state[20] = g_scene[26];
+    g_state[21] = g_scene[27];
 #elif ATMO_PASS == 1
     if (id.x >= ATMO_TRANS_W || id.y >= ATMO_TRANS_H)
     {

@@ -2,8 +2,9 @@
 
 Offline recon for items **R3** and **R4** of `analysis/world_state_research.md` §1.5, so stage **S2** (exact copy of
 Fox's rain lighting combine) and **S5** (cloud shadows beyond the sun cascades) can be built. No game run, no code /
-shader / INI change, nothing deployed or committed. Nothing here has been moved to FINDINGS / DECISIONS / STATE
-(the human decides).
+shader / INI change, nothing deployed. The results were then recorded (commit 8a7749e): FINDINGS (rain combine, shelter
+map, G-buffer wetness pass, near / far sun split), DECISIONS (ADR-0044 amendment 2026-10-17 (2): S2 / S5 build paths) and
+STATE.
 
 Confidence tags as in the project rules: **VERIFIED** (evidence named), **LIKELY** (strong indirect), **HYPOTHESIS**.
 

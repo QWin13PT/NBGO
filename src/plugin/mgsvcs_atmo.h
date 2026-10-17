@@ -13,9 +13,40 @@
 
 // AtmoState, g_atmo and the settings live in mgsvcs_lightmodel.h (the sun settings buffer reads them earlier in the core).
 
-static float atmo_d_of(int id)
+// World state S0 (ADR-0044 amendment 2026-10-17): one log line with the whole state and what Fox's frame says (ids, blend,
+// time, our derived values, Fox's light direction / raw strength / exposure, Fox's fog rows). Written on every weather change,
+// every 2 s while a change blends, and once a minute otherwise: the data recon R1 (is id 5 used?), R7 (blend over time) and R9
+// (Fox's fog per weather) need, and the starting point of the brightness anchor (S1).
+static void atmo_log_state(const AtmoState& s, const char* why)
 {
-    return id >= 0 && id < 5 ? g_atmoDiffuseOf[id] : 0.0f;
+    char line[600];
+    const int foxOk = g_atmoFox.tick != 0 && GetTickCount() - g_atmoFox.tick < 2000 && g_atmoFox.lightDir[3] > 0.5f;
+    const float* L = g_atmoFox.lightDir;
+    const float* R = g_atmoFox.lightRaw;
+    const float* f = g_atmoFox.fog;
+    const float lum = 0.2126f * R[0] + 0.7152f * R[1] + 0.0722f * R[2];
+    if (foxOk)
+    {
+        _snprintf_s(line, sizeof(line), _TRUNCATE,
+            "mgsvcs_core: world (%s): wx %s(%d) -> %s(%d) blend %.3f, time %.2f h, day %.2f | ours d %.2f haze %.2f | Fox light "
+            "dir y %.3f (elev %.1f deg), raw lum %.4g (%.4g %.4g %.4g), exposure %.4g | Fox fog [24] %.4g %.4g %.4g %.4g [25] %.4g "
+            "%.4g %.4g %.4g [26] %.4g %.4g %.4g %.4g [27] %.4g %.4g %.4g %.4g",
+            why, atmo_weather_name(s.weather[0]), s.weather[0], atmo_weather_name(s.weather[2]), s.weather[2], (double)s.blend,
+            (double)s.todHours, (double)s.day, (double)s.diffuse, (double)s.haze, (double)L[1],
+            (double)(asinf(L[1] < -1.0f ? -1.0f : (L[1] > 1.0f ? 1.0f : L[1])) * 57.29578f), (double)lum, (double)R[0],
+            (double)R[1], (double)R[2], (double)R[3], (double)f[0], (double)f[1], (double)f[2], (double)f[3], (double)f[4],
+            (double)f[5], (double)f[6], (double)f[7], (double)f[8], (double)f[9], (double)f[10], (double)f[11], (double)f[12],
+            (double)f[13], (double)f[14], (double)f[15]);
+    }
+    else
+    {
+        _snprintf_s(line, sizeof(line), _TRUNCATE,
+            "mgsvcs_core: world (%s): wx %s(%d) -> %s(%d) blend %.3f, time %.2f h, day %.2f | ours d %.2f haze %.2f | Fox light and "
+            "fog not read yet (the sky model pass has not run)",
+            why, atmo_weather_name(s.weather[0]), s.weather[0], atmo_weather_name(s.weather[2]), s.weather[2], (double)s.blend,
+            (double)s.todHours, (double)s.day, (double)s.diffuse, (double)s.haze);
+    }
+    log_core(line);
 }
 
 // Once per frame (immediate context, after a command list ran): read the game's weather, derive the state.
@@ -40,7 +71,7 @@ static void atmo_update(void)
     {
         const int* ids = (const int*)(w + kPhWeather);
         float b = *(const float*)(w + kPhWeatherBlend);
-        if (ids[0] >= 0 && ids[0] < 5 && ids[2] >= 0 && ids[2] < 5 && b == b)
+        if (atmo_wx_ok(ids[0]) && atmo_wx_ok(ids[2]) && b == b)   // 0..5 (S0: 5 = POURING accepted)
         {
             s.known = 1;
             s.weather[0] = ids[0];
@@ -57,7 +88,7 @@ static void atmo_update(void)
     float d = 0.0f;
     if (s.known)
     {
-        d = atmo_d_of(s.weather[0]) + (atmo_d_of(s.weather[2]) - atmo_d_of(s.weather[0])) * s.blend;
+        d = atmo_wx_mix(s, &AtmoWx::diffuse);
     }
     d = g_atmoOn ? (d < 0.0f ? 0.0f : (d > 1.0f ? 1.0f : d)) : 0.0f;
     s.diffuse = d;
@@ -68,7 +99,7 @@ static void atmo_update(void)
     s.haze = 1.0f;
     if (s.known)
     {
-        s.haze = g_atmoHazeOf[s.weather[0]] + (g_atmoHazeOf[s.weather[2]] - g_atmoHazeOf[s.weather[0]]) * s.blend;
+        s.haze = atmo_wx_mix(s, &AtmoWx::haze);
     }
     s.day = 1.0f;
     if (s.todHours >= 0.0f)
@@ -79,12 +110,25 @@ static void atmo_update(void)
         down = down < 0.0f ? 0.0f : (down > 1.0f ? 1.0f : down);
         s.day = up < down ? up : down;
     }
+    static DWORD lastStateLog = 0;
     if (s.known && (!g_atmo.known || s.weather[0] != g_atmo.weather[0] || s.weather[2] != g_atmo.weather[2]))
     {
         char line[200];
-        sprintf_s(line, sizeof(line), "mgsvcs_core: atmosphere: weather %s -> %s (blend %.2f), time %.2f h, diffuse %.2f",
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: atmosphere: weather %s -> %s (blend %.2f), time %.2f h, diffuse %.2f",
             atmo_weather_name(s.weather[0]), atmo_weather_name(s.weather[2]), (double)s.blend, (double)s.todHours, (double)d);
         log_core(line);
+        atmo_log_state(s, "change");
+        lastStateLog = now;
+    }
+    else if (s.known && s.weather[0] != s.weather[2] && s.blend > 0.0f && s.blend < 1.0f && now - lastStateLog >= 2000)
+    {
+        atmo_log_state(s, "blending");
+        lastStateLog = now;
+    }
+    else if (s.known && now - lastStateLog >= 60000)
+    {
+        atmo_log_state(s, "minute");
+        lastStateLog = now;
     }
     g_atmo = s;
 }
@@ -150,7 +194,7 @@ static int atmo_ensure(ID3D11Device* dev)
         const float zero[24 * 4] = {};
         D3D11_SUBRESOURCE_DATA init = { zero, 0, 0 };
         D3D11_BUFFER_DESC sd = {};
-        sd.ByteWidth = 16 * 16;
+        sd.ByteWidth = 24 * 16;   // the whole state (S0: rows 17..21 carry Fox's light and fog for the log)
         sd.Usage = D3D11_USAGE_STAGING;
         sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         D3D11_BUFFER_DESC cd = {};
@@ -199,7 +243,7 @@ static int atmo_sky_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* skyM
     {
         int a = g_atmo.weather[0];
         int b = g_atmo.weather[2];
-        haze = g_atmoHazeOf[a] + (g_atmoHazeOf[b] - g_atmoHazeOf[a]) * g_atmo.blend;
+        haze = atmo_wx_mix(g_atmo, &AtmoWx::haze);
         sand = (a == 3 ? 1.0f - g_atmo.blend : 0.0f) + (b == 3 ? g_atmo.blend : 0.0f);
     }
     const int sunOk = g_sunLightCopied && g_sunLightCopy != NULL;
@@ -291,10 +335,15 @@ static void atmo_readback(ID3D11DeviceContext* ctx)
         {
             const float* f = (const float*)m.pData;
             memcpy(g_atmoGain, f + 4 * 4, sizeof(g_atmoGain));
+            // world state S0 (log only): Fox's light direction [0], raw light colour + exposure [17], fog rows [18..21]
+            memcpy(g_atmoFox.lightDir, f + 0 * 4, sizeof(g_atmoFox.lightDir));
+            memcpy(g_atmoFox.lightRaw, f + 17 * 4, sizeof(g_atmoFox.lightRaw));
+            memcpy(g_atmoFox.fog, f + 18 * 4, sizeof(g_atmoFox.fog));
+            g_atmoFox.tick = now;
             ctx->Unmap(g_atmoStage, 0);
         }
     }
-    D3D11_BOX box = { 0, 0, 0, 16 * 16, 1, 1 };
+    D3D11_BOX box = { 0, 0, 0, 24 * 16, 1, 1 };
     ctx->CopySubresourceRegion(g_atmoStage, 0, 0, 0, 0, g_atmoStateBuf, 0, &box);
     copied = 1;
 }
@@ -576,11 +625,7 @@ static ID3D11PixelShader* skydome_bind(ID3D11DeviceContext* ctx, ID3D11PixelShad
     float ov = 0.0f;
     if (g_atmoSkyOvercast && g_atmo.known)
     {
-        int a = g_atmo.weather[0];
-        int b = g_atmo.weather[2];
-        float oa = a >= 0 && a < 5 ? g_atmoOvercastOf[a] : 0.0f;
-        float ob = b >= 0 && b < 5 ? g_atmoOvercastOf[b] : 0.0f;
-        ov = oa + (ob - oa) * g_atmo.blend;
+        ov = atmo_wx_mix(g_atmo, &AtmoWx::overcast);
     }
     float v[4] = { g_atmoDome, g_atmoColour, 0.0f, ov };
     ctx->UpdateSubresource(g_skyDomeCb, 0, NULL, v, 0, 0);
@@ -676,8 +721,8 @@ static int atmo_fog_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* dept
         int a = g_atmo.weather[0];
         int b = g_atmo.weather[2];
         float t = g_atmo.blend;
-        ground = (g_atmoFogGround[a] + (g_atmoFogGround[b] - g_atmoFogGround[a]) * t) * 1e-3f;
-        height = g_atmoFogHeight[a] + (g_atmoFogHeight[b] - g_atmoFogHeight[a]) * t;
+        ground = atmo_wx_mix(g_atmo, &AtmoWx::fogGround) * 1e-3f;
+        height = atmo_wx_mix(g_atmo, &AtmoWx::fogHeight);
         sand = (a == 3 ? 1.0f - t : 0.0f) + (b == 3 ? t : 0.0f);
     }
     float cb[16] = { g_atmoFogHaze * 1e-5f, g_atmo.haze, ground, height,

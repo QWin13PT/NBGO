@@ -26,14 +26,8 @@ static float g_cloudsPowder = 1.0f;       // dark rims away from the sun
 static float g_cloudsBright = 1.0f;       // overall brightness in Fox's units
 static float g_cloudsStep = 300.0f;       // longest march step (m): smaller = finer, slower
 static float g_cloudsFresh = 0.35f;       // share of a new sample taken by its pixel (lower = smoother, slower to react)
-// per Fox weather id (clear, cloudy, rain, sandstorm, fog): coverage, type (0 stratus .. 1 cumulonimbus), wetness, cirrus, base (m)
-static float g_cloudsWx[5][5] = {
-    { 0.32f, 0.55f, 0.00f, 0.70f, 1500.0f },
-    { 0.62f, 0.65f, 0.25f, 0.40f, 1400.0f },
-    { 0.97f, 0.40f, 0.90f, 0.00f, 900.0f },
-    { 0.35f, 0.45f, 0.00f, 0.30f, 1800.0f },
-    { 0.75f, 0.15f, 0.30f, 0.00f, 500.0f },
-};
+// per Fox weather id: coverage, type (0 stratus .. 1 cumulonimbus), wetness, cirrus, base (m) = g_atmoWx[id].cloud
+// (mgsvcs_lightmodel.h: the one weather table of world state S0, same values as this file's table before)
 
 static ID3D11PixelShader* g_cloudFoxPs[16] = {};   // Fox's cloud layer shaders (skipped while ours draws)
 static int g_cloudFoxPsN = 0;
@@ -331,13 +325,13 @@ static void clouds_weather(float out[5])
     float t = 0.0f;
     if (g_atmo.known)
     {
-        a = g_atmo.weather[0] >= 0 && g_atmo.weather[0] < 5 ? g_atmo.weather[0] : 0;
-        b = g_atmo.weather[2] >= 0 && g_atmo.weather[2] < 5 ? g_atmo.weather[2] : a;
+        a = atmo_wx_ok(g_atmo.weather[0]) ? g_atmo.weather[0] : 0;
+        b = atmo_wx_ok(g_atmo.weather[2]) ? g_atmo.weather[2] : a;
         t = g_atmo.blend < 0.0f ? 0.0f : (g_atmo.blend > 1.0f ? 1.0f : g_atmo.blend);
     }
     for (int k = 0; k < 5; ++k)
     {
-        out[k] = g_cloudsWx[a][k] + (g_cloudsWx[b][k] - g_cloudsWx[a][k]) * t;
+        out[k] = g_atmoWx[a].cloud[k] + (g_atmoWx[b].cloud[k] - g_atmoWx[a].cloud[k]) * t;
     }
 }
 
