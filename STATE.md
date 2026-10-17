@@ -38,6 +38,7 @@ Status: **DONE** (human verified, closed) · **PROVISIONAL** (works, may be repl
 | Soft sun shadows + light shafts (ADR-0032/0034) | PROVISIONAL | Work in game (2026-10-08). Keep, absorb or replace: decided by the lighting rework |
 | Volumetric clouds C2 (ADR-0030) | WIP | Human 2026-10-14: "glowing white blobs". Fix the look (shading, dark bases) inside A3 before anything uses clouds |
 | Atmosphere state, plan C | PARKED | After Lighting v1 ("A before C", human 2026-10-14) |
+| World state design (ADR-0044 amendment 2026-10-17, `analysis/world_state_research.md`) | WIP (design accepted, nothing built) | Human: GAME look default, no cost cap yet, Africa rain + overcast first. S0 world state v0 + S1 anchor inside A2, then S2 rain combine copy; recon R3 + R4 (rain combine, distant sun) running in their own session |
 | Sky (Phase 6 recon, sky dome copy) | PARKED | Folds into A3 (model sky -> sky light) |
 | Materials / BRDF | PARKED | Needs a character capture + lamp pass read; after Lighting v1 |
 | Unified lighting U1 (ADR-0040) | CLOSED | Replaced by ADR-0044. The reference renderer + scores (`tools/ref_run.py`) stay in use |
