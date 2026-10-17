@@ -57,7 +57,7 @@ static float g_gSoftExtra[256] = {};  // further indices from the INI list (0 = 
 static float g_gSoftRoad = 0.0f;      // softness where Fox painted a terrain decal (roads, paths, pads: amendment 2)
 // Real depth (amendment 4): Fox's terrain patches near the camera tessellated where they hold a print. Off by default
 // (one new layer at a time); the decal keeps the normals, its parallax steps are skipped while this is live.
-static int g_gTess = 0;               // [ground] tessellation
+static int g_gTess = 1;               // [ground] tessellation (on by default since 2026-10-17, human; verified in game)
 static float g_gTessEdge = 0.04f;     // [ground] tess_edge: target edge length of the split triangles (m)
 // Grass that bends and stays flattened (ADR-0051): Fox's grass VS swapped for our port + a bend from the trample field
 // of the contact map. Off by default (one new layer at a time).
@@ -68,7 +68,7 @@ static float g_gGrassRecover = 30.0f; // [ground] grass_recover: s for flattened
 // Ground types from Fox's terrain layers (amendment 5): softness per layer of each map's atlas instead of the coarse
 // G-buffer class; +2 marks mud (deeper, darker prints). Labels from the atlas tiles (FINDINGS "Terrain layers").
 // Off by default (one layer at a time); rock models keep their class either way (the shader checks the class).
-static int g_gLayers = 0;             // [ground] terrain_layers
+static int g_gLayers = 1;             // [ground] terrain_layers (on by default since 2026-10-17, human)
 static float g_gLayerAfgh[16] = { 0.9f, 1.0f, 0.9f, 0.05f, 1.0f, 0.8f, 0.0f, 0.4f, 0.4f, 1.0f, 0.8f, 0.15f, 0.8f, 0.7f, 0.9f, 0.0f };
 //   0 sandy gravel, 1 sand, 2 sand + pebbles, 3 bare rock, 4 rippled sand, 5 gravelly sand, 6 rock slab, 7-8 grass,
 //   9 plain sand, 10 dusty dirt, 11 stones, 12 dusty dirt, 13 dark dirt + stones, 14 dark soil

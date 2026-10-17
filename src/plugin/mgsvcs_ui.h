@@ -581,10 +581,39 @@ static UiRow g_uiSystemRows[] = {
 };
 
 static UiPage g_uiPages[] = {
+// WORLD (2026-10-17, human: footprints in the menu with real depth on or off; ADR-0043)
+static UiRow g_uiWorldRows[] = {
+    { NULL, "Footprints",
+        "Everything that moves presses the soft ground it touches: boots, hooves, tyres, a body lying in the dirt. The "
+        "prints stay where they were made and fade slowly; sand and mud take deep prints, rock and roads none.", "low",
+        kUiOffOn, 2, 1,
+        [](void) -> int { return ground_armed(); },
+        [](void) -> int { return g_groundOn ? 1 : 0; },
+        [](int v) {
+            g_groundOn = v ? 1 : 0;
+            ini_set_int("ground", "footprints", g_groundOn);   // the footprints' own saved switch ([ground] footprints)
+        },
+        [](void) -> const char* { return g_gFailed ? "The footprints failed to start (see mgsvcs_core.log)." : nullptr; },
+        NULL, NULL, 1, "FOOTPRINTS" },
+    { NULL, "Real depth",
+        "On: the ground itself is reshaped where there are prints, so they have real depth, cast shadows and Snake's feet "
+        "sink in. Off: the prints are painted into the ground's shading only (lighter on the graphics card).", "low",
+        kUiOffOn, 2, 1,
+        [](void) -> int { return ground_armed() && !g_gTessFailed; },
+        [](void) -> int { return g_gTess ? 1 : 0; },
+        [](int v) {
+            g_gTess = v ? 1 : 0;
+            ini_set_int("ground", "tessellation", g_gTess);
+        },
+        NULL, NULL, NULL, 1, NULL,
+        [](void) -> int { return g_groundOn ? 1 : 0; }, 24.0f },
+};
+
     { "LIGHT", "LIGHTING", 1, 1, g_uiLightRows, UI_N(g_uiLightRows), g_uiLightAdv, UI_N(g_uiLightAdv) },
     { "ATMOSPHERE", "ATMOSPHERE", 1, 1, g_uiAtmoRows, UI_N(g_uiAtmoRows), g_uiAtmoAdv, UI_N(g_uiAtmoAdv) },
     { "WATER", "WATER", 0, 1, g_uiWaterRows, UI_N(g_uiWaterRows), NULL, 0 },
     { "IMAGE", "IMAGE", 1, 1, g_uiImageRows, UI_N(g_uiImageRows), g_uiImageAdv, UI_N(g_uiImageAdv) },
+    { "WORLD", "WORLD", 0, 1, g_uiWorldRows, UI_N(g_uiWorldRows), NULL, 0 },
     { "GAMEPLAY", "GAMEPLAY", 0, 1, g_uiGameplayRows, UI_N(g_uiGameplayRows), g_uiGameplayAdv, UI_N(g_uiGameplayAdv) },
     { "SYSTEM", "SYSTEM", 0, 0, g_uiSystemRows, UI_N(g_uiSystemRows), NULL, 0 },
 };
