@@ -158,7 +158,8 @@ static ID3D11VertexShader* g_waterRiverVs[2] = { NULL, NULL };
 // there were drawn by the 5ef3 build and a VS build we did not know, so river v3 never saw them. Other builds are recognised by the
 // code hash (FNV-1a of the SHEX / SHDR chunk), which every build shares; surface or overlay is then told by the pixel shader.
 static const uint64_t kWaterRiverVsCode = 0xcbbb5b0329c299a4ULL;                   // 92210d and 7764cb (computed from the captures)
-static ID3D11VertexShader* g_waterRiverVsOther[4] = { NULL, NULL, NULL, NULL };   // other builds of the river VS
+static const int kWaterRiverVsOther = 16;   // the game has at least 6 other builds (log 2026-10-17)
+static ID3D11VertexShader* g_waterRiverVsOther[kWaterRiverVsOther] = {};   // other builds of the river VS
 // Fox's river MODELS (Prim_TppRiverModelShHnmRpl, human 2026-10-16: "that water is not affected by our water system"; captures
 // africa_water*.rdc): rivers / ponds shipped as model meshes, drawn by their own VS / PS. Same vertex format as the tiled river.
 static const uint64_t kWaterRiverModelVsHash[2] = { 0x1873e63ed65651bbULL, 0x9883214591bdf719ULL };
@@ -1055,7 +1056,7 @@ static int water_fox_ps_slot(const void* ps)
 // Another build of the river VS (not the two known by their file hash).
 static int water_is_river_vs_other(const void* vs)
 {
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < kWaterRiverVsOther; ++i)
     {
         if (vs != NULL && vs == g_waterRiverVsOther[i])
         {
@@ -2428,7 +2429,7 @@ static void water_on_create_vs(const void* bytecode, SIZE_T length, ID3D11Vertex
         // another build of the river VS (same code, other debug info): a river draw whatever its file hash
         AcquireSRWLockExclusive(&g_waterLock);
         int stored = 0;
-        for (int i = 0; i < 4 && !stored; ++i)
+        for (int i = 0; i < kWaterRiverVsOther && !stored; ++i)
         {
             if (g_waterRiverVsOther[i] == vs)
             {
