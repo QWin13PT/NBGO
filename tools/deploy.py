@@ -257,9 +257,7 @@ MENU_SAVED_KEYS = {
         "hitmarker", "hitmarker_size", "hitmarker_opacity",
         # Ridgeback side project (GAMEPLAY page, BUDDY section)
         "buddy_dog",
-        # ADR-0048 / 0049 hair (IMAGE page, HAIR section)
-        "soft_hair", "hair_shading", "hair_glow", "hair_softness", "hair_cut", "hair_highlight", "hair_second",
-        "hair_glow_strength", "hair_glow_width", "hair_strands",
+        # ADR-0048 / 0049 / 0052 hair: archived 2026-10-17 (out of the end-user menu, so no saved keys)
     )},
     ("core", "status_hud"),
     # motorcycle side project: the bike menu saves to [bike] as it changes (src/plugin/mgsvcs_bike.h bike_check / bike_slider)

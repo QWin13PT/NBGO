@@ -4,6 +4,34 @@ Architecture Decision Records. Newest first.
 
 ---
 
+## ADR-0052 — Strand hair in game: lit strands written into Fox's light buffers right before its lighting combine
+
+**Status:** archived 2026-10-17 (amendment 2), with ADR-0048 / 0049: [hair] enable = 0, developer tools > Hair (archived) only. Built 2026-10-16 (human: "go, do the in-game version").
+**Date:** 2026-10-16
+**Phase:** side project "Snake's hair" (analysis/hair_strands_plan.md phase 2), after ADR-0048 / 0049
+
+### Context
+
+Phase 1 (debug lines, passed in game) grows a groom from Snake's hair cards. The lit look was built offline (tests/hair_strands_gpu_check.py: hair_strands.hlsl on captures, calibrated against the game's own hair in real sun). Recon (bike_turn, 2026-10-16): Fox's lighting combine (b94d5406d4afc98b, DR_VolFog_TppTonemap_ps) also fogs and tonemaps (output 8-bit), its inputs are albedo t8, diffuse light t9, specular light t10 (both R16G16B16A16, the sun pass's two targets) and depth t11. The plan's H5 (a hook inside our combine copy, the lighting session's file) would only work while that copy is live.
+
+### Decision
+
+1. Characters, not Snake only: every fox3ddf_hair_ps draw belongs to the character whose hair texture (t0) it reads; its draws are learnt over 3 frames, then streamed out into its own region of one buffer (4 characters x 4096 triangles), read back, baked (hair types from the painted length; Snake's known meshes keep their exact tables). A new draw (another mesh) relearns.
+2. In STRANDS mode the cards stay out of the G-buffer (still in the shadow pass) while the strands are drawn.
+3. At Fox's first sun draw of a frame: the diffuse light buffer is copied (light before the sun) and cPSScene rows 0-23 / cPSLight rows 0-8 are copied (their bound ranges) for the sun's direction and colour.
+4. Right before Fox's combine: per character cs_points, deep opacity map, lit strands into an HDR target, the hair's opacity at the surface; then ps_compose writes into Fox's own light buffers: diffuse = (ambient x occlusion + sun x hair shadow) x uncovered share, specular = specular x hair shadow x uncovered share + the strands' light. Fox's combine (or our copy of it) then fogs, exposes, tonemaps and grades the hair like everything else; no change to the lighting session's shaders.
+5. Sculpted hair (ADR-less offline work: hair modelled into a head mesh) stays offline: the texture detector also fires on Snake's stubble and on clothing drawn with the skin shader.
+
+### Consequences
+
+Every effect after the combine sees the hair; fog on the strands is Fox's. Cost ~3 ms per close-up character (no level of detail yet: performance after the look, human 2026-10-12). Strands have no object velocity of their own (the skin under them moves the same way). Card shadows from Fox's shadow map and our hair shadow both darken the scalp (watch for too dark). Verification offline: hair_strands_emu runs the same shaders incl. ps_compose on materials-frame2406.
+
+**Amendment (2026-10-17, first human test: "working, but the colour is wrong, Snake shows as blond; too few lines, parts of scalp without hair", screenshots in the ACC interior):** the log shows everything ran (Snake's known mesh, 59,998 strands baked in 4.5 s, lit pass at 2560x1440, ~1.05 M segments). Cause: with the cards left out, the scalp shows between strands, and strands more than 1.5 cm from the skin took the sun by their own normal (no world shadow: the hull's shade did not reach them) -> golden. Fix (built, deployed when the game is closed): `[hair] strand_undercoat = 1` (default): the game's hair cards stay drawn under the strands - full coverage, and each strand's ambient / sun at its root then come from the lit card (the game's own light and shade); depth tolerance 2 cm (strands under the outer card still show); light-through (TT) also gated by the sun at the root. Offline `--undercoat`: `undercoat_compare.png`. Open: Fox's shadow-map lookup for strands far from any surface (the lighting session's cascade code).
+
+**Amendment 2 (2026-10-17, human after the helicopter retest: "that's not working properly. Let's archive everything hair related and commit for now"):** the second test (helicopter) showed no difference between OFF and STRANDS: the ACC frame has no Fox sun pass and the lit pass waited for one (log: shaders ready, never "lit strands drawn"). A no-sun fallback was added (the combine's own t9 / t10 as the light; `hs_light_at_combine`) but not tested. Archived with soft edges / highlights / glow (ADR-0048 / 0049): the end-user menu's HAIR rows and their saved [ui] keys are gone, `[hair] enable = 0` by default (no hair hook installed), every switch kept in the developer tools section "Hair (archived)" (mgsvcs_hairgroom.h `hair_menu_section`, needs enable = 1 and a restart). Nothing removed: code, shaders, offline tools and the plan stay. Open when it comes back: the look outdoors (blond, scalp), interiors (no-sun path untested), sculpted hair, LOD.
+
+---
+
 ## ADR-0051 — Grass that bends and stays flattened: Fox's grass vertex shader ported, bent by the footprint contact map
 
 **Status:** ARCHIVED 2026-10-17 (human: still not working after amendment 1; "remove that functionality for now"): off, menu entry in a collapsed 'Archived' node, code kept. Was: accepted, built + deployed 2026-10-16 (human: "do the 3" = grass from the footprints follow-ups), off by default, untested in game

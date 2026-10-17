@@ -16,6 +16,56 @@ once at load instead of lifting painted strands, and it needs a per-asset hair-t
 as our own data (the prototype reads the types from this frame's pixel regions). ~29k strands, mean 28 mm: cheaper than the
 benchmarked 75k-strand set. Binding: roots to the card / head triangles as in H1.
 
+## In game (2026-10-16, human: "go, do the in-game version"): ADR-0052, deployed ~18:35, untested
+
+Recon (bike_turn): the combine (b94d5406d4afc98b) also fogs and tonemaps (8-bit out); its inputs t8 albedo, t9 diffuse light,
+t10 specular light (= the sun pass's RT0 / RT1, R16G16B16A16), t11 depth. So the strands go INTO Fox's light buffers right
+before the combine (ps_compose) - no change to the lighting session's combine copy. `mgsvcs_hairgroom.h` rewritten:
+characters keyed by their hair texture (t0), draws learnt over 3 frames, own stream-out region (4 x 4096 triangles), bake per
+character (painted-length types; Snake's known meshes keep their tables), relearn on a new draw; LINES / LINES ONLY at the
+blit as before; STRANDS (mode 3): cards out of the G-buffer, `hair_strands_before_draw` (core HookDraw, after
+gi_note_sun_draw) copies the light before the sun + the sun's cb ranges at Fox's first sun draw, and at the combine runs
+points / deep opacity / strands / skin opacity per character, then ps_compose into Fox's Ld / Ls. Shader changes: SO region
+base (g_n.w / g_hg.z), sun from the copies (b10 / b11, g_k4.w), cs_skin adds up, vs_full + ps_compose, point word masked in
+cs_place. Offline: `hair_strands_emu` runs ps_compose on materials-frame2406 (`_compose.png`; the difference to the lab
+composite is the fitted tone curve's baseline, not the compose). Not in game yet: sculpted hair (detector also fires on
+Snake's stubble and on clothes drawn with the skin shader: bike_turn textures, `skin_hair_maps_bike.png`), LOD.
+
+Human tests 2026-10-17: (1) outdoors (Afghanistan): strands drawn, but the hair read blond and the scalp showed ->
+`[hair] strand_undercoat = 1` (the game's cards stay drawn under the strands; depth tolerance 2 cm; TT gated by the root's
+sun). (2) in the helicopter: OFF and STRANDS looked the same. Log: "lit strand shaders ready" but never "lit strands
+drawn", status "in view" - the ACC frame has **no Fox sun pass**, and the strands waited for it (with the undercoat the
+cards stay, so it looked exactly like OFF). Fix: in a frame without a sun pass the combine's own t9 / t10 are the light
+inputs and targets (`hs_light_at_combine`), all of t9 is the strands' ambient (lamps included), g_k4.w = 0 = no sun.
+Log line "a frame without Fox's sun pass". Deployed 2026-10-17, untested.
+
+**ARCHIVED 2026-10-17** (human: "that's not working properly. Let's archive everything hair related and commit for now"; ADR-0052 amendment 2): `[hair] enable = 0`, end-user HAIR rows gone, everything in developer tools > Hair (archived). To pick it up again: set enable = 1, restart, test outdoors in sun first (the no-sun fallback is untested), then the open list above (colour, scalp, sculpted hair, LOD).
+
+## Sculpted hair (2026-10-16, human: "go, do the sculpted hair next")
+
+Ocelot's hairstyle is part of his head mesh (skin shader, FINDINGS). Offline, character-independent:
+- **Where the hair is:** `hg_surface_hair_map` (bake header) on the head's colour texture: fine detail (luminance minus a
+  2-texel blur), its structure-tensor coherence (sigma 5) x detail energy x colour distance from the skin's (the median
+  colour of detailed but not stroke-like texels), blurred, > 0.18; at quarter resolution: opening (thin outlines go),
+  connected areas larger than 0.4 % of the texture and 15 % of the largest, closing. Ocelot: 21.7 % of the texture (crown +
+  both sides; face, lips, ears, island borders out). Prototype: scratchpad `hair_mask_proto2.py`.
+- **Strands:** `hg_bake(..., strokes)` with HgParams surface = 1 on the head mesh (export kind `_head`, any post-VS layout:
+  the emulator reads it from the export's description): roots on the surface well inside the hair (blurred mask >= 0.95),
+  every strand traces the painted strokes across the surface at its own height (0 .. 2.5 mm) and ends at 55-100 % of
+  where they end; locks / bundles as on cards; no root-plane clamp (a head curves away). The game's hair shell stays drawn
+  under the strands. Ocelot: 1049 head triangles, ~40k surface strands + 60k from his loose-strand cards, bake 3 s.
+- **Shader:** g_strand.w bit 2 = sculpted (colour from the head texture at mip 3: its painted shading / grooves averaged
+  out; no shift / shine maps), lock bits 3-31. Surface strands add only 10 % to the deep opacity map (the game already
+  shadows the shell; their dense 2.5 mm layer otherwise blacked everything out). **All strands now take their ambient and
+  "sun on the skin" from the pixel under their root** (vs_strand, frame without the cards), not from the pixel behind
+  them: strands past the head's outline were lit by the sky's empty light buffer (dark outlines; also in the lab).
+- Diagnostics: shader debug terms 6 (strand colour), 7 (self-shadow), 8 (macro gate / root sun); scratchpad
+  `debug_inputs.py` renders them.
+- Result `strands_dof_cut_frame6131_game_gpu_surf3.png`: swept-back strands with locks over his whole hair, hair-area
+  luminance game 0.516 / ours 0.494. Open: the crown reads a little flat and bright (backlit glow on the weakly shadowed
+  surface layer), the top outline sits a little high (2.5 mm lift + lock tips). Cost at 2560x1440, ~100k strands: 9.5 ms
+  (GPU) - LOD needed before the game.
+
 ## Brightness calibration (2026-10-16, human: "yes")
 
 `hair_strands_gpu_check.py --terms` renders each light term alone (`hair_strands.hlsl` g_k4.y) and compares its mean

@@ -1783,6 +1783,11 @@ static void menu_draw_ui(void)
         bike_menu_section();
     }
 
+    if (ImGui::CollapsingHeader("Hair (archived)"))
+    {
+        hair_menu_section();   // ADR-0048 / 0049 / 0052, archived 2026-10-17 (mgsvcs_hairgroom.h)
+    }
+
     ImGui::SeparatorText("WATER");
 
     if (ImGui::CollapsingHeader("Water", ImGuiTreeNodeFlags_DefaultOpen))

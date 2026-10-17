@@ -11,13 +11,17 @@
 //                       hair's opacity in 8 slabs behind it (two RGBA targets)
 //   vs_strand + ps_strand   the strands as camera-facing ribbons, lit (Kajiya diffuse, R / TRT / TT lobes, multiple
 //                       scattering, deep-opacity self-shadow, the frame's ambient), premultiplied HDR colour + coverage
-//   cs_skin             the hair's opacity between every pixel of the frame and the sun (the skin under the hair darkens)
+//   cs_skin             the hair's opacity between every pixel of the frame and the sun (the skin under the hair darkens),
+//                       added to what earlier characters left there
+//   vs_full + ps_compose   in game, right before Fox's lighting combine (which also fogs and tonemaps): the strands into its
+//                       two light inputs - diffuse light x (what the hair leaves uncovered), with the hair's shadow and
+//                       occlusion on the surface under it; specular light + the strands' own light
 // Colour units: the light buffers' (albedo x diffuse light + specular light), before fog / exposure / tone.
 
 // ---------------------------------------------------------------- settings
 cbuffer cHairStrands : register(b13)
 {
-    uint4 g_n;        // x strand points, y card triangles, z segments drawn, w -
+    uint4 g_n;        // x strand points, y card triangles, z segments drawn, w the character's first triangle in g_so
     float4 g_scr;     // x target width, y target height, z 1 / width, w 1 / height
     float4 g_sun;     // xyz toward the sun (view space, unit), w -
     float4 g_sunRgb;  // rgb sun light (light-buffer units), w its luminance
@@ -28,8 +32,34 @@ cbuffer cHairStrands : register(b13)
                       // z tip width (share of the root's), w lock-to-lock colour variation
     float4 g_k4;      // x the hair texture's own mean shine mask (srm.x over painted hair; measured per character),
                       // y debug: 0 everything, 1 ambient, 2 sun diffuse, 3 shine (R + TRT), 4 light through (TT),
-                      // 5 multiple scattering; z -, w -
+                      // 5 multiple scattering; z mip of the head texture sculpted-hair strands take their colour
+                      // from (its painted shading and grooves averaged out); w 1: the sun from the game's own constants
+                      // (copied at its sun pass, b10 / b11) instead of g_sun / g_sunRgb
+    float4 g_k5;      // x the hair's shadow on the surface under it (share of the self-shadow density), y the hair's
+                      // occlusion of it (ambient), z -, w -
 };
+
+// the game's sun, copied at Fox's sun pass (sun_light_ps.hlsl reads the same: cPSScene row 23 .z x cPSLight colour)
+cbuffer cSunScene : register(b10)
+{
+    float4 g_sceneCopy[24];
+};
+cbuffer cSunLight : register(b11)
+{
+    float4 g_lightCopy[9];   // [0] toward the sun (view space), [1] colour
+};
+
+float3 SunDir() { return normalize(g_k4.w > 0.5 ? g_lightCopy[0].xyz : g_sun.xyz); }
+
+float4 SunRgbLum()   // rgb, luminance
+{
+    if (g_k4.w > 0.5)
+    {
+        float3 c = g_sceneCopy[23].z * g_lightCopy[1].xyz;
+        return float4(c, dot(c, float3(0.2126, 0.7152, 0.0722)));
+    }
+    return g_sunRgb;
+}
 
 static const uint kSoFloats = 23;           // hair_groom.hlsl SoVertex
 static const uint kStrandBits = 17;         // point w: strand index (17 bits) | strand parameter (15 bits)
@@ -54,6 +84,8 @@ static const float kTtGain = 1.2;
 static const float kPi = 3.14159265;
 static const float kAlbedoVary = 0.15;      // per-strand albedo 0.925 .. 1.075 (on top of the lock's, g_k3.w)
 static const float kLockGlint = 0.7;        // share of the shine tilt shared by a whole lock (bands of shine per lock)
+static const float kSurfaceShadowShare = 0.1;   // sculpted-hair strands' share in the deep opacity map: the game's
+                                                // shadow on its hair shell already counts (the root's sun, gate)
 static const float kSkinGateGain = 2.5;     // skin sun term -> 0..1 gate
 static const float kSkinGateBias = 0.1;
 static const float kAoShadow = 0.25;        // ambient occlusion uses a quarter of the sun's self-shadow density
@@ -66,12 +98,14 @@ static const float kSlab[8] = { 0.0015, 0.003, 0.0045, 0.00675, 0.010, 0.015, 0.
 // ---------------------------------------------------------------- shared inputs
 Buffer<float> g_so : register(t4);                   // this frame's hair cards (hair_groom.hlsl gs_so)
 StructuredBuffer<uint4> g_strand : register(t3);     // x root triangle, y b1, z b2 (asuint), w hair type (bits 0-1: 0 scalp,
-                                                     // 1 beard, 2 sideburn) | lock (bits 2-31)
+                                                     // 1 beard, 2 sideburn) | bit 2: sculpted hair (colour from the
+                                                     // head's texture) | lock (bits 3-31)
 
-float3 SoPos(uint t, uint k) { uint b = (t * 3 + k) * kSoFloats; return float3(g_so[b], g_so[b + 1], g_so[b + 2]); }
-float2 SoUv(uint t, uint k) { uint b = (t * 3 + k) * kSoFloats + 3; return float2(g_so[b], g_so[b + 1]); }
-float3 SoNrm(uint t, uint k) { uint b = (t * 3 + k) * kSoFloats + 5; return float3(g_so[b], g_so[b + 1], g_so[b + 2]); }
-float4 SoRow(uint r) { uint b = 11 + r * 4; return float4(g_so[b], g_so[b + 1], g_so[b + 2], g_so[b + 3]); }
+// t = the character's own triangle; its cards start at triangle g_n.w of the shared stream-out buffer
+float3 SoPos(uint t, uint k) { uint b = ((g_n.w + t) * 3 + k) * kSoFloats; return float3(g_so[b], g_so[b + 1], g_so[b + 2]); }
+float2 SoUv(uint t, uint k) { uint b = ((g_n.w + t) * 3 + k) * kSoFloats + 3; return float2(g_so[b], g_so[b + 1]); }
+float3 SoNrm(uint t, uint k) { uint b = ((g_n.w + t) * 3 + k) * kSoFloats + 5; return float3(g_so[b], g_so[b + 1], g_so[b + 2]); }
+float4 SoRow(uint r) { uint b = g_n.w * 3 * kSoFloats + 11 + r * 4; return float4(g_so[b], g_so[b + 1], g_so[b + 2], g_so[b + 3]); }
 
 // the bake's frame of a root triangle (mgsvcs_hairgroom_bake.h hg_frame): t along edge 0 -> 1, n = face normal turned to
 // the cards' normals, b = n x t
@@ -119,7 +153,7 @@ Texture2D<float4> g_domB : register(t13);            // slabs 4-7
 
 void LightBasis(out float3 ax, out float3 ay, out float3 lz)
 {
-    lz = normalize(g_sun.xyz);
+    lz = SunDir();
     ax = normalize(abs(lz.y) < 0.9 ? cross(lz, float3(0, 1, 0)) : cross(lz, float3(1, 0, 0)));
     ay = cross(lz, ax);
 }
@@ -263,6 +297,10 @@ DomV vs_dom(uint vid : SV_VertexID)
     o.pos = float4(l.x * 2.0 - 1.0, 1.0 - l.y * 2.0, 0.5, 1.0);
     o.d = l.z;
     o.contrib = StrandOpacity(t, st.w & 3u) * length(Bq - A) / frags;
+    if ((st.w >> 2) & 1u)
+    {
+        o.contrib *= kSurfaceShadowShare;   // sculpted hair: the game already shadows the hair shell under it
+    }
     return o;
 }
 
@@ -306,6 +344,7 @@ Texture2D<float4> g_shiftTex : register(t9);         // x: shine shift along the
 Texture2D<float> g_depth : register(t10);            // the frame's depth without the hair cards
 Texture2D<float4> g_ambient : register(t14);         // light-diffuse buffer before the sun (sky, probes, lamps)
 Texture2D<float4> g_lightD : register(t15);          // light-diffuse buffer after the sun (the skin's sun term, with Fox's shadows)
+Texture2D<float4> g_headTex : register(t16);         // sculpted hair: the head's colour texture (hair painted into it)
 SamplerState g_linear : register(s0);
 
 struct StrandV
@@ -320,7 +359,10 @@ struct StrandV
     nointerpolation uint strand : TEXCOORD6;
     nointerpolation uint type : TEXCOORD7;
     nointerpolation uint lock : TEXCOORD9;
+    nointerpolation uint surface : TEXCOORD10;
     float peak : TEXCOORD8;                           // coverage at the ribbon's centre line
+    nointerpolation float3 rootAmb : TEXCOORD11;      // the frame's light where the strand's root is (not behind the
+    nointerpolation float rootSun : TEXCOORD12;       // strand: past the head's outline that is the sky, unlit)
 };
 
 StrandV vs_strand(uint vid : SV_VertexID)
@@ -363,8 +405,16 @@ StrandV vs_strand(uint vid : SV_VertexID)
     o.uv = SoUv(tri, 0) + (SoUv(tri, 1) - SoUv(tri, 0)) * bary.x + (SoUv(tri, 2) - SoUv(tri, 0)) * bary.y;
     o.strand = sid;
     o.type = st.w & 3u;
-    o.lock = st.w >> 2;
+    o.surface = (st.w >> 2) & 1u;
+    o.lock = st.w >> 3;
     o.peak = min(wpx / halfE, 1.0);                        // tent profile: integral across = the hair's width
+    // the surface the strand grows from, as the frame lights it (without the hair cards): ambient and the sun's share
+    float4 rc = float4(p0 + e1 * bary.x + e2 * bary.y, 1.0);
+    float4 rclip = float4(dot(SoRow(0), rc), dot(SoRow(1), rc), dot(SoRow(2), rc), rc.z);
+    float2 rndc = rclip.xy / max(rclip.w, 1e-4);
+    int2 rpx = clamp(int2((rndc.x * 0.5 + 0.5) * g_scr.x, (0.5 - rndc.y * 0.5) * g_scr.y), int2(0, 0), int2(g_scr.xy) - 1);
+    o.rootAmb = g_ambient.Load(int3(rpx, 0)).rgb;
+    o.rootSun = dot(max(g_lightD.Load(int3(rpx, 0)).rgb - o.rootAmb, 0.0), kLum) / max(SunRgbLum().w, 1e-6);
     return o;
 }
 
@@ -391,14 +441,23 @@ float4 ps_strand(StrandV i) : SV_Target
     {
         discard;
     }
-    float3 L = normalize(g_sun.xyz);
+    float3 L = SunDir();
     float3 P = i.view, T = i.tangent, N = i.normal;
     float3 V = -normalize(P);
     float3 H = normalize(L + V);
     float rnd = Rand01(i.strand, 0u), rnd2 = Rand01(i.strand, 1u);
-    float3 albedo = g_hairTex.SampleLevel(g_linear, i.uv, 0).rgb;
-    float shift = g_shiftTex.SampleLevel(g_linear, i.uv, 0).x * 2.0 - 1.0;
-    float specMask = clamp(g_srmTex.SampleLevel(g_linear, i.uv, 0).x / max(g_k4.x, 1e-3), 0.0, 2.0);   // relative to its mean
+    float3 albedo;
+    float shift = 0.0, specMask = 1.0;   // sculpted hair has no shift / shine maps of its own
+    if (i.surface)
+    {
+        albedo = g_headTex.SampleLevel(g_linear, i.uv, g_k4.z).rgb;
+    }
+    else
+    {
+        albedo = g_hairTex.SampleLevel(g_linear, i.uv, 0).rgb;
+        shift = g_shiftTex.SampleLevel(g_linear, i.uv, 0).x * 2.0 - 1.0;
+        specMask = clamp(g_srmTex.SampleLevel(g_linear, i.uv, 0).x / max(g_k4.x, 1e-3), 0.0, 2.0);   // relative to its mean
+    }
     float rndLock = Rand01(i.lock, 2u), rndLock2 = Rand01(i.lock, 3u);
     albedo *= (1.0 - 0.5 * g_k3.w) + g_k3.w * rndLock;               // each lock its own shade
     albedo *= (1.0 - 0.5 * kAlbedoVary) + kAlbedoVary * rnd;
@@ -422,16 +481,17 @@ float4 ps_strand(StrandV i) : SV_Target
     float3 TT = mTt * nTt * sqrt(saturate(albedo)) * kTtGain;
     float opFront = OpacityToSun(P);
     float shadow = exp(-g_k0.y * opFront);
-    float3 amb = g_ambient.Load(int3(px, 0)).rgb;
+    float3 amb = i.rootAmb;
     float ao = (1.0 - g_k0.z) + g_k0.z * exp(-kAoShadow * g_k0.y * opFront);
     // macro shadowing (the head, the world): the skin right under the strand lit by the sun or not; hair hanging free
     // takes its own card normal instead
-    float sunSkin = dot(max(g_lightD.Load(int3(px, 0)).rgb - amb, 0.0), kLum) / max(g_sunRgb.w, 1e-6);
+    float sunSkin = i.rootSun;
     float gateSkin = saturate(sunSkin * kSkinGateGain + kSkinGateBias);
     float nearSkin = saturate(1.0 - (zbg - P.z) / g_k3.x);
     float gate = nearSkin * gateSkin + (1.0 - nearSkin) * saturate(nl * 0.5 + 0.5);
     float ttGate = (1.0 - nearSkin) * saturate(1.0 + nl * 1.5) + nearSkin * saturate(1.0 + nl * 3.0);
-    float3 sun = g_sunRgb.rgb;
+    ttGate *= lerp(1.0, gateSkin, nearSkin);   // no light through hair whose surface the sun does not reach (in shade)
+    float3 sun = SunRgbLum().rgb;
     float3 ms = g_k1.z * albedo * sun * max(gate, 0.5 * ttGate * back) * exp(-kMsShadow * g_k0.y * opFront);
     float3 cAmb = albedo * amb * ao;
     float3 cSun = albedo * sun * diffuse * shadow * gate;
@@ -440,12 +500,15 @@ float4 ps_strand(StrandV i) : SV_Target
     float3 C = cAmb + cSun + ms + cShine + cTt;
     int term = (int)g_k4.y;
     C = term == 1 ? cAmb : term == 2 ? cSun : term == 3 ? cShine : term == 4 ? cTt : term == 5 ? ms : C;
+    // inputs (not light): 6 the strand's colour, 7 its self-shadow toward the sun, 8 the macro-shadow gate (red) and the
+    // root's sun on the skin (green)
+    C = term == 6 ? albedo : term == 7 ? shadow.xxx : term == 8 ? float3(gate, saturate(sunSkin), 0.0) : C;
     C = max(C, 0.0);
     return float4(C * a, a);   // premultiplied, "over" blending
 }
 
 // ---------------------------------------------------------------- cs_skin
-RWTexture2D<float> g_skinOut : register(u0);         // hair opacity toward the sun at the frame's own surface
+RWTexture2D<float> g_skinOut : register(u0);         // hair opacity toward the sun at the frame's own surface (added up)
 
 [numthreads(8, 8, 1)]
 void cs_skin(uint3 id : SV_DispatchThreadID)
@@ -458,11 +521,58 @@ void cs_skin(uint3 id : SV_DispatchThreadID)
     float z = ViewZ(depth);
     if (z > 1e8)
     {
-        g_skinOut[id.xy] = 0.0;
         return;
     }
     float2 ndc = float2((id.x + 0.5) * g_scr.z * 2.0 - 1.0, 1.0 - (id.y + 0.5) * g_scr.w * 2.0);
     float4 r0 = SoRow(0), r1 = SoRow(1);
     float3 P = float3((ndc.x * z - r0.z * z - r0.w) / r0.x, (ndc.y * z - r1.z * z - r1.w) / r1.y, z);
-    g_skinOut[id.xy] = OpacityToSun(P);
+    g_skinOut[id.xy] += OpacityToSun(P);
+}
+
+// ---------------------------------------------------------------- the strands into Fox's light buffers (in game)
+Texture2D<float4> g_lsCopy : register(t18);          // specular light (copy: the target is the buffer itself)
+Texture2D<float4> g_hairRt : register(t19);          // the strands: premultiplied colour + coverage
+Texture2D<float> g_skinOp : register(t20);           // cs_skin: hair opacity toward the sun at the surface
+
+float4 vs_full(uint vid : SV_VertexID) : SV_Position
+{
+    float2 uv = float2((vid << 1) & 2, vid & 2);
+    return float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+}
+
+struct ComposeOut
+{
+    float4 ld : SV_Target0;   // Fox's diffuse light
+    float4 ls : SV_Target1;   // Fox's specular light
+};
+
+ComposeOut ps_compose(float4 pos : SV_Position)
+{
+    int2 px = int2(pos.xy);
+    float4 hair = g_hairRt.Load(int3(px, 0));
+    float4 ld = g_lightD.Load(int3(px, 0));
+    float4 ls = g_lsCopy.Load(int3(px, 0));
+    float3 amb = g_ambient.Load(int3(px, 0)).rgb;
+    // the hair's shadow on the surface under it is soft (light scatters through hair: ~2 px blur) and so is its
+    // occlusion (coverage blurred ~1.5 px): a sharp print of single strands reads as dirt (strand lab)
+    float dens = 0.0, cov = 0.0;
+    [unroll]
+    for (int y = -1; y <= 1; ++y)
+    {
+        [unroll]
+        for (int x = -1; x <= 1; ++x)
+        {
+            int2 q = clamp(px + int2(x, y) * 2, int2(0, 0), int2(g_scr.xy) - 1);
+            dens += g_skinOp.Load(int3(q, 0)) / 9.0;
+            cov += saturate(g_hairRt.Load(int3(q, 0)).a) / 9.0;
+        }
+    }
+    float sh = exp(-g_k5.x * g_k0.y * dens);
+    float ao = 1.0 - g_k5.y * saturate(cov * 1.5);
+    float keep = 1.0 - saturate(hair.a);
+    float3 sunPart = max(ld.rgb - amb, 0.0);
+    ComposeOut o;
+    o.ld = float4((ld.rgb - amb * (1.0 - ao) - sunPart * (1.0 - sh)) * keep, ld.a);   // exact where there is no hair
+    o.ls = float4(ls.rgb * sh * keep + max(hair.rgb, 0.0), ls.a);
+    return o;
 }

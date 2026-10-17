@@ -90,7 +90,6 @@ static const char* const kUiIntensity[] = { "LOW", "MEDIUM", "HIGH" };
 static const char* const kUiGrain[] = { "OFF", "FINE", "FILM" };
 static void ui_film_save_sliders(void);
 static const char* const kUiFixedAuto[] = { "FIXED", "AUTO" };
-static const char* const kUiHairStrands[] = { "OFF", "LINES", "LINES ONLY" };
 
 static int ui_onoff(int live)
 {
@@ -377,47 +376,7 @@ static UiRow g_uiImageRows[] = {
             g_filmGrainStyle = v == 2 ? 1 : 0;
         },
         NULL, NULL, NULL, 0, NULL, [](void) -> int { return g_filmOn ? 1 : 0; }, 24.0f },
-    { "soft_hair", "Soft hair edges",
-        "The game cuts hair out sharply: each strand tip is either fully drawn or gone, so hair looks hard and stair-stepped "
-        "up close. Soft gives each pixel of the hair its own cut, changed every frame, and DLAA blends that into fine, "
-        "partly see-through tips. Only hair drawn with the game's hair shader changes. Needs Anti-aliasing: DLAA.", "none",
-        kUiOffOn, 2,
-        -1,
-        [](void) -> int { return hair_armed() && g_dlaaEnable; },
-        [](void) -> int { return g_hairSoftEdges ? 1 : 0; },
-        [](int v) { g_hairSoftEdges = v ? 1 : 0; },
-        [](void) -> const char* {
-            return (g_hairSoftEdges && !g_dlaaLive) ? "Needs Anti-aliasing: DLAA (the game's hard edges show until then)." :
-                nullptr;
-        },
-        NULL, NULL, 0, "HAIR" },
-    { "hair_shading", "Hair highlights",
-        "Real hair shows two shines: a white one from the surface of each strand and a softer, coloured one from light that "
-        "enters the strand and reflects off its back, sitting a little further along it. The game draws only the first, for "
-        "one light. Improved adds the second (uncoloured: the game's lighting has room for one brightness only), weaker on "
-        "dark hair, and keeps the strand-by-strand variation. Hair only.",
-        "none", kUiGameImproved, 2, -1,
-        [](void) -> int { return hair_armed() && !g_hairShadeFailed; },
-        [](void) -> int { return g_hairLook ? 1 : 0; },
-        [](int v) { g_hairLook = v ? 1 : 0; },
-        NULL, NULL, NULL, 0 },
-    { "hair_glow", "Hair backlight glow",
-        "With the sun behind a character, light passes through the thin edges of the hair and makes them glow. The game has "
-        "no such effect. On makes the hair let light through when you look toward the light; the game's own lighting and "
-        "shadows then light the rim.", "none", kUiOffOn, 2, -1,
-        [](void) -> int { return hair_armed() && !g_hairShadeFailed; },
-        [](void) -> int { return g_hairGlowOn ? 1 : 0; },
-        [](int v) { g_hairGlowOn = v ? 1 : 0; },
-        NULL, NULL, NULL, 0 },
-    { "hair_strands", "Strand hair (test)",
-        "Test of the strand hair: Snake's hair grown as tens of thousands of real strands, attached to his head. This test "
-        "draws one strand in eight as a coloured line (yellow hair, cyan beard, green sideburns), to check the strands stay "
-        "on his head when he moves. Lines only also hides the game's hair. The first time it is on, the strands are "
-        "built in the background (a couple of seconds).", "low", kUiHairStrands, 3, -1,
-        [](void) -> int { return hair_armed(); },
-        [](void) -> int { return g_hairStrands; },
-        [](int v) { g_hairStrands = v < 0 ? 0 : (v > 2 ? 2 : v); },
-        NULL, NULL, NULL, 0 },
+    // HAIR (ADR-0048 / 0049 / 0052): archived 2026-10-17, in the developer tools only (mgsvcs_hairgroom.h hair_menu_section)
     { "dof_bright_bokeh", "Bright bokeh",
         "Cutscenes blur their backgrounds with real lens bokeh, but the game flattens every blurred light to the brightness "
         "of white, so lamps and glints behind a character become dull grey discs. On lets them keep their real brightness "
@@ -464,18 +423,7 @@ static UiSlider g_uiImageAdv[] = {
     { "game_contrast_kept", "Game contrast kept", "Film print: 0 = only the game's colours are kept and the film makes all "
         "the contrast (the accurate look); 1 = the game's own contrast curve is added on top (harder).", &g_filmFoxContrast,
         0.0f, 1.0f, "%.2f", 0, 0.0f },
-    { "hair_softness", "Hair edge softness", "Soft hair edges: 0 is the game's hard cut; 1 spreads the cut over the whole "
-        "fade of each strand (softest).", &g_hairSoftness, 0.0f, 1.0f, "%.2f", 0, 0.0f, "HAIR" },
-    { "hair_cut", "Hair thickness cut", "Soft hair edges: where strands are cut. 0.25 is the game's; lower keeps more of "
-        "the thin strands (fuller hair), higher thins it.", &g_hairCut, 0.05f, 0.5f, "%.2f", 0, 0.0f },
-    { "hair_highlight", "Hair highlight strength", "Hair highlights: the main shine. 1 is the game's strength.", &g_hairGain,
-        0.0f, 3.0f, "%.2f", 0, 0.0f },
-    { "hair_second", "Hair second highlight", "Hair highlights: the softer second shine. 0 turns it off.", &g_hairSecond,
-        0.0f, 1.0f, "%.2f", 0, 0.0f },
-    { "hair_glow_strength", "Hair glow strength", "Hair backlight glow: how much light the hair lets through when you look "
-        "straight toward the light (0 to 1).", &g_hairGlow, 0.0f, 1.0f, "%.2f", 0, 0.0f },
-    { "hair_glow_width", "Hair glow sharpness", "Hair backlight glow: higher = only when the light is almost straight behind "
-        "the hair; lower = from wider angles.", &g_hairGlowPow, 1.0f, 12.0f, "%.1f", 0, 0.0f },
+    // HAIR sliders: archived 2026-10-17 with the rows (developer tools)
     { "dof_hdr_cap", "Bokeh brightness cap", "Bright bokeh: the brightest a blurred light can get, in multiples of white. "
         "Lower it if blurred lights turn into blown-out blobs.", &g_dofCap, 1.0f, 32.0f, "%.1f", 0, 0.0f, "CUTSCENE LENS" },
     { "dof_squeeze", "Oval squeeze", "Oval bokeh: height of a blurred light divided by its width. 1.33 to 2 is typical "

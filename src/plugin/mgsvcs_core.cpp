@@ -9374,6 +9374,7 @@ static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UI
     }
     water_try_dump_after_execute(self);   // also polls 3D river diagnostics (immediate context only)
     gi_note_sun_draw(self);
+    hair_strands_before_draw(self);   // strand hair (lit): at Fox's sun pass and before its lighting combine
     ground_draw(self, orig);   // ADR-0043: at Fox's camera-velocity draw, before it runs
     if (water_draw(self, cs_issue_draw, reinterpret_cast<void*>(orig), count, start, 0, 0))
     {

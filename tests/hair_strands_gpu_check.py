@@ -8,6 +8,8 @@ Light: side / back = the strand lab's exports of materials-frame2406 under the l
 Usage (repo root, needs MSVC): python tests/hair_strands_gpu_check.py [--light side|back|game] [--capture NAME]
     [--eids 1962,1973,1984] [--crop x0,y0,x1,y1] [--zoom x0,y0,x1,y1] [--sun dx,dy,dz,r,g,b] [--typemap]
     [--width 0.00018] [--tip-width 0.35] [--lock-vary 0.3] [--opacity 0.4] [--bake name=value ...] [--tag _x] [--terms]
+--surface-eids E,E [--surface-strands 40000]: sculpted hair (a head mesh drawn with the skin shader, hair painted into its
+texture; export kind `_head`): strands over the hair the bake finds in that texture, the game's hair under them.
 --terms: the strands' light term by term (ambient, sun diffuse, shine, light through, multiple scattering) against the
 game's own lighting at the same pixels (albedo x diffuse light, specular light), mean luminance in light-buffer units.
 Writes captures/results/hair_lab/strands_[<capture>_]<light>_gpu<tag>.png and _zoom (local only: built from game data).
@@ -77,7 +79,8 @@ def kinds(light: str) -> tuple[str, str]:
 
 def write_job(tmp: Path, a, k) -> Path:
     fox_dir = export_dir(a.capture, "fox")
-    bald_dir = export_dir(a.capture, kinds(a.light)[1])
+    # undercoat: the game's hair cards stay under the strands (the frame with them is the background)
+    bald_dir = export_dir(a.capture, kinds(a.light)[0 if a.undercoat else 1])
     lines = [f"cards\t{fox_dir}\t{a.eids}", f"frame\t{bald_dir}", f"out\t{tmp}", f"size\t{hsd.W}\t{hsd.H}",
              f"typemap\t{1 if a.typemap else 0}"]
     t0 = np.asarray(Image.open(fox_dir / "tex_t0.png").convert("RGBA"))
@@ -89,8 +92,15 @@ def write_job(tmp: Path, a, k) -> Path:
         lines.append(f"tex\t{name}\t{tmp / (name + '.rgba')}\t{im.shape[1]}\t{im.shape[0]}")
     lines.append("\t".join(["sun"] + ["%g" % v for v in sun_of(a)]))
     lines.append("\t".join(["k"] + ["%g" % v for v in (k.opacity, k.shadow, k.ao, k.spec, k.spec_exp, k.second, k.ms,
-                                                     k.root, k.tip, k.glint, k.width, 0.004, 0.015, k.tip_width,
+                                                     k.root, k.tip, k.glint, k.width, 0.02 if a.undercoat else 0.004,
+                                                     0.015, k.tip_width,
                                                      k.lock_vary)]))
+    if a.surface_eids:
+        head_dir = export_dir(a.capture, "head")
+        im = np.asarray(Image.open(head_dir / "tex_t0.png").convert("RGBA")).astype(np.uint8)
+        im.tofile(tmp / "head.rgba")
+        lines.append(f"surface\t{head_dir}\t{a.surface_eids}\t{tmp / 'head.rgba'}\t{im.shape[1]}\t{im.shape[0]}")
+        lines.append(f"surfstrands\t{a.surface_strands}")
     for kv in a.bake:
         name, value = kv.split("=", 1)
         lines.append(f"bake\t{name}\t{value}")
@@ -120,6 +130,21 @@ def tone_curve_surfaces(frame, crop):
                 yc.append(np.median(y[m]))
         curves.append((np.array(xc), np.maximum.accumulate(np.array(yc))))
     return curves
+
+
+def check_compose(tmp, bald, crop, curves, lab_out, path) -> None:
+    """The game's way (ps_compose writes the strands into the frame's diffuse / specular light, Fox's combine makes the
+    screen colour): albedo x diffuse + specular through the same light -> screen curve, against the lab-style composite."""
+    x0, y0, x1, y1 = crop
+    ld = np.fromfile(tmp / "compose_ld.f32", np.float32).reshape(hsd.H, hsd.W, 4)[y0:y1, x0:x1, :3]
+    ls = np.fromfile(tmp / "compose_ls.f32", np.float32).reshape(hsd.H, hsd.W, 4)[y0:y1, x0:x1, :3]
+    A = bald["albedo"][y0:y1, x0:x1, :3]
+    lit = (A * ld + ls).reshape(-1, 3).astype(np.float64)
+    game = hs.apply_tone(lit, curves).reshape(A.shape)
+    d = np.abs(game - lab_out).mean()
+    print(f"compose check: game path vs lab composite, mean difference {d * 255:.2f} / 255")
+    im = np.concatenate([np.clip(lab_out, 0, 1), np.clip(game, 0, 1)], 1)
+    Image.fromarray((im * 255).astype(np.uint8)).save(path)
 
 
 def report_terms(args, exe, job, tmp, fox, cards, crop, h) -> None:
@@ -184,6 +209,10 @@ def main() -> int:
     ap.add_argument("--opacity", type=float, default=0.4, help="strand opacity (fullness)")
     ap.add_argument("--tag", default="", help="output name suffix")
     ap.add_argument("--terms", action="store_true", help="brightness of each light term against the game's")
+    ap.add_argument("--undercoat", action="store_true",
+                    help="the game's hair cards stay under the strands (in game: [hair] strand_undercoat = 1)")
+    ap.add_argument("--surface-eids", default="", help="sculpted hair: the head mesh draws (export kind _head)")
+    ap.add_argument("--surface-strands", type=int, default=40000)
     args = ap.parse_args()
     # the frame's size for the lab's helpers (they read it from their modules)
     hsd.W, hsd.H = frame_size(args.capture)
@@ -207,7 +236,8 @@ def main() -> int:
     skin = np.fromfile(tmp / "skin_opacity.f32", np.float32).reshape(H, W)
     fox_kind, bald_kind = kinds(args.light)
     fox = load_frame(args.capture, fox_kind)
-    bald = load_frame(args.capture, bald_kind)
+    bald = load_frame(args.capture, fox_kind if args.undercoat else bald_kind)
+    truly_bald = load_frame(args.capture, bald_kind) if args.undercoat else bald
     cards = load_cards(args.capture, tuple(int(v) for v in args.eids.split(",")))
     x0, y0, x1, y1 = crop = tuple(int(v) for v in args.crop.split(","))
     curves = tone_curve_surfaces(fox, crop)
@@ -219,7 +249,7 @@ def main() -> int:
     bg = hs.relight_skin(bald, cards, crop, query, cov, curves, k)
     out = bg * (1 - cov[..., None]) + col * cov[..., None]
     game = fox["final"][y0:y1, x0:x1]
-    bg0 = bald["final"][y0:y1, x0:x1]
+    bg0 = truly_bald["final"][y0:y1, x0:x1]
     mask = np.abs(game - bg0).max(-1) > 0.03
     lum = lambda im: im @ np.array([0.2126, 0.7152, 0.0722])  # noqa: E731
     print(f"hair area {mask.sum()} px: luminance game {lum(game)[mask].mean():.3f} GPU strands {lum(out)[mask].mean():.3f} "
@@ -259,6 +289,8 @@ def main() -> int:
         zs.paste(im, (i * ((zx1 - zx0) * zsc + 6), 0))
     zs.save(LAB / f"{stem}_zoom.png")
     print(path)
+    if (tmp / "compose_ld.f32").exists():
+        check_compose(tmp, bald, crop, curves, out, LAB / f"{stem}_compose.png")
     if args.terms:
         report_terms(args, exe, job, tmp, fox, cards, crop, h)
     return 0

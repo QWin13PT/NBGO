@@ -95,6 +95,9 @@ static bool invert4(const double m[16], double inv[16])
 struct Job
 {
     std::string cards, frame, alpha, out, tex[3];
+    std::string surfDir, surfTex;   // sculpted hair: the head mesh's export and its colour texture (raw RGBA)
+    std::vector<int> surfEids;
+    int surfW = 0, surfH = 0, surfStrands = 40000;
     std::vector<int> eids;   // the character's hair draws (any number)
     int typeMap = 0;         // 1: Snake's texture-cell type map for unknown meshes (else painted length only)
     int debugTerm = 0;       // hair_strands.hlsl g_k4.y: one light term only
@@ -136,6 +139,21 @@ static bool read_job(const char* path, Job& j)
         }
         else if (key == "size" && f.size() > 2) { W = (UINT)atoi(f[1].c_str()); H = (UINT)atoi(f[2].c_str()); }
         else if (key == "typemap" && f.size() > 1) j.typeMap = atoi(f[1].c_str());
+        else if (key == "surface" && f.size() > 5)
+        {
+            j.surfDir = f[1];
+            for (const char* q = f[2].c_str(); *q;)
+            {
+                j.surfEids.push_back(atoi(q));
+                const char* comma = strchr(q, ',');
+                if (!comma) break;
+                q = comma + 1;
+            }
+            j.surfTex = f[3];
+            j.surfW = atoi(f[4].c_str());
+            j.surfH = atoi(f[5].c_str());
+        }
+        else if (key == "surfstrands" && f.size() > 1) j.surfStrands = atoi(f[1].c_str());
         else if (key == "debug" && f.size() > 1) j.debugTerm = atoi(f[1].c_str());
         else if (key == "frame" && f.size() > 1) j.frame = f[1];
         else if (key == "out" && f.size() > 1) j.out = f[1];
@@ -265,33 +283,65 @@ int main(int argc, char** argv)
     double proj[16], inv[16];
     for (int i = 0; i < 16; ++i) proj[i] = rows[16 + i];
     invert4(proj, inv);
-    HgCards cards;
+    // the post-VS layout from the export's description ("stride N", "out NAME comps=C reg=R" in output order): position,
+    // texture position, binormal (TEXCOORD6), normal (TEXCOORD7) of fox3ddf_hair_vs and the skinned head's VS alike
+    HgCards cards, head;
     std::vector<float> vin;
-    for (int e : job.eids)
-    {
-        char p[600];
-        sprintf(p, "%s/hair_%d_vs.bin", job.cards.c_str(), e);
-        std::vector<char> vb = read_file(p);
-        sprintf(p, "%s/hair_%d_ib.bin", job.cards.c_str(), e);
-        std::vector<char> ib = read_file(p);
-        if (vb.empty() || ib.empty()) { printf("FAIL: hair draw %d not exported\n", e); return 1; }
-        const float* v = (const float*)vb.data();
-        const uint16_t* idx = (const uint16_t*)ib.data();
-        for (size_t i = 0; i + 2 < ib.size() / 2; i += 3)
-            for (int k = 0; k < 3; ++k)
+    auto load = [&](const std::string& dir, const std::vector<int>& eids, HgCards& out) {
+        for (int e : eids)
+        {
+            char p[600];
+            sprintf(p, "%s/hair_%d_vs.txt", dir.c_str(), e);
+            std::vector<char> desc = read_file(p);
+            desc.push_back(0);
+            int stride = 0, offUv = -1, offBin = -1, offNrm = -1, at = 0;
+            char* ctx2 = NULL;
+            for (char* line = strtok_s(desc.data(), "\r\n", &ctx2); line; line = strtok_s(NULL, "\r\n", &ctx2))
             {
-                const float* x = v + (size_t)idx[i + k] * 25;
-                double vh[4];
-                for (int r = 0; r < 4; ++r) vh[r] = inv[r * 4] * x[0] + inv[r * 4 + 1] * x[1] + inv[r * 4 + 2] * x[2] + inv[r * 4 + 3] * x[3];
-                float vp[3] = { (float)(vh[0] / vh[3]), (float)(vh[1] / vh[3]), (float)(vh[2] / vh[3]) };
-                cards.pos.insert(cards.pos.end(), vp, vp + 3);
-                cards.uv.push_back(x[8]); cards.uv.push_back(x[9]);
-                for (int r = 0; r < 3; ++r) cards.bin.push_back(x[19 + r]);
-                for (int r = 0; r < 3; ++r) cards.nrm.push_back(x[22 + r]);
-                float row[12] = { vp[0], vp[1], vp[2], 0, x[8], x[9], x[22], x[23], x[24], x[19], x[20], x[21] };
-                vin.insert(vin.end(), row, row + 12);
+                char name[64] = {};
+                int comps = 0;
+                if (sscanf(line, "stride %d", &stride) == 1) continue;
+                if (sscanf(line, "out %63s comps=%d", name, &comps) == 2)
+                {
+                    if (!strcmp(name, "TEXCOORD0")) offUv = at;
+                    if (!strcmp(name, "TEXCOORD6")) offBin = at;
+                    if (!strcmp(name, "TEXCOORD7")) offNrm = at;
+                    at += comps;
+                }
             }
-    }
+            sprintf(p, "%s/hair_%d_vs.bin", dir.c_str(), e);
+            std::vector<char> vb = read_file(p);
+            sprintf(p, "%s/hair_%d_ib.bin", dir.c_str(), e);
+            std::vector<char> ib = read_file(p);
+            if (vb.empty() || ib.empty() || stride <= 0 || offUv < 0 || offBin < 0 || offNrm < 0)
+            {
+                printf("FAIL: draw %d of %s not exported or its layout unknown\n", e, dir.c_str());
+                return false;
+            }
+            const int fl = stride / 4;
+            const float* v = (const float*)vb.data();
+            const uint16_t* idx = (const uint16_t*)ib.data();
+            for (size_t i = 0; i + 2 < ib.size() / 2; i += 3)
+                for (int k = 0; k < 3; ++k)
+                {
+                    const float* x = v + (size_t)idx[i + k] * fl;
+                    double vh[4];
+                    for (int r = 0; r < 4; ++r) vh[r] = inv[r * 4] * x[0] + inv[r * 4 + 1] * x[1] + inv[r * 4 + 2] * x[2] + inv[r * 4 + 3] * x[3];
+                    float vp[3] = { (float)(vh[0] / vh[3]), (float)(vh[1] / vh[3]), (float)(vh[2] / vh[3]) };
+                    out.pos.insert(out.pos.end(), vp, vp + 3);
+                    out.uv.push_back(x[offUv]); out.uv.push_back(x[offUv + 1]);
+                    for (int r = 0; r < 3; ++r) out.bin.push_back(x[offBin + r]);
+                    for (int r = 0; r < 3; ++r) out.nrm.push_back(x[offNrm + r]);
+                    float row[12] = { vp[0], vp[1], vp[2], 0, x[offUv], x[offUv + 1], x[offNrm], x[offNrm + 1], x[offNrm + 2],
+                        x[offBin], x[offBin + 1], x[offBin + 2] };
+                    vin.insert(vin.end(), row, row + 12);
+                }
+        }
+        return true;
+    };
+    if (!load(job.cards, job.eids, cards)) return 1;
+    if (!job.surfDir.empty() && !load(job.surfDir, job.surfEids, head)) return 1;
+    const int ntCards = cards.tris();
     const UINT nv = (UINT)(vin.size() / 12);
 
     // ---- the groom (the plugin's bake)
@@ -322,29 +372,65 @@ int main(int argc, char** argv)
     HgGroom g;
     std::string why;
     if (!hg_bake(cards, alpha, job.aw, job.ah, prm, g, why)) { printf("FAIL: bake: %s\n", why.c_str()); return 1; }
-    const UINT np = (UINT)(g.off.size() / 3);
-    std::vector<UINT> strand((size_t)g.strands() * 4);
+    // sculpted hair: strands over the hair painted into the head's texture (hg_surface_hair_map), the game's hair under them
+    HgGroom gs;
+    std::vector<uint8_t> headRgba;
+    if (head.tris() > 0)
+    {
+        std::vector<char> t = read_file(job.surfTex.c_str());
+        if (t.size() != (size_t)job.surfW * job.surfH * 4) { printf("FAIL: head colour texture\n"); return 1; }
+        headRgba.assign(t.begin(), t.end());
+        std::vector<uint8_t> mask;
+        std::vector<float> strokes;
+        DWORD t0 = GetTickCount();
+        hg_surface_hair_map(headRgba, job.surfW, job.surfH, mask, strokes);
+        size_t hairTexels = 0;
+        for (uint8_t m : mask) hairTexels += m != 0;
+        HgParams ps = prm;
+        ps.surface = 1;
+        ps.strands = job.surfStrands;
+        ps.rootDepth = 0.0003f;
+        ps.lockLiftMin = 0.0f;
+        ps.lockLiftMax = 0.0025f;
+        ps.triType = nullptr;
+        ps.triTypeCount = 0;
+        ps.uvType = nullptr;
+        if (!hg_bake(head, mask, job.surfW, job.surfH, ps, gs, why, &strokes)) { printf("FAIL: surface bake: %s\n", why.c_str()); return 1; }
+        printf("sculpted hair: %d head triangles, hair painted on %.1f %% of its texture, %d strands, %.0f ms\n", head.tris(),
+            100.0 * hairTexels / mask.size(), gs.strands(), (double)(GetTickCount() - t0));
+    }
+    const UINT strandsA = (UINT)g.strands(), strandsAll = strandsA + (UINT)gs.strands();
+    if (strandsAll >= (1u << 17)) { printf("FAIL: %u strands (the point word holds 131071)\n", strandsAll); return 1; }
+    const UINT np = (UINT)((g.off.size() + gs.off.size()) / 3);
+    std::vector<UINT> strand((size_t)strandsAll * 4);
     std::vector<float> pts((size_t)np * 4);
     std::vector<UINT> seg;
-    for (int s = 0; s < g.strands(); ++s)
-    {
-        strand[s * 4] = (UINT)g.tri[s];
-        memcpy(&strand[s * 4 + 1], &g.bary[s * 2], 8);
-        strand[s * 4 + 3] = (UINT)g.type[s] | ((UINT)g.lock[s] << 2);   // hair_strands.hlsl g_strand.w
-        const int c = g.count[s];
-        const bool shortHair = g.type[s] != 0;
-        for (int j = 0; j < c; ++j)
+    // one strand set: the cards' groom, then the sculpted hair's (its triangles after the cards' in the stream-out, its
+    // locks numbered after the cards' strands, hair_strands.hlsl g_strand.w bit 2 = from the head's texture)
+    auto append = [&](const HgGroom& gg, UINT strandBase, UINT pointBase, UINT triBase, UINT surfaceBit) {
+        for (int s0 = 0; s0 < gg.strands(); ++s0)
         {
-            size_t i = (size_t)g.first[s] + j;
-            memcpy(&pts[i * 4], &g.off[i * 3], 12);
-            float f = c > 1 ? (float)j / (float)(c - 1) : 0.0f;
-            float t = shortHair ? 0.6f + 0.4f * f : f;   // the strand lab's parameter (hair_groom_bake_check.load_strands)
-            UINT word = (UINT)s | ((UINT)(t * 32767.0f + 0.5f) << 17);
-            memcpy(&pts[i * 4 + 3], &word, 4);
-            if (j + 1 < c) seg.push_back((UINT)i);
+            const UINT s = strandBase + (UINT)s0;
+            strand[s * 4] = (UINT)gg.tri[s0] + triBase;
+            memcpy(&strand[s * 4 + 1], &gg.bary[s0 * 2], 8);
+            strand[s * 4 + 3] = (UINT)gg.type[s0] | (surfaceBit << 2) | (((UINT)gg.lock[s0] + strandBase) << 3);
+            const int c = gg.count[s0];
+            const bool shortHair = gg.type[s0] != 0;
+            for (int j = 0; j < c; ++j)
+            {
+                size_t i = (size_t)pointBase + gg.first[s0] + j;
+                memcpy(&pts[i * 4], &gg.off[((size_t)gg.first[s0] + j) * 3], 12);
+                float f = c > 1 ? (float)j / (float)(c - 1) : 0.0f;
+                float t = shortHair ? 0.6f + 0.4f * f : f;   // the strand lab's parameter (hair_groom_bake_check.load_strands)
+                UINT word = s | ((UINT)(t * 32767.0f + 0.5f) << 17);
+                memcpy(&pts[i * 4 + 3], &word, 4);
+                if (j + 1 < c) seg.push_back((UINT)i);
+            }
         }
-    }
-    printf("groom: %d strands, %u points, %zu segments\n", g.strands(), np, seg.size());
+    };
+    append(g, 0, 0, 0, 0);
+    append(gs, strandsA, (UINT)(g.off.size() / 3), (UINT)ntCards, 1);
+    printf("groom: %u strands, %u points, %zu segments\n", strandsAll, np, seg.size());
     {
         // shape: how far scalp strands (8+ points) bend away from their root -> tip chord, and how often they turn
         // (sign changes of the bend across the chord, in the root frame's t-b plane = along the scalp), median over strands
@@ -448,10 +534,13 @@ int main(int argc, char** argv)
     // ---- the frame without the hair cards, the hair textures
     std::vector<char> amb = read_file((job.frame + "/ambient_diffuse.bin").c_str());
     std::vector<char> ld = read_file((job.frame + "/combine_t9.bin").c_str());
+    std::vector<char> lsRaw = read_file((job.frame + "/combine_t10.bin").c_str());   // specular light (the game's compose)
     std::vector<char> dz = read_file((job.frame + "/combine_t11.bin").c_str());
     if (amb.size() != (size_t)W * H * 8 || ld.size() != (size_t)W * H * 8 || dz.size() != (size_t)W * H * 8)
     { printf("FAIL: frame buffers missing or not %ux%u\n", W, H); return 1; }
-    ID3D11ShaderResourceView *ambSrv = NULL, *ldSrv = NULL, *depthSrv = NULL, *texSrv[3] = { NULL, NULL, NULL };
+    ID3D11ShaderResourceView *ambSrv = NULL, *ldSrv = NULL, *lsSrv = NULL, *depthSrv = NULL, *texSrv[3] = { NULL, NULL, NULL };
+    if (lsRaw.size() == (size_t)W * H * 8)
+        gpu.tex(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE, lsRaw.data(), W * 8, DXGI_FORMAT_R16G16B16A16_FLOAT, &lsSrv);
     gpu.tex(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE, amb.data(), W * 8, DXGI_FORMAT_R16G16B16A16_FLOAT, &ambSrv);
     gpu.tex(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE, ld.data(), W * 8, DXGI_FORMAT_R16G16B16A16_FLOAT, &ldSrv);
     gpu.tex(W, H, DXGI_FORMAT_R32G8X24_TYPELESS, D3D11_BIND_SHADER_RESOURCE, dz.data(), W * 8,
@@ -464,11 +553,29 @@ int main(int argc, char** argv)
             DXGI_FORMAT_R8G8B8A8_UNORM, &texSrv[i]);
     }
     if (!ambSrv || !ldSrv || !depthSrv || !texSrv[0] || !texSrv[1] || !texSrv[2]) { printf("FAIL: textures\n"); return 1; }
+    // the head's colour texture (sculpted hair strands take their colour from it); a grey texel without one
+    ID3D11ShaderResourceView* headSrv = NULL;
+    const uint8_t grey[4] = { 128, 128, 128, 255 };
+    if (!headRgba.empty())
+    {
+        // with its mip chain, as the game's texture has (the strands read a blurred level)
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = job.surfW; td.Height = job.surfH; td.MipLevels = 0; td.ArraySize = 1; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT; td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET; td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+        ID3D11Texture2D* ht = NULL;
+        dev->CreateTexture2D(&td, NULL, &ht);
+        dev->CreateShaderResourceView(ht, NULL, &headSrv);
+        ctx->UpdateSubresource(ht, 0, NULL, headRgba.data(), job.surfW * 4, 0);
+        ctx->GenerateMips(headSrv);
+    }
+    else
+        gpu.tex(1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, grey, 4, DXGI_FORMAT_R8G8B8A8_UNORM, &headSrv);
 
     // ---- the groom's buffers and settings
     ID3D11ShaderResourceView *strandSrv, *pointSrv, *segSrv, *viewSrv, *clipSrv, *boundsSrv;
     ID3D11UnorderedAccessView *viewUav, *clipUav, *boundsUav;
-    gpu.sbuf(strand.data(), (UINT)g.strands(), 16, false, &strandSrv, NULL);
+    gpu.sbuf(strand.data(), strandsAll, 16, false, &strandSrv, NULL);
     gpu.sbuf(pts.data(), np, 16, false, &pointSrv, NULL);
     gpu.sbuf(seg.data(), (UINT)seg.size(), 4, false, &segSrv, NULL);
     gpu.sbuf(NULL, np, 16, true, &viewSrv, &viewUav);
@@ -504,9 +611,9 @@ int main(int argc, char** argv)
     struct Cb
     {
         UINT n[4];
-        float scr[4], sun[4], sunRgb[4], k0[4], k1[4], k2[4], k3[4], k4[4];
+        float scr[4], sun[4], sunRgb[4], k0[4], k1[4], k2[4], k3[4], k4[4], k5[4];
     } cbv = {
-        { np, (UINT)cards.tris(), (UINT)seg.size(), 0 },
+        { np, (UINT)(cards.tris() + head.tris()), (UINT)seg.size(), 0 },
         { (float)W, (float)H, 1.0f / W, 1.0f / H },
         { L[0] / ln, L[1] / ln, L[2] / ln, 0 },
         { job.sun[3], job.sun[4], job.sun[5], 0.2126f * job.sun[3] + 0.7152f * job.sun[4] + 0.0722f * job.sun[5] },
@@ -514,7 +621,8 @@ int main(int argc, char** argv)
         { job.k[4], job.k[5], job.k[6], job.k[7] },
         { job.k[8], job.k[9], job.k[10], job.k[11] },
         { job.k[12], (float)kDomRes, job.k[13], job.k[14] },
-        { srmMean, (float)job.debugTerm, 0, 0 } };
+        { srmMean, (float)job.debugTerm, 3.0f, 0 },   // head texture mip 3: 8 x 8 texels averaged; the sun from g_sun
+        { 0.6f, 0.35f, 0, 0 } };   // the hair's shadow / occlusion on the surface under it (game compose; the lab's)
     D3D11_BUFFER_DESC hcd = { sizeof(Cb), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
     D3D11_SUBRESOURCE_DATA hci = { &cbv, 0, 0 };
     ID3D11Buffer* hairCb; dev->CreateBuffer(&hcd, &hci, &hairCb);
@@ -529,7 +637,10 @@ int main(int argc, char** argv)
     ID3D11VertexShader* vsStrand = gpu.shader<ID3D11VertexShader>(hl, "vs_strand", "vs_5_0");
     ID3D11PixelShader* psStrand = gpu.shader<ID3D11PixelShader>(hl, "ps_strand", "ps_5_0");
     ID3D11ComputeShader* csSkin = gpu.shader<ID3D11ComputeShader>(hl, "cs_skin", "cs_5_0");
-    if (!csPoints || !csBounds || !csBoundsFinal || !vsDom || !psDomFirst || !psDomAcc || !vsStrand || !psStrand || !csSkin)
+    ID3D11VertexShader* vsFull = gpu.shader<ID3D11VertexShader>(hl, "vs_full", "vs_5_0");
+    ID3D11PixelShader* psCompose = gpu.shader<ID3D11PixelShader>(hl, "ps_compose", "ps_5_0");
+    if (!csPoints || !csBounds || !csBoundsFinal || !vsDom || !psDomFirst || !psDomAcc || !vsStrand || !psStrand || !csSkin ||
+        !vsFull || !psCompose)
         return 1;
 
     // targets
@@ -542,7 +653,9 @@ int main(int argc, char** argv)
         NULL, 0, DXGI_FORMAT_R16G16B16A16_FLOAT, &domBSrv);
     ID3D11Texture2D* hair = gpu.tex(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
         NULL, 0, DXGI_FORMAT_R32G32B32A32_FLOAT, &hairSrv);
-    ID3D11Texture2D* skin = gpu.tex(W, H, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_UNORDERED_ACCESS, NULL, 0, DXGI_FORMAT_UNKNOWN, NULL);
+    ID3D11ShaderResourceView* skinSrv = NULL;
+    ID3D11Texture2D* skin = gpu.tex(W, H, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE, NULL, 0,
+        DXGI_FORMAT_R32_FLOAT, &skinSrv);
     ID3D11RenderTargetView *domFirstRtv, *domRtv[2], *hairRtv;
     dev->CreateRenderTargetView(domFirst, NULL, &domFirstRtv);
     dev->CreateRenderTargetView(domA, NULL, &domRtv[0]);
@@ -644,6 +757,9 @@ int main(int argc, char** argv)
         ID3D11ShaderResourceView* psIn[16] = { NULL, NULL, boundsSrv, NULL, soSrv, NULL, NULL, texSrv[0], texSrv[1], texSrv[2],
             depthSrv, domFirstSrv, domASrv, domBSrv, ambSrv, ldSrv };
         ctx->PSSetShaderResources(0, 16, psIn);
+        ctx->PSSetShaderResources(16, 1, &headSrv);
+        ID3D11ShaderResourceView* vsLight[2] = { ambSrv, ldSrv };   // the roots' light (vs_strand)
+        ctx->VSSetShaderResources(14, 2, vsLight);
         ctx->PSSetSamplers(0, 1, &linear);
         ctx->VSSetShader(vsStrand, NULL, 0);
         ctx->PSSetShader(psStrand, NULL, 0);
@@ -654,6 +770,8 @@ int main(int argc, char** argv)
         ID3D11ShaderResourceView* csIn[16] = { NULL, NULL, boundsSrv, NULL, soSrv, NULL, NULL, NULL, NULL, NULL, depthSrv,
             domFirstSrv, domASrv, domBSrv, NULL, NULL };
         ctx->CSSetShaderResources(0, 16, csIn);
+        const float zero4[4] = { 0, 0, 0, 0 };
+        ctx->ClearUnorderedAccessViewFloat(skinUav, zero4);   // cs_skin adds up (one character after another)
         ctx->CSSetUnorderedAccessViews(0, 1, &skinUav, NULL);
         ctx->CSSetShader(csSkin, NULL, 0);
         ctx->Dispatch((W + 7) / 8, (H + 7) / 8, 1);
@@ -682,6 +800,43 @@ int main(int argc, char** argv)
     std::vector<float> hairPx, skinPx;
     readback(hair, 16, job.out + "/hair_rgba.f32", &hairPx);
     readback(skin, 4, job.out + "/skin_opacity.f32", &skinPx);
+    // the game's compose (ps_compose, as the plugin runs it before Fox's combine): the strands into the frame's diffuse and
+    // specular light; tests/hair_strands_gpu_check.py turns albedo x diffuse + specular into screen colour and compares
+    if (lsSrv != NULL)
+    {
+        ID3D11ShaderResourceView* hairRead = NULL;
+        dev->CreateShaderResourceView(hair, NULL, &hairRead);
+        ID3D11ShaderResourceView* outSrv[2] = { NULL, NULL };
+        ID3D11Texture2D* outLd = gpu.tex(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_RENDER_TARGET, NULL, 0, DXGI_FORMAT_UNKNOWN, NULL);
+        ID3D11Texture2D* outLs = gpu.tex(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_RENDER_TARGET, NULL, 0, DXGI_FORMAT_UNKNOWN, NULL);
+        ID3D11RenderTargetView* outRtv[2] = { NULL, NULL };
+        dev->CreateRenderTargetView(outLd, NULL, &outRtv[0]);
+        dev->CreateRenderTargetView(outLs, NULL, &outRtv[1]);
+        ID3D11ShaderResourceView* in[21] = {};
+        in[14] = ambSrv;
+        in[15] = ldSrv;
+        in[18] = lsSrv;
+        in[19] = hairRead;
+        in[20] = skinSrv;
+        ID3D11UnorderedAccessView* noU = NULL;
+        ctx->CSSetUnorderedAccessViews(0, 1, &noU, NULL);
+        ctx->OMSetRenderTargets(2, outRtv, NULL);
+        ctx->PSSetShaderResources(0, 21, in);
+        ctx->PSSetConstantBuffers(13, 1, &hairCb);
+        D3D11_VIEWPORT cvp = { 0, 0, (float)W, (float)H, 0, 1 };
+        ctx->RSSetViewports(1, &cvp);
+        ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(vsFull, NULL, 0);
+        ctx->PSSetShader(psCompose, NULL, 0);
+        ctx->Draw(3, 0);
+        ID3D11RenderTargetView* noR[2] = { NULL, NULL };
+        ctx->OMSetRenderTargets(2, noR, NULL);
+        readback(outLd, 16, job.out + "/compose_ld.f32", NULL);
+        readback(outLs, 16, job.out + "/compose_ls.f32", NULL);
+        (void)outSrv;
+        printf("compose: the frame's light with the strands in written (compose_ld / compose_ls)\n");
+    }
     D3D11_BUFFER_DESC bst = { 16, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0 };
     ID3D11Buffer* bStage; dev->CreateBuffer(&bst, NULL, &bStage);
     ID3D11Resource* bRes = NULL;
@@ -695,6 +850,12 @@ int main(int argc, char** argv)
     // cs_points against the CPU reference of the per-frame placement
     std::vector<float> xyz;
     hg_place(cards, g, xyz);
+    if (gs.strands() > 0)
+    {
+        std::vector<float> xyzS;
+        hg_place(head, gs, xyzS);
+        xyz.insert(xyz.end(), xyzS.begin(), xyzS.end());
+    }
     D3D11_BUFFER_DESC vst = { np * 16, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 16 };
     ID3D11Buffer* vStage; dev->CreateBuffer(&vst, NULL, &vStage);
     ID3D11Resource* vRes = NULL;

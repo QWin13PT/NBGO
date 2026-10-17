@@ -71,6 +71,7 @@ copy /Y "%ROOT%\src\shaders\replacements\d5e8cbe4ed6207cf-ps_replace.hlsl" "%ROO
 copy /Y "%ROOT%\src\shaders\replacements\971f77fd83bf5c66-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\replacements\786feb31ca8af0d0-vs_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\hair_groom.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\hair_strands.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\smaa_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\SMAA.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\contact_shadows_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul

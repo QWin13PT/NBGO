@@ -64,29 +64,29 @@ void gs_so(triangle HairVsOut tri[3], inout TriangleStream<SoVertex> stream)
 // ---- per frame: strand points from the cards
 Buffer<float> g_so : register(t0);                   // this frame's cards, 23 floats per vertex, 3 vertices per triangle
 StructuredBuffer<uint4> g_strand : register(t1);     // x root triangle, y b1, z b2 (asuint), w type
-StructuredBuffer<float4> g_point : register(t2);     // xyz offset in the root triangle's frame, w strand (asuint)
+StructuredBuffer<float4> g_point : register(t2);     // xyz offset in the root triangle's frame, w strand | parameter << 17 (asuint)
 RWStructuredBuffer<float4> g_clip : register(u0);    // out: clip position per point
 
 cbuffer cHairGroom : register(b13)
 {
-    uint4 g_hg;   // x points, y triangles in this frame's cards, z -, w -
+    uint4 g_hg;   // x points, y triangles in this frame's cards, z the character's first triangle in g_so, w -
 };
 
 float3 SoPos(uint t, uint k)
 {
-    uint b = (t * 3 + k) * 23;
+    uint b = ((g_hg.z + t) * 3 + k) * 23;
     return float3(g_so[b], g_so[b + 1], g_so[b + 2]);
 }
 
 float3 SoNrm(uint t, uint k)
 {
-    uint b = (t * 3 + k) * 23 + 5;
+    uint b = ((g_hg.z + t) * 3 + k) * 23 + 5;
     return float3(g_so[b], g_so[b + 1], g_so[b + 2]);
 }
 
 float4 SoRow(uint r)
 {
-    uint b = 11 + r * 4;
+    uint b = g_hg.z * 3 * 23 + 11 + r * 4;
     return float4(g_so[b], g_so[b + 1], g_so[b + 2], g_so[b + 3]);
 }
 
@@ -98,7 +98,7 @@ void cs_place(uint3 id : SV_DispatchThreadID)
         return;
     }
     float4 pt = g_point[id.x];
-    uint4 st = g_strand[asuint(pt.w)];
+    uint4 st = g_strand[asuint(pt.w) & 0x1ffffu];   // point word: strand (17 bits) | parameter (hair_strands.hlsl)
     uint t = min(st.x, g_hg.y - 1);
     float3 p0 = SoPos(t, 0), p1 = SoPos(t, 1), p2 = SoPos(t, 2);
     // the bake's frame (mgsvcs_hairgroom_bake.h hg_frame): t along edge 0 -> 1, n = face normal turned to the cards' normals

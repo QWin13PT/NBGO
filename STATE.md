@@ -73,7 +73,7 @@ Status: **DONE** (human verified, closed) · **PROVISIONAL** (works, may be repl
 | Footprints and tracks (ADR-0043, ADR-0051) | PARKED 2026-10-17 | Prints, road mask, real depth (tessellation), contact from below VERIFIED in game; sand prints keep the sand colour. Grass bend ARCHIVED (off). Untested when resumed: ground types / mud (off by default). Ideas for later: explosion craters + scorch (needs a capture of an explosion first), wet prints, dust puffs |
 | Ridgeback buddy | WIP | D-Dog swap WORKS. B2 ears + names: NEEDS TEST (swap B1 -> B2 in SnakeBite), pick the portrait. Then the BATTLE_GEAR slot spike for a true 2nd dog (after Lighting v1) |
 | Motorcycle | WIP | Rideable + extra bike spawn VERIFIED (Africa). Afghanistan check, HUD icon: NEEDS TEST. Engine sound on hold (no speakers, needs X2_mod) |
-| Snake's hair (ADR-0048/0049, strands) | WIP | Strand groom phase 1 PASSED (debug lines), phase 2 done offline. Soft edges / shading looked "no different". Lit strands need lighting hooks: park until Lighting v1 |
+| Snake's hair (ADR-0048/0049/0052) | ARCHIVED 2026-10-17 | Lit strands in game did not work well (blond / scalp outdoors, nothing in the helicopter). `[hair] enable = 0`, developer tools > Hair (archived) only. Plan: analysis/hair_strands_plan.md |
 | Photo mode (ADR-0045 P4) | NEEDS TEST | Lua pause, filters, crop, grid, roll |
 | ACC deploy stall | PARKED | LIKELY Konami's server. Worktree sessions hold the tools; never force or skip the sync |
 | Landing page (website/) | PARKED | Docs only |

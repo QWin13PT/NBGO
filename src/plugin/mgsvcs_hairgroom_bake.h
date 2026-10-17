@@ -66,6 +66,10 @@ struct HgParams
     // hairstyle comes from each character's own texture), at a height of their own over the card (the lock's thickness),
     // then grow on along the flow
     int traceGuides = 1;
+    // sculpted hair: the "cards" are a head mesh whose texture is painted with hair (alpha = hg_surface_hair_map's mask,
+    // strokes = its stroke image): every strand roots on the surface and traces the painted strokes across it at its own
+    // height (lockLift), over the game's own hair, which stays drawn under the strands; all of them scalp hair
+    int surface = 0;
     float lockLiftMin = -0.001f, lockLiftMax = 0.003f;   // a guide's height over its card once clear of the root (m)
     float waveAmp = 0.0f, waveLen = 0.012f;     // a sine wave per lock (m): amplitude, wavelength. Off: it reads as frizz,
                                                 // not as the artist's waves (2026-10-16); kept for comparison
@@ -163,6 +167,131 @@ static inline float hg_bilinear(const std::vector<float>& img, int w, int h, flo
     return r0[0] * (1 - fx) * (1 - fy) + r0[1] * fx * (1 - fy) + r1[0] * (1 - fx) * fy + r1[1] * fx * fy;
 }
 
+// Sculpted hair (hairstyles modelled into the head mesh and painted into its texture, drawn with the skin shader: Ocelot,
+// FINDINGS 2026-10-16): where the head texture is painted hair = many fine parallel strokes (coherent high-pass detail), a
+// colour away from the skin's, in large connected areas. rgba: w x h x 4 bytes (the head's colour texture). Out: mask (255 =
+// hair, the bake's "alpha" for a surface) and the stroke image (high-pass luminance: its structure tensor gives the strands'
+// direction).
+static float hg_percentile(std::vector<float> v, float q)
+{
+    if (v.empty()) return 0.0f;
+    size_t k = std::min(v.size() - 1, (size_t)(q * (v.size() - 1)));
+    std::nth_element(v.begin(), v.begin() + k, v.end());
+    return v[k];
+}
+
+static void hg_surface_hair_map(const std::vector<uint8_t>& rgba, int w, int h, std::vector<uint8_t>& mask,
+    std::vector<float>& strokes)
+{
+    const size_t n = (size_t)w * h;
+    std::vector<float> lum(n), col(n * 3);
+    for (size_t i = 0; i < n; ++i)
+    {
+        float r = rgba[i * 4] / 255.0f, g = rgba[i * 4 + 1] / 255.0f, b = rgba[i * 4 + 2] / 255.0f;
+        col[i * 3] = r; col[i * 3 + 1] = g; col[i * 3 + 2] = b;
+        lum[i] = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+    }
+    std::vector<float> low(lum);
+    hg_blur(low, w, h, 2.0f);
+    strokes.resize(n);
+    for (size_t i = 0; i < n; ++i) strokes[i] = lum[i] - low[i];   // fine detail only: strokes, pores (not big edges)
+    std::vector<float> j11(n), j22(n), j12(n);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+        {
+            float gx = (strokes[(size_t)y * w + std::min(x + 1, w - 1)] - strokes[(size_t)y * w + std::max(x - 1, 0)]) * 0.5f;
+            float gy = (strokes[(size_t)std::min(y + 1, h - 1) * w + x] - strokes[(size_t)std::max(y - 1, 0) * w + x]) * 0.5f;
+            j11[(size_t)y * w + x] = gx * gx;
+            j22[(size_t)y * w + x] = gy * gy;
+            j12[(size_t)y * w + x] = gx * gy;
+        }
+    hg_blur(j11, w, h, 5.0f);
+    hg_blur(j22, w, h, 5.0f);
+    hg_blur(j12, w, h, 5.0f);
+    std::vector<float> coh(n), energy(n);
+    for (size_t i = 0; i < n; ++i)
+    {
+        float tr = j11[i] + j22[i];
+        energy[i] = tr;
+        coh[i] = sqrtf((j11[i] - j22[i]) * (j11[i] - j22[i]) + 4 * j12[i] * j12[i]) / std::max(tr, 1e-12f);
+    }
+    const float e90 = std::max(hg_percentile(energy, 0.9f), 1e-12f);
+    // the skin's colour: the median of texels with detail that is not stroke-like (pores, wrinkles)
+    const float c40 = hg_percentile(coh, 0.4f), e30 = hg_percentile(energy, 0.3f);
+    std::vector<float> sr, sg, sb;
+    for (size_t i = 0; i < n; ++i)
+        if (coh[i] < c40 && energy[i] > e30) { sr.push_back(col[i * 3]); sg.push_back(col[i * 3 + 1]); sb.push_back(col[i * 3 + 2]); }
+    const float skin[3] = { hg_percentile(sr, 0.5f), hg_percentile(sg, 0.5f), hg_percentile(sb, 0.5f) };
+    std::vector<float> score(n);
+    for (size_t i = 0; i < n; ++i)
+    {
+        float dr = col[i * 3] - skin[0], dg = col[i * 3 + 1] - skin[1], db = col[i * 3 + 2] - skin[2];
+        float cdist = std::min(sqrtf(dr * dr + dg * dg + db * db) / 0.12f, 1.0f);
+        score[i] = coh[i] * std::min(energy[i] / e90, 1.0f) * cdist;
+    }
+    hg_blur(score, w, h, 3.0f);
+    // quarter resolution: opening (thin outlines go), large connected areas only, closing (small holes fill)
+    const int qw = (w + 3) / 4, qh = (h + 3) / 4;
+    std::vector<uint8_t> q((size_t)qw * qh, 0);
+    for (int y = 0; y < qh; ++y)
+        for (int x = 0; x < qw; ++x)
+            q[(size_t)y * qw + x] = score[(size_t)std::min(y * 4, h - 1) * w + std::min(x * 4, w - 1)] > 0.18f;
+    auto morph = [&](std::vector<uint8_t>& m, int r, bool grow) {
+        std::vector<uint8_t> o(m.size());
+        for (int y = 0; y < qh; ++y)
+            for (int x = 0; x < qw; ++x)
+            {
+                bool any = false, all = true;
+                for (int dy = -r; dy <= r; ++dy)
+                    for (int dx = -r; dx <= r; ++dx)
+                    {
+                        int yy = y + dy, xx = x + dx;
+                        bool v = yy >= 0 && xx >= 0 && yy < qh && xx < qw && m[(size_t)yy * qw + xx];
+                        any |= v;
+                        all &= v;
+                    }
+                o[(size_t)y * qw + x] = grow ? any : all;
+            }
+        m.swap(o);
+    };
+    morph(q, 2, false);
+    morph(q, 2, true);
+    std::vector<int> lab(q.size(), 0), sizes(1, 0);
+    for (size_t s0 = 0; s0 < q.size(); ++s0)
+    {
+        if (!q[s0] || lab[s0]) continue;
+        int id = (int)sizes.size();
+        int cnt = 0;
+        std::vector<size_t> stack(1, s0);
+        lab[s0] = id;
+        while (!stack.empty())
+        {
+            size_t c = stack.back();
+            stack.pop_back();
+            ++cnt;
+            int cy = (int)(c / qw), cx = (int)(c % qw);
+            const int off[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+            for (const auto& o : off)
+            {
+                int yy = cy + o[0], xx = cx + o[1];
+                if (yy < 0 || xx < 0 || yy >= qh || xx >= qw) continue;
+                size_t nb = (size_t)yy * qw + xx;
+                if (q[nb] && !lab[nb]) { lab[nb] = id; stack.push_back(nb); }
+            }
+        }
+        sizes.push_back(cnt);
+    }
+    int largest = 0;
+    for (int s : sizes) largest = std::max(largest, s);
+    const float keepAbove = std::max(0.004f * (float)q.size(), 0.15f * (float)largest);
+    for (size_t i = 0; i < q.size(); ++i) q[i] = lab[i] > 0 && (float)sizes[lab[i]] > keepAbove;
+    morph(q, 2, true);
+    morph(q, 2, false);
+    mask.assign(n, 0);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) mask[(size_t)y * w + x] = q[(size_t)(y / 4) * qw + x / 4] ? 255 : 0;
+}
+
 struct HgCell
 {
     float d[3];
@@ -172,9 +301,10 @@ struct HgCell
 
 static inline int64_t hg_key(int64_t i, int64_t j, int64_t k) { return (i << 42) ^ (j << 21) ^ k; }
 
-// alpha: the hair texture's alpha, w x h bytes (BC3 decoded). Returns false (and why) when the cards are unusable.
+// alpha: the hair texture's alpha, w x h bytes (BC3 decoded), or a sculpted head's hair mask (p.surface); strokes: the image
+// whose structure gives the strand direction (default: the alpha). Returns false (and why) when the cards are unusable.
 static bool hg_bake(const HgCards& c, const std::vector<uint8_t>& alpha8, int w, int h, const HgParams& p, HgGroom& out,
-    std::string& why)
+    std::string& why, const std::vector<float>* strokes = nullptr)
 {
     const int nt = c.tris();
     if (nt < 8 || (int)alpha8.size() < w * h) { why = "no hair cards or texture"; return false; }
@@ -185,8 +315,8 @@ static bool hg_bake(const HgCards& c, const std::vector<uint8_t>& alpha8, int w,
     // 1. orientation field of the painted strands: perpendicular to the dominant alpha gradient
     std::vector<float> alpha(alpha8.size());
     for (size_t i = 0; i < alpha.size(); ++i) alpha[i] = alpha8[i] / 255.0f;
-    std::vector<float> sm(alpha);
-    hg_blur(sm, w, h, 0.8f);
+    std::vector<float> sm(strokes != nullptr && strokes->size() == alpha.size() ? *strokes : alpha);
+    hg_blur(sm, w, h, strokes != nullptr ? 0.7f : 0.8f);
     std::vector<float> j11((size_t)w * h), j22((size_t)w * h), j12((size_t)w * h);
     for (int y = 0; y < h; ++y)
         for (int x = 0; x < w; ++x)
@@ -362,6 +492,13 @@ static bool hg_bake(const HgCards& c, const std::vector<uint8_t>& alpha8, int w,
         return true;
     };
 
+    // sculpted hair: roots well inside the painted hair (its edge meets the skin: a root there would carry skin colour)
+    std::vector<float> rootOk;
+    if (p.surface)
+    {
+        rootOk = alpha;
+        hg_blur(rootOk, w, h, 4.0f);
+    }
     // 4-5. roots on the cards, type and length from the painted strand through the root (texture trace both ways)
     std::vector<int> rootSample;
     std::vector<float> roots;   // xyz
@@ -372,6 +509,7 @@ static bool hg_bake(const HgCards& c, const std::vector<uint8_t>& alpha8, int w,
     {
         const Sample& s = samples[pickS(rng)];
         if (hg_bilinear(alpha, w, h, s.u * w, s.v * h) < 0.45f) continue;
+        if (p.surface && hg_bilinear(rootOk, w, h, s.u * w, s.v * h) < 0.95f) continue;
         float px = 0;
         for (int dir = -1; dir <= 1; dir += 2)
         {
@@ -395,10 +533,12 @@ static bool hg_bake(const HgCards& c, const std::vector<uint8_t>& alpha8, int w,
             ty = p.triType[s.t];
         else if (p.uvType != nullptr && p.uvTypeW > 0)
             ty = p.uvType[std::min((int)(s.v * p.uvTypeH), p.uvTypeH - 1) * p.uvTypeW + std::min((int)(s.u * p.uvTypeW), p.uvTypeW - 1)];
+        if (p.surface) ty = 0;   // sculpted hair: scalp
         if (ty != 0 && U(rng) > p.beardKeep) continue;
         bool beard = ty != 0;
         float L = ty == 1 ? p.beardMin + (p.beardMax - p.beardMin) * U(rng)
                 : ty == 2 ? p.beardMin + (p.beardMax * 1.8f - p.beardMin) * U(rng)
+                          : p.surface ? p.scalpMax   // as far as the painted strokes go (step 6)
                           : std::min(std::max(painted * p.scalpScale, p.scalpMin), p.scalpMax);
         rootSample.push_back((int)(&s - &samples[0]));
         HgV3 fT, fB, fN;
@@ -490,7 +630,7 @@ static bool hg_bake(const HgCards& c, const std::vector<uint8_t>& alpha8, int w,
         float length = 0, outside = 0;
         std::vector<HgV3>& q = pts[i];
         q.push_back(pos);
-        if (locks && p.traceGuides && lockOf[i] == i)
+        if (p.surface || (locks && p.traceGuides && lockOf[i] == i))
         {
             // the painted stroke under the root, followed across the guide's own card in half-texel steps; the guide
             // rises from the root's depth to its own height over the card within the first 6 mm
@@ -523,7 +663,7 @@ static bool hg_bake(const HgCards& c, const std::vector<uint8_t>& alpha8, int w,
                 hg_frame(c, tri, &cT, &cB, &cN);
                 HgV3 pt = pc + cN * (-p.rootDepth + (lift + p.rootDepth) * std::min(traced / 0.006f, 1.0f));
                 float below = hg_dot(pt - root, fN);
-                if (below < -0.001f) pt = pt - fN * (below + 0.001f);
+                if (!p.surface && below < -0.001f) pt = pt - fN * (below + 0.001f);   // (a head curves away: no clamp)
                 float stepLen = hg_len(pt - last);
                 if (stepLen >= 0.001f)
                 {
@@ -534,6 +674,13 @@ static bool hg_bake(const HgCards& c, const std::vector<uint8_t>& alpha8, int w,
                 }
             }
             pos = last;   // past the end of the painted stroke: on along the flow
+            if (p.surface)
+            {
+                // sculpted hair ends with its painted strokes; strands end at 55-100 % of that, so the ends thin out
+                size_t keep = std::max<size_t>(3, (size_t)((float)q.size() * (0.55f + 0.45f * U(rng))));
+                if (q.size() > keep) q.resize(keep);
+                continue;
+            }
         }
         for (int st = 0; st < 220 && length < want[i]; ++st)
         {
@@ -557,6 +704,7 @@ static bool hg_bake(const HgCards& c, const std::vector<uint8_t>& alpha8, int w,
         }
     }
     auto keepOut = [&](int i, HgV3 q) {   // never deeper than the strand's root (1 mm slack): stays out of the head
+        if (p.surface) return q;          // (on a head the strands follow its curve, and the game's hair is under them)
         HgV3 root = hg_v(roots[i * 3], roots[i * 3 + 1], roots[i * 3 + 2]);
         float below = hg_dot(q - root, rootN[i]);
         return below < -0.001f ? q - rootN[i] * (below + 0.001f) : q;

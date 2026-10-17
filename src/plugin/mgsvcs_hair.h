@@ -20,7 +20,7 @@ static int cs_compile(ID3D11Device* device, const char* file, const char* target
     ID3DBlob** blob);   // mgsvcs_core.cpp: mgsvcs_shaders\<file> through the shader cache
 
 // ---- settings ([hair])
-static int g_hairEnable = 1;          // arms the hooks (restart)
+static int g_hairEnable = 0;          // arms the hooks (restart); archived 2026-10-17, so off by default
 static int g_hairSoftEdges = 0;       // live: soft hair edges (needs DLAA); off by default, one layer at a time
 static float g_hairSoftness = 1.0f;   // 0 = Fox's hard cut; 1 = thresholds spread evenly over 0 .. 2 x the cut
 static float g_hairCut = 0.25f;       // the middle threshold; Fox's is 0.25. Lower keeps more thin strands (fuller hair)
@@ -36,6 +36,8 @@ static float g_hairGlowPow = 4.0f;    // glow sharpness (higher = only near the 
 static int g_hairStrands = 0;         // live: strand hair test (mgsvcs_hairgroom.h): 0 off, 1 lines over the cards, 2 lines only
 static int g_hairStrandEvery = 8;     // strand test: one strand in N drawn as a line
 static int g_hairStrandDepth = 1;     // strand test: lines depth-tested against the frame
+static int g_hairStrandUndercoat = 1; // lit strands: the game's hair cards stay drawn under them (coverage, the game's
+                                      // light and shade at each root); 0 = strands only (the cards left out)
 
 static ID3D11PixelShader* g_hairFoxPs[HAIR_PS_SLOTS] = { NULL, NULL, NULL, NULL };
 static unsigned char g_hairRank[64];  // Fox's Bayer rank per texel (R = 4 * rank + 1), seen when g_tex_mesh is created
@@ -70,7 +72,8 @@ static void hair_ini_line(const char* line, const char* val)
     else if (strstr(line, "cut")) g_hairCut = f;
     else if (strstr(line, "strand_lines_every")) g_hairStrandEvery = i < 1 ? 1 : i;
     else if (strstr(line, "strand_depth")) g_hairStrandDepth = i != 0;
-    else if (strstr(line, "strands")) g_hairStrands = i < 0 ? 0 : (i > 2 ? 2 : i);
+    else if (strstr(line, "strand_undercoat")) g_hairStrandUndercoat = i != 0;
+    else if (strstr(line, "strands")) g_hairStrands = i < 0 ? 0 : (i > 3 ? 3 : i);
     else if (strstr(line, "highlights")) g_hairLook = i != 0;
     else if (strstr(line, "glow_on")) g_hairGlowOn = i != 0;
     else if (strstr(line, "glow_sharpness")) g_hairGlowPow = f;
@@ -122,8 +125,15 @@ static void hair_build_ps(ID3D11Device* dev)
 }
 
 // Fox may create the same shader more than once: keep each object.
+static void hair_strands_on_create_ps(ID3D11PixelShader* ps, uint64_t hash);   // mgsvcs_hairgroom.h: sun / combine
+static void hair_menu_section(void);   // mgsvcs_hairgroom.h: the developer tools' archived hair section
+
 static void hair_on_create_ps(ID3D11Device* dev, ID3D11PixelShader* ps, uint64_t hash)
 {
+    if (hair_armed() && ps != NULL)
+    {
+        hair_strands_on_create_ps(ps, hash);   // strand hair (lit): Fox's sun and lighting combine shaders
+    }
     if (!hair_armed() || ps == NULL || hash != kHairFoxPsHash)
     {
         return;
