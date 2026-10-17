@@ -180,3 +180,13 @@ T0 (puppy) dropped before it ran; its code stays archived ([ridgeback] puppy_tes
   for loaded "LANG..BE" tables ~20 s after start, copies every D-Dog text with Ridgeback into a block above the
   table (u32 offsets), swaps the key offsets atomically with the choice. UNVERIFIED (the game may copy texts
   elsewhere). Portrait: which picture the human means is still to be asked.
+
+### 2026-10-17: B2 ears "still look bad" -> B3 = the ears as modelled
+- Cause: in the GZ model the ear vertices hang on SKL_610/611/620/621 (+ SKL_630_BREATH under the throat), bones only
+  GZ's cutscene animated. D-Dog's animations never move them (B1: undriven; B2: driven by our makeshift sim -> floppy).
+- B3 (`python tools/ridgeback_build.py`, default now; `--ear-physics` = archived B2): the 398 + 4 vertices on those
+  bones rebound to SKL_006_HEAD / SKL_005_THROAT (both in the meshes' bone group; in place, size unchanged, geometry
+  byte-identical). No sim. Ears keep their modelled shape and turn with the head. UNVERIFIED in game.
+- Names: the plugin's scan found no "LANG..BE" tables in RW memory in two sessions ("no loaded text tables with
+  D-Dog found") -> the game keeps text elsewhere / in another form. Parked (focus order: side projects finish tests
+  only until Lighting v1). Battle Gear slot spike parked for the same reason.

@@ -6,7 +6,8 @@
      GZ dog textures as loose files. The plugin (src/plugin/mgsvcs_dog.h) points the game's D-Dog pack table at this
      pack when the menu says RIDGEBACK. Ears have no physics yet: D-Dog's "hair" sim drives fur bones the GZ model
      does not have, so that entry is left out.
-  B2 (2026-10-16): B1 + ear physics (tools/ridgeback_ears.py); --no-ears builds B1 again.
+  B2 (2026-10-16, archived, --ear-physics): B1 + ear physics (tools/ridgeback_ears.py); in game the ears flopped.
+  B3 (2026-10-17, default): the ears as modelled, rigid with the head (ear vertices rebound to SKL_006_HEAD).
   T0 (2026-10-14, archived, --t0): the stock Mother Base puppy in its own pack (route A test, never run in game;
      the human chose a second D-Dog instead).
 
@@ -28,7 +29,7 @@ TOOLS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TOOLS)
 sys.path.insert(0, TOOLS)
 from fmdl_gz2tpp import convert, gzs_hashes  # noqa: E402
-from fmdl_tool import Fmdl, render  # noqa: E402
+from fmdl_tool import Fmdl, apply_edits, render  # noqa: E402
 from fox2_edit import Fox2  # noqa: E402
 from ridgeback_ears import build as build_ear_sim  # noqa: E402
 
@@ -51,7 +52,11 @@ MODEL = "/Assets/tpp/chara/dog/Scenes/dog0_main0_def.fmdl"
 CNP = "/Assets/tpp/chara/dog/Scenes/dog0_main0_def.fcnp"     # D-Dog's attach points: same bone names
 FRDV = "/Assets/tpp/chara/dog/Scenes/dog0_main0_def.frdv"    # byte-identical to D-Dog's
 EAR_SIM = "/Assets/tpp/chara/dog/Fox_files/dog0_main0_def_s00.sim"
-EARS = "--no-ears" not in sys.argv   # B2: ear physics (B1 had none)
+EARS = "--ear-physics" in sys.argv   # B2 ear physics (archived: the ears flopped, human 2026-10-17)
+# B3 (default): the ears as modelled. In the GZ model the ear vertices hang on SKL_610/611/620/621 (+ SKL_630_BREATH
+# under the throat), bones only GZ's cutscene animated; D-Dog's animations never move them. Rebound to the bones they
+# hang from (head / throat), the ears keep their modelled shape and turn rigidly with the head.
+RIGID_EARS = {"64": 6, "65": 6, "66": 6, "67": 6, "68": 5}   # bone index -> SKL_006_HEAD / SKL_005_THROAT
 
 # T0 (archived) -----------------------------------------------------------------------------------------------------
 QUEST = os.path.join(DUMPS, "dog", "Assets", "tpp", "pack", "mission2", "quest", "mtbs", "Command")
@@ -184,7 +189,7 @@ def build_pftxs(pack: str, name: str, out: str) -> None:
 
 
 def build_b1() -> None:
-    tag = "B2" if EARS else "B1"
+    tag = "B2" if EARS else "B3"
     out = os.path.join(BUILD, tag)
     if os.path.isdir(out):
         shutil.rmtree(out)
@@ -197,6 +202,10 @@ def build_b1() -> None:
     os.makedirs(os.path.join(fpk, DOG_SCENES))
     gz_model = os.path.join(GZDOG, "Scenes", "dog0_main0_def.fmdl")
     open(os.path.join(fpk, MODEL.lstrip("/")), "wb").write(convert(open(gz_model, "rb").read()))
+    if not EARS:
+        m = Fmdl(os.path.join(fpk, MODEL.lstrip("/")))
+        apply_edits(m, {"rebind": RIGID_EARS}, lambda name: 0)
+        m.save(os.path.join(fpk, MODEL.lstrip("/")))
     shutil.copy(os.path.join(GZDOG, "Scenes", "dog0_main0_def.frdv"), os.path.join(fpk, FRDV.lstrip("/")))
     shutil.move(os.path.join(fpk, DDG_SCENES, "ddg0_main0_def.fcnp"), os.path.join(fpk, CNP.lstrip("/")))
     for f in ("ddg0_main0_def.fmdl", "ddg0_main0_def.frdv"):
