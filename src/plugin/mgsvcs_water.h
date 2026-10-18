@@ -283,8 +283,12 @@ static int g_waterReady = 0;
 static const int kWaterSlots = 6;
 static ID3D11PixelShader* g_waterFoxPs[6] = { NULL, NULL, NULL, NULL, NULL, NULL };   // Fox originals
 static ID3D11PixelShader* g_waterFoxPs2[6] = { NULL, NULL, NULL, NULL, NULL, NULL };  // Fox's other build of the same shader (see above)
-// code hash per slot: ac5c's from the captures; the others are learned when the known build is created
-static uint64_t g_waterSlotCode[6] = { 0, 0, 0xc7ce981e2f854615ULL, 0, 0, 0 };
+// code hash per slot, learned when the known build is created
+static uint64_t g_waterSlotCode[6] = { 0, 0, 0, 0, 0, 0 };
+// and fixed ones from the captures (the known build is not always created: in every session of 2026-10-17/18 only Fox's other
+// ocean builds were, so the sea was never ours; capture mb_water-frame10106: near fb36ea86 = a0f7's code, 200 draws; far 6ddb5224,
+// 80 draws, the role of 30a3 with an OceanLQ VS)
+static const uint64_t kWaterSlotCodeFixed[6] = { 0x1a6ab59aa88df949ULL, 0x45cd27e37f441855ULL, 0xc7ce981e2f854615ULL, 0, 0, 0 };
 static ID3D11PixelShader* g_waterOurPs[6] = { NULL, NULL, NULL, NULL, NULL, NULL };   // ours for the same slots
 static const uint64_t kWaterSlotHash[6] = { 0xa0f7776719426909ULL, 0x30a362a39da5b301ULL, 0xac5ca67fc05aac36ULL,
     0xb1c7dd688928e3c6ULL, 0x14fce022f2506642ULL, 0xf6eec3b1d0aefa41ULL };
@@ -1144,7 +1148,7 @@ static void water_on_create_ps(const void* bytecode, SIZE_T length, ID3D11PixelS
         uint64_t code = dxbc_code_hash(bytecode, (size_t)length);
         for (int k = 0; k < kWaterSlots && code != 0; ++k)
         {
-            if (code == g_waterSlotCode[k])
+            if (code == g_waterSlotCode[k] || code == kWaterSlotCodeFixed[k])
             {
                 AcquireSRWLockExclusive(&g_waterLock);
                 if (g_waterFoxPs2[k] != ps)
