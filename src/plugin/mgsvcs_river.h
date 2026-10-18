@@ -1424,7 +1424,7 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
         };
         ripGrid(g_r3RipCsN, g_r3RipContactN, g_r3RipMaskN, g_r3RipStateN, g_r3RipZN, g_r3RipMetaN, g_r3RipQaN, g_r3HitRipN);
         ripGrid(g_r3RipCs, g_r3RipContact, g_r3RipMask, g_r3RipState, g_r3RipZ, g_r3RipMeta, g_r3RipQa, g_r3HitRip);
-        if (g_r3HitRip.u != NULL)
+        if (g_r3HitRip.u != NULL && g_r3HitRipN.u != NULL)
         {
             // last frame's splash marks have been read as craters: clear them for this frame's splashes
             const UINT zeroH[4] = { 0, 0, 0, 0 };
