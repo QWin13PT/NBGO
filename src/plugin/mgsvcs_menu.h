@@ -456,6 +456,7 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "river3_plant_foam", &g_river3PlantFoam, 0.0f },
     { "water", "river3_rain_ripples", &g_river3RainRipples, 0.0f },
     { "water", "river3_real_sky", &g_river3RealSky, 0.0f },
+    { "water", "river3_splash_drops", &g_river3Splash, 0.0f },
     { "water", "river3_region_afghanistan", &g_river3RegionStrength[1], 0.0f },
     { "water", "river3_region_africa", &g_river3RegionStrength[2], 0.0f },
     { "water", "river3_v_wake_speed", &g_river3VWakeSpeed, 0.0f },
@@ -797,6 +798,7 @@ static void water_new_layers_off(void)
     g_river3RainRipples = 0.0f;
     g_river3RegionLook = 0;
     g_river3Chain = 0;
+    g_river3Splash = 0.0f;
     g_waterCaRiverSync = 0;
     g_waterCaRiverWaves = 0;
     g_waterCaReflSync = 0;
@@ -2076,6 +2078,10 @@ static void menu_draw_ui(void)
                                     ImGui::Text("This map: %s", g_river3Region == 1 ? "Afghanistan" : (g_river3Region == 2 ? "Africa" : "not known yet"));
                                 }
                             }
+                            ImGui::SliderFloat("Splash droplets round moving legs##water", &g_river3Splash, 0.0f, 4.0f, "%.2f");
+                            menu_help("Water thrown up by a moving leg falls back as drops: small sharp rings beside Snake while he wades "
+                                "(the leg's own push only makes soft waves of its size). 1 = natural, more = a messier wade, 0 = off. "
+                                "Needs Fine ripples on.");
                             {
                                 bool rc = g_river3Chain != 0;
                                 if (ImGui::Checkbox("Reflection chain: the real sky, blocked rays##water", &rc))

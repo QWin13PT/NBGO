@@ -40,6 +40,9 @@ static int g_river3SprayFoxLook = 1;        // river drops drawn with Fox's own 
 static float g_river3Ripples = 1.0f;        // tilt of the waves from bodies and wakes, its own strength (the deformation gain is for rocks / legs)
 static float g_river3FineRipples = 6.0f;    // fine ripples (4 cm grid round the camera: rings when wading, the V behind a leg in a current); 0 = off
 static float g_river3FineSource = 1.0f;     // how strongly legs make those ripples (x 12 mm of water level per full change of contact)
+static float g_river3RippleDamp = 2.0e-5f;  // fine ripples: extra damping of short waves (m^2/s, x k^2); was 1.5e-4 until 2026-10-18 (it
+                                            // killed every wavelet under ~10 cm in half a second: soft, low-res rings; water's own is 1e-6)
+static float g_river3Splash = 0.0f;        // splash droplets round moving legs (amendment 26; 0 = off, 1 = a drop per full change of contact)
 static float g_river3Standing = 0.0f;       // standing waves at rocks: V of crests + hump behind the rock (river_stand_cs.hlsl, ADR-0037
                                             // amendment 15); gain of their tilt, 0 = off (the passes do not run)
 static float g_river3FlowStretch = 0.0f;    // flow look (amendment 16): ripples stretched into streaks along fast water, 0 = round (Fox)
@@ -853,7 +856,7 @@ static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
     c[39] = g_river3Reflect;
     c[40] = g_river3Spray;
     c[41] = g_river3Ripples;
-    c[42] = 1.5e-4f;                    // fine ripples: extra damping of short waves (m^2/s, like a viscosity): x k^2
+    c[42] = g_river3RippleDamp;         // fine ripples: extra damping of short waves (m^2/s, like a viscosity): x k^2
     c[43] = river3_standing_on() ? g_river3Standing : 0.0f;   // r10.w: standing waves at rocks (river_stand_cs, river_surf_cs)
     c[44] = river3_ripples_on() ? g_river3FineRipples : 0.0f;   // 0: obs_main marks no ripple contact, the surface shader reads none
     c[45] = 0.3f;                       // water depth for the dispersion (m): ripples are deep-water waves at river depths anyway
@@ -883,6 +886,7 @@ static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
     c[64] = g_waterDebug == 10 ? 1.0f : 0.0f;   // r16.x: the reflection chain's debug view (water View "Reflection chain")
     c[65] = g_river3RealSky;                    // r16.y: share of the real sky
     c[66] = (float)g_river3ReflOcclusion;       // r16.z: blocked rays mirror the underside
+    c[67] = river3_ripples_on() ? g_river3Splash : 0.0f;   // r16.w: splash droplets round moving legs (river_ripple_cs)
 }
 
 // Fine ripples (river_ripple_cs): need their shaders and textures and the surface shader (they are drawn as its normal detail)
@@ -2118,6 +2122,8 @@ static int river3_ini_line(const char* line, const char* val)
     else if (strstr(line, "river3_ripples")) g_river3Ripples = water_clampf(val, 0.0f, 4.0f);
     else if (strstr(line, "river3_fine_ripples")) g_river3FineRipples = water_clampf(val, 0.0f, 16.0f);
     else if (strstr(line, "river3_fine_source")) g_river3FineSource = water_clampf(val, 0.0f, 4.0f);
+    else if (strstr(line, "river3_ripple_damping")) g_river3RippleDamp = water_clampf(val, 0.0f, 1.0e-3f);
+    else if (strstr(line, "river3_splash_drops")) g_river3Splash = water_clampf(val, 0.0f, 4.0f);
     else if (strstr(line, "river3_surface")) g_river3Surface = atoi(val) != 0;
     else if (strstr(line, "river3_flow_follow")) g_river3FlowFollow = water_clampf(val, 0.0f, 1.0f);
     else if (strstr(line, "river3_slope")) g_river3Slope = water_clampf(val, 0.0f, 12.0f);

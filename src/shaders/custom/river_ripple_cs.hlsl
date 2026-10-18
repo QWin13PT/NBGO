@@ -177,6 +177,47 @@ float RainDip(int2 c, float dt)
     return dip * r13.w;
 }
 
+// Splash droplets (ADR-0037 amendment 26; human 2026-10-18: the wading ripples looked low-res, "even Skyrim's look better"). A leg's
+// push only makes waves of its own size (~30 cm, soft rings); the crisp ringlets of a real wade come from the water thrown up by a
+// moving leg falling back as drops. Where a leg's outline moved this frame (the change of contact at a cell), a drop lands there
+// with probability r16.w x that change: the raindrop's shape (crater + crown, the level stays put), 1 mm deep. Standing still: none.
+float ContactChange(int2 n, int2 lo)
+{
+    if (!InRip(n, lo))
+    {
+        return 0.0;
+    }
+    float2 meta = g_metaIn.Load(int3(n & PMASK, 0));
+    float m = g_maskIn.Load(int3(n & PMASK, 0));
+    float mp = abs(meta.y - RipStamp(n)) < 0.5 ? meta.x : m;
+    return abs(m - mp);
+}
+
+float SplashDip(int2 c, int2 lo)
+{
+    uint frame = (uint)r5.x ^ 0x9e3779b9u;
+    float dip = 0.0;
+    [unroll]
+    for (int j = -2; j <= 2; ++j)
+    {
+        [unroll]
+        for (int i = -2; i <= 2; ++i)
+        {
+            int2 n = c + int2(i, j);
+            float a = ContactChange(n, lo);
+            if (a > 0.05)
+            {
+                uint h = RainHash(n, frame);
+                if (float(h & 0xFFFFFFu) * (1.0 / 16777216.0) < saturate(r16.w * a))
+                {
+                    dip += (exp(-0.5 * float(i * i + j * j)) - 0.24683) * (1.0 / 0.75317);
+                }
+            }
+        }
+    }
+    return dip * 0.001;
+}
+
 // ------------------------------------------------------------------ transport by the current + sources
 float4 CatmullRom(float t)
 {
@@ -239,6 +280,10 @@ void advect_main(uint3 id : SV_DispatchThreadID)
         if (r13.z > 0.0)
         {
             hp.x -= RainDip(c, dt);   // raindrops (amendment 21)
+        }
+        if (r16.w > 0.0)
+        {
+            hp.x -= SplashDip(c, lo);   // splash droplets round moving legs (amendment 26)
         }
     }
     g_zOut[id.xy] = hp;

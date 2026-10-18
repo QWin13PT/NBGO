@@ -38,7 +38,8 @@ cbuffer cRiverSim : register(b8)
     float4 r15;  // region look: xyz colour of the light the water scatters back (silt, tannin), w turbidity (1/m)
     float4 r16;  // reflection chain (ADR-0037 amendment 24, water_reflect.hlsli; drawn by the MGSVCS_R3_CHAIN variant of the river
                  // surface shader): x 1 = debug view of the links, y share of the real sky where the sky map has seen it,
-                 // z 1 = rays blocked by what the sun's shadow map holds mirror its underside (reflection occlusion), w unused
+                 // z 1 = rays blocked by what the sun's shadow map holds mirror its underside (reflection occlusion),
+                 // w splash droplets round moving legs (river_ripple_cs; drops per unit change of contact, 0 = off; amendment 26)
 };
 
 #endif

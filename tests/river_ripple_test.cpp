@@ -278,15 +278,16 @@ int main(int argc, char** argv)
     R.cbScene = Cb(scene, sizeof(scene));
     // the plugin defaults: r0.x 0.5 m cells, r5.y dt, r10.z short-wave damping 1.5e-4 m^2/s, r11 = (gain 1, depth 0.3 m, damping
     // 0.2 /s, source 12 mm)
-    float rp[64] = {};   // cRiverSim r0..r15 (r13.zw: raindrops, set only by the rain case)
+    float rp[68] = {};   // cRiverSim r0..r16 (r13.zw: raindrops, set only by the rain case; r16.w splash droplets: RIP_SPLASH)
     rp[0] = 0.5f;
     rp[1] = 9.81f;
     rp[21] = 1.0f / 60.0f;
-    rp[42] = argc > 5 ? (float)atof(argv[5]) : 1.5e-4f;
+    rp[42] = argc > 5 ? (float)atof(argv[5]) : 2.0e-5f;   // was 1.5e-4 until 2026-10-18
     rp[44] = 1.0f;
     rp[45] = argc > 2 ? (float)atof(argv[2]) : 0.3f;
     rp[46] = argc > 3 ? (float)atof(argv[3]) : 0.2f;
     rp[47] = argc > 4 ? (float)atof(argv[4]) : 0.012f;
+    rp[67] = getenv("RIP_SPLASH") ? (float)atof(getenv("RIP_SPLASH")) : 0.0f;   // splash droplets round moving legs
     R.cbRiver = Cb(rp, sizeof(rp));
     printf("ripples (Airy): depth %.2f m, damping %.2f /s + %.1e k^2, source %.4f m\n", rp[45], rp[46], rp[42], rp[47]);
     std::vector<float> geom(256 * 256 * 4, 0.0f);
@@ -468,7 +469,7 @@ int main(int argc, char** argv)
         R.SetFlow(0.0f);
         g_ctx->UpdateSubresource(R.contact.t, 0, nullptr, noContact.data(), 512 * 4, 0);
         R.Reset(nullptr);
-        float rr[64];
+        float rr[68];
         memcpy(rr, rp, sizeof(rr));
         rr[54] = 25.0f;
         rr[55] = 0.004f;

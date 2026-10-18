@@ -72,6 +72,10 @@ void main(uint3 id : SV_DispatchThreadID)
     int2 f0 = int2(TexelOf(c)) * 2;
     float act = 0.25 * (g_waveIn.Load(int3(f0, 0)).w + g_waveIn.Load(int3(f0 + int2(1, 0), 0)).w +
                         g_waveIn.Load(int3(f0 + int2(0, 1), 0)).w + g_waveIn.Load(int3(f0 + int2(1, 1), 0)).w);
+    // A body moving through still water (a calm lake) pushes waves but churns no whitewater: the few bubbles of a step pop within a
+    // second. Foam from bodies needs a current running past them (human 2026-10-18: "on those calm lakes, foam doesn't make sense"):
+    // x 0.1 in still water, full from ~1 m/s (ADR-0037 amendment 26).
+    act *= lerp(0.1, 1.0, smoothstep(0.15, 1.0, speed));
     float shore = (1.0 - smoothstep(0.02, 0.12, G.x)) * saturate(speed) * r7.x * 0.4;
     // plants (ADR-0037 amendment 20): the current combing through reeds and grass makes a little foam, much less than a rock face
     float plant = (r13.y > 0.0 && g_plantIn.Load(int3(t, 0)) != 0u) ? saturate(speed / 1.5) * r13.y : 0.0;

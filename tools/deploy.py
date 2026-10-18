@@ -411,6 +411,7 @@ MENU_SAVED_KEYS = {
     ("water", "river3_reflect_chain"),
     ("water", "river3_real_sky"),
     ("water", "river3_reflect_occlusion"),
+    ("water", "river3_splash_drops"),
     ("water", "river3_v_wakes"),
     ("water", "river3_v_wake_speed"),
     ("water", "river3_flow_stretch"),
