@@ -487,7 +487,7 @@ int main(int argc, char** argv)
                 g_dev->CreateShaderResourceView(t, nullptr, &r3Srv[i]);
             }
             float foamAmt = getenv("EMU_R3_FOAM_AMT") ? (float)atof(getenv("EMU_R3_FOAM_AMT")) : 0.8f;
-            float rc[68] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
+            float rc[72] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
                 1.0f, getenv("EMU_R3_CHOP") ? (float)atof(getenv("EMU_R3_CHOP")) : 0.12f,
                 getenv("EMU_R3_DEBUG") ? (float)atof(getenv("EMU_R3_DEBUG")) : 0.0f, tessTime,
                 0, 1.0f / 60.0f, getenv("EMU_R3_DISP") ? (float)atof(getenv("EMU_R3_DISP")) : 1.0f, 1.0f,   // r5.z displacement scale: 0 must equal Fox
@@ -508,7 +508,8 @@ int main(int argc, char** argv)
                 getenv("EMU_R3_WAKE_SPEED") ? (float)atof(getenv("EMU_R3_WAKE_SPEED")) : 0.35f,   // r12: flow look (stretch, phase by place), wakes (gain, wave speed)
                 0.0f, 0.0f, 0.0f, 0.0f,   // r13: plants (no G-buffer material offline), rain
                 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,     // r14, r15: region look (EMU_R3_REGION below)
-                0.0f, 1.0f, 1.0f, 0.0f };   // r16: reflection chain: debug view, real sky share, occlusion (EMU_R3_R16 below)
+                0.0f, 1.0f, 1.0f, 0.0f,     // r16: reflection chain: debug view, real sky share, occlusion (EMU_R3_R16 below)
+                0.06f, 1.0f, 1.0f, 0.0f };  // r17: our river look: sun roughness, ripples in the reflection, Fox's maps, debug (EMU_R3_R17)
             if (getenv("EMU_R3_REGION"))
             {
                 // EMU_R3_REGION=ar,ag,ab,strength,sr,sg,sb,turbidity: the region look's absorption, strength, scatter colour, turbidity
@@ -521,6 +522,12 @@ int main(int argc, char** argv)
                 // EMU_R3_R16=debug,realsky,occlusion: the reflection chain's settings (river3_surface_ps.hlsl with MGSVCS_R3_CHAIN=1)
                 sscanf_s(getenv("EMU_R3_R16"), "%f,%f,%f", &rc[64], &rc[65], &rc[66]);
                 printf("EMU_R3_R16: chain debug %.0f, real sky %.2f, occlusion %.0f\n", rc[64], rc[65], rc[66]);
+            }
+            if (getenv("EMU_R3_R17"))
+            {
+                // EMU_R3_R17=roughness,ripples in the reflection,Fox's normal maps,debug: our river look (MGSVCS_R3_LOOK=1)
+                sscanf_s(getenv("EMU_R3_R17"), "%f,%f,%f,%f", &rc[68], &rc[69], &rc[70], &rc[71]);
+                printf("EMU_R3_R17: look roughness %.3f, ripple reflection %.2f, Fox maps %.2f, debug %.0f\n", rc[68], rc[69], rc[70], rc[71]);
             }
             if (getenv("EMU_R3_RIP"))
             {

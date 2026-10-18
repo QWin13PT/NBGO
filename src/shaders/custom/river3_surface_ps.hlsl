@@ -35,6 +35,22 @@
 #ifndef MGSVCS_R3_CHAIN
 #define MGSVCS_R3_CHAIN 0   // 1 = the reflection chain shared with the sea (water_reflect.hlsli) instead of the river's own reflection
 #endif
+// MGSVCS_R3_LOOK 1 = our river look (ADR-0037 amendment 28; human 2026-10-18: "build our own river look ... switchable against Fox's"):
+// Fox's surface (its meshes, normal layers, flow, foam, whitewater, fog, blending) lit by our model instead of Fox's: Fresnel
+// reflection of the scene through the reflection chain with the rippled normal, a GGX sun highlight on the full normal, the bed
+// refracted the way water bends it, absorbed and clouded over the view path by each map's water. Fox's light model flattens the
+// normal for its glint and reflects ~10 % of a cubemap, so ripples barely showed in it. Needs MGSVCS_R3_CHAIN.
+#ifndef MGSVCS_R3_LOOK
+#define MGSVCS_R3_LOOK 0
+#endif
+#if MGSVCS_R3_LOOK && !MGSVCS_R3_CHAIN
+#error "MGSVCS_R3_LOOK needs MGSVCS_R3_CHAIN"
+#endif
+// Frame-emulator only (never set by the plugin): water everywhere the river mesh is (the one capture left has no solver data of its
+// own) and fine ripples drawn at any distance, so a loaded ripple field shows on the captured water.
+#ifndef MGSVCS_R3_FORCE_WATER
+#define MGSVCS_R3_FORCE_WATER 0
+#endif
 #define RIVER_NO_TERRAIN
 #define RIVER_NO_MAP
 #include "water_common.hlsli"
@@ -134,6 +150,16 @@ float FxPow5(float x)   // (1 - x)^5 the way Fox writes it
     y = y * y;
     return y * w;
 }
+
+#if MGSVCS_R3_LOOK
+// ---- our river look's constants (physical values; the tunables are r17)
+static const float kR3F0 = 0.02;                              // water's reflectance looking straight down (n = 1.33)
+static const float kR3Snell = 0.25;                           // the view ray under water turns by ~1/4 of the surface tilt (n = 1.33)
+static const float kR3SpecAA = 0.5;                           // GGX roughness added per unit of normal change between pixels
+static const float kR3SunMax = 64.0;                          // cap on the highlight's BRDF x pi (no infinities at a = 0)
+static const float3 kR3ClearAbsorb = float3(0.45, 0.07, 0.04);   // 1/m where no map is known (Mother Base): clear water, red first
+static const float kR3ClearTurbidity = 0.15;                  // 1/m of silt there; scatters Fox's own water colour back
+#endif
 
 #if MGSVCS_RIVER_V3
 // ---- river v3 helpers
@@ -273,6 +299,9 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
     float4 solved = g_r3Flow.SampleLevel(g_samplerLinearWrap, wuv, 0);       // xy velocity (m/s), z Bernoulli, w Froude
     float4 surf = R3SurfSmooth(xzw);                                       // xy tilt (scaled), z water fraction, w foam
     float waterFrac = surf.z * winFade;
+#if MGSVCS_R3_FORCE_WATER
+    waterFrac = 1.0;
+#endif
     float flowFollow = saturate(r7.z * waterFrac * 1.5);
     float det = dPdx.x * dPdy.z - dPdy.x * dPdx.z;
     flowFollow *= abs(det) > 1e-9 ? 1.0 : 0.0;
@@ -345,6 +374,11 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
         ln = normalize(lerp(ln, flowN, flowFollow));
     }
 #endif
+#if MGSVCS_R3_LOOK
+    // our look reflects 30-60 % at river viewing angles instead of Fox's ~5 %, so Fox's small-wave maps show far more: their own
+    // strength (r17.z)
+    ln = normalize(float3(ln.xy * r17.z, ln.z));
+#endif
     float3 Npre = ln.x * i.tbn0 + ln.y * i.tbn1 + ln.z * i.tbn2;   // world normal before the ripple
     float3 N = Npre;
 #if MGSVCS_RIVER_V3 && MGSVCS_R3_FLOW_DEBUG
@@ -352,8 +386,9 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
     return MGSVCS_R3_FLOW_DEBUG == 1 ? float4(saturate(0.5 + 3.0 * dot(Npre.xz, float2(0.7071, 0.7071))).xxx, 1.0)
                                      : float4(saturate(0.5 + 0.5 * solved.xy / max(length(solved.xy), 0.05)), saturate(length(solved.xy) / 3.0), 1.0);
 #endif
-#if MGSVCS_RIVER_RIPPLE
+#if MGSVCS_RIVER_RIPPLE && !MGSVCS_R3_LOOK
     {
+        // (our look leaves out Fox's faint screen-space ring: the fine ripple simulation draws the water round the legs)
         float2 sUV = pixel / g_renderInfo.xy;
         float base = g_fxRipple.Sample(g_samplerLinearWrap, sUV).x;
         float right = g_fxRipple.Sample(g_samplerLinearWrap, sUV + float2(g_mat[2].z, 0.0)).x;
@@ -385,11 +420,16 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
         // fine ripples round the legs, the rings when wading, the V of small waves behind a leg in a current (20 m round the
         // camera); faded where a pixel covers more than ~4 cm of water (they would only sparkle)
         float ripFade = saturate((9.0 - max(abs(xzw.x - eyeW.x), abs(xzw.y - eyeW.z))) / 1.5);
+        float ripScale = 1.0;
+#if MGSVCS_R3_FORCE_WATER
+        ripFade = 1.0;
+        ripScale = 2.5;   // emulator: the capture's water is 15-60 m away, so the field is laid 2.5 x larger (same slopes) to show there
+#endif
         float fwr = max(length(dPdx.xz), length(dPdy.xz));
-        float detail = saturate(2.0 - fwr / 0.04) * ripFade * waterFrac;
+        float detail = saturate(2.0 - fwr / (0.04 * ripScale)) * ripFade * waterFrac;
         if (detail > 0.0)
         {
-            float2 ruv = xzw / (512.0 * 0.04);
+            float2 ruv = xzw / (512.0 * 0.04 * ripScale);
             const float e = 1.0 / 512.0;
             float4 qC = g_r3Rip.SampleLevel(g_samplerLinearWrap, ruv, 0);
             float4 qL = g_r3Rip.SampleLevel(g_samplerLinearWrap, ruv - float2(e, 0.0), 0);
@@ -410,7 +450,9 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
             // reflects little at these angles and bends the view of the bed by only a pixel or two, so without this the rings
             // were there but invisible (emulator, Africa capture: 0.8 % of the pixels changed at 4 x the tilt).
             float lapR = (hL + hR + hD + hU - 4.0 * hC) / (0.04 * 0.04);
-            ripLight = clamp(-lapR * 0.06 * r11.x, -0.45, 0.45) * detail;
+#if !MGSVCS_R3_LOOK
+            ripLight = clamp(-lapR * 0.06 * r11.x, -0.45, 0.45) * detail;   // (our look shows the rings by reflection and refraction)
+#endif
 #if MGSVCS_R3_RIP_DEBUG
             // debug: r = ripple slope, g = ripple height (|h| x 300), b = how much of it is drawn here
             return float4(saturate(length(float2(hR - hL, hU - hD)) / (2.0 * 0.04) * 10.0), saturate(abs(hL) * 300.0), detail, 1.0);
@@ -591,6 +633,114 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
 #if MGSVCS_R3_CHAIN
     float3 chainDbg = 0.0;
 #endif
+#if MGSVCS_R3_LOOK
+    {
+        // ---- our river look (ADR-0037 amendment 28). The same quantities as Fox (its sun, sky light, shadow, frame copy, fog, all
+        // after its tone curve), lit the way water is: what is below the surface seen through (1 - F), the surroundings mirrored with
+        // F, and the sun's highlight, all on the rippled normal so every ring and small wave shows in the reflection and the glint.
+        float3 V = -E;
+        float NV = max(dot(N, V), 1e-3);
+        float F = kR3F0 + (1.0 - kR3F0) * FxPow5(NV);
+
+        // the water below: the bed in Fox's frame copy, displaced as water refracts it (the view ray turns by kR3Snell x the tilt,
+        // so the bed shifts by that x its depth below the surface, at most 2 m deep), unless that lands on something in front of
+        // the water; then absorbed and clouded over the view path through the water
+        float path = clamp(sceneZ.x - viewZ, 0.0, 15.0);
+        float2 texScale = g_renderInfo.xy * g_renderBuffer.zw;   // viewport uv -> texture uv
+        float3 bed = g_eyepos.xyz + (i.world - g_eyepos.xyz) * (sceneZ.x / max(viewZ, 1e-3));
+        float2 tiltW = N.xz - Ng.xz;
+        float3 bedR = bed - float3(tiltW.x, 0.0, tiltW.y) * (kR3Snell * min(path, 2.0));
+        float2 uvR;
+        float rzR;
+        float2 uvT = suvRaw;
+        if (WProjectToUv(bedR, uvR, rzR) && all(uvR > 0.0) && all(uvR < 0.999))
+        {
+            float dR = g_fxDepth.SampleLevel(g_samplerPointClamp, uvR * texScale, 0).x;
+            if (dR > 0.0 && WViewZFromDepth(dR) > viewZ)
+            {
+                uvT = uvR * texScale;
+            }
+        }
+        float3 refr = FxDecode(g_fxScene.SampleLevel(g_samplerLinearClamp, uvT, 0).rgb);
+        float3 sigA;
+        float sigS;
+        float3 scatC;
+        if (r14.w > 0.0)
+        {
+            sigA = r14.xyz * r14.w;   // this map's water (the region look's numbers, chosen by the plugin)
+            sigS = r15.w * r14.w;
+            scatC = r15.xyz;
+        }
+        else
+        {
+            sigA = kR3ClearAbsorb;
+            sigS = kR3ClearTurbidity;
+            scatC = tinted.rgb;       // Fox's own colour for this water
+        }
+        float3 inLight = ambient + shadow * saturate(L.y) * sunColor;   // the light in the water: sky and sun through the surface
+        float3 below = refr * exp(-(sigA + sigS) * path) + scatC * inLight * (1.0 - exp(-sigS * path));
+
+        // the surroundings: the reflection chain (screen space -> voxel world -> real sky over Fox's sky picture, blocked rays mirror
+        // the underside), with the rippled normal (r17.y of it) so the rings break up the mirrored banks and sky
+        float3 Nr = normalize(lerp(Ng, N, r17.y));
+        float3 Rr = E - 2.0 * dot(E, Nr) * Nr;
+        Rr = normalize(float3(Rr.x, max(Rr.y, 0.02), Rr.z));   // a ripple facing away must not mirror the water itself
+        float seen;
+        float3 skyPic = WSkyPanoOver(g_r3SkyPano, g_r3SkyRows, Rr, cube, W_REFL_DISPLAY, 0.0, seen);
+        WReflIn ri;
+        ri.wp = i.world;
+        ri.R = Rr;
+        ri.space = W_REFL_DISPLAY;
+        ri.tm = 0.0;
+        ri.ssrOn = viewZ < 150.0;
+        ri.texScale = texScale;
+        ri.jitter = 0.5 + 0.35 * (WIgn(pixel) - 0.5);
+        ri.ssrSteps = 24;
+        ri.ssrMax = 80.0;
+        ri.ssrBlur = 0.0;
+        ri.voxCone = 0.05;
+        ri.voxMax = 60.0;
+        ri.sky = skyPic;
+        ri.skyShare = 1.0;            // nothing of Fox's reflection is kept here: the sky answers in full
+        ri.skySeen = seen;
+        ri.occlusion = r16.z > 0.5;
+        ri.occP = i.world;
+        ri.occR = normalize(lerp(normalize(float3(E.x, abs(E.y), E.z)), Rr, 0.25));
+        ri.L = L;
+        ri.blocked = ambient * 0.3;
+        float4 links;
+        float skyVis;
+        float4 rc = WaterReflect(g_fxDepth, g_fxScene, g_fxShadow, ri, links, skyVis);
+        float3 refl = rc.rgb + (1.0 - rc.a) * skyPic;
+        chainDbg = WReflLinksColour(links);
+
+        // the sun: GGX (Trowbridge-Reitz, height-correlated Smith) on the full normal, roughness widened where the normal changes
+        // faster than the pixels (specular anti-aliasing): sharp sparkles on near ripples, a soft glitter path in the distance
+        float3 dNx = ddx(N);
+        float3 dNy = ddy(N);
+        float a2 = r17.x * r17.x + min(kR3SpecAA * (dot(dNx, dNx) + dot(dNy, dNy)), 0.25);
+        float3 H = normalize(L + V);
+        float NH = saturate(dot(N, H));
+        float NLs = saturate(dot(N, L));
+        float VH = saturate(dot(V, H));
+        float dd = NH * NH * (a2 - 1.0) + 1.0;
+        float D = a2 / (3.14159265 * dd * dd);
+        float vis = 0.5 / (NLs * sqrt(NV * NV * (1.0 - a2) + a2) + NV * sqrt(NLs * NLs * (1.0 - a2) + a2) + 1e-5);
+        float Fs = kR3F0 + (1.0 - kR3F0) * FxPow5(VH);
+        // Fox's sun colour is irradiance / pi (its diffuse is albedo x colour x N.L), hence the pi
+        float3 sun = min(3.14159265 * D * vis * Fs * NLs, kR3SunMax) * shadow * sunColor;
+
+        float3 ours = below * (1.0 - F) + refl * F + sun;
+        if (r17.w > 0.5)
+        {
+            // debug view: 1 Fresnel, 2 reflection, 3 the water below, 4 sun highlight
+            float3 dbg = r17.w < 1.5 ? F.xxx : (r17.w < 2.5 ? refl : (r17.w < 3.5 ? below : sun));
+            oSub = 0.0;
+            return float4(WFoxGammaEncode(saturate(dbg)), 1.0);
+        }
+        col = lerp(ours, col, saturate(mr * 1.5));   // Fox's whitewater (its second material) keeps Fox's look
+    }
+#else
     if (r9.w > 0.0 && viewZ < 150.0 && Ng.y > 0.85)
     {
         // Water mirrors its surroundings by Fresnel's law (F0 = 0.02: 2 % looking straight down, 30-60 % at the low angles a
@@ -658,6 +808,7 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
         }
 #endif
     }
+#endif
 #if MGSVCS_R3_CHAIN
     if (r16.x > 0.5)
     {

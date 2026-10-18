@@ -1043,6 +1043,32 @@ Human 2026-10-16: "region looks". The river shows its bed as it is at any depth;
 
 Human 2026-10-16: "fix/improve the menu". Developer tools, Water > Rivers: the core the human approved (flow follow, deformation, ripples, fine ripples, reflections, Fox's whitewater) first; then "New layers: try them one at a time" with every change not yet confirmed in game (shadows like the ground, river models, soft plants, wakes, bullets / rain, region look, the caustics' four sync switches, moved from Water > Caustics) and a button "Turn all new layers off (the last look you approved)" (`water_new_layers_off`: the 9 October river, the caustics' old pattern with the boost; feedback "one layer at a time"); then Tuning and the Archived experiments (standing waves, the flow look), collapsed. Every control kept (120 labels before and after). End-user WATER page: a Rivers row (GAME / IMPROVED = river v3 off / on, saved to `[water] river3_enable`), the part of the river work the human approved; the rest stays in the developer tools until confirmed. Preview: `tests/emu/run_ui_emu.bat` (it currently needs stand-ins for other sessions' hair / depth-of-field names).
 
+### Amendment 2026-10-18 (28) — our river look: Fox's surface lit like water (a new layer, switchable against Fox's)
+
+Human 2026-10-18, after testing the ripples: "Those ripples do not look good. Should we try replacing the fox system with ours instead of building on top of it?", then "build our own river look (reflections, sun highlights on the ripples, refraction, depth colour) on Fox's meshes, switchable against Fox's, then the ripple upgrade in it".
+
+Why the ripples could not look right in Fox's light (our exact port, FINDINGS "River v3 surface round"): Fox computes its sun glint on a normal flattened 4 x, reflects a static cubemap at its reflection rate (~0.1) x a Fresnel term, and is otherwise see-through water with the bed shifted by a pixel or two. Real ripples show through reflections and sun sparkle, so the rings needed a 6 x tilt gain and painted light bands on the bed to show at all. Those read as a blotchy sandy bed, not as water (emulator side-by-side).
+
+**Decision:** the `MGSVCS_R3_LOOK` variant of `river3_surface_ps.hlsl`, built on the chain variant. It keeps Fox's meshes, coverage, normal layers, flow-following, foam, whitewater (Fox's second material keeps Fox's look), fog, gamma and soft blend. Only the light is replaced, in Fox's display space (after its tone curve, like the chain):
+- **Fresnel:** F0 = 0.02 on the full rippled normal.
+- **Reflection:** the reflection chain (screen space, then the voxel world, then the real sky over Fox's sky picture; blocked rays mirror the underside). It uses the rippled normal (r17.y of it) and lets the sky answer in full.
+- **Sun:** GGX with height-correlated Smith on the full normal, roughness r17.x, plus specular anti-aliasing (alpha^2 += 0.5 x |dN|^2): sharp sparkles on near ripples, a soft glitter path far away. Fox's sun colour is irradiance / pi, hence the pi.
+- **Refraction:** the bed point is displaced by 0.25 x the tilt x its depth (Snell, n = 1.33, at most 2 m), projected, and discarded when it lands on something in front of the water.
+- **Depth colour:** absorption and silt over the view path with the map's numbers (amendment 22's Afghanistan / Africa values whenever the look is on; an unknown map uses clear water and Fox's own colour).
+- **Composition:** (1 - F) x below + F x reflection + sun.
+- **Removed in the look:** Fox's screen-space ring texture (the fine ripples replace it) and the painted light bands.
+- **Debug view r17.w:** Fresnel, reflection, the water below, sun.
+
+Keys: `[water] river3_look` (0), `river3_look_roughness` (0.06), `river3_look_ripple_reflect` (1), `river3_look_fox_waves` (1), `river3_look_debug`. Menu: Water > Rivers > New layers > "Our river look" (the off button includes it). The constants grow to r17 (72 floats).
+
+**Verified offline:**
+- fxc: Fox's port, the v3 default and the chain variants (tiled and model) are byte-identical to HEAD, so with the look off the game draws exactly what it drew. The look variants compile in 2.0 / 1.6 s.
+- Plugin builds with /W3 /WX.
+- `tests/emu/run_river_look.bat` (frame emulator, africa_water river models, a ripple-test rain field laid on the water through the emulator-only define `MGSVCS_R3_FORCE_WATER`, 2.5 x scale): nothing outside the water changes and no black pixels. The rings change 52 % of the water pixels (Fox's look 58 %, through its painted bands). The reflection view mirrors the scene (spread 29 / 255; it shows the reeds, the sky and Snake's legs). Water brightness is 113 against Fox's 111.
+- The sun term is dark in that capture, because the sun is behind the camera (correct, and Fox's glint is absent there too).
+
+The look itself is for the human's eye: `captures/results/emu_africa_water_look_side.png`. UNVERIFIED in game.
+
 ### Amendment 2026-10-18 (27) — swirling flow (FluidNinja-style) and the wet banks back, both new layers
 
 Human 2026-10-18, after comparing FluidNinja LIVE-2 (2D Navier-Stokes) and Fluid Flux (full shallow water) with river v3: "Can we try ninjalive swirling flow instead and wetmap?" (the human chose this over the 2026-10-16 focus order, lighting only). Neither tool can be used here (Unreal-only Niagara / Blueprint projects); the ideas can. Why river v3 does not swirl: `vel_main` projects Fox's flow once and the warm start settles it into a steady current, which never changes. Grid fluids carry the velocity along with itself every frame, so shear layers roll up into eddies.

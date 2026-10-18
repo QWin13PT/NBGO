@@ -56,6 +56,17 @@ static float g_river3Swirl = 0.0f;          // how strongly rocks shed eddies (0
 static float g_river3SwirlDip = 1.0f;       // how much eddy cores dip the surface (x the Bernoulli exaggeration; 0 = flat)
 static float g_river3SwirlFriction = 20.0f; // s an eddy lasts in 0.3 m of water (bed friction; shallower water stops it sooner)
 static void river3_swirl_pass(ID3D11DeviceContext* ctx, ID3D11Device* dev);
+// Our river look (ADR-0037 amendment 28, MGSVCS_R3_LOOK variant of river3_surface_ps.hlsl, built on the reflection chain): Fox's
+// surface lit by our model (Fresnel reflection with the rippled normal, GGX sun on the full normal, refraction, depth colour by
+// map). Off by default (a new layer): Fox's light model, as approved. Compiled the first time it is switched on.
+static int g_river3Look = 0;                // [water] river3_look: 1 = our look, 0 = Fox's
+static float g_river3LookRough = 0.06f;     // sun highlight roughness (GGX alpha; small = sharp sparkles on the ripples)
+static float g_river3LookRipRefl = 1.0f;    // how much the waves and ripples bend the reflection (0 = a flat mirror)
+static float g_river3LookFoxWaves = 1.0f;   // strength of Fox's small-wave normal maps in our look (1 = as Fox draws them)
+static int g_river3LookDebug = 0;           // 0 the look, 1 Fresnel, 2 reflection, 3 the water below, 4 sun highlight
+static ID3D11PixelShader* g_river3LookPs[2] = { NULL, NULL };   // [0] Fox's tiled river, [1] river models
+static int g_river3LookTried = 0;
+static int g_river3LookLogged = 0;
 // Region looks (ADR-0037 amendment 22): the river water of each map, seen through its depth. Off by default (a new layer).
 static int g_river3RegionLook = 0;          // 0 = Fox's look everywhere; 1 = each map's water below
 static float g_river3RegionStrength[3] = { 0.0f, 1.0f, 1.0f };   // [1] Afghanistan, [2] Africa: how much of the look (0..2)
@@ -179,7 +190,7 @@ static ID3D11ComputeShader* g_r3Cs[R3_CS_COUNT] = {};
 static ID3D11ComputeShader* g_r3ScrollCs = NULL;            // river_scroll_cs.hlsl: filtered scroll rate per river material
 static ID3D11Texture2D* g_r3FlowMapStage = NULL;            // river map copy for the world-flow statistics in the log
 #define R3_SCROLL_SLOT 28
-#define R3_CB_FLOATS 68
+#define R3_CB_FLOATS 72
 static ID3D11DomainShader* g_river3Ds = NULL;
 static ID3D11PixelShader* g_river3OverlayPs = NULL;         // per-pixel pass over Fox's surface (debug views today)
 static int g_river3Ready = 0;
@@ -789,6 +800,7 @@ static int river3_prepare_locked(ID3D11Device* dev)
 }
 
 static int river3_ripples_on(void);
+static int river3_look_active(void);
 
 // Standing waves at rocks: need their shaders and buffers, and the surface map that carries their tilt to the surface shader
 // For the caustics (mgsvcs_water.h water_caustics_prepare / bind_extra): last frame's solved flow, waves, wakes and fine ripples,
@@ -876,8 +888,9 @@ static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
     c[54] = 25.0f * g_river3RainRipples * g_river3RainLevel;   // r13.z: raindrops per m^2 per second now (river_ripple_cs)
     c[55] = 0.004f;                     // r13.w: the dip one drop makes (m)
     {
-        // r14 / r15: region look (amendment 22): this map's water absorption x strength, its scatter colour and turbidity
-        int rg = (g_river3RegionLook && g_river3Region >= 1 && g_river3Region <= 2) ? g_river3Region : 0;
+        // r14 / r15: region look (amendment 22): this map's water absorption x strength, its scatter colour and turbidity. Our look
+        // (amendment 28) always colours the water by depth with the map's numbers (unknown map: the shader's clear-water default)
+        int rg = ((g_river3RegionLook || river3_look_active()) && g_river3Region >= 1 && g_river3Region <= 2) ? g_river3Region : 0;
         float st = rg != 0 ? g_river3RegionStrength[rg] : 0.0f;
         c[56] = kRiverRegionAbsorb[rg][0];
         c[57] = kRiverRegionAbsorb[rg][1];
@@ -892,6 +905,10 @@ static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
     c[65] = g_river3RealSky;                    // r16.y: share of the real sky
     c[66] = (float)g_river3ReflOcclusion;       // r16.z: blocked rays mirror the underside
     c[67] = river3_ripples_on() ? g_river3Splash : 0.0f;   // r16.w: splash droplets round moving legs (river_ripple_cs)
+    c[68] = g_river3LookRough;                  // r17: our river look (MGSVCS_R3_LOOK): sun roughness,
+    c[69] = g_river3LookRipRefl;                //      how much the ripples bend the reflection,
+    c[70] = g_river3LookFoxWaves;               //      Fox's small-wave maps,
+    c[71] = (float)g_river3LookDebug;           //      debug view
 }
 
 // Fine ripples (river_ripple_cs): need their shaders and textures and the surface shader (they are drawn as its normal detail)
@@ -1612,6 +1629,55 @@ static int river3_chain_ready(ID3D11DeviceContext* ctx, int model)
     return g_river3ChainPs[model ? 1 : 0] != NULL;
 }
 
+// Our river look's surface shaders (MGSVCS_R3_LOOK on top of MGSVCS_R3_CHAIN), compiled the first time the look is on (~2 s each;
+// then the shader cache). Returns 1 when the variant for this kind of river is ready.
+static int river3_look_ready(ID3D11DeviceContext* ctx, int model)
+{
+    if (!g_river3Look)
+    {
+        return 0;
+    }
+    if (!g_river3LookTried)
+    {
+        g_river3LookTried = 1;
+        ID3D11Device* dev = NULL;
+        ctx->GetDevice(&dev);
+        if (dev != NULL)
+        {
+            const D3D_SHADER_MACRO m0[] = { { "MGSVCS_RIVER_RIPPLE", "1" }, { "MGSVCS_RIVER_V3", "1" }, { "MGSVCS_R3_CHAIN", "1" },
+                { "MGSVCS_R3_LOOK", "1" }, { NULL, NULL } };
+            const D3D_SHADER_MACRO m1[] = { { "MGSVCS_RIVER_RIPPLE", "1" }, { "MGSVCS_RIVER_V3", "1" }, { "MGSVCS_RIVER_MODEL", "1" },
+                { "MGSVCS_R3_CHAIN", "1" }, { "MGSVCS_R3_LOOK", "1" }, { NULL, NULL } };
+            const D3D_SHADER_MACRO* mm[2] = { m0, m1 };
+            g_inCreateMagenta = 1;
+            for (int k = 0; k < 2; ++k)
+            {
+                ID3DBlob* sb = water_compile("river3_surface_ps.hlsl", "ps_5_0", mm[k]);
+                if (sb != NULL)
+                {
+                    if (FAILED(dev->CreatePixelShader(sb->GetBufferPointer(), sb->GetBufferSize(), NULL, &g_river3LookPs[k])))
+                    {
+                        g_river3LookPs[k] = NULL;
+                    }
+                    sb->Release();
+                }
+            }
+            g_inCreateMagenta = 0;
+            water_log_compiles("river look");
+            dev->Release();
+        }
+        log_core(g_river3LookPs[0] != NULL && g_river3LookPs[1] != NULL ? "mgsvcs_core: river look (ours) ready" :
+            "mgsvcs_core: river look shaders missing (the river keeps Fox's look)");
+    }
+    return g_river3LookPs[model ? 1 : 0] != NULL;
+}
+
+// our look is drawn somewhere (the constants then carry the map's water colours for it)
+static int river3_look_active(void)
+{
+    return g_river3Look && (g_river3LookPs[0] != NULL || g_river3LookPs[1] != NULL);
+}
+
 // Fox's river surface draw (the main view, PS ac5c) with our port of its pixel shader: same mesh, same state, v3 textures + b8 added.
 static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c, int model)
 {
@@ -1625,7 +1691,8 @@ static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* 
     ID3D11ShaderResourceView* srv[6] = { g_r3Flow.s, g_r3Bed.s, g_r3Geom.s, g_r3Foam[g_r3FoamCur].s, g_r3Surf.s,
         river3_ripples_on() ? g_r3RipState.s : NULL };                                                                     // t21 fine ripples
     ID3D11Buffer* oldSunCb = NULL;
-    int chain = river3_chain_ready(ctx, model);
+    int look = river3_look_ready(ctx, model);
+    int chain = look || river3_chain_ready(ctx, model);   // our look reflects through the chain too (its sky map below)
     if (chain)
     {
         // the real sky for the chain: the sky pixels of this draw's own scene copy (t3; Fox drew its sky before the river) folded
@@ -1653,7 +1720,16 @@ static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* 
             log_core(line);
         }
     }
-    g_origPSSet(ctx, chain ? g_river3ChainPs[model ? 1 : 0] : (model ? g_river3ModelPs : g_river3SurfacePs), NULL, 0);
+    if (look && !g_river3LookLogged)
+    {
+        g_river3LookLogged = 1;
+        char line[160];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: river drawn with our look (roughness %.3f, ripples in the reflection %.2f, "
+            "Fox's small waves %.2f, map %d)", g_river3LookRough, g_river3LookRipRefl, g_river3LookFoxWaves, g_river3Region);
+        log_core(line);
+    }
+    g_origPSSet(ctx, look ? g_river3LookPs[model ? 1 : 0] :
+        (chain ? g_river3ChainPs[model ? 1 : 0] : (model ? g_river3ModelPs : g_river3SurfacePs)), NULL, 0);
     ctx->PSSetShaderResources(16, 6, srv);
     ctx->PSSetConstantBuffers(8, 1, &g_river3Cb);
     ID3D11Buffer* sunCb = NULL;
@@ -2119,6 +2195,11 @@ static int river3_ini_line(const char* line, const char* val)
     else if (strstr(line, "river3_profile")) g_river3Profile = atoi(val) != 0;
     else if (strstr(line, "river3_whitewater")) g_river3FoxWhitewater = atoi(val) != 0;
     else if (strstr(line, "river3_reflect_chain")) g_river3Chain = atoi(val) != 0;
+    else if (strstr(line, "river3_look_roughness")) g_river3LookRough = water_clampf(val, 0.01f, 0.4f);
+    else if (strstr(line, "river3_look_ripple_reflect")) g_river3LookRipRefl = water_clampf(val, 0.0f, 1.0f);
+    else if (strstr(line, "river3_look_fox_waves")) g_river3LookFoxWaves = water_clampf(val, 0.0f, 2.0f);
+    else if (strstr(line, "river3_look_debug")) { int n = atoi(val); g_river3LookDebug = n < 0 ? 0 : (n > 4 ? 4 : n); }
+    else if (strstr(line, "river3_look")) g_river3Look = atoi(val) != 0;
     else if (strstr(line, "river3_reflect_occlusion")) g_river3ReflOcclusion = atoi(val) != 0;
     else if (strstr(line, "river3_real_sky")) g_river3RealSky = water_clampf(val, 0.0f, 1.0f);
     else if (strstr(line, "river3_reflections")) g_river3Reflect = water_clampf(val, 0.0f, 1.0f);

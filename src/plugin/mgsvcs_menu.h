@@ -461,6 +461,9 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "river3_swirl_dip", &g_river3SwirlDip, 0.0f },
     { "water", "river3_swirl_friction", &g_river3SwirlFriction, 0.0f },
     { "water", "river3_wet", &g_river3Wet, 0.0f },
+    { "water", "river3_look_roughness", &g_river3LookRough, 0.0f },
+    { "water", "river3_look_ripple_reflect", &g_river3LookRipRefl, 0.0f },
+    { "water", "river3_look_fox_waves", &g_river3LookFoxWaves, 0.0f },
     { "water", "river3_region_afghanistan", &g_river3RegionStrength[1], 0.0f },
     { "water", "river3_region_africa", &g_river3RegionStrength[2], 0.0f },
     { "water", "river3_v_wake_speed", &g_river3VWakeSpeed, 0.0f },
@@ -524,6 +527,7 @@ static MenuIntSetting g_menuInts[] = {
     { "water", "river3_bullet_hits", &g_river3BulletHits, 0 },
     { "water", "river3_region_look", &g_river3RegionLook, 0 },
     { "water", "river3_reflect_chain", &g_river3Chain, 0 },
+    { "water", "river3_look", &g_river3Look, 0 },
     { "water", "river3_reflect_occlusion", &g_river3ReflOcclusion, 0 },
     { "water", "caustics_light", &g_waterCausticLight, 0 },
     { "water", "caustics_river_sync", &g_waterCaRiverSync, 0 },
@@ -805,6 +809,7 @@ static void water_new_layers_off(void)
     g_river3Splash = 0.0f;
     g_river3Swirl = 0.0f;
     g_river3Wet = 0.0f;
+    g_river3Look = 0;
     g_waterCaRiverSync = 0;
     g_waterCaRiverWaves = 0;
     g_waterCaReflSync = 0;
@@ -2103,6 +2108,29 @@ static void menu_draw_ui(void)
                             menu_help("Ground, rocks and roots above the river are soaked dark and glossy where the water reaches: a few cm "
                                 "along calm water, higher where it runs fast, splashes on rocks the current hits and where you wade, "
                                 "drying slowly. 1 = natural, 0 = off.");
+                            {
+                                bool lk = g_river3Look != 0;
+                                if (ImGui::Checkbox("Our river look: reflections, sun on the ripples, depth colour##water", &lk))
+                                {
+                                    g_river3Look = lk ? 1 : 0;
+                                }
+                                menu_help("The river keeps Fox's surface (its shape, small waves, flow, foam, whitewater) but is lit like real "
+                                    "water: it mirrors the banks, Snake and the sky by Fresnel's law (more at low angles), every ripple bends "
+                                    "that reflection and catches the sun, the bed is refracted, and the water darkens and colours with depth "
+                                    "(Afghanistan clear and blue-green, Africa silty brown). Off = Fox's look. The first time it is switched "
+                                    "on the game pauses ~2 s (two shaders compile).");
+                                if (g_river3Look)
+                                {
+                                    ImGui::SliderFloat("Look: sun highlight roughness##water", &g_river3LookRough, 0.01f, 0.4f, "%.3f");
+                                    menu_help("Small = sharp sun sparkles on the ripples; large = a soft sheen.");
+                                    ImGui::SliderFloat("Look: ripples in the reflection##water", &g_river3LookRipRefl, 0.0f, 1.0f, "%.2f");
+                                    menu_help("How much the waves and ripples break up the mirrored banks and sky (0 = a flat mirror).");
+                                    ImGui::SliderFloat("Look: Fox's small waves##water", &g_river3LookFoxWaves, 0.0f, 2.0f, "%.2f");
+                                    menu_help("Strength of Fox's scrolling small-wave pattern under our light (1 = as Fox draws it).");
+                                    ImGui::Combo("Look: view##water", &g_river3LookDebug,
+                                        "The look\0Fresnel (how much it mirrors)\0Reflection only\0The water below only\0Sun highlight only\0");
+                                }
+                            }
                             {
                                 bool rc = g_river3Chain != 0;
                                 if (ImGui::Checkbox("Reflection chain: the real sky, blocked rays##water", &rc))

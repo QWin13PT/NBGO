@@ -40,6 +40,10 @@ cbuffer cRiverSim : register(b8)
                  // surface shader): x 1 = debug view of the links, y share of the real sky where the sky map has seen it,
                  // z 1 = rays blocked by what the sun's shadow map holds mirror its underside (reflection occlusion),
                  // w splash droplets round moving legs (river_ripple_cs; drops per unit change of contact, 0 = off; amendment 26)
+    float4 r17;  // our river look (ADR-0037 amendment 28; drawn by the MGSVCS_R3_LOOK variant of the river surface shader): x sun highlight
+                 // roughness (GGX alpha), y how much the waves and ripples bend the reflection (1 = fully, 0 = a flat mirror),
+                 // z strength of Fox's small-wave normal maps (1 = as Fox draws them), w debug view (0 = the look, 1 Fresnel,
+                 // 2 reflection, 3 the water below the surface, 4 sun highlight)
 };
 
 #endif
