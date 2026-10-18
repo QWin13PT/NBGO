@@ -631,3 +631,19 @@ lit from that one direction. Not the same as the sun's shadow direction.
 
 Part of the exe (every function we met at exe+6000000 or above) is deliberately scrambled by an anti-tamper tool, so it decompiles to odd
 arithmetic. We may read the data it writes; we never hook, patch or call it (hard rule 1).
+
+## Pointer / null check
+
+A pointer is a number that holds the memory address of something else, like a note saying "the tonemap settings are
+over there". Before the game has made that thing the note holds 0 ("null"); reading through a null pointer crashes, so
+the plugin checks for null (and that the memory is readable) before every read.
+
+## Bit mask
+
+A whole number used as a row of on/off switches, one per bit: 0x8 = binary 1000 = only switch 3 is on. Fox's tonemap
+uses one to say which priority slots currently hold a value.
+
+## Probe build
+
+A plugin build with extra log lines that only read the game's memory and write what they find to `mgsvcs_core.log`.
+It changes nothing on screen. It turns a "the code says so" finding from the decompiler into "the game showed it".

@@ -1,0 +1,8 @@
+# Probe follow-up round 2: functions reached only through vtables (the tool now creates them for the query).
+maxlines 160
+# ACC sync control: is-ended (slot 2), result (slot 3)
+decomp rva:f9df30
+decomp rva:f9e020
+# Atmosphere entry vtable exe+220fcc8: slots 0 and 1
+decomp rva:79dc00
+decomp rva:96ead0

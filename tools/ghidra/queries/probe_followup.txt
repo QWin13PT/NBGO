@@ -1,0 +1,12 @@
+# Follow-up of the 2026-10-18 probe run (analysis/ghidra_recon.md §8): addresses the probe printed.
+maxlines 160
+# ACC: the sync control's "is ended" and "start" (probe acc: vtable exe+23a08a0)
+decomp rva:f9df30
+decomp rva:f9e130
+decomp rva:f9e020
+# Atmosphere entry: its vtable and the embedded one at +0x10 (probe atmo)
+qwords rva:220fcc8 12
+qwords rva:220fcd8 6
+# Clouds: [exe+2be8628] read null all session; how SetEnableTppSkyClouds3 (exe+732b30) reaches its object
+decomp rva:732b30
+xrefs rva:2be8628

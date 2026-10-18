@@ -202,6 +202,9 @@ hook protected code.
 1. **Tonemap source** (most useful): every 2 s read `[exe+2be5c10]` +0x30, +0x10 / +0x14 / +0x28 / +0x2C, threshold[4],
    range[4]; compute (a, T, b) with §1's formula and print it next to the F11 debug readout of `cPSMaterial[0]`.
    Confirms the chain, the slots and the live white point (expect ~4.2 in daylight). Then night, rain, goggles on.
+   **Built 2026-10-17** (`tone_source_log` in `mgsvcs_core.cpp`, `[tonemap] source_log`, default 0; UNVERIFIED, needs a
+   human run). Slot reader exe+70a750 decoded: a slot's value counts only if the mask has the active slot's bit
+   (`BT mask, active`), value = float at `base + active * 4`; the range reader passes `base + 0x18`. VERIFIED (static).
 2. **Dominant light**: `[exe+2be1280]` +0x4B0..+0x4BC and globals exe+2a39048..+2a39058, once a second near a lamp at
    night. Confirms the viewport and the fade weight.
 3. **Atmosphere entries**: `[exe+2be14a0]` +0xD8, then per entry: pointer, vtable as exe+RVA, +0x1B0, `[+0x320]+0x48`.
@@ -224,3 +227,15 @@ hook protected code.
 3. Dominant light: the FX light direction + blend weight at viewport +0x4B0, and its tuning globals (45 / 22.5 deg, 4/s).
 4. Clouds: luminance scale +0xB8 and enable +0xD8 / +0xD9 at `[exe+2be8628]`.
 5. Colour correction: the LUT / parameter slots at `[exe+2be1540]` (Lua uses 2 and 6).
+
+## 6. In-game check (2026-10-18, probe session; evidence `analysis/raw/probe_run_2026-10-18.txt`)
+
+| Item | What the game showed | Verdict |
+|---|---|---|
+| Tonemap fallback (§1) | read from exe+2be5c20 as (1000, 999, 0.03162): the addresses fit this exe | VERIFIED |
+| Tonemap curve (§1) | slot 3 (the level's `TppTonemap` entity): **T 0.6, R 4.0** -> (a, T, b) = (4.8659, 0.6000, 0.4533), T + b = 1.053, a*b*b = 1, the values ADR-0025 measured on the GPU. Unchanged by weather and time of day all session | VERIFIED; white point **4.0** (the recon guessed ~4.2) |
+| Tonemap slot 1 | twice (about 8 s and 2 s) slot 1 took over with T 1, R 16: T > 0.999, so the fallback, i.e. **no curve** while it is active | VERIFIED behaviour; LIKELY night-vision goggles (the test turned them on once) |
+| Dominant light (§2.1) | search on, tuning at the defaults (0.785 / 0.393 rad, 4 /s); weight 1 except short fades (0.33-0.74); outdoors the direction's y = **minus Fox's directional light y** in 7 of 8 samples (sun by day, moon at night) | VERIFIED |
+| Atmosphere entries (§2.2) | 1 entry all session: vtable exe+220fcc8, an embedded vtable exe+220fcd8 at +0x10 (so `entry+0x10` is an object, not a pointer), path code d8fd1368c292, influence of fog 0.3 (briefly 0 and 0.32-0.6), +0x3E0 flags toggling 0 / 0x100000 | VERIFIED layout; vtable slots 0-1 are clean-up code, live sun values still open |
+| Clouds (§2.3) | `[exe+2be8628]` was **null all session**; its code checks for null before use | the TppSkyClouds3 manager is not created in this free roam: HYPOTHESIS (level without that entity) |
+| Colour correction (§2.4) | controller found; slots 0, 1 and 5 hold a LUT, 2 / 3 / 4 / 6 / 7 are empty with float3 = -FLT_MAX (the "unset" marker); slot 1 and 5 float3 move between (1, 1.1, 1.1), (1, 1.11, 1.05), (1, 1.05, 1.14) | VERIFIED layout (base 0x10, stride 0x20); what slots 0 / 1 / 5 are: open (the Lua slots 2 and 6 were unused) |

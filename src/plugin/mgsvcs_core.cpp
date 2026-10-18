@@ -55,6 +55,7 @@ static void rt_prep(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth, I
 static void rt_amb_cap(ID3D11DeviceContext* ctx, int phase);   // ADR-0044 B1: Fox's ambient around our ambient pass, for the bounce
 static void rt_after_execute(ID3D11DeviceContext* ctx);
 static void atmo_update(void);
+static void probe_update(void);   // mgsvcs_probe.h ([probe] enable)
 static void atmo_readback(ID3D11DeviceContext* ctx);
 static void atmo_after_blit(ID3D11DeviceContext* ctx);
 static void skydome_classify(ID3D11Device* device, const void* bytes, SIZE_T size, void* ps);
@@ -294,6 +295,8 @@ static int g_toneProbe = 0;
 static volatile int g_toneLive = 0;
 static int g_toneHotkey = VK_F11;
 static float g_toneHue = 0.0f;
+static int g_toneSourceLog = 0;   // [tonemap] source_log: read-only log of Fox's tonemap render object every 2 s
+static int g_probeEnable = 0;     // [probe] enable: read-only log lines of the Ghidra recon (mgsvcs_probe.h); also turns on the line above
 static int g_smaaEnable = 0;
 static volatile int g_smaaLive = 0;
 static int g_smaaHotkey = VK_F5;
@@ -2334,6 +2337,131 @@ static HRESULT STDMETHODCALLTYPE HookCreateVertexShader(ID3D11Device* self, cons
 // Our copy of Fox's live lighting combine (DR_VolFog_TppTonemap_ps) with tonemap options.
 // F11 cycles: 0 = Fox original, 1 = ours (INI hue), 2 = ours debug view.
 static ID3D11PixelShader* g_toneDebugPs = NULL;
+
+// Tonemap source log ([tonemap] source_log, Lighting v1 recon: analysis/ghidra_lighting_recon.md §1 and §3 item 1). Read
+// only: no write, no call into game code. Fox keeps its tone curve in a small render object, pointer at exe+2be5c10 (getter
+// exe+70a780): threshold T and range R (the white point) in 4 priority slots each, lowest set slot wins. exe+70a7b0 turns
+// the active pair into the vector exe+79f2a0 writes to the combine's cPSMaterial[0] (what the F11 debug bars show):
+//   f = (R - 1) / ((R - T)(1 - T)), (a, T, b) = (f*f, T, 1/f), when the enable byte, both slot masks and T <= 0.999 allow;
+//   otherwise the start-up fallback at exe+2be5c20 (1000, 999, 0.0316) = no curve.
+// The fallback is printed as read: (1000, 999, 0.0316) also confirms the addresses fit this exe.
+static int ll_readable(const void* p, size_t n);
+static const size_t kToneObjRva = 0x2be5c10;
+static const size_t kToneFallbackRva = 0x2be5c20;
+
+static void tone_source_log(void)
+{
+    static DWORD lastTick = 0;
+    char line[640];
+    char wx[64];
+    char fbText[96];
+    const unsigned char* exe;
+    const unsigned char* obj = NULL;
+    float fb[4] = { 1000.0f, 999.0f, 0.0316f, 0.0f };
+    int fbRead = 0;
+    DWORD now;
+
+    if (!g_toneSourceLog && !g_probeEnable)   // [probe] enable turns this line on too
+    {
+        return;
+    }
+    now = GetTickCount();
+    if (lastTick != 0 && now - lastTick < 2000)
+    {
+        return;
+    }
+    lastTick = now;
+    exe = (const unsigned char*)GetModuleHandleW(NULL);
+    if (exe == NULL)
+    {
+        return;
+    }
+    if (ll_readable(exe + kToneFallbackRva, sizeof(fb)))
+    {
+        memcpy(fb, exe + kToneFallbackRva, sizeof(fb));
+        fbRead = 1;
+    }
+    if (ll_readable(exe + kToneObjRva, sizeof(void*)))
+    {
+        obj = *(const unsigned char* const*)(exe + kToneObjRva);
+    }
+    if (g_atmo.known)
+    {
+        _snprintf_s(wx, sizeof(wx), _TRUNCATE, "%s->%s %.2f h", atmo_weather_name(g_atmo.weather[0]),
+            atmo_weather_name(g_atmo.weather[2]), (double)g_atmo.todHours);
+    }
+    else
+    {
+        _snprintf_s(wx, sizeof(wx), _TRUNCATE, "wx ? %.2f h", (double)g_atmo.todHours);
+    }
+    _snprintf_s(fbText, sizeof(fbText), _TRUNCATE, "fallback%s (%.4g, %.4g, %.4g)", fbRead ? "" : " (not read)",
+        (double)fb[0], (double)fb[1], (double)fb[2]);
+    if (obj == NULL || ((size_t)obj & 3) != 0 || !ll_readable(obj, 0x34))
+    {
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: tonemap source: %s | render object %s | %s", wx,
+            obj == NULL ? "not made yet ([exe+2be5c10] = null)" : "not readable", fbText);
+        log_core(line);
+        return;
+    }
+    {
+        unsigned char o[0x34];
+        float thr[4];
+        float rng[4];
+        unsigned tMask, tAct, rMask, rAct;
+        int enable, tOk, rOk;
+        float T, R;
+        float v[3] = { fb[0], fb[1], fb[2] };
+        const char* state = "curve";
+
+        memcpy(o, obj, sizeof(o));   // one snapshot: the game thread may write while we read
+        memcpy(thr, o + 0x00, sizeof(thr));
+        memcpy(&tMask, o + 0x10, 4);
+        memcpy(&tAct, o + 0x14, 4);
+        memcpy(rng, o + 0x18, sizeof(rng));
+        memcpy(&rMask, o + 0x28, 4);
+        memcpy(&rAct, o + 0x2C, 4);
+        enable = o[0x30] != 0;
+        // exe+70a750: a slot's value counts only if its mask has the active slot's bit
+        tOk = tAct < 4 && ((tMask >> tAct) & 1) != 0;
+        rOk = rAct < 4 && ((rMask >> rAct) & 1) != 0;
+        T = tOk ? thr[tAct] : 999.0f;
+        R = rOk ? rng[rAct] : 1000.0f;
+        if (!enable)
+        {
+            state = "fallback: enable byte 0";
+        }
+        else if (!tOk || !rOk)
+        {
+            state = "fallback: no active slot";
+        }
+        else if (!(T <= 0.999f))
+        {
+            state = "fallback: T > 0.999";
+        }
+        else
+        {
+            float f = (R - 1.0f) / ((R - T) * (1.0f - T));
+            if (!(f > 0.0f) || f * f > 3.0e38f)
+            {
+                state = "degenerate (R <= 1 or R = T): Fox's own maths would give inf / 0 here";
+            }
+            else
+            {
+                v[0] = f * f;
+                v[1] = T;
+                v[2] = 1.0f / sqrtf(v[0]);
+            }
+        }
+        _snprintf_s(line, sizeof(line), _TRUNCATE,
+            "mgsvcs_core: tonemap source: %s | enable %d, T slots 0x%x active %u, R slots 0x%x active %u | T [%.4g %.4g %.4g "
+            "%.4g] R(white) [%.4g %.4g %.4g %.4g] | %s: T %.4g R %.4g -> (a, T, b) = (%.4f, %.4f, %.4f) | F11 bars: T %.3f, "
+            "T+b %.3f, a*b*b %.3f | %s",
+            wx, enable, tMask, tAct, rMask, rAct, (double)thr[0], (double)thr[1], (double)thr[2], (double)thr[3],
+            (double)rng[0], (double)rng[1], (double)rng[2], (double)rng[3], state, (double)T, (double)R, (double)v[0],
+            (double)v[1], (double)v[2], (double)v[1], (double)(v[1] + v[2]), (double)(v[0] * v[2] * v[2]), fbText);
+        log_core(line);
+    }
+}
 
 static void gi_prepare(ID3D11Device* device);
 static void gi_on_sun_created(ID3D11PixelShader* ps, uint64_t hash);
@@ -5041,6 +5169,8 @@ static void STDMETHODCALLTYPE HookExecuteCommandList(ID3D11DeviceContext* self, 
     {
         atmo_update();   // ADR-0030 extended: the game's weather -> the atmosphere state (20 times a second)
         atmo_readback(self);
+        tone_source_log();   // [tonemap] source_log: Fox's tonemap slots, read only, every 2 s
+        probe_update();      // [probe] enable: read-only log lines of the Ghidra recon (mgsvcs_probe.h)
     }
     if (g_meshDitherShift != 0 && self->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE &&
         (!g_dlaaLive || !g_dlaaDitherRotate || GetTickCount() - g_lastDlaaEvalTick > 300))
@@ -9314,6 +9444,7 @@ static int ll_readable(const void* p, size_t n);
 #include "mgsvcs_dog.h"        // Ridgeback side project: second dog pack loader (Lua)
 #include "mgsvcs_bikespawn.h"  // motorcycle side project: spawn recon through the game's Lua
 #include "mgsvcs_atmo.h"    // ADR-0030 extended: atmosphere state from the game's weather (uses ph_struct)
+#include "mgsvcs_probe.h"   // read-only probe of the Ghidra recon ([probe] enable, off by default)
 // water caustics (mgsvcs_water.h): the atmosphere's transmittance for the reflected sun's colour, when the atmosphere ran
 static ID3D11ShaderResourceView* water_atmo_trans_srv(void) { return atmo_sky_for_light() ? g_atmoLutSrv[0] : NULL; }
 static const int g_waterAtmoTransReg = (g_waterAtmoTransFn = water_atmo_trans_srv, 0);
@@ -12524,6 +12655,14 @@ static void read_ini(void)
                 dof_ini_line(line, eq + 1);
                 continue;
             }
+            if (_stricmp(section, "probe") == 0)
+            {
+                if (strstr(line, "enable"))
+                {
+                    g_probeEnable = atoi(eq + 1) != 0;
+                }
+                continue;
+            }
             if (_stricmp(section, "photo") == 0)
             {
                 if (strstr(line, "hotkey"))
@@ -12595,6 +12734,10 @@ static void read_ini(void)
                 {
                     g_menuHotkey = parse_hotkey(eq + 1);
                 }
+            }
+            else if (_stricmp(section, "tonemap") == 0 && strstr(line, "source_log"))
+            {
+                g_toneSourceLog = atoi(eq + 1) != 0;
             }
             else if (strstr(line, "log_combine"))
             {

@@ -139,3 +139,36 @@ n s") during a stall. Hard rule 1 still applies: never force or skip the sync.
 6. **Lighting v1:** a question file for the §5 setters and for the CPU code that fills the combine / tonemap constants
    (`DECISIONS.md:1735`: the TppTonemap a, T, b "live cbuffer values we do not know yet"). DONE (static) 2026-10-17:
    `analysis/ghidra_lighting_recon.md` (questions `tools/ghidra/queries/lighting_v1*.txt`); its §3 lists the log lines.
+
+## 8. Probe build (2026-10-17, not run in game yet)
+
+`src/plugin/mgsvcs_probe.h`, switched by `[probe] enable` (default 0; it also turns on `[tonemap] source_log`). Every
+line starts `mgsvcs_core: probe `: `wx` (§1 state block + durations, once a second), `sea` (§4), `acc` (§6 vtable and
+slots as exe+RVA), `domlight`, `atmo`, `clouds`, `cc` (lighting recon §3 items 2-5). Written on change (at most once a
+second) and every 10 s. Read only, every pointer checked with `ll_readable`; off on any exe whose PE timestamp is not
+1.0.15.4's (0x6a4cb898). Checked offline: compiles with the plugin flags, stays off on another exe, prints
+"not found" lines on null pointers and exe+RVA text on a fake sync chain.
+
+## 9. In-game check of the probe (2026-10-18)
+
+One free-roam session with `[probe] enable = 1`: daylight, photo-mode weather clear -> rain -> fog, night, goggles; one
+natural weather change (clear -> cloudy). Evidence: the session's `probe` / `world` lines, saved to
+`analysis/raw/probe_run_2026-10-18.txt` (gitignored). The probe recognised the exe (`timestamp 6a4cb898`) and every
+line type appeared; no errors.
+
+| Item (section) | What the game showed | Verdict |
+|---|---|---|
+| Weather ids (§1) | +0x10 = **current**, +0x14 = **next** (the one being faded to), +0x18 = **requested**. Natural change: +0x18 became 1 first, about 30 s later +0x14 became 1 and the fade ran, then +0x10 became 1. Photo mode writes all three at once (instant switch) | VERIFIED |
+| Weather blend (§1) | **+0x1C** is the fade: 0.03 -> 0.99 in steps of 0.05 per second, so **about 20 s of real time** (400 game s at scale 20), then 1. **+0x20 stayed at -1 all session** | VERIFIED: +0x1C; photo mode's `kPhWeatherBlend = 0x20` (IGCS) is wrong |
+| Our atmosphere state | logged `clear -> cloudy blend 0.000` through Fox's whole fade, then jumped to cloudy (haze 1.00 -> 2.00 in one step). It reads +0x20, which is always -1 (clamped to 0) | **BUG** (VERIFIED): our layers snap at the end of a weather change. Fix: blend from +0x1C, fade current (+0x10) -> next (+0x14) |
+| +0xED8 (§1) | 1 exactly while the weather is rain (id 2), else 0 (photo-mode switches, so no ramp seen) | LIKELY rain amount; VERIFIED rain flag |
+| Clock (§1) | +0xED0 in seconds, wraps at 86400; time scale +0xED4 = **20** in play (0 while loading) | VERIFIED |
+| Durations (§1) | game seconds, min / max per id: clear 18000/28800 (5-8 h), cloudy 10800/18000 (3-5 h), rain 3600/7200 (1-2 h), sandstorm and fog 780/1200 (13-20 min) | VERIFIED |
+| R7 interpTime | the natural fade took ~20 s real time, the same as the restore path's `interpTime` 20.0 | LIKELY real seconds |
+| R1 id 5 | ids 0-4 only, all session | consistent with §1 (not proven) |
+| Sea wind (§4) | ocean object only in sea levels; direction **(0.8, 0.6)** = the 37 deg our water already uses (atan2(0.6, 0.8) = 36.9 deg); +0xD2D4 = **600** all session | VERIFIED direction; speed unit HYPOTHESIS (cm/s = 6 m/s?) |
+| ACC chain (§6) | resolves all session: vtable exe+23a08a0, start exe+f9e130, start read-only exe+f9e1b0, is-ended **exe+f9df30**, result exe+f9e020, active byte 1, busy check exe+1e0ce50 | VERIFIED |
+| ACC logic (static, from those addresses) | is-ended = state byte **+0xA88** is 0 (idle) or 0x0F (finished) **and** bits 0-1 of **+0x1CBC** are clear; result = int **+0x1CB8** == 1; start sets +0x1CBC bit 0 and +0x1CC4 = pause, and resets a finished state (0x0F -> 0, +0x1CB4 = 0) | VERIFIED (static) |
+
+**Next for the ACC stall:** log +0xA88, +0x1CBC, +0x1CB8, +0x1CB4 of the sync object once a second during a deploy.
+A stall then shows which state the sync waits in. Still read only; never force or skip it.

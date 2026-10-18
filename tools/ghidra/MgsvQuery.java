@@ -151,6 +151,15 @@ public class MgsvQuery extends GhidraScript {
         try {
             Address a = parseAddr(arg);
             Function f = getFunctionContaining(a);
+            if (f == null && getInstructionAt(a) == null) {
+                disassemble(a);   // code reached only through a vtable: analysis never marked it
+            }
+            if (f == null && getInstructionAt(a) != null) {
+                f = createFunction(a, null);   // this run only: the wrapper opens the project -readOnly
+                if (f != null) {
+                    out.println("(created a function at " + a + " for this query; not saved)");
+                }
+            }
             if (f != null) {
                 fs.add(f);
             }
