@@ -108,6 +108,7 @@ static DogLangEntry g_dogLang[96];
 static int g_dogLangN = 0;
 static int g_dogLangTables = 0;
 static int g_dogNames = 1;          // [ridgeback] names
+static int g_dogIcon = 1;           // [ridgeback] icon (mgsvcs_dog_icon.h)
 static int g_dogLangWritten = 0;
 static volatile LONG g_dogLangState = 0;   // 0 not scanned, 1 scanning, 2 found, -1 none found
 static SRWLOCK g_dogLangLock = SRWLOCK_INIT;
@@ -469,6 +470,10 @@ static void dog_ini_line(const char* line, const char* val)
     {
         g_dogNames = atoi(val) != 0;
     }
+    else if (strstr(line, "icon"))
+    {
+        g_dogIcon = atoi(val) != 0;
+    }
     else if (strstr(line, "pack"))
     {
         while (*val == ' ' || *val == '\t')
@@ -667,3 +672,5 @@ static void dog_lua_after_load(lua_State* L)
     }
     g_hlSettop(L, top);
 }
+
+#include "mgsvcs_dog_icon.h"   // the Ridgeback's own icon at the "pet the dog" prompt

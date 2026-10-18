@@ -190,3 +190,25 @@ T0 (puppy) dropped before it ran; its code stays archived ([ridgeback] puppy_tes
 - Names: the plugin's scan found no "LANG..BE" tables in RW memory in two sessions ("no loaded text tables with
   D-Dog found") -> the game keeps text elsewhere / in another form. Parked (focus order: side projects finish tests
   only until Lighting v1). Battle Gear slot spike parked for the same reason.
+
+### HUD icon (2026-10-18, human: "the D-Dog icon doesn't match, make a new one like the motorcycle's")
+- The "pet the dog" prompt icon = top-right cell of `/Assets/tpp/ui/texture/ActionIcon/hud_acticon_icon_13_alp`
+  (texture0.dat; 256 x 256 BC3, 7 mips, 2 x 2 cells: ammo box | wolf + heart / locker | fulton hand). Found by decoding
+  all 14 ActionIcon sheets from the game files (`tools/ftex_tool.py`, new: FTEX 2.03 reader + BC1/BC3 decoder);
+  icon_05 = the bike's vehicle sheet (horse, truck, APC, 4WD), which confirms the decoder. No capture needed.
+- Wolf in cell units (128): x 11-118, y 29-115, head left; heart x 74-108, y 15-44; white (255,250,255), shadow RGB 26
+  alpha ~50 down-right.
+- Art: `tools/ridgeback_icon.py` (B3 model side silhouette, head left, fitted to the wolf's box, tail hung -40 deg
+  from SKL_050 for the icon only, 1 px bolder, the game's heart kept). Preview `game_dumps/ridgeback/icon_sheet_mock.png`.
+  `--emit-header` writes `src/plugin/mgsvcs_dog_icon_data.h` (our cell 128 + 64 px, the stock sheet's coarse alpha).
+- Next (after the look is approved): plugin `mgsvcs_dog_icon.h` like the bike's icon swap (find the sheet at draw time
+  by its signature, read back, build our copy; while Buddy dog = RIDGEBACK the sheet's draws get our copy).
+- Look round 2 (human: "close the mouth, cut the legs like the D-Dog icon"): jaw (SKL_410_CHIN + lower lips + tongue)
+  turned up 36 deg about the chin hinge; below the front ankles (model y -0.54) each leg goes straight down at the
+  ankle's width, cut flat (no paws); the kept heart no longer carries the wolf's shadow.
+- Plugin `src/plugin/mgsvcs_dog_icon.h` (+ pure `mgsvcs_dog_icon_match.h`, data `mgsvcs_dog_icon_data.h`), on the bike
+  icon's pattern: only while the table says RIDGEBACK, 6-index HUD draws with a 128 / 256 BC3 at t0 are queued, read
+  back after ExecuteCommandList (immediate), decoded (bike_bc3_block) and compared with the sheet's coarse alpha; on a
+  match our RGBA8 copy (same size, our cell, mips) is bound for those draws. `[ridgeback] icon = 1`.
+  Offline `tests\emu\run_dog_icon_emu.bat`: 30/30 PASS (sheet 13 worst 1 at 256 / 3 at 128; the 13 others 247-255;
+  copy changes only the dog cell). Built 2026-10-18; deploy waits for the game to be closed. UNVERIFIED in game.

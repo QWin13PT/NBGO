@@ -721,6 +721,7 @@ static void log_core(const char* line);
 #include "mgsvcs_hair.h"   // hair: soft edges + our hair shader (side project "Snake's hair"); uses the DLAA globals above
 static void hair_groom_after_execute(ID3D11DeviceContext* imm);   // mgsvcs_hairgroom.h (strand hair test)
 static void bike_icon_after_blit(ID3D11DeviceContext* ctx);   // mgsvcs_bike_icon.h: vehicle-icon readback (immediate only)
+static void dog_icon_after_blit(ID3D11DeviceContext* ctx);    // mgsvcs_dog_icon.h: dog-icon readback (immediate only)
 
 static const char kMagentaPsSrc[] =
     "float4 main(float4 position : SV_Position) : SV_Target\n"
@@ -5181,6 +5182,7 @@ static void STDMETHODCALLTYPE HookExecuteCommandList(ID3D11DeviceContext* self, 
     snap_after_execute(self);   // ADR-0040 U2b: snapshot readback on the immediate context
     hair_groom_after_execute(self);   // strand hair test: read-back and groom bake (immediate context)
     bike_icon_after_blit(self);       // motorcycle: vehicle-icon candidate readback (immediate context; the HUD's blit is deferred)
+    dog_icon_after_blit(self);        // Ridgeback: dog-icon candidate readback (same place)
     rt_after_execute(self);     // ADR-0042 1b: ray pass of a submitted frame (immediate context)
 }
 #endif
@@ -9552,6 +9554,7 @@ static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UI
         JitterScope jitter(self);
         DofScope dof(self);   // ADR-0050: b12 for our cutscene DOF bake
         BikeIconScope bikeIcon(self, count);   // motorcycle: its own icon at the bike's prompt
+        DogIconScope dogIcon(self, count);     // Ridgeback: its own icon at the "pet the dog" prompt
         orig(self, count, start);
     }
     snap_geom(self, 0, count, 1, start, 0, 0, reinterpret_cast<void*>(orig));
@@ -9579,6 +9582,7 @@ static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UI
     if (t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
     {
         bike_icon_after_blit(self);   // motorcycle: checks a vehicle-icon candidate seen near the bike
+        dog_icon_after_blit(self);    // Ridgeback: checks a dog-icon candidate
     }
     if ((g_menuVisible || photo_needs_frame()) && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
     {
@@ -11363,6 +11367,7 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
         HairEdgeScope hair(self);   // hair: soft edges t15, our hair shader's b12
         DofScope dof(self);   // ADR-0050: b12 for our cutscene bokeh sprite VS
         BikeIconScope bikeIcon(self, count);   // motorcycle: its own icon at the bike's prompt
+        DogIconScope dogIcon(self, count);     // Ridgeback: its own icon at the "pet the dog" prompt
         if (!hair_groom_skip_draw(self, count) &&   // strand hair test, LINES ONLY: his cards left out while the lines show
             !ground_terrain_draw(self, reinterpret_cast<void*>(orig), 0, count, 1, start, base, 0))   // ADR-0043 real depth
         {
@@ -11398,6 +11403,7 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
     if (t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
     {
         bike_icon_after_blit(self);   // motorcycle: checks a vehicle-icon candidate seen near the bike
+        dog_icon_after_blit(self);    // Ridgeback: checks a dog-icon candidate
     }
     if ((g_menuVisible || photo_needs_frame()) && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
     {
