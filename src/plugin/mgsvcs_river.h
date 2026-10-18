@@ -51,6 +51,11 @@ static float g_river3VWake = 6.0f;           // wakes: the V behind rocks and le
 static float g_river3VWakeSpeed = 0.35f;     // wakes: speed of the short waves that draw the V (m/s): the V's half angle = asin(this / current)
 static int g_river3SoftPlants = 1;          // plants (G-buffer material 43) are soft: no waves / ripples / wakes / rock foam (amendment 20)
 static float g_river3PlantFoam = 0.3f;      // foam where the current runs through plants (0 = none; a rock face is ~0.9 x the speed term)
+// Swirling flow (ADR-0037 amendment 27, river_swirl_cs.hlsl): eddies shed by rocks, carried and mixed by the current. Off by default.
+static float g_river3Swirl = 0.0f;          // how strongly rocks shed eddies (0 = off: the steady current, untouched; 1 = designed)
+static float g_river3SwirlDip = 1.0f;       // how much eddy cores dip the surface (x the Bernoulli exaggeration; 0 = flat)
+static float g_river3SwirlFriction = 20.0f; // s an eddy lasts in 0.3 m of water (bed friction; shallower water stops it sooner)
+static void river3_swirl_pass(ID3D11DeviceContext* ctx, ID3D11Device* dev);
 // Region looks (ADR-0037 amendment 22): the river water of each map, seen through its depth. Off by default (a new layer).
 static int g_river3RegionLook = 0;          // 0 = Fox's look everywhere; 1 = each map's water below
 static float g_river3RegionStrength[3] = { 0.0f, 1.0f, 1.0f };   // [1] Afghanistan, [2] Africa: how much of the look (0..2)
@@ -1307,6 +1312,8 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
     ctx->CSSetShader(g_r3Cs[R3_VEL], NULL, 0);
     ctx->Dispatch(g256, g256, 1);
     clear();
+    // 5b) swirling flow (amendment 27): eddies shed by rocks, carried by the current, written over the steady flow (off: untouched)
+    river3_swirl_pass(ctx, dev);
     // 6) waves on the fine grid: last frame's field carried a little by the flow, damped, driven by the change of waterline contact
     if (wavesOn)
     {
@@ -2129,6 +2136,9 @@ static int river3_ini_line(const char* line, const char* val)
     else if (strstr(line, "river3_slope")) g_river3Slope = water_clampf(val, 0.0f, 12.0f);
     else if (strstr(line, "river3_wave_source")) g_river3WaveSource = water_clampf(val, 0.0f, 0.6f);
     else if (strstr(line, "river3_wave_damp")) g_river3WaveDamp = water_clampf(val, 0.3f, 4.0f);
+    else if (strstr(line, "river3_swirl_dip")) g_river3SwirlDip = water_clampf(val, 0.0f, 4.0f);
+    else if (strstr(line, "river3_swirl_friction")) g_river3SwirlFriction = water_clampf(val, 2.0f, 120.0f);
+    else if (strstr(line, "river3_swirl")) g_river3Swirl = water_clampf(val, 0.0f, 3.0f);
     else if (strstr(line, "river3_wet")) g_river3Wet = water_clampf(val, 0.0f, 2.0f);
     else if (strstr(line, "river3_v_wake_speed")) g_river3VWakeSpeed = water_clampf(val, 0.1f, 1.5f);
     else if (strstr(line, "river3_v_wakes")) g_river3VWake = water_clampf(val, 0.0f, 16.0f);
@@ -2268,4 +2278,156 @@ static ID3D11ShaderResourceView* river3_wet_pass(ID3D11DeviceContext* ctx, ID3D1
     }
     gi_release((IUnknown**)&oUav);
     return g_r3Wet[g_r3WetCur].s;
+}
+
+// ---- river swirling flow (human 2026-10-18: "try ninjalive swirling flow"; ADR-0037 amendment 27). river_swirl_cs.hlsl carries a
+// perturbation of the steady current along with the current every frame (staggered grid, the same 256 x 0.5 m window), with eddies
+// shed by rocks, and writes current + perturbation over vel_main's flow: the waves, ripples, foam, wakes, surface map and the surface
+// shader all follow the swirl. Lazy: compiled and allocated the first time it is turned on. Called from river3_frame right after
+// vel_main (b2 = Fox's VS scene constants, b8 = cRiverSim bound). Off = no dispatch: the flow stays vel_main's.
+// Verified offline: tests/run_swirl_test.bat (GPU = numpy reference within float16 rounding; 0.115 ms / frame on an RTX 4060 laptop).
+enum { R3S_BASE, R3S_FACE, R3S_ADV, R3S_CURL, R3S_CONF, R3S_DIV, R3S_GS, R3S_FIN, R3S_OUT, R3S_COUNT };
+static const char* kRiver3SwirlEntry[R3S_COUNT] = { "base_main", "face_main", "adv_main", "curl_main", "conf_main", "div_main",
+    "gs_main", "fin_main", "out_main" };
+static ID3D11ComputeShader* g_r3SwCs[R3S_COUNT] = {};
+static int g_r3SwFailed = 0;
+static int g_r3SwWasOn = 0;
+static int g_r3SwCur = 0;
+static River3Tex g_r3SwState[2] = {};   // x u'_x on the +x face, y u'_z on the +z face, z shedding clock, w tile stamp (ping-pong)
+static River3Tex g_r3SwBase = {}, g_r3SwFace = {}, g_r3SwMid[2] = {}, g_r3SwVort = {}, g_r3SwRhs = {}, g_r3SwP = {}, g_r3SwVel = {};
+static River3Tex g_r3SwSteady = {};     // copy of vel_main's flow (the passes read it while out_main writes the flow texture)
+static ID3D11Buffer* g_r3SwCb = NULL;   // cRiverSwirl (b10)
+
+static void river3_swirl_pass(ID3D11DeviceContext* ctx, ID3D11Device* dev)
+{
+    if (g_river3Swirl <= 0.0f || g_r3SwFailed || g_river3Dt <= 0.0f)
+    {
+        g_r3SwWasOn = 0;
+        return;
+    }
+    if (g_r3SwCs[0] == NULL)
+    {
+        int ok = 1;
+        g_inCreateMagenta = 1;
+        for (int i = 0; i < R3S_COUNT && ok; ++i)
+        {
+            g_r3SwCs[i] = water_cs_entry(dev, "river_swirl_cs.hlsl", NULL, kRiver3SwirlEntry[i]);
+            ok = g_r3SwCs[i] != NULL;
+        }
+        g_inCreateMagenta = 0;
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = 32;
+        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        const DXGI_FORMAT f4 = DXGI_FORMAT_R32G32B32A32_FLOAT, f2 = DXGI_FORMAT_R32G32_FLOAT, f1 = DXGI_FORMAT_R32_FLOAT;
+        ok = ok && SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_r3SwCb)) &&
+            river3_make_tex(dev, &g_r3SwState[0], f4, 1, 1) && river3_make_tex(dev, &g_r3SwState[1], f4, 1, 1) &&
+            river3_make_tex(dev, &g_r3SwBase, f4, 1, 1) && river3_make_tex(dev, &g_r3SwFace, f4, 1, 1) &&
+            river3_make_tex(dev, &g_r3SwMid[0], f2, 1, 1) && river3_make_tex(dev, &g_r3SwMid[1], f2, 1, 1) &&
+            river3_make_tex(dev, &g_r3SwVort, f1, 1, 1) && river3_make_tex(dev, &g_r3SwRhs, f1, 1, 1) &&
+            river3_make_tex(dev, &g_r3SwP, f1, 1, 1) && river3_make_tex(dev, &g_r3SwVel, f4, 1, 1) &&
+            river3_make_tex(dev, &g_r3SwSteady, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, 0);   // the flow texture's format (CopyResource)
+        water_log_compiles("river swirl");
+        if (!ok)
+        {
+            g_r3SwFailed = 1;
+            for (int i = 0; i < R3S_COUNT; ++i)
+            {
+                gi_release((IUnknown**)&g_r3SwCs[i]);
+            }
+            log_core("mgsvcs_core: river swirl failed (off)");
+            return;
+        }
+        log_core("mgsvcs_core: river swirl ready");
+    }
+    if (!g_r3SwWasOn)
+    {
+        // (re)started: no eddies, no pressure, every clock restarts from its rock's phase
+        const float zero4[4] = { 0, 0, 0, 0 };
+        ctx->ClearUnorderedAccessViewFloat(g_r3SwState[0].u, zero4);
+        ctx->ClearUnorderedAccessViewFloat(g_r3SwState[1].u, zero4);
+        ctx->ClearUnorderedAccessViewFloat(g_r3SwP.u, zero4);
+        g_r3SwWasOn = 1;
+    }
+    // s0: shedding strength, friction time, vorticity confinement, viscosity; s1: swirl cap, dip gain, Strouhal number, eddy size
+    float sc[8] = { g_river3Swirl, g_river3SwirlFriction, 0.3f, 0.005f, 0.6f, g_river3SwirlDip, 0.2f, 2.0f };
+    ctx->UpdateSubresource(g_r3SwCb, 0, NULL, sc, 0, 0);
+    ID3D11Buffer* oCb10 = NULL;
+    ctx->CSGetConstantBuffers(10, 1, &oCb10);
+    ctx->CSSetConstantBuffers(10, 1, &g_r3SwCb);
+    ctx->CopyResource(g_r3SwSteady.t, g_r3Flow.t);
+
+    ID3D11ShaderResourceView* nullS[14] = {};
+    ID3D11UnorderedAccessView* nullU[3] = {};
+    auto run = [&](int which, int n, const int* slots, ID3D11ShaderResourceView* const* srvs, ID3D11UnorderedAccessView* u0,
+                   ID3D11UnorderedAccessView* u1, ID3D11UnorderedAccessView* u2)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            ctx->CSSetShaderResources(slots[i], 1, &srvs[i]);
+        }
+        ID3D11UnorderedAccessView* u[3] = { u0, u1, u2 };
+        ctx->CSSetUnorderedAccessViews(0, 3, u, NULL);
+        ctx->CSSetShader(g_r3SwCs[which], NULL, 0);
+        ctx->Dispatch(R3_N / 8, R3_N / 8, 1);
+        ctx->CSSetShaderResources(0, 14, nullS);
+        ctx->CSSetUnorderedAccessViews(0, 3, nullU, NULL);
+    };
+    const int prev = g_r3SwCur, next = 1 - g_r3SwCur;
+    {
+        const int sl[3] = { 2, 6, 7 };
+        ID3D11ShaderResourceView* sv[3] = { g_r3Geom.s, g_r3SwSteady.s, g_r3SwState[prev].s };
+        run(R3S_BASE, 3, sl, sv, g_r3SwBase.u, NULL, NULL);
+    }
+    {
+        const int sl[3] = { 2, 7, 8 };
+        ID3D11ShaderResourceView* sv[3] = { g_r3Geom.s, g_r3SwState[prev].s, g_r3SwBase.s };
+        run(R3S_FACE, 3, sl, sv, g_r3SwFace.u, NULL, NULL);
+    }
+    {
+        const int sl[3] = { 2, 8, 9 };
+        ID3D11ShaderResourceView* sv[3] = { g_r3Geom.s, g_r3SwBase.s, g_r3SwFace.s };
+        run(R3S_ADV, 3, sl, sv, g_r3SwMid[0].u, NULL, NULL);
+    }
+    {
+        const int sl[2] = { 2, 10 };
+        ID3D11ShaderResourceView* sv[2] = { g_r3Geom.s, g_r3SwMid[0].s };
+        run(R3S_CURL, 2, sl, sv, g_r3SwVort.u, NULL, NULL);
+    }
+    {
+        const int sl[4] = { 2, 8, 10, 11 };
+        ID3D11ShaderResourceView* sv[4] = { g_r3Geom.s, g_r3SwBase.s, g_r3SwMid[0].s, g_r3SwVort.s };
+        run(R3S_CONF, 4, sl, sv, g_r3SwMid[1].u, NULL, NULL);
+    }
+    {
+        const int sl[3] = { 2, 7, 10 };
+        ID3D11ShaderResourceView* sv[3] = { g_r3Geom.s, g_r3SwState[prev].s, g_r3SwMid[1].s };
+        run(R3S_DIV, 3, sl, sv, g_r3SwRhs.u, g_r3SwP.u, NULL);
+    }
+    {
+        // red-black sweeps: the two colour buffers river3_frame filled for its own sweeps this frame
+        const int sl[2] = { 2, 12 };
+        ID3D11ShaderResourceView* sv[2] = { g_r3Geom.s, g_r3SwRhs.s };
+        for (int it = 0; it < g_river3Iter; ++it)
+        {
+            for (int col = 0; col < 2; ++col)
+            {
+                ctx->CSSetConstantBuffers(8, 1, &g_river3CbCol[col]);
+                run(R3S_GS, 2, sl, sv, NULL, g_r3SwP.u, NULL);
+            }
+        }
+        ctx->CSSetConstantBuffers(8, 1, &g_river3Cb);
+    }
+    {
+        const int sl[4] = { 2, 6, 8, 10 };
+        ID3D11ShaderResourceView* sv[4] = { g_r3Geom.s, g_r3SwSteady.s, g_r3SwBase.s, g_r3SwMid[1].s };
+        run(R3S_FIN, 4, sl, sv, g_r3SwVel.u, g_r3SwP.u, g_r3SwState[next].u);
+    }
+    {
+        const int sl[3] = { 2, 6, 13 };
+        ID3D11ShaderResourceView* sv[3] = { g_r3Geom.s, g_r3SwSteady.s, g_r3SwVel.s };
+        run(R3S_OUT, 3, sl, sv, g_r3Flow.u, NULL, NULL);
+    }
+    g_r3SwCur = next;
+    ctx->CSSetConstantBuffers(10, 1, &oCb10);
+    gi_release((IUnknown**)&oCb10);
 }

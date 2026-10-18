@@ -457,6 +457,10 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "river3_rain_ripples", &g_river3RainRipples, 0.0f },
     { "water", "river3_real_sky", &g_river3RealSky, 0.0f },
     { "water", "river3_splash_drops", &g_river3Splash, 0.0f },
+    { "water", "river3_swirl", &g_river3Swirl, 0.0f },
+    { "water", "river3_swirl_dip", &g_river3SwirlDip, 0.0f },
+    { "water", "river3_swirl_friction", &g_river3SwirlFriction, 0.0f },
+    { "water", "river3_wet", &g_river3Wet, 0.0f },
     { "water", "river3_region_afghanistan", &g_river3RegionStrength[1], 0.0f },
     { "water", "river3_region_africa", &g_river3RegionStrength[2], 0.0f },
     { "water", "river3_v_wake_speed", &g_river3VWakeSpeed, 0.0f },
@@ -799,6 +803,8 @@ static void water_new_layers_off(void)
     g_river3RegionLook = 0;
     g_river3Chain = 0;
     g_river3Splash = 0.0f;
+    g_river3Swirl = 0.0f;
+    g_river3Wet = 0.0f;
     g_waterCaRiverSync = 0;
     g_waterCaRiverWaves = 0;
     g_waterCaReflSync = 0;
@@ -2082,6 +2088,21 @@ static void menu_draw_ui(void)
                             menu_help("Water thrown up by a moving leg falls back as drops: small sharp rings beside Snake while he wades "
                                 "(the leg's own push only makes soft waves of its size). 1 = natural, more = a messier wade, 0 = off. "
                                 "Needs Fine ripples on.");
+                            ImGui::SliderFloat("Swirling flow: eddies behind rocks##water", &g_river3Swirl, 0.0f, 3.0f, "%.2f");
+                            menu_help("Rocks in a current shed eddies from alternate sides, and the current carries and mixes them "
+                                "downstream: the ripples, foam and wakes swirl with them, and eddy cores dip the surface a little. "
+                                "1 = natural, 0 = off (the steady current). Debug view Speed shows them.");
+                            if (g_river3Swirl > 0.0f)
+                            {
+                                ImGui::SliderFloat("Swirling flow: eddy dimples##water", &g_river3SwirlDip, 0.0f, 4.0f, "%.2f");
+                                ImGui::SliderFloat("Swirling flow: how long eddies last (s)##water", &g_river3SwirlFriction, 2.0f, 120.0f, "%.0f");
+                                menu_help("Seconds an eddy keeps turning in 0.3 m of water (shallower water stops it sooner). Longer = "
+                                    "eddies travel further downstream.");
+                            }
+                            ImGui::SliderFloat("Wet banks and rocks##water", &g_river3Wet, 0.0f, 2.0f, "%.2f");
+                            menu_help("Ground, rocks and roots above the river are soaked dark and glossy where the water reaches: a few cm "
+                                "along calm water, higher where it runs fast, splashes on rocks the current hits and where you wade, "
+                                "drying slowly. 1 = natural, 0 = off.");
                             {
                                 bool rc = g_river3Chain != 0;
                                 if (ImGui::Checkbox("Reflection chain: the real sky, blocked rays##water", &rc))

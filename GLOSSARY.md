@@ -647,3 +647,44 @@ uses one to say which priority slots currently hold a value.
 
 A plugin build with extra log lines that only read the game's memory and write what they find to `mgsvcs_core.log`.
 It changes nothing on screen. It turns a "the code says so" finding from the decompiler into "the game showed it".
+
+## Navier-Stokes (2D grid fluid)
+
+The equations for how a fluid moves. The usual real-time version, used for smoke and by tools like FluidNinja, keeps a
+grid of cells, each holding a velocity. Every step it carries the velocity along with itself (advection), then removes
+any piling up with a pressure projection. Because the flow keeps its own memory from frame to frame, it swirls and sheds
+eddies. Our river v3 projects Fox's flow map once and lets it settle into a steady current, which is why it does not
+swirl on its own.
+
+## Niagara (Unreal Engine)
+
+Unreal Engine's built-in effects system for particles and GPU simulations. Its "simulation stages" run compute passes
+over grids, and FluidNinja LIVE-2 is built from them. It only runs inside Unreal, so a Niagara effect cannot be moved
+into another engine such as Fox: only the ideas behind it can.
+
+## Shallow water equations (SWE)
+
+A cheaper set of fluid equations for water that is wide compared with its depth (rivers, lakes, floods). Each grid cell
+stores a water height and a flat velocity. Gravity pushes water down any slope of the water surface, so it runs
+downhill, fills hollows and sends out waves that travel at sqrt(gravity x depth). Fluid Flux uses the full (nonlinear)
+version. Our old v1b river used it too and was dropped, because small errors in the riverbed made fake currents in
+water only 0.1-0.4 m deep. River v3 keeps only the linear version, small waves on top of a known flow, which has an
+exact calm state.
+
+## Vortex shedding (Strouhal number)
+
+Water flowing past a rock peels off a swirl from one side, then from the other, again and again: a trail of alternating
+eddies drifting downstream (a "Karman street"). How often they leave is set by the Strouhal number St = f x D / U (about 0.2
+for a rock): a 1.6 m rock in 1.2 m/s water sheds one pair every ~7 s. Our swirl layer releases them on that clock, because its
+0.5 m grid is too coarse to make them by itself.
+
+## Staggered (MAC) grid
+
+A way to store a flow on a grid: instead of one velocity in the middle of each cell, the sideways speed lives on the cell's
+left / right walls and the forward speed on its front / back walls. The "water piling up" test then fits each cell exactly,
+which removes the checkerboard pattern a centred grid lets through.
+
+## Vorticity confinement
+
+A small push that spins a swirl back up after the grid's blurring has slowed it down (Fedkiw, Stam and Jensen, 2001). Too much
+of it turns every tiny ripple in the numbers into noise, so it is kept gentle.
