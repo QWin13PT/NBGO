@@ -7,7 +7,10 @@
      pack when the menu says RIDGEBACK. Ears have no physics yet: D-Dog's "hair" sim drives fur bones the GZ model
      does not have, so that entry is left out.
   B2 (2026-10-16, archived, --ear-physics): B1 + ear physics (tools/ridgeback_ears.py); in game the ears flopped.
-  B3 (2026-10-17, default): the ears as modelled, rigid with the head (ear vertices rebound to SKL_006_HEAD).
+  B3 (2026-10-17): the ears as modelled, rigid with the head (ear vertices rebound to SKL_006_HEAD); in game they stood
+     out sideways like wings (the GZ rest pose; GZ's cutscene folded them).
+  B4 (2026-10-18, default): B3 + the ears hung down beside the head first (tools/ridgeback_ears_pose.py), like the
+     drop ears in Nexus mod 472's screenshots.
   T0 (2026-10-14, archived, --t0): the stock Mother Base puppy in its own pack (route A test, never run in game;
      the human chose a second D-Dog instead).
 
@@ -32,6 +35,7 @@ from fmdl_gz2tpp import convert, gzs_hashes  # noqa: E402
 from fmdl_tool import Fmdl, apply_edits, render  # noqa: E402
 from fox2_edit import Fox2  # noqa: E402
 from ridgeback_ears import build as build_ear_sim  # noqa: E402
+from ridgeback_ears_pose import hang_ears  # noqa: E402
 
 GZS = os.path.join(ROOT, "game_dumps", "tools", "GzsTool", "GzsTool.exe")
 DUMPS = os.path.join(ROOT, "game_dumps")
@@ -189,7 +193,7 @@ def build_pftxs(pack: str, name: str, out: str) -> None:
 
 
 def build_b1() -> None:
-    tag = "B2" if EARS else "B3"
+    tag = "B2" if EARS else "B4"
     out = os.path.join(BUILD, tag)
     if os.path.isdir(out):
         shutil.rmtree(out)
@@ -204,6 +208,7 @@ def build_b1() -> None:
     open(os.path.join(fpk, MODEL.lstrip("/")), "wb").write(convert(open(gz_model, "rb").read()))
     if not EARS:
         m = Fmdl(os.path.join(fpk, MODEL.lstrip("/")))
+        print("ears hung down:", hang_ears(m), "vertices (tools/ridgeback_ears_pose.py)")
         apply_edits(m, {"rebind": RIGID_EARS}, lambda name: 0)
         m.save(os.path.join(fpk, MODEL.lstrip("/")))
     shutil.copy(os.path.join(GZDOG, "Scenes", "dog0_main0_def.frdv"), os.path.join(fpk, FRDV.lstrip("/")))

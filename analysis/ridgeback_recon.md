@@ -212,3 +212,11 @@ T0 (puppy) dropped before it ran; its code stays archived ([ridgeback] puppy_tes
   match our RGBA8 copy (same size, our cell, mips) is bound for those draws. `[ridgeback] icon = 1`.
   Offline `tests\emu\run_dog_icon_emu.bat`: 30/30 PASS (sheet 13 worst 1 at 256 / 3 at 128; the 13 others 247-255;
   copy changes only the dog cell). Built 2026-10-18; deploy waits for the game to be closed. UNVERIFIED in game.
+
+### B4 ears (2026-10-18, human: B3 ears "don't flicker, but sit in an awkward position", unlike Nexus mod 472)
+- In game (screenshot 20261018151241) the B3 ears stood straight out sideways: that is the GZ model's rest pose
+  (SKL_610 -> 611 / 620 -> 621 along +-x at y 0.35); GZ's cutscene folded them, D-Dog's animations never do. The mod's
+  screenshots show drop ears hanging beside the head.
+- `tools/ridgeback_ears_pose.py`: every ear-weighted vertex turns about the ear root on the skull edge (x +-0.088,
+  y 0.347) by 78 deg x its ear weight about z (normals / tangents too, half floats); 362 vertices in mesh 3, size
+  unchanged; then the B3 rebind. B4 = default build. Icon data regenerated from B4 (30/30 offline). UNVERIFIED in game.

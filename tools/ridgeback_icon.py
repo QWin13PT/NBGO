@@ -46,7 +46,7 @@ TAIL_GROW = 9           # supersampled px
 
 
 def model_path() -> str:
-    hits = glob.glob(os.path.join(ROOT, "game_dumps", "ridgeback_build", "B3", "**", "dog0_main0_def.fmdl"), recursive=True)
+    hits = glob.glob(os.path.join(ROOT, "game_dumps", "ridgeback_build", "B4", "**", "dog0_main0_def.fmdl"), recursive=True)
     if not hits:
         raise SystemExit("build the B3 pack first: python tools/ridgeback_build.py")
     return hits[0]
