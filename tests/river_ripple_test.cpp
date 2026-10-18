@@ -147,13 +147,15 @@ struct Ripples
     ID3D11Buffer* cbScene = nullptr;
     ID3D11Buffer* cbRiver = nullptr;
     Tex geom, flow, contact, mask, state, meta, qa, z[2];
+    ID3D11Buffer* bucket[2] = {};                 // splash impact buckets: [0] this frame, [1] the frame before (t15, t16)
+    ID3D11ShaderResourceView* bucketS[2] = {};
     ID3D11Texture2D* stage = nullptr;
 
     void Clear()
     {
-        ID3D11ShaderResourceView* n[15] = {};
+        ID3D11ShaderResourceView* n[17] = {};
         ID3D11UnorderedAccessView* nu[4] = {};
-        g_ctx->CSSetShaderResources(0, 15, n);
+        g_ctx->CSSetShaderResources(0, 17, n);
         g_ctx->CSSetUnorderedAccessViews(0, 4, nu, nullptr);
     }
 
@@ -176,9 +178,9 @@ struct Ripples
         g_ctx->CSSetShader(cs[0], nullptr, 0);
         g_ctx->Dispatch(64, 64, 1);
         Clear();
-        ID3D11ShaderResourceView* in[15] = { nullptr, nullptr, geom.s, nullptr, nullptr, nullptr, flow.s, nullptr, contact.s, mask.s, state.s, meta.s,
-            nullptr, nullptr, nullptr };
-        g_ctx->CSSetShaderResources(0, 15, in);
+        ID3D11ShaderResourceView* in[17] = { nullptr, nullptr, geom.s, nullptr, nullptr, nullptr, flow.s, nullptr, contact.s, mask.s, state.s, meta.s,
+            nullptr, nullptr, nullptr, bucketS[0], bucketS[1] };
+        g_ctx->CSSetShaderResources(0, 17, in);
         ID3D11UnorderedAccessView* zu[4] = { nullptr, nullptr, z[0].u, qa.u };
         g_ctx->CSSetUnorderedAccessViews(0, 4, zu, nullptr);
         g_ctx->CSSetShader(cs[1], nullptr, 0);
@@ -237,6 +239,25 @@ struct Ripples
             }
         g_ctx->UpdateSubresource(state.t, 0, nullptr, s.data(), 512 * 16, 0);
         g_ctx->UpdateSubresource(meta.t, 0, nullptr, mt.data(), 512 * 8, 0);
+    }
+
+    // the splash buckets: one impact at world (x, z) in "now" (or none), "prev" empty
+    void SetImpact(bool on, float x, float z)
+    {
+        std::vector<uint32_t> b(64 * 64 * 4, 0);
+        if (on)
+        {
+            int bx = (int)floorf(x), bz = (int)floorf(z);
+            int i = ((bz & 63) * 64 + (bx & 63)) * 4;
+            const uint32_t n = 400;   // splash pixels
+            b[i + 0] = (uint32_t)((x - bx) * 4095.0f) * n;
+            b[i + 1] = (uint32_t)((z - bz) * 4095.0f) * n;
+            b[i + 2] = n;
+            b[i + 3] = (((uint32_t)bx & 0x7FFFu) << 16 | ((uint32_t)bz & 0xFFFFu)) + 1u;
+        }
+        std::vector<uint32_t> e(64 * 64 * 4, 0);
+        g_ctx->UpdateSubresource(bucket[0], 0, nullptr, b.data(), 0, 0);
+        g_ctx->UpdateSubresource(bucket[1], 0, nullptr, e.data(), 0, 0);
     }
 
     void SetFlow(float fx)
@@ -340,6 +361,17 @@ int main(int argc, char** argv)
         R.qa = MakeTex(512, DXGI_FORMAT_R32G32B32A32_FLOAT, nullptr, 0);
         R.z[0] = MakeTex(512, DXGI_FORMAT_R32G32_FLOAT, nullptr, 0);
         R.z[1] = MakeTex(512, DXGI_FORMAT_R32G32_FLOAT, nullptr, 0);
+        for (int k = 0; k < 2; ++k)
+        {
+            D3D11_BUFFER_DESC bd = {};
+            bd.ByteWidth = 64 * 64 * 16;
+            bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+            bd.StructureByteStride = 16;
+            g_dev->CreateBuffer(&bd, nullptr, &R.bucket[k]);
+            g_dev->CreateShaderResourceView(R.bucket[k], nullptr, &R.bucketS[k]);
+        }
+        R.SetImpact(false, 0, 0);
         {
             D3D11_TEXTURE2D_DESC sd = {};
             sd.Width = sd.Height = 512;
@@ -473,6 +505,37 @@ int main(int argc, char** argv)
             fails += ok ? 0 : 1;
             R.SetGeom(false);
             g_ctx->UpdateSubresource(R.cbRiver, 0, nullptr, rp, 0, 0);
+        }
+
+        // ---- F: a bullet impact at a point that is not on a cell centre: the rings must be round (the same strength in every
+        //        direction) and thin (amendment 30; before, the cells under the splash were pushed down: square rings)
+        {
+            R.SetFlow(0.0f);
+            g_ctx->UpdateSubresource(R.contact.t, 0, nullptr, noContact.data(), 512 * 4, 0);
+            R.Reset(nullptr);
+            float ix = g_centre[0] + 0.313f, iz = g_centre[1] - 0.471f;
+            R.SetImpact(true, ix, iz);
+            R.Step();
+            R.SetImpact(false, 0, 0);
+            const int frames = 36;   // 0.6 s
+            for (int f = 1; f < frames; ++f) R.Step();
+            bool finite = R.Read(h);
+            float lo = 1e9f, hi = 0.0f;
+            for (int a = 0; a < 16; ++a)
+            {
+                float ang = a * 6.2831853f / 16.0f;
+                float m = 0.0f;
+                for (float r = 0.05f; r < 0.6f; r += 0.5f * kCell)
+                    m = fmaxf(m, fabsf(HAt(h, ix + r * cosf(ang), iz + r * sinf(ang))));
+                lo = fminf(lo, m);
+                hi = fmaxf(hi, m);
+            }
+            float round = hi > 0.0f ? lo / hi : 0.0f;
+            bool ok = finite && hi > 0.0005f && hi < 0.02f && round > 0.7f;
+            printf("impact: finite %s, ring peak %.4f m, weakest / strongest direction %.2f -> %s\n", finite ? "yes" : "NO", hi, round,
+                ok ? "PASS" : "FAIL");
+            fails += ok ? 0 : 1;
+            dump("impact");
         }
 
         // ---- A walk, B current

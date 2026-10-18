@@ -136,7 +136,12 @@ static River3Tex g_r3Bow = {};                              // fine steady bow h
 static River3Tex g_r3Surf = {};                             // fine surface map (512^2): xy tilt, z water fraction, w foam (what the pixel shader reads)
 static River3Tex g_r3HitWave = {};          // 512^2 R32_UINT: splash marks on the wave field's grid (0.25 m), cleared after use
 static River3Tex g_r3HitRip = {};           // 512^2 R32_UINT: splash marks on the fine ripples' FAR grid (8 cm), cleared after use
-static River3Tex g_r3HitRipN = {};          // the same on their NEAR grid (2 cm round Snake); both read by river_ripple_cs (t14)
+static River3Tex g_r3HitRipN = {};          // the same on their NEAR grid (2 cm round Snake)
+// splash impact centres (amendment 30): 64 x 64 buckets of 1 m (uint4: x, z sums, pixel count, stamp), [0] written by water_hit_ps
+// this frame (u7), [1] the frame before; the ripples stamp a round crater where a bucket is new (river_ripple_cs t15 / t16)
+static ID3D11Buffer* g_r3Bucket[2] = { NULL, NULL };
+static ID3D11ShaderResourceView* g_r3BucketS[2] = { NULL, NULL };
+static ID3D11UnorderedAccessView* g_r3BucketU = NULL;
 static River3Tex g_r3Plant = {};            // 256^2 R32_UINT: plants standing in the water this frame (obs_main u3, foam t9), cleared
 static ID3D11ComputeShader* g_r3SurfCs = NULL;              // river_surf_cs.hlsl
 static ID3D11ComputeShader* g_r3WakeCs = NULL;             // river_wake_cs.hlsl (optional: no wakes)
@@ -652,6 +657,30 @@ static int river3_prepare_locked(ID3D11Device* dev)
         {
             g_r3HitPs = NULL;
             log_core("mgsvcs_core: river v3 hit shaders missing (no waves from bullets)");
+        }
+        if (g_r3HitPs != NULL)
+        {
+            for (int k = 0; k < 2; ++k)
+            {
+                D3D11_BUFFER_DESC bd = {};
+                bd.ByteWidth = 64 * 64 * 16;
+                bd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+                bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+                bd.StructureByteStride = 16;
+                if (FAILED(dev->CreateBuffer(&bd, NULL, &g_r3Bucket[k])) ||
+                    FAILED(dev->CreateShaderResourceView(g_r3Bucket[k], NULL, &g_r3BucketS[k])))
+                {
+                    g_r3HitPs = NULL;
+                }
+            }
+            if (g_r3HitPs != NULL && FAILED(dev->CreateUnorderedAccessView(g_r3Bucket[0], NULL, &g_r3BucketU)))
+            {
+                g_r3HitPs = NULL;
+            }
+            if (g_r3HitPs == NULL)
+            {
+                log_core("mgsvcs_core: river v3 impact buckets failed (no waves from bullets)");
+            }
         }
     }
     if (!river3_make_tex(dev, &g_r3Plant, DXGI_FORMAT_R32_UINT, 1, 1))
@@ -1375,7 +1404,7 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
     {
         const UINT gR = R3_F / 8;
         auto ripGrid = [&](ID3D11ComputeShader* const* rcs, River3Tex& contact, River3Tex& mask, River3Tex& state, River3Tex* z,
-                           River3Tex& meta, River3Tex& qa, River3Tex& hits)
+                           River3Tex& meta, River3Tex& qa)
         {
             ctx->CSSetShaderResources(8, 1, &contact.s);                                                                   // t8 contact
             ctx->CSSetUnorderedAccessViews(0, 1, &mask.u, NULL);
@@ -1383,9 +1412,9 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
             ctx->Dispatch(gR, gR, 1);
             clearAll();
             // carried by the current + the sources (legs, rain, splash drops, bullets) -> z = h (u2), qa = (h, q) (u3)
-            ID3D11ShaderResourceView* in[15] = { NULL, NULL, g_r3Geom.s, NULL, NULL, NULL, g_r3Flow.s, NULL, contact.s, mask.s, state.s,
-                meta.s, NULL, NULL, hits.s };
-            ctx->CSSetShaderResources(0, 15, in);                                                                          // t2 t6 t8 t9 t10 t11 t14
+            ID3D11ShaderResourceView* in[17] = { NULL, NULL, g_r3Geom.s, NULL, NULL, NULL, g_r3Flow.s, NULL, contact.s, mask.s, state.s,
+                meta.s, NULL, NULL, NULL, g_r3BucketS[0], g_r3BucketS[1] };
+            ctx->CSSetShaderResources(0, 17, in);                                                                          // t2 t6 t8-t11, t15 t16 impacts
             ID3D11UnorderedAccessView* zu[4] = { NULL, NULL, z[0].u, qa.u };
             ctx->CSSetUnorderedAccessViews(0, 4, zu, NULL);
             ctx->CSSetShader(rcs[1], NULL, 0);
@@ -1418,18 +1447,24 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
             ctx->CSSetUnorderedAccessViews(0, 2, ru, NULL);
             ctx->CSSetShader(rcs[3], NULL, 0);
             ctx->Dispatch(gR, gR, 1);
-            ID3D11ShaderResourceView* n15[15] = {};
-            ctx->CSSetShaderResources(0, 15, n15);
+            ID3D11ShaderResourceView* n17[17] = {};
+            ctx->CSSetShaderResources(0, 17, n17);
             clearAll();
         };
-        ripGrid(g_r3RipCsN, g_r3RipContactN, g_r3RipMaskN, g_r3RipStateN, g_r3RipZN, g_r3RipMetaN, g_r3RipQaN, g_r3HitRipN);
-        ripGrid(g_r3RipCs, g_r3RipContact, g_r3RipMask, g_r3RipState, g_r3RipZ, g_r3RipMeta, g_r3RipQa, g_r3HitRip);
+        ripGrid(g_r3RipCsN, g_r3RipContactN, g_r3RipMaskN, g_r3RipStateN, g_r3RipZN, g_r3RipMetaN, g_r3RipQaN);
+        ripGrid(g_r3RipCs, g_r3RipContact, g_r3RipMask, g_r3RipState, g_r3RipZ, g_r3RipMeta, g_r3RipQa);
+        const UINT zeroH[4] = { 0, 0, 0, 0 };
         if (g_r3HitRip.u != NULL && g_r3HitRipN.u != NULL)
         {
-            // last frame's splash marks have been read as craters: clear them for this frame's splashes
-            const UINT zeroH[4] = { 0, 0, 0, 0 };
+            // last frame's splash marks (counted for the log): cleared for this frame's splashes
             ctx->ClearUnorderedAccessViewUint(g_r3HitRip.u, zeroH);
             ctx->ClearUnorderedAccessViewUint(g_r3HitRipN.u, zeroH);
+        }
+        if (g_r3BucketU != NULL)
+        {
+            // the impact buckets roll over: this frame's become "the frame before", then the next splashes start from empty
+            ctx->CopyResource(g_r3Bucket[1], g_r3Bucket[0]);
+            ctx->ClearUnorderedAccessViewUint(g_r3BucketU, zeroH);
         }
     }
     // 7) foam: last frame's foam carried by the new flow, decayed, plus this frame's sources (impacts on obstacles, bodies in the water)
@@ -1604,12 +1639,12 @@ static int river3_hits_after_splash(ID3D11DeviceContext* ctx, CsDrawFn issue, vo
     ctx->PSSetConstantBuffers(8, 1, &g_river3Cb);
     float bf[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     ctx->OMSetBlendState(g_r3NoColourBs, bf, 0xffffffff);
-    ID3D11UnorderedAccessView* hu[3] = { g_r3HitWave.u, g_r3HitRip.u, g_r3HitRipN.u };   // u4 waves, u5 far ripples, u6 near ripples
-    UINT keep[3] = { (UINT)-1, (UINT)-1, (UINT)-1 };
-    ctx->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, NULL, NULL, 4, 3, hu, keep);
+    ID3D11UnorderedAccessView* hu[4] = { g_r3HitWave.u, g_r3HitRip.u, g_r3HitRipN.u, g_r3BucketU };   // u4 waves, u5 / u6 ripples, u7 impacts
+    UINT keep[4] = { (UINT)-1, (UINT)-1, (UINT)-1, (UINT)-1 };
+    ctx->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, NULL, NULL, 4, 4, hu, keep);
     issue(ctx, fn, a, b, c);
-    ID3D11UnorderedAccessView* nu[3] = { NULL, NULL, NULL };
-    ctx->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, NULL, NULL, 4, 3, nu, keep);
+    ID3D11UnorderedAccessView* nu[4] = { NULL, NULL, NULL, NULL };
+    ctx->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, NULL, NULL, 4, 4, nu, keep);
     g_origPSSet(ctx, oPs, NULL, 0);
     ctx->PSSetShaderResources(0, 1, &oT0);
     ctx->PSSetConstantBuffers(8, 1, &oB8);

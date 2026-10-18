@@ -528,6 +528,7 @@ static MenuIntSetting g_menuInts[] = {
     { "water", "river3_region_look", &g_river3RegionLook, 0 },
     { "water", "river3_reflect_chain", &g_river3Chain, 0 },
     { "water", "river3_look", &g_river3Look, 0 },
+    { "water", "underwater_photo", &g_waterUnderwater, 0 },
     { "water", "river3_reflect_occlusion", &g_river3ReflOcclusion, 0 },
     { "water", "caustics_light", &g_waterCausticLight, 0 },
     { "water", "caustics_river_sync", &g_waterCaRiverSync, 0 },
@@ -810,6 +811,7 @@ static void water_new_layers_off(void)
     g_river3Swirl = 0.0f;
     g_river3Wet = 0.0f;
     g_river3Look = 0;
+    g_waterUnderwater = 0;
     g_waterCaRiverSync = 0;
     g_waterCaRiverWaves = 0;
     g_waterCaReflSync = 0;
@@ -1817,9 +1819,12 @@ static void menu_draw_ui(void)
 
     if (ImGui::CollapsingHeader("Water", ImGuiTreeNodeFlags_DefaultOpen))
     {
+        // Developer tools > Water, reorganised 2026-10-18 (human: "the menu is a mess, too much outdated water stuff"): rivers first
+        // (what you use), then the sea, caustics and the debug views; everything superseded or switched off is under Archived at the
+        // bottom (kept, off by default: feedback "keep old work"). Every control of before is still here.
         menu_reset_button("water");
-        menu_about("FFT ocean with real 3D waves, reflections, see-through shallows, foam and sun glitter; rivers get the same lighting plus flowing foam around rocks and Snake. F2 = ours / Fox.",
-            "Water that reacts to wind, weather and you.");
+        menu_about("Rivers: river v3 (flow round rocks, ripples, foam, wakes) with our own look on Fox's meshes; the sea: FFT waves, "
+            "reflections, foam and glitter. F2 = ours / Fox.", "Water that reacts to the current, the weather and you.");
         if (water_armed())
         {
             int live = g_waterLive;
@@ -1840,160 +1845,14 @@ static void menu_draw_ui(void)
                 }
                 menu_help("Performance switches off the costly optional parts (ocean reflections, sun glitter, spray, the legs' "
                     "interaction, reflection occlusion, the river's fine ripples and scene reflections, half the flow sweeps). "
-                    "Quality turns them all on. Measure the difference in Performance (GPU time per pass) above.");
+                    "Quality turns them all on. Measure the difference in Performance (GPU time per pass).");
             }
-            ImGui::Combo("View##water", &g_waterDebug, "Final\0Normals\0Foam\0Reflection (red = SSR hit)\0Water transmittance\0Slope variance (ocean)\0River simulation (R foam, G speed, B active)\0Ripple field foam (river)\0Sun shadow (ocean)\0Reflection: R sky visible, G SSR hit (ocean)\0Reflection chain: R SSR, G voxel, B real sky (sea + rivers)\0");
-            if (ImGui::TreeNodeEx("Waves##water", ImGuiTreeNodeFlags_DefaultOpen))
-            {
-                bool w3 = g_waterWaves3d != 0;
-                if (ImGui::Checkbox("3D waves (our dense surface)##water", &w3))
-                {
-                    g_waterWaves3d = w3 ? 1 : 0;
-                }
-                ImGui::SliderFloat("Wave height##water", &g_waterHeight, 0.0f, 3.0f, "%.2f");
-                ImGui::SliderFloat("Choppiness##water", &g_waterChop, 0.0f, 2.0f, "%.2f");
-                ImGui::SliderFloat("Wind speed (m/s)##water", &g_waterWind, 0.5f, 25.0f, "%.1f");
-                bool fw = g_waterFollowWind != 0;
-                if (ImGui::Checkbox("Wind direction from the game##water", &fw))
-                {
-                    g_waterFollowWind = fw ? 1 : 0;
-                }
-                if (!g_waterFollowWind)
-                {
-                    ImGui::SliderFloat("Wind direction##water", &g_waterWindDir, -180.0f, 180.0f, "%.0f deg");
-                }
-                ImGui::SliderFloat("Fetch (km)##water", &g_waterFetch, 1.0f, 500.0f, "%.0f");
-                ImGui::SliderFloat("Directional spread##water", &g_waterSpread, 1.0f, 30.0f, "%.1f");
-                ImGui::SliderFloat("Swell height (m)##water", &g_waterSwell, 0.0f, 5.0f, "%.2f");
-                ImGui::SliderFloat("Swell period (s)##water", &g_waterSwellPeriod, 5.0f, 20.0f, "%.1f");
-                ImGui::SliderFloat("Swell direction (deg off wind)##water", &g_waterSwellDir, -180.0f, 180.0f, "%.0f");
-                ImGui::SliderFloat("Wave fade distance (m)##water", &g_waterFadeEnd, 50.0f, 3000.0f, "%.0f");
-                ImGui::SliderFloat("Fine ripples##water", &g_waterDetail, 0.0f, 2.0f, "%.2f");
-                menu_help("Wind, fetch (distance the wind blows over open water), spread and swell rebuild "
-                    "the wave spectrum. Fox's boats, buoyancy and swimming do not see our waves: big waves "
-                    "can clip through objects. Height 1 with wind 6-8 is calm and safe.");
-                ImGui::TreePop();
-            }
-            if (ImGui::TreeNodeEx("Look##water", ImGuiTreeNodeFlags_DefaultOpen))
-            {
-                ImGui::SliderFloat("Brightness##water", &g_waterIntensity, 0.2f, 2.0f, "%.2f");
-                bool ssr = g_waterSsr != 0;
-                if (ImGui::Checkbox("Reflect nearby objects (SSR)##water", &ssr))
-                {
-                    g_waterSsr = ssr ? 1 : 0;
-                }
-                bool skr = g_waterSkyRefl != 0;
-                if (ImGui::Checkbox("Reflect the real sky (sun glow, clouds, dusk)##water", &skr))
-                {
-                    g_waterSkyRefl = skr ? 1 : 0;
-                }
-                menu_help("The sea mirrors the sky the game drew (gathered from what you have looked at; directions never seen use the "
-                    "sea's own sky colours). Off: Fox's hand-tuned sky colours only.");
-                ImGui::SliderFloat("Refraction##water", &g_waterRefraction, 0.0f, 3.0f, "%.2f");
-                ImGui::SliderFloat("Clarity (m)##water", &g_waterClarity, 0.5f, 40.0f, "%.1f");
-                ImGui::SliderFloat("Depth exaggeration##water", &g_waterDepthScale, 1.0f, 6.0f, "%.1f");
-                menu_help("Multiplies the light path below the surface: submerged things fade into the deep colour as if they went deeper. 1 = physical; about 2-3 gives Mother Base's legs the long, dark gradient they should have.");
-                ImGui::SliderFloat("Subsurface glow##water", &g_waterSss, 0.0f, 4.0f, "%.2f");
-                ImGui::SliderFloat("Sun specular##water", &g_waterSpec, 0.0f, 4.0f, "%.2f");
-                ImGui::SliderFloat("Glitter + aureole##water", &g_waterGlitter, 0.0f, 4.0f, "%.2f");
-                ImGui::SliderFloat("Caustics##water", &g_waterCaustics, 0.0f, 3.0f, "%.2f");
-                bool inter = g_waterInteract != 0;
-                if (ImGui::Checkbox("Interaction (ripples, wakes, contact foam)##water", &inter))
-                {
-                    g_waterInteract = inter ? 1 : 0;
-                }
-                ImGui::TreePop();
-            }
-            if (ImGui::TreeNodeEx("Foam##water", ImGuiTreeNodeFlags_DefaultOpen))
-            {
-                ImGui::SliderFloat("Foam amount##water", &g_waterFoam, 0.0f, 3.0f, "%.2f");
-                ImGui::SliderFloat("Whitecap threshold##water", &g_waterFoamBias, 0.0f, 1.2f, "%.2f");
-                ImGui::SliderFloat("Foam lifetime (s)##water", &g_waterFoamDecay, 0.1f, 10.0f, "%.1f");
-                ImGui::SliderFloat("Foam sharpness (crest lines)##water", &g_waterFoamSharp, 0.0f, 1.0f, "%.2f");
-                ImGui::SliderFloat("Foam persistence (trails)##water", &g_waterFoamPersist, 0.0f, 1.0f, "%.2f");
-                ImGui::SliderFloat("Shore / contact foam width (m)##water", &g_waterShore, 0.05f, 6.0f, "%.2f");
-                ImGui::TreePop();
-            }
-            {
-                const char* cur = g_waterOcean < kWaterOceanCount ? kWaterOceans[g_waterOcean].name : "Custom (sliders)";
-                if (ImGui::BeginCombo("Ocean##water", cur))
-                {
-                    for (int i = 0; i <= kWaterOceanCount; ++i)
-                    {
-                        const char* n = i < kWaterOceanCount ? kWaterOceans[i].name : "Custom (sliders)";
-                        if (ImGui::Selectable(n, g_waterOcean == i))
-                        {
-                            g_waterOcean = i;
-                            water_apply_ocean_preset(i);
-                        }
-                    }
-                    ImGui::EndCombo();
-                }
-                menu_help("Real typical conditions per ocean: wind, fetch and swell (wave size and rhythm) and the water "
-                    "type (Jerlov: how clear, how blue / green). Mother Base is off the Seychelles: Indian Ocean.");
-                bool pb = g_waterPhysBody != 0;
-                if (ImGui::Checkbox("Physical water colour (light absorbed / scattered)##water", &pb))
-                {
-                    g_waterPhysBody = pb ? 1 : 0;
-                }
-                ImGui::SliderFloat("Water body brightness##water", &g_waterBodyBright, 0.2f, 5.0f, "%.2f");
-                ImGui::SliderFloat("Waves hitting the legs (foam)##water", &g_waterImpactFoam, 0.0f, 3.0f, "%.2f");
-                ImGui::SliderFloat("Spray when waves hit##water", &g_waterSpray, 0.0f, 3.0f, "%.2f");
-                bool hs = g_waterHideFoxSplash != 0;
-                if (ImGui::Checkbox("Hide Fox's leg splashes at sea##water", &hs))
-                {
-                    g_waterHideFoxSplash = hs ? 1 : 0;
-                }
-                ImGui::SliderFloat("Rust / sea growth on the legs##water", &g_waterWeathering, 0.0f, 2.0f, "%.2f");
-                ImGui::SliderFloat("Wet legs: drying speed (cm/s, none in rain)##water", &g_waterWetDry, 0.0f, 20.0f, "%.1f");
-                bool ro = g_waterReflOcclusion != 0;
-                if (ImGui::Checkbox("Reflections blocked by the platform (shadow map)##water", &ro))
-                {
-                    g_waterReflOcclusion = ro ? 1 : 0;
-                }
-                menu_help("Shadows on the sea and on the rivers use the Sun shadows setting (Soft / Fox, same softness, taps and "
-                    "bias as the ground), so a shadow edge is the same on the water as on the bank or the strut beside it.");
-            }
-            if (ImGui::TreeNodeEx("Weather##water", ImGuiTreeNodeFlags_DefaultOpen))
-            {
-                bool ww = g_waterWeather != 0;
-                if (ImGui::Checkbox("Follow the game's weather (rain, clouds, gusts)##water", &ww))
-                {
-                    g_waterWeather = ww ? 1 : 0;
-                }
-                if (ww)
-                {
-                    ImGui::BeginDisabled();
-                }
-                ImGui::Combo("Test weather##water", &g_waterWeatherTest, "Clear\0Overcast\0Rain\0Storm\0");
-                if (ww)
-                {
-                    ImGui::EndDisabled();
-                }
-                ImGui::SliderFloat("Rain drops on water##water", &g_waterRainRipples, 0.0f, 3.0f, "%.2f");
-                ImGui::Text("Rain now: %.0f%% (game %.0f%%)", water_eff_rain() * 100.0f, g_waterRainLevel * 100.0f);
-                menu_help("Fox's ocean does not change with the weather. Ours: rain storms build up the wind (x1.6) and "
-                    "the waves with it, overcast skies a little more, slow gusts; rain drops ring the rivers and the sea.");
-                ImGui::TreePop();
-            }
-            if (ImGui::TreeNodeEx("Caustics##water", ImGuiTreeNodeFlags_DefaultOpen))
-            {
-                bool cl = g_waterCausticLight != 0;
-                if (ImGui::Checkbox("Caustics on everything near water##water", &cl))
-                {
-                    g_waterCausticLight = cl ? 1 : 0;
-                }
-                ImGui::SliderFloat("Under water (riverbed, sea floor)##water", &g_waterCausticUnder, 0.0f, 3.0f, "%.2f");
-                ImGui::SliderFloat("Reflected (bridges, rocks, hulls)##water", &g_waterCausticReflect, 0.0f, 3.0f, "%.2f");
-                menu_help("Light focused by the moving water surface: refracted sun on what is under the water, and sun "
-                    "reflected by the waves onto what is above and beside it (only where that water is in sunlight). "
-                    "1 = physical strength. Needs GI and contact shadows on (the lighting combine).");
-                ImGui::TreePop();
-            }
+
+            // ---------------------------------------------------------------- rivers
             if (ImGui::TreeNodeEx("Rivers##water", ImGuiTreeNodeFlags_DefaultOpen))
             {
                 bool v3 = g_river3 != 0;
-                if (ImGui::Checkbox("River v3: foam and flow that follow the terrain##water", &v3))
+                if (ImGui::Checkbox("River v3 (flow, ripples, foam that follow the terrain)##water", &v3))
                 {
                     g_river3 = v3 ? 1 : 0;
                 }
@@ -2006,34 +1865,93 @@ static void menu_draw_ui(void)
                     }
                     if (g_river3Surface)
                     {
-                        // core (ADR-0037 rounds 1-8, the 9 October river the human approved)
+                        // the look first: it decides how everything below is lit
+                        {
+                            bool lk = g_river3Look != 0;
+                            if (ImGui::Checkbox("Our river look: reflections, sun on the ripples, depth colour##water", &lk))
+                            {
+                                g_river3Look = lk ? 1 : 0;
+                            }
+                            menu_help("The river keeps Fox's surface (its shape, small waves, flow, foam, whitewater) but is lit like real "
+                                "water: it mirrors the banks, Snake and the sky by Fresnel's law (more at low angles), every ripple bends "
+                                "that reflection and catches the sun (not behind a mountain or a cliff), the bed is refracted, and the "
+                                "water darkens and colours with depth (Afghanistan clear and blue-green, Africa silty brown). Off = Fox's "
+                                "look. The first time it is switched on the game pauses ~2 s (two shaders compile).");
+                            if (g_river3Look)
+                            {
+                                ImGui::SliderFloat("Look: sun highlight roughness##water", &g_river3LookRough, 0.01f, 0.4f, "%.3f");
+                                menu_help("Small = sharp sun sparkles on the ripples; large = a soft sheen.");
+                                ImGui::SliderFloat("Look: ripples in the reflection##water", &g_river3LookRipRefl, 0.0f, 1.0f, "%.2f");
+                                menu_help("How much the waves and ripples break up the mirrored banks and sky (0 = a flat mirror).");
+                                ImGui::SliderFloat("Look: Fox's small waves##water", &g_river3LookFoxWaves, 0.0f, 2.0f, "%.2f");
+                                menu_help("Strength of Fox's scrolling small-wave pattern under our light (1 = as Fox draws it).");
+                                bool ro = g_river3ReflOcclusion != 0;
+                                if (ImGui::Checkbox("Look: blocked rays mirror the underside##water", &ro))
+                                {
+                                    g_river3ReflOcclusion = ro ? 1 : 0;
+                                }
+                                ImGui::Combo("Look: view##water", &g_river3LookDebug,
+                                    "The look\0Fresnel (how much it mirrors)\0Reflection only\0The water below only\0Sun highlight only\0");
+                            }
+                        }
+                        ImGui::SeparatorText("The river you approved");
                         ImGui::SliderFloat("Ripples follow the current##water", &g_river3FlowFollow, 0.0f, 1.0f, "%.2f");
                         ImGui::SliderFloat("Surface deformation (rocks, legs)##water", &g_river3Slope, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Ripples (waves from bodies)##water", &g_river3Ripples, 0.0f, 4.0f, "%.2f");
-                        ImGui::SliderFloat("Fine ripples (rings round the legs, 2 cm near Snake)##water", &g_river3FineRipples, 0.0f, 16.0f, "%.1f");
-                        ImGui::SliderFloat("Reflections of the scene##water", &g_river3Reflect, 0.0f, 1.0f, "%.2f");
-                        ImGui::SliderFloat("Sky in the reflections##water", &g_river3SkyRefl, 0.0f, 1.0f, "%.2f");
+                        ImGui::SliderFloat("Fine ripples (2 cm near Snake, bounce off rocks)##water", &g_river3FineRipples, 0.0f, 16.0f, "%.1f");
+                        menu_help("The centimetre rings round the legs, splash drops, raindrops and bullet rings, on a 2 cm grid round "
+                            "Snake and an 8 cm grid out to ~18 m; they reflect off rocks, banks and legs that stand still. 0 = off.");
+                        if (!g_river3Look)
+                        {
+                            ImGui::SliderFloat("Reflections of the scene (Fox's look)##water", &g_river3Reflect, 0.0f, 1.0f, "%.2f");
+                            ImGui::SliderFloat("Sky in the reflections (Fox's look)##water", &g_river3SkyRefl, 0.0f, 1.0f, "%.2f");
+                        }
                         bool ww = g_river3FoxWhitewater != 0;
                         if (ImGui::Checkbox("Foam with Fox's whitewater, at every rock and at the legs##water", &ww))
                         {
                             g_river3FoxWhitewater = ww ? 1 : 0;
                         }
+                        ImGui::SliderFloat("Foam##water", &g_river3Foam, 0.0f, 1.0f, "%.2f");
                         if (ImGui::TreeNodeEx("New layers: try them one at a time##water", ImGuiTreeNodeFlags_DefaultOpen))
                         {
-                            ImGui::TextWrapped("Changes not yet confirmed in the game. Turn one on, look at the same spot with it on and off, "
-                                "then go to the next.");
+                            ImGui::TextWrapped("Not yet confirmed in the game. Turn one on, look at the same spot with it on and off, then go "
+                                "to the next.");
                             if (ImGui::Button("Turn all new layers off (the last look you approved)##water"))
                             {
                                 water_new_layers_off();
                             }
                             {
-                                bool ss = g_river3SoftShadow != 0;
-                                if (ImGui::Checkbox("Shadows on the water like on the ground##water", &ss))
+                                bool bh = g_river3BulletHits != 0;
+                                if (ImGui::Checkbox("Bullets and grenades make rings##water", &bh))
                                 {
-                                    g_river3SoftShadow = ss ? 1 : 0;
+                                    g_river3BulletHits = bh ? 1 : 0;
                                 }
-                                menu_help("The sun shadow on the river is filtered like the ground beside it (Sun shadows: Soft / Fox), so a "
-                                    "shadow edge continues from the bank onto the water. Off = Fox's own single-tap shadow (hard, stair-stepped).");
+                                menu_help("Where a shot or an explosion splashes into a river, a small round crater rings out thin waves "
+                                    "from the exact impact point (with Fox's own splash). Needs Fine ripples on. Off = Fox's splash only.");
+                            }
+                            ImGui::SliderFloat("Splash droplets round moving legs##water", &g_river3Splash, 0.0f, 4.0f, "%.2f");
+                            menu_help("Water thrown up by a moving leg falls back as drops: small sharp rings beside Snake while he wades. "
+                                "1 = natural, more = a messier wade, 0 = off. Needs Fine ripples on.");
+                            ImGui::SliderFloat("Raindrops ring on the river##water", &g_river3RainRipples, 0.0f, 4.0f, "%.2f");
+                            menu_help("While it rains, drops ring on the river near you (fine ripples, ~18 m round the camera). 1 = steady "
+                                "rain, more = a downpour. 0 = off.");
+                            ImGui::SliderFloat("Swirling flow: eddies behind rocks##water", &g_river3Swirl, 0.0f, 3.0f, "%.2f");
+                            menu_help("Rocks in a current shed eddies from alternate sides, and the current carries and mixes them "
+                                "downstream: the ripples, foam and wakes swirl with them. 1 = natural, 0 = off (the steady current).");
+                            ImGui::SliderFloat("Wet banks and rocks##water", &g_river3Wet, 0.0f, 2.0f, "%.2f");
+                            menu_help("Ground, rocks and roots above the river are soaked dark and glossy where the water reaches, drying "
+                                "slowly. 1 = natural, 0 = off.");
+                            ImGui::SliderFloat("Wakes: V behind rocks and legs##water", &g_river3VWake, 0.0f, 16.0f, "%.1f");
+                            menu_help("A V of small waves opens downstream from every rock and from Snake's legs, out of a wave simulation "
+                                "carried by the current. 0 = off.");
+                            {
+                                bool sp = g_river3SoftPlants != 0;
+                                if (ImGui::Checkbox("Plants in the water are soft (no ripples, little foam)##water", &sp))
+                                {
+                                    g_river3SoftPlants = sp ? 1 : 0;
+                                }
+                                menu_help("Grass, reeds and foliage standing in the river let the water flow through them. Off = they "
+                                    "count as rocks.");
                             }
                             {
                                 bool rm = g_waterRiverModels != 0;
@@ -2041,198 +1959,84 @@ static void menu_draw_ui(void)
                                 {
                                     g_waterRiverModels = rm ? 1 : 0;
                                 }
-                                menu_help("Some water in Africa (ponds, slow river stretches) is a model mesh with its own Fox shader, which "
-                                    "river v3 did not touch. On = the same flow, deformation, foam, wakes and caustics there. Off = Fox's own.");
+                                menu_help("Some water in Africa (ponds, slow stretches) is a model mesh with its own Fox shader. On = river "
+                                    "v3 there too. Off = Fox's own.");
                             }
                             {
-                                bool sp = g_river3SoftPlants != 0;
-                                if (ImGui::Checkbox("Plants in the water are soft (no ripples, little foam)##water", &sp))
+                                bool ss = g_river3SoftShadow != 0;
+                                if (ImGui::Checkbox("Shadows on the water like on the ground##water", &ss))
                                 {
-                                    g_river3SoftPlants = sp ? 1 : 0;
+                                    g_river3SoftShadow = ss ? 1 : 0;
                                 }
-                                menu_help("Grass, reeds and foliage standing in the river let the water flow through them: they make no ripples, "
-                                    "waves or wakes, and only a little foam where the current combs through them. Off = they count as rocks.");
-                                if (g_river3SoftPlants)
-                                {
-                                    ImGui::SliderFloat("Foam through plants##water", &g_river3PlantFoam, 0.0f, 1.0f, "%.2f");
-                                }
+                                menu_help("The sun shadow on the river is filtered like the ground beside it. Off = Fox's single-tap shadow.");
                             }
-                            ImGui::SliderFloat("Wakes: V behind rocks and legs##water", &g_river3VWake, 0.0f, 16.0f, "%.1f");
-                            menu_help("A V of small waves opens downstream from every rock and from Snake's legs. It comes out of a wave "
-                                "simulation carried by the current, so it bends with the water round the obstacles. 0 = off.");
-                            ImGui::SliderFloat("Wakes: V width (wave speed)##water", &g_river3VWakeSpeed, 0.1f, 1.5f, "%.2f");
-                            menu_help("Speed of the small waves that draw the V (m/s). Higher = a wider V; slower currents than this get no V.");
-                            {
-                                bool bh = g_river3BulletHits != 0;
-                                if (ImGui::Checkbox("Bullets and grenades make waves and rings##water", &bh))
-                                {
-                                    g_river3BulletHits = bh ? 1 : 0;
-                                }
-                                menu_help("Where a shot or an explosion splashes into a river, the water rings out from that spot (with Fox's "
-                                    "own splash). Needs Ripples / Fine ripples on. Off = Fox's splash only.");
-                                ImGui::SliderFloat("Raindrops ring on the river##water", &g_river3RainRipples, 0.0f, 4.0f, "%.2f");
-                                menu_help("While it rains, drops ring on the river near you (fine ripples, ~18 m round the camera). 1 = steady "
-                                    "rain, more = a downpour. 0 = off.");
-                            }
+                            if (!g_river3Look)
                             {
                                 bool rl = g_river3RegionLook != 0;
-                                if (ImGui::Checkbox("Region look: each map's own water##water", &rl))
+                                if (ImGui::Checkbox("Region look: each map's own water (Fox's look)##water", &rl))
                                 {
                                     g_river3RegionLook = rl ? 1 : 0;
                                 }
-                                menu_help("The river bed is seen through the water's depth: Afghanistan clear and cold (blue-green, the bed shows "
-                                    "deep down), Africa silty and warm (brown, murky, the bed fades within a metre or two). Off = Fox's look.");
-                                if (g_river3RegionLook)
-                                {
-                                    ImGui::SliderFloat("Afghanistan: amount##water", &g_river3RegionStrength[1], 0.0f, 2.0f, "%.2f");
-                                    ImGui::SliderFloat("Africa: amount##water", &g_river3RegionStrength[2], 0.0f, 2.0f, "%.2f");
-                                    ImGui::Text("This map: %s", g_river3Region == 1 ? "Afghanistan" : (g_river3Region == 2 ? "Africa" : "not known yet"));
-                                }
-                            }
-                            ImGui::SliderFloat("Splash droplets round moving legs##water", &g_river3Splash, 0.0f, 4.0f, "%.2f");
-                            menu_help("Water thrown up by a moving leg falls back as drops: small sharp rings beside Snake while he wades "
-                                "(the leg's own push only makes soft waves of its size). 1 = natural, more = a messier wade, 0 = off. "
-                                "Needs Fine ripples on.");
-                            ImGui::SliderFloat("Swirling flow: eddies behind rocks##water", &g_river3Swirl, 0.0f, 3.0f, "%.2f");
-                            menu_help("Rocks in a current shed eddies from alternate sides, and the current carries and mixes them "
-                                "downstream: the ripples, foam and wakes swirl with them, and eddy cores dip the surface a little. "
-                                "1 = natural, 0 = off (the steady current). Debug view Speed shows them.");
-                            if (g_river3Swirl > 0.0f)
-                            {
-                                ImGui::SliderFloat("Swirling flow: eddy dimples##water", &g_river3SwirlDip, 0.0f, 4.0f, "%.2f");
-                                ImGui::SliderFloat("Swirling flow: how long eddies last (s)##water", &g_river3SwirlFriction, 2.0f, 120.0f, "%.0f");
-                                menu_help("Seconds an eddy keeps turning in 0.3 m of water (shallower water stops it sooner). Longer = "
-                                    "eddies travel further downstream.");
-                            }
-                            ImGui::SliderFloat("Wet banks and rocks##water", &g_river3Wet, 0.0f, 2.0f, "%.2f");
-                            menu_help("Ground, rocks and roots above the river are soaked dark and glossy where the water reaches: a few cm "
-                                "along calm water, higher where it runs fast, splashes on rocks the current hits and where you wade, "
-                                "drying slowly. 1 = natural, 0 = off.");
-                            {
-                                bool lk = g_river3Look != 0;
-                                if (ImGui::Checkbox("Our river look: reflections, sun on the ripples, depth colour##water", &lk))
-                                {
-                                    g_river3Look = lk ? 1 : 0;
-                                }
-                                menu_help("The river keeps Fox's surface (its shape, small waves, flow, foam, whitewater) but is lit like real "
-                                    "water: it mirrors the banks, Snake and the sky by Fresnel's law (more at low angles), every ripple bends "
-                                    "that reflection and catches the sun, the bed is refracted, and the water darkens and colours with depth "
-                                    "(Afghanistan clear and blue-green, Africa silty brown). Off = Fox's look. The first time it is switched "
-                                    "on the game pauses ~2 s (two shaders compile).");
-                                if (g_river3Look)
-                                {
-                                    ImGui::SliderFloat("Look: sun highlight roughness##water", &g_river3LookRough, 0.01f, 0.4f, "%.3f");
-                                    menu_help("Small = sharp sun sparkles on the ripples; large = a soft sheen.");
-                                    ImGui::SliderFloat("Look: ripples in the reflection##water", &g_river3LookRipRefl, 0.0f, 1.0f, "%.2f");
-                                    menu_help("How much the waves and ripples break up the mirrored banks and sky (0 = a flat mirror).");
-                                    ImGui::SliderFloat("Look: Fox's small waves##water", &g_river3LookFoxWaves, 0.0f, 2.0f, "%.2f");
-                                    menu_help("Strength of Fox's scrolling small-wave pattern under our light (1 = as Fox draws it).");
-                                    ImGui::Combo("Look: view##water", &g_river3LookDebug,
-                                        "The look\0Fresnel (how much it mirrors)\0Reflection only\0The water below only\0Sun highlight only\0");
-                                }
-                            }
-                            {
+                                menu_help("The bed seen through the water's depth with each map's water, on Fox's look (our look always "
+                                    "does this).");
                                 bool rc = g_river3Chain != 0;
-                                if (ImGui::Checkbox("Reflection chain: the real sky, blocked rays##water", &rc))
+                                if (ImGui::Checkbox("Reflection chain: the real sky, blocked rays (Fox's look)##water", &rc))
                                 {
                                     g_river3Chain = rc ? 1 : 0;
                                 }
-                                menu_help("The river reflects through the same chain as the sea: what is on screen first, then the voxel world "
-                                    "(cliffs and bridges off screen), then the REAL sky (clouds, sunset colours, as the game drew them) instead of "
-                                    "Fox's fixed sky picture; under a cliff, a bridge or a tree the water mirrors its dark underside, not the sky. "
-                                    "The first time it is switched on the game pauses ~2 s (two shaders compile). Off = the river's own reflection.");
-                                if (g_river3Chain)
-                                {
-                                    ImGui::SliderFloat("Real sky in the reflection##water", &g_river3RealSky, 0.0f, 1.0f, "%.2f");
-                                    menu_help("How much of the real sky the water adds where it mirrors the sky (physically 1). 0 = only Fox's "
-                                        "picture's share, as before.");
-                                    bool ro = g_river3ReflOcclusion != 0;
-                                    if (ImGui::Checkbox("Blocked rays mirror the underside##water", &ro))
-                                    {
-                                        g_river3ReflOcclusion = ro ? 1 : 0;
-                                    }
-                                    menu_help("Where the reflected ray runs into something the sun's shadow map knows (a cliff overhang, a bridge, "
-                                        "a tree above the water), the water mirrors its shaded underside instead of the bright sky.");
-                                    if (ImGui::Button("Show which link answered##water"))
-                                    {
-                                        g_waterDebug = g_waterDebug == 10 ? 0 : 10;
-                                    }
-                                    menu_help("Debug view (also View below): red = what is on screen, green = the voxel world, blue = the real "
-                                        "sky, grey = Fox's sky picture or a blocked ray, black = no added reflection. Press again to go back.");
-                                }
+                                menu_help("Fox's look reflecting through the chain shared with the sea (screen, voxel world, real sky); "
+                                    "our look always does. The first time: ~2 s pause (two shaders compile).");
                             }
-                        {
-                            bool rs = g_waterCaRiverSync != 0, rw = g_waterCaRiverWaves != 0, ls = g_waterCaReflSync != 0, lb = g_waterCaReflBoost != 0;
-                            if (ImGui::Checkbox("Caustics move with the river's ripples##water", &rs))
-                            {
-                                g_waterCaRiverSync = rs ? 1 : 0;
-                            }
-                            menu_help("The light net on the riverbed is carried by the same current as the ripples you see (bending round "
-                                "rocks) and renews on the same 2 s cycle. Off = the old pattern on Fox's straight flow (1.6 s).");
-                            if (ImGui::Checkbox("Caustics react to waves, wakes and wading##water", &rw))
-                            {
-                                g_waterCaRiverWaves = rw ? 1 : 0;
-                            }
-                            menu_help("The river's own waves, the V behind rocks and legs and the small rings round the legs focus the light "
-                                "on the bed too. Off = the old procedural waves.");
-                            if (ImGui::Checkbox("Reflected caustics follow our lighting##water", &ls))
-                            {
-                                g_waterCaReflSync = ls ? 1 : 0;
-                            }
-                            menu_help("The light reflected onto rocks and bridges uses the ground's shadow filter (Sun shadows: Soft / Fox), "
-                                "the atmosphere's sun colour, and fades under a cloudy or foggy sky like the shadows do. Both kinds of caustics "
-                                "lose their contrast under a diffuse sky. Off = Fox's sun and single shadow tap, as before.");
-                            if (ImGui::Checkbox("Old 3 x boost of the reflected net##water", &lb))
-                            {
-                                g_waterCaReflBoost = lb ? 1 : 0;
-                            }
-                            menu_help("The reflected light net used to be drawn 3 times stronger than physical. Off = physical (with the switch above on).");
-                        }
-                            ImGui::TreePop();
-                        }
-                        if (ImGui::TreeNodeEx("Tuning##riverlayers", 0))
-                        {
-                            ImGui::SliderFloat("Fine ripples: how strongly legs make them##water", &g_river3FineSource, 0.0f, 4.0f, "%.2f");
-                            ImGui::SliderFloat("Wake from bodies in the water##water", &g_river3WaveSource, 0.0f, 0.6f, "%.2f");
-                            ImGui::SliderFloat("Wave damping##water", &g_river3WaveDamp, 0.3f, 4.0f, "%.2f");
-                            ImGui::SliderFloat("Spray at rocks and legs##water", &g_river3Spray, 0.0f, 3.0f, "%.2f");
-                            bool sfl = g_river3SprayFoxLook != 0;
-                            if (ImGui::Checkbox("Spray drawn with Fox's own liquid look##water", &sfl))
-                            {
-                                g_river3SprayFoxLook = sfl ? 1 : 0;
-                            }
-                            bool hfs = g_river3HideFoxSpray != 0;
-                            if (ImGui::Checkbox("Hide Fox's spray (painted at a few rocks; also its waterfall mist)##water", &hfs))
-                            {
-                                g_river3HideFoxSpray = hfs ? 1 : 0;
-                            }
-                            ImGui::TreePop();
-                        }
-                        if (ImGui::TreeNodeEx("Archived: switched off (you preferred the river without them)##water", 0))
-                        {
-                            ImGui::SliderFloat("Standing waves at rocks##water", &g_river3Standing, 0.0f, 6.0f, "%.2f");
-                            menu_help("Fast water running past a rock leaves a V of crests that stands still, and a hump just behind the rock. "
-                                "Stronger in fast water (they grow with the speed squared): faint in slow rivers, clear in rapids. 0 = off.");
-                            ImGui::SliderFloat("Ripples stretched along fast water##water", &g_river3FlowStretch, 0.0f, 3.0f, "%.2f");
-                            menu_help("Ripples are drawn out into streaks along the current where the water runs fast, and stay round where "
-                                "it is slow. 0 = round everywhere (Fox).");
-                            ImGui::SliderFloat("Ripple cycle varies by place##water", &g_river3FlowPhase, 0.0f, 1.0f, "%.2f");
-                            menu_help("The moving ripple pattern is renewed every second; with this each part of the river renews at its own "
-                                "time, so the whole river does not pulse together. 0 = all at once (as before).");
                             ImGui::TreePop();
                         }
                     }
-                    ImGui::SliderFloat("Foam##water", &g_river3Foam, 0.0f, 1.0f, "%.2f");
-                    ImGui::SliderFloat("Streaks in fast water##water", &g_river3Streaks, 0.0f, 1.0f, "%.2f");
-                    ImGui::SliderFloat("Foam along the shore (off by default)##water", &g_river3FoamShore, 0.0f, 1.0f, "%.2f");
-                    ImGui::SliderFloat("Foam lasts (s)##water", &g_river3FoamDecay, 0.3f, 4.0f, "%.1f");
-                    ImGui::SliderFloat("Dead water behind rocks##water", &g_river3Wake, 0.0f, 1.0f, "%.2f");
-                    ImGui::SliderFloat("Bank friction##water", &g_river3Bank, 0.0f, 1.0f, "%.2f");
-                    ImGui::SliderFloat("Flow speed x##water", &g_river3Speed, 0.0f, 4.0f, "%.2f");
-                    ImGui::Combo("View (to check the solution)##water", &g_river3Debug,
-                        "Normal (foam and streaks)\0Depth\0Flow speed and direction (solved)\0Froude number (rapids)\0Cell kinds (water, obstacle, bank)\0Bernoulli surface\0Fox's own measured flow\0Foam amount\0");
-                    if (ImGui::TreeNodeEx("Advanced##riverv3", 0))
+                    if (ImGui::TreeNodeEx("Tuning##riverlayers", 0))
                     {
+                        if (g_river3Swirl > 0.0f)
+                        {
+                            ImGui::SliderFloat("Swirling flow: eddy dimples##water", &g_river3SwirlDip, 0.0f, 4.0f, "%.2f");
+                            ImGui::SliderFloat("Swirling flow: how long eddies last (s)##water", &g_river3SwirlFriction, 2.0f, 120.0f, "%.0f");
+                        }
+                        ImGui::SliderFloat("Wakes: V width (wave speed)##water", &g_river3VWakeSpeed, 0.1f, 1.5f, "%.2f");
+                        if (g_river3SoftPlants)
+                        {
+                            ImGui::SliderFloat("Foam through plants##water", &g_river3PlantFoam, 0.0f, 1.0f, "%.2f");
+                        }
+                        if (g_river3RegionLook || g_river3Look)
+                        {
+                            ImGui::SliderFloat("Afghanistan water: amount##water", &g_river3RegionStrength[1], 0.0f, 2.0f, "%.2f");
+                            ImGui::SliderFloat("Africa water: amount##water", &g_river3RegionStrength[2], 0.0f, 2.0f, "%.2f");
+                            ImGui::Text("This map: %s", g_river3Region == 1 ? "Afghanistan" : (g_river3Region == 2 ? "Africa" : "not known yet"));
+                        }
+                        if (g_river3Chain && !g_river3Look)
+                        {
+                            ImGui::SliderFloat("Real sky in the reflection##water", &g_river3RealSky, 0.0f, 1.0f, "%.2f");
+                            bool ro = g_river3ReflOcclusion != 0;
+                            if (ImGui::Checkbox("Blocked rays mirror the underside##water", &ro))
+                            {
+                                g_river3ReflOcclusion = ro ? 1 : 0;
+                            }
+                        }
+                        ImGui::SliderFloat("Fine ripples: how strongly legs make them##water", &g_river3FineSource, 0.0f, 4.0f, "%.2f");
+                        ImGui::SliderFloat("Wake from bodies in the water##water", &g_river3WaveSource, 0.0f, 0.6f, "%.2f");
+                        ImGui::SliderFloat("Wave damping##water", &g_river3WaveDamp, 0.3f, 4.0f, "%.2f");
+                        ImGui::SliderFloat("Foam lasts (s)##water", &g_river3FoamDecay, 0.3f, 4.0f, "%.1f");
+                        ImGui::SliderFloat("Foam along the shore (off by default)##water", &g_river3FoamShore, 0.0f, 1.0f, "%.2f");
+                        ImGui::SliderFloat("Streaks in fast water##water", &g_river3Streaks, 0.0f, 1.0f, "%.2f");
+                        ImGui::SliderFloat("Dead water behind rocks##water", &g_river3Wake, 0.0f, 1.0f, "%.2f");
+                        ImGui::SliderFloat("Bank friction##water", &g_river3Bank, 0.0f, 1.0f, "%.2f");
+                        ImGui::SliderFloat("Flow speed x##water", &g_river3Speed, 0.0f, 4.0f, "%.2f");
+                        ImGui::SliderFloat("Spray at rocks and legs##water", &g_river3Spray, 0.0f, 3.0f, "%.2f");
+                        bool sfl = g_river3SprayFoxLook != 0;
+                        if (ImGui::Checkbox("Spray drawn with Fox's own liquid look##water", &sfl))
+                        {
+                            g_river3SprayFoxLook = sfl ? 1 : 0;
+                        }
+                        bool hfs = g_river3HideFoxSpray != 0;
+                        if (ImGui::Checkbox("Hide Fox's spray (painted at a few rocks; also its waterfall mist)##water", &hfs))
+                        {
+                            g_river3HideFoxSpray = hfs ? 1 : 0;
+                        }
                         ImGui::SliderInt("Solver iterations per frame##water", &g_river3Iter, 1, 32);
                         ImGui::SliderFloat("Flow smoothing (s)##water", &g_river3Smooth, 0.1f, 5.0f, "%.1f");
                         ImGui::SliderFloat("Speed limit (m/s)##water", &g_river3Cap, 0.5f, 10.0f, "%.1f");
@@ -2241,66 +2045,260 @@ static void menu_draw_ui(void)
                         ImGui::TreePop();
                     }
                 }
-                menu_help("River v3 changes how the water behaves. Fox's own water shader is copied exactly and then changed: its ripples are carried by the "
-                    "simulated current instead of one uniform drift (so they bend around rocks and run faster through narrows), rocks tilt the surface "
-                    "(the water dips beside them), and anything that wades through the water pushes waves out in front and leaves a wake. "
-                    "It also draws white water where the river hits rocks, logs and Snake's legs and in rapids, "
-                    "and it carries that foam downstream, so rocks leave trails. Streaks show where the water runs fast. "
-                    "Under it, Fox's own terrain heightmap gives the exact bed and shore, boulders and bodies come "
-                    "from the depth buffer, and Fox's measured flow is projected around them (faster through narrows, "
-                    "dead water behind rocks). Fox's water shading is untouched underneath. "
-                    "The View selector paints the hidden maps over the water to check them.");
-                if (ImGui::TreeNodeEx("Old river experiments (outdated)##water", 0))
+                ImGui::TreePop();
+            }
+
+            // ---------------------------------------------------------------- sea
+            if (ImGui::TreeNodeEx("Sea (Mother Base)##water", 0))
+            {
                 {
-                    menu_help("Earlier attempts, superseded by river v3. Kept for comparison; leave them off. "
-                        "They do not combine with v3 foam in any useful way.");
-                    bool rv = g_waterRiver != 0;
-                    if (ImGui::Checkbox("v1: our river shading instead of Fox's##water", &rv))
+                    const char* cur = g_waterOcean < kWaterOceanCount ? kWaterOceans[g_waterOcean].name : "Custom (sliders)";
+                    if (ImGui::BeginCombo("Ocean##water", cur))
                     {
-                        g_waterRiver = rv ? 1 : 0;
-                    }
-                    ImGui::SliderFloat("v1 flow detail##water", &g_waterRiverFlow, 0.0f, 3.0f, "%.2f");
-                    ImGui::SliderFloat("v1 white water##water", &g_waterRiverFoam, 0.0f, 3.0f, "%.2f");
-                    ImGui::SliderFloat("v1 river clarity##water", &g_waterRiverClarity, 0.2f, 4.0f, "%.2f");
-                    ImGui::SliderFloat("Ripples (older river field)##water", &g_waterRipple, 0.0f, 3.0f, "%.2f");
-                    bool r3 = g_waterRiver3d != 0;
-                    if (ImGui::Checkbox("v2: 3D river surface (tessellated waves)##water", &r3))
-                    {
-                        g_waterRiver3d = r3 ? 1 : 0;
-                    }
-                    if (g_waterRiver3d)
-                    {
-                        ImGui::SliderFloat("v2 wave height (m)##water", &g_waterRiverWaveAmp, 0.0f, 0.6f, "%.2f");
-                        ImGui::SliderFloat("v2 wave size##water", &g_waterRiverWaveScale, 0.25f, 4.0f, "%.2f");
-                        ImGui::SliderFloat("v2 wave speed (m/s)##water", &g_waterRiverFlowSpeed, 0.0f, 4.0f, "%.2f");
-                        ImGui::SliderFloat("v2 mesh detail (px per triangle)##water", &g_waterRiverTessPx, 4.0f, 40.0f, "%.0f");
-                        bool ri = g_waterRiverInteract != 0;
-                        if (ImGui::Checkbox("v2 river reacts (wakes, waves at rocks)##water", &ri))
+                        for (int i = 0; i <= kWaterOceanCount; ++i)
                         {
-                            g_waterRiverInteract = ri ? 1 : 0;
+                            const char* n = i < kWaterOceanCount ? kWaterOceans[i].name : "Custom (sliders)";
+                            if (ImGui::Selectable(n, g_waterOcean == i))
+                            {
+                                g_waterOcean = i;
+                                water_apply_ocean_preset(i);
+                            }
                         }
-                        if (g_waterRiverInteract)
-                        {
-                            ImGui::SliderFloat("v2 wake / ripple height##water", &g_waterRiverInteractHeight, 0.0f, 3.0f, "%.2f");
-                        }
-                        ImGui::Combo("v2 debug view##water", &g_waterRiver3dDebug,
-                            "Off\0Red tint, big waves everywhere\0Gates (green = waves on, blue = faded)\0Flow map (green = found, red = missing)\0");
+                        ImGui::EndCombo();
                     }
-                    menu_help("v2 subdivides Fox's river near you and moves it as waves that travel downstream. "
-                        "The mesh is too coarse for it to follow a real channel.");
-                    bool sim = g_waterSwe != 0;
-                    if (ImGui::Checkbox("v1b: river simulation (flow around rocks)##water", &sim))
+                    menu_help("Real typical conditions per ocean: wind, fetch and swell (wave size and rhythm) and the water "
+                        "type (Jerlov: how clear, how blue / green). Mother Base is off the Seychelles: Indian Ocean.");
+                }
+                if (ImGui::TreeNodeEx("Waves##water", 0))
+                {
+                    bool w3 = g_waterWaves3d != 0;
+                    if (ImGui::Checkbox("3D waves (our dense surface)##water", &w3))
                     {
-                        g_waterSwe = sim ? 1 : 0;
+                        g_waterWaves3d = w3 ? 1 : 0;
                     }
-                    if (g_waterSwe)
+                    ImGui::SliderFloat("Wave height##water", &g_waterHeight, 0.0f, 3.0f, "%.2f");
+                    ImGui::SliderFloat("Choppiness##water", &g_waterChop, 0.0f, 2.0f, "%.2f");
+                    ImGui::SliderFloat("Wind speed (m/s)##water", &g_waterWind, 0.5f, 25.0f, "%.1f");
+                    bool fw = g_waterFollowWind != 0;
+                    if (ImGui::Checkbox("Wind direction from the game##water", &fw))
                     {
-                        ImGui::SliderFloat("v1b flowing ripples##water", &g_waterSweFlowMap, 0.0f, 2.0f, "%.2f");
-                        ImGui::SliderFloat("v1b standing waves##water", &g_waterSweWaves, 0.0f, 3.0f, "%.2f");
-                        ImGui::SliderFloat("v1b simulated white water##water", &g_waterSweFoam, 0.0f, 3.0f, "%.2f");
+                        g_waterFollowWind = fw ? 1 : 0;
                     }
-                    menu_help("A shallow-water simulation in 128 m around you; needs 'v1: our river shading' to be visible.");
+                    if (!g_waterFollowWind)
+                    {
+                        ImGui::SliderFloat("Wind direction##water", &g_waterWindDir, -180.0f, 180.0f, "%.0f deg");
+                    }
+                    ImGui::SliderFloat("Fetch (km)##water", &g_waterFetch, 1.0f, 500.0f, "%.0f");
+                    ImGui::SliderFloat("Directional spread##water", &g_waterSpread, 1.0f, 30.0f, "%.1f");
+                    ImGui::SliderFloat("Swell height (m)##water", &g_waterSwell, 0.0f, 5.0f, "%.2f");
+                    ImGui::SliderFloat("Swell period (s)##water", &g_waterSwellPeriod, 5.0f, 20.0f, "%.1f");
+                    ImGui::SliderFloat("Swell direction (deg off wind)##water", &g_waterSwellDir, -180.0f, 180.0f, "%.0f");
+                    ImGui::SliderFloat("Wave fade distance (m)##water", &g_waterFadeEnd, 50.0f, 3000.0f, "%.0f");
+                    ImGui::SliderFloat("Fine ripples##water", &g_waterDetail, 0.0f, 2.0f, "%.2f");
+                    menu_help("Wind, fetch (distance the wind blows over open water), spread and swell rebuild "
+                        "the wave spectrum. Fox's boats, buoyancy and swimming do not see our waves: big waves "
+                        "can clip through objects. Height 1 with wind 6-8 is calm and safe.");
                     ImGui::TreePop();
+                }
+                if (ImGui::TreeNodeEx("Look##water", 0))
+                {
+                    ImGui::SliderFloat("Brightness##water", &g_waterIntensity, 0.2f, 2.0f, "%.2f");
+                    bool ssr = g_waterSsr != 0;
+                    if (ImGui::Checkbox("Reflect nearby objects (SSR)##water", &ssr))
+                    {
+                        g_waterSsr = ssr ? 1 : 0;
+                    }
+                    bool skr = g_waterSkyRefl != 0;
+                    if (ImGui::Checkbox("Reflect the real sky (sun glow, clouds, dusk)##water", &skr))
+                    {
+                        g_waterSkyRefl = skr ? 1 : 0;
+                    }
+                    menu_help("The sea mirrors the sky the game drew (gathered from what you have looked at; directions never seen use the "
+                        "sea's own sky colours). Off: Fox's hand-tuned sky colours only.");
+                    bool ro = g_waterReflOcclusion != 0;
+                    if (ImGui::Checkbox("Reflections blocked by the platform (shadow map)##water", &ro))
+                    {
+                        g_waterReflOcclusion = ro ? 1 : 0;
+                    }
+                    ImGui::SliderFloat("Refraction##water", &g_waterRefraction, 0.0f, 3.0f, "%.2f");
+                    ImGui::SliderFloat("Clarity (m)##water", &g_waterClarity, 0.5f, 40.0f, "%.1f");
+                    ImGui::SliderFloat("Depth exaggeration##water", &g_waterDepthScale, 1.0f, 6.0f, "%.1f");
+                    menu_help("Multiplies the light path below the surface: submerged things fade into the deep colour as if they went deeper. 1 = physical; about 2-3 gives Mother Base's legs the long, dark gradient they should have.");
+                    bool pb = g_waterPhysBody != 0;
+                    if (ImGui::Checkbox("Physical water colour (light absorbed / scattered)##water", &pb))
+                    {
+                        g_waterPhysBody = pb ? 1 : 0;
+                    }
+                    ImGui::SliderFloat("Water body brightness##water", &g_waterBodyBright, 0.2f, 5.0f, "%.2f");
+                    ImGui::SliderFloat("Subsurface glow##water", &g_waterSss, 0.0f, 4.0f, "%.2f");
+                    ImGui::SliderFloat("Sun specular##water", &g_waterSpec, 0.0f, 4.0f, "%.2f");
+                    ImGui::SliderFloat("Glitter + aureole##water", &g_waterGlitter, 0.0f, 4.0f, "%.2f");
+                    ImGui::SliderFloat("Caustics (sea)##water", &g_waterCaustics, 0.0f, 3.0f, "%.2f");
+                    ImGui::TreePop();
+                }
+                if (ImGui::TreeNodeEx("Foam, legs and spray##water", 0))
+                {
+                    ImGui::SliderFloat("Foam amount##water", &g_waterFoam, 0.0f, 3.0f, "%.2f");
+                    ImGui::SliderFloat("Whitecap threshold##water", &g_waterFoamBias, 0.0f, 1.2f, "%.2f");
+                    ImGui::SliderFloat("Foam lifetime (s)##water", &g_waterFoamDecay, 0.1f, 10.0f, "%.1f");
+                    ImGui::SliderFloat("Foam sharpness (crest lines)##water", &g_waterFoamSharp, 0.0f, 1.0f, "%.2f");
+                    ImGui::SliderFloat("Foam persistence (trails)##water", &g_waterFoamPersist, 0.0f, 1.0f, "%.2f");
+                    ImGui::SliderFloat("Shore / contact foam width (m)##water", &g_waterShore, 0.05f, 6.0f, "%.2f");
+                    bool inter = g_waterInteract != 0;
+                    if (ImGui::Checkbox("Interaction (ripples, wakes, contact foam)##water", &inter))
+                    {
+                        g_waterInteract = inter ? 1 : 0;
+                    }
+                    ImGui::SliderFloat("Waves hitting the legs (foam)##water", &g_waterImpactFoam, 0.0f, 3.0f, "%.2f");
+                    ImGui::SliderFloat("Spray when waves hit##water", &g_waterSpray, 0.0f, 3.0f, "%.2f");
+                    bool hs = g_waterHideFoxSplash != 0;
+                    if (ImGui::Checkbox("Hide Fox's leg splashes at sea##water", &hs))
+                    {
+                        g_waterHideFoxSplash = hs ? 1 : 0;
+                    }
+                    ImGui::SliderFloat("Rust / sea growth on the legs##water", &g_waterWeathering, 0.0f, 2.0f, "%.2f");
+                    ImGui::SliderFloat("Wet legs: drying speed (cm/s, none in rain)##water", &g_waterWetDry, 0.0f, 20.0f, "%.1f");
+                    ImGui::TreePop();
+                }
+                if (ImGui::TreeNodeEx("Weather##water", 0))
+                {
+                    bool ww = g_waterWeather != 0;
+                    if (ImGui::Checkbox("Follow the game's weather (rain, clouds, gusts)##water", &ww))
+                    {
+                        g_waterWeather = ww ? 1 : 0;
+                    }
+                    if (ww)
+                    {
+                        ImGui::BeginDisabled();
+                    }
+                    ImGui::Combo("Test weather##water", &g_waterWeatherTest, "Clear\0Overcast\0Rain\0Storm\0");
+                    if (ww)
+                    {
+                        ImGui::EndDisabled();
+                    }
+                    ImGui::SliderFloat("Rain drops on water##water", &g_waterRainRipples, 0.0f, 3.0f, "%.2f");
+                    ImGui::Text("Rain now: %.0f%% (game %.0f%%)", water_eff_rain() * 100.0f, g_waterRainLevel * 100.0f);
+                    menu_help("Fox's ocean does not change with the weather. Ours: rain storms build up the wind (x1.6) and "
+                        "the waves with it, overcast skies a little more, slow gusts; rain drops ring the sea.");
+                    ImGui::TreePop();
+                }
+                menu_help("Shadows on the sea and on the rivers use the Sun shadows setting (Soft / Fox), so a shadow edge is the same "
+                    "on the water as on the bank or the strut beside it.");
+                ImGui::TreePop();
+            }
+
+            // ---------------------------------------------------------------- caustics
+            if (ImGui::TreeNodeEx("Caustics##water", 0))
+            {
+                bool cl = g_waterCausticLight != 0;
+                if (ImGui::Checkbox("Caustics on everything near water##water", &cl))
+                {
+                    g_waterCausticLight = cl ? 1 : 0;
+                }
+                ImGui::SliderFloat("Under water (riverbed, sea floor)##water", &g_waterCausticUnder, 0.0f, 3.0f, "%.2f");
+                ImGui::SliderFloat("Reflected (bridges, rocks, hulls)##water", &g_waterCausticReflect, 0.0f, 3.0f, "%.2f");
+                menu_help("Light focused by the moving water surface: refracted sun on what is under the water, and sun "
+                    "reflected by the waves onto what is above and beside it. 1 = physical; under water 0.5 by default since our "
+                    "river look shows the bed clearly. Needs GI and contact shadows on (the lighting combine).");
+                bool rs = g_waterCaRiverSync != 0, rw = g_waterCaRiverWaves != 0, ls = g_waterCaReflSync != 0;
+                if (ImGui::Checkbox("Move with the river's ripples##water", &rs))
+                {
+                    g_waterCaRiverSync = rs ? 1 : 0;
+                }
+                if (ImGui::Checkbox("React to waves, wakes and wading##water", &rw))
+                {
+                    g_waterCaRiverWaves = rw ? 1 : 0;
+                }
+                if (ImGui::Checkbox("Reflected caustics follow our lighting##water", &ls))
+                {
+                    g_waterCaReflSync = ls ? 1 : 0;
+                }
+                menu_help("The light net on the bed carried by the river's current and its waves and rings; the reflected light with "
+                    "the ground's shadow filter and the atmosphere's sun colour, fading under a cloudy sky.");
+                ImGui::TreePop();
+            }
+
+            // ---------------------------------------------------------------- under water (photo mode)
+            {
+                bool uw = g_waterUnderwater != 0;
+                if (ImGui::Checkbox("Under water view (photo mode)##water", &uw))
+                {
+                    g_waterUnderwater = uw ? 1 : 0;
+                }
+                menu_help("Snake can't dive, but the photo camera can go below a river's surface or the sea. With this on, the camera "
+                    "under water sees the water's colour close in with distance (each map's water), and looking up the bright circle "
+                    "of the world above (Snell's window) with the surface mirroring the water around it. Photo mode only (new, off).");
+            }
+
+            // ---------------------------------------------------------------- debug views
+            if (ImGui::TreeNodeEx("Debug views##water", 0))
+            {
+                ImGui::Combo("View##water", &g_waterDebug, "Final\0Normals\0Foam\0Reflection (red = SSR hit)\0Water transmittance\0Slope variance (ocean)\0River simulation (R foam, G speed, B active)\0Ripple field foam (river)\0Sun shadow (ocean)\0Reflection: R sky visible, G SSR hit (ocean)\0Reflection chain: R SSR, G voxel, B real sky (sea + rivers)\0");
+                ImGui::Combo("River solution##water", &g_river3Debug,
+                    "Normal (foam and streaks)\0Depth\0Flow speed and direction (solved)\0Froude number (rapids)\0Cell kinds (water, obstacle, bank)\0Bernoulli surface\0Fox's own measured flow\0Foam amount\0");
+                menu_help("The hidden maps painted over the water to check them. River solution 2 = flow speed (shows the eddies of "
+                    "the swirling flow).");
+                ImGui::TreePop();
+            }
+
+            // ---------------------------------------------------------------- archived
+            if (ImGui::TreeNodeEx("Archived (off, kept for reference)##water", 0))
+            {
+                ImGui::TextWrapped("Superseded or switched off after testing. Kept so they can be compared; leave them off.");
+                ImGui::SeparatorText("River layers you preferred without");
+                ImGui::SliderFloat("Standing waves at rocks##water", &g_river3Standing, 0.0f, 6.0f, "%.2f");
+                ImGui::SliderFloat("Ripples stretched along fast water##water", &g_river3FlowStretch, 0.0f, 3.0f, "%.2f");
+                ImGui::SliderFloat("Ripple cycle varies by place##water", &g_river3FlowPhase, 0.0f, 1.0f, "%.2f");
+                {
+                    bool lb = g_waterCaReflBoost != 0;
+                    if (ImGui::Checkbox("Old 3 x boost of the reflected caustic net##water", &lb))
+                    {
+                        g_waterCaReflBoost = lb ? 1 : 0;
+                    }
+                }
+                ImGui::SeparatorText("Old river experiments (superseded by river v3)");
+                bool rv = g_waterRiver != 0;
+                if (ImGui::Checkbox("v1: our river shading instead of Fox's##water", &rv))
+                {
+                    g_waterRiver = rv ? 1 : 0;
+                }
+                ImGui::SliderFloat("v1 flow detail##water", &g_waterRiverFlow, 0.0f, 3.0f, "%.2f");
+                ImGui::SliderFloat("v1 white water##water", &g_waterRiverFoam, 0.0f, 3.0f, "%.2f");
+                ImGui::SliderFloat("v1 river clarity##water", &g_waterRiverClarity, 0.2f, 4.0f, "%.2f");
+                ImGui::SliderFloat("Ripples (older river field)##water", &g_waterRipple, 0.0f, 3.0f, "%.2f");
+                bool r3 = g_waterRiver3d != 0;
+                if (ImGui::Checkbox("v2: 3D river surface (tessellated waves)##water", &r3))
+                {
+                    g_waterRiver3d = r3 ? 1 : 0;
+                }
+                if (g_waterRiver3d)
+                {
+                    ImGui::SliderFloat("v2 wave height (m)##water", &g_waterRiverWaveAmp, 0.0f, 0.6f, "%.2f");
+                    ImGui::SliderFloat("v2 wave size##water", &g_waterRiverWaveScale, 0.25f, 4.0f, "%.2f");
+                    ImGui::SliderFloat("v2 wave speed (m/s)##water", &g_waterRiverFlowSpeed, 0.0f, 4.0f, "%.2f");
+                    ImGui::SliderFloat("v2 mesh detail (px per triangle)##water", &g_waterRiverTessPx, 4.0f, 40.0f, "%.0f");
+                    bool ri = g_waterRiverInteract != 0;
+                    if (ImGui::Checkbox("v2 river reacts (wakes, waves at rocks)##water", &ri))
+                    {
+                        g_waterRiverInteract = ri ? 1 : 0;
+                    }
+                    if (g_waterRiverInteract)
+                    {
+                        ImGui::SliderFloat("v2 wake / ripple height##water", &g_waterRiverInteractHeight, 0.0f, 3.0f, "%.2f");
+                    }
+                    ImGui::Combo("v2 debug view##water", &g_waterRiver3dDebug,
+                        "Off\0Red tint, big waves everywhere\0Gates (green = waves on, blue = faded)\0Flow map (green = found, red = missing)\0");
+                }
+                bool sim = g_waterSwe != 0;
+                if (ImGui::Checkbox("v1b: river simulation (flow around rocks)##water", &sim))
+                {
+                    g_waterSwe = sim ? 1 : 0;
+                }
+                if (g_waterSwe)
+                {
+                    ImGui::SliderFloat("v1b flowing ripples##water", &g_waterSweFlowMap, 0.0f, 2.0f, "%.2f");
+                    ImGui::SliderFloat("v1b standing waves##water", &g_waterSweWaves, 0.0f, 3.0f, "%.2f");
+                    ImGui::SliderFloat("v1b simulated white water##water", &g_waterSweFoam, 0.0f, 3.0f, "%.2f");
                 }
                 ImGui::TreePop();
             }

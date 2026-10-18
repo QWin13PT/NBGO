@@ -764,8 +764,14 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
         float D = a2 / (3.14159265 * dd * dd);
         float vis = 0.5 / (NLs * sqrt(NV * NV * (1.0 - a2) + a2) + NV * sqrt(NLs * NLs * (1.0 - a2) + a2) + 1e-5);
         float Fs = kR3F0 + (1.0 - kR3F0) * FxPow5(VH);
-        // Fox's sun colour is irradiance / pi (its diffuse is albedo x colour x N.L), hence the pi
-        float3 sun = min(3.14159265 * D * vis * Fs * NLs, kR3SunMax) * shadow * sunColor;
+        // Fox's sun colour is irradiance / pi (its diffuse is albedo x colour x N.L), hence the pi.
+        // The glint is the sun seen IN the reflection, so it shows only where the reflection reaches the sky: not where the
+        // mirrored ray runs into a mountain, a cliff or a bank (screen space or voxel world: links.x + links.y), nor where the sun's
+        // shadow map says the ray is blocked (skyVis); and it takes the real sun shadow at the water (shadowTerm), not Fox's
+        // "shadow" blended with its distance / material correction (Fox forces that to lit beyond ~70 m). Human 2026-10-18:
+        // "sometimes there's a mountain between the sun and the water, but it still reflects the sun".
+        float sunVis = saturate(1.0 - links.x - links.y) * skyVis * shadowTerm;
+        float3 sun = min(3.14159265 * D * vis * Fs * NLs, kR3SunMax) * sunVis * sunColor;
 
         float3 ours = below * (1.0 - F) + refl * F + sun;
         if (r17.w > 0.5)

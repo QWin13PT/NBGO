@@ -9441,6 +9441,7 @@ static int ll_readable(const void* p, size_t n);
 #include "mgsvcs_ground.h"   // ADR-0043 footprints and tracks
 #include "mgsvcs_bike.h"     // motorcycle side project: lean layer
 #include "mgsvcs_photo.h"   // ADR-0045 photo mode P1
+#include "mgsvcs_underwater.h"   // ADR-0037 am. 31: underwater view in photo mode (uses g_photoActive and the water globals)
 #include "mgsvcs_hitlua.h"  // ADR-0046 hitmarker: game hit messages from Lua
 #include "mgsvcs_photolua.h"   // ADR-0045 photo mode pause through the game's Lua
 #include "mgsvcs_dog.h"        // Ridgeback side project: second dog pack loader (Lua)

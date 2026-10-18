@@ -16,6 +16,7 @@
 RWTexture2D<uint> g_hitWave : register(u4);
 RWTexture2D<uint> g_hitRip : register(u5);       // far grid
 RWTexture2D<uint> g_hitRipNear : register(u6);   // near grid
+RWStructuredBuffer<uint4> g_hitBuckets : register(u7);   // impact centres (river_ripple_common.hlsli, amendment 30)
 
 float3 HitEye()
 {
@@ -45,6 +46,14 @@ void main(float4 pos : SV_Position)
     {
         g_hitWave[uint2(int2(floor(wp.xz / 0.25)) & 511)] = 1u;
     }
+    // the impact's centre: every splash pixel's position summed in its 1 m bucket (the ripples take the mean)
+    int2 bc = int2(floor(wp.xz / kRipBucket));
+    uint bi = RipBucketIndex(bc);
+    uint2 fx = uint2(saturate(wp.xz / kRipBucket - float2(bc)) * 4095.0);
+    InterlockedAdd(g_hitBuckets[bi].x, fx.x);
+    InterlockedAdd(g_hitBuckets[bi].y, fx.y);
+    InterlockedAdd(g_hitBuckets[bi].z, 1u);
+    InterlockedMax(g_hitBuckets[bi].w, RipBucketStamp(bc));
     int2 cf = int2(floor(wp.xz / kRipCellFar));
     int2 df = cf - RipLoAt(eye.xz, kRipCellFar);
     if (all(df >= 0) && all(df < RIP_PN))

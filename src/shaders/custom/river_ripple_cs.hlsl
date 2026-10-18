@@ -29,8 +29,8 @@
 //                  depth pixels)
 //   advect_main    h and q carried by the solved current (semi-Lagrangian, Catmull-Rom read clamped to the four nearest values, as
 //                  the paper), then the sources move the LEVEL (outside walls): the change of the mask (a leg arriving raises the
-//                  water round it), the current running into the mask, raindrops, splash drops (near), bullets (last frame's
-//                  splash marks) -> z = h for the FFT, qa = (h, qx, qz)
+//                  water round it), the current running into the mask, raindrops, splash drops (near), bullets (round
+//                  craters at last frame's impact centres) -> z = h for the FFT, qa = (h, qx, qz)
 //   (river_ripple_fft_cs: rows, then columns, forward)
 //   spectrum_main  per wave number: the dispersive gradient c^2 G h of both face components, packed as one complex field
 //   (river_ripple_fft_cs: rows, then columns, inverse)
@@ -71,7 +71,6 @@ Texture2D<float4> g_stateIn : register(t10);     // 512^2: last frame's state (a
 Texture2D<float2> g_metaIn : register(t11);      // 512^2: last mask, stamp (advect_main)
 Texture2D<float2> g_zIn : register(t12);         // 512^2: spectrum (spectrum_main) / inverse transform x 512^2 (finalize_main)
 Texture2D<float4> g_qaIn : register(t13);        // 512^2: advected h, qx, qz (finalize_main)
-Texture2D<uint> g_hitIn : register(t14);         // 512^2: last frame's splash marks on this grid (advect_main; unbound = none)
 RWTexture2D<float> g_maskOut : register(u0);     // mask_main
 RWTexture2D<float4> g_stateOut : register(u0);   // finalize_main
 RWTexture2D<float2> g_metaRW : register(u1);     // finalize_main: own texel
@@ -80,7 +79,6 @@ RWTexture2D<float4> g_qaOut : register(u3);      // advect_main
 
 static const float kG = 9.81;
 static const float kSigma = 7.28e-5;        // surface tension / density (m^3/s^2): capillary part of the dispersion
-static const float kBulletDip = 0.004;      // m of level a splash mark pushes down per frame (a splash marks for several frames)
 static const float kLevelRelax = 0.05;      // 1/s: the mean level drifts back to rest (sources are not all volume-neutral)
 
 int2 RipLo()
@@ -294,23 +292,53 @@ float SplashDip(int2 c, int2 lo)
 }
 #endif
 
-// Bullets (amendment 29): last frame's splash marks on this grid (water_hit_ps, where a splash particle is within 1.2 m of the
-// river) push the level down, smoothed 3 x 3: a crater under the splash, which the dispersion turns into the expanding ring train
-float BulletDip(int2 c, int2 lo)
+// Bullets (amendment 30; human 2026-10-18: "bullets make square ripples instead of round, thin ones"): the impact centres water_hit_ps
+// summed into 1 m buckets last frame. A bucket seen now and not in the frame before is a new impact: a round crater at its mean
+// position, the 2D Mexican hat (1 - r^2/2) exp(-r^2/2) - a dip with a crown that holds its water, sigma 3.5 cm (or 1.25 cells where
+// the cell is coarser) - which the dispersion turns into thin rings running out. Amendment 29 pushed down every cell under the
+// splash (smoothed 3 x 3): a square patch the size of the splash's footprint, square rings.
+StructuredBuffer<uint4> g_bucketNow : register(t15);    // this frame's splash buckets (unbound = none)
+StructuredBuffer<uint4> g_bucketPrev : register(t16);   // the frame before's
+static const float kImpactDip = 0.015;       // m: the crater's depth at its centre
+static const float kImpactSigma = 0.035;     // m
+static const uint kImpactPixels = 8u;        // splash pixels a bucket needs to count
+
+float ImpactDip(float2 xz)
 {
-    float s = 0.0;
+    // at least 1.25 cells: a crater narrower than a cell lands on the grid as a cross (far grid: weakest direction 21 % of the
+    // strongest at 0.7 cells, ripple test)
+    float sigma = max(kImpactSigma, 1.25 * kRipCell);
+    int2 b0 = int2(floor(xz / kRipBucket));
+    float dip = 0.0;
     [unroll]
     for (int j = -1; j <= 1; ++j)
     {
         [unroll]
         for (int i = -1; i <= 1; ++i)
         {
-            int2 n = c + int2(i, j);
-            float w = (i == 0 ? 2.0 : 1.0) * (j == 0 ? 2.0 : 1.0);
-            s += InRip(n, lo) ? float(g_hitIn.Load(int3(n & PMASK, 0)) != 0u) * w : 0.0;
+            int2 bc = b0 + int2(i, j);
+            uint bi = RipBucketIndex(bc);
+            uint st = RipBucketStamp(bc);
+            uint4 now = g_bucketNow[bi];
+            if (now.z < kImpactPixels || now.w != st)
+            {
+                continue;
+            }
+            uint4 pv = g_bucketPrev[bi];
+            if (pv.z >= kImpactPixels && pv.w == st)
+            {
+                continue;   // the same splash as the frame before: its crater is already in the water
+            }
+            float2 centre = (float2(bc) + float2(now.xy) / (4095.0 * float(now.z))) * kRipBucket;
+            float2 d = xz - centre;
+            float r2 = dot(d, d) / (sigma * sigma);
+            if (r2 < 25.0)
+            {
+                dip += (1.0 - 0.5 * r2) * exp(-0.5 * r2);
+            }
         }
     }
-    return s / 16.0 * kBulletDip;
+    return dip * kImpactDip;
 }
 
 // ------------------------------------------------------------------ transport by the current + sources
@@ -388,7 +416,7 @@ void advect_main(uint3 id : SV_DispatchThreadID)
             s.x -= SplashDip(c, lo);     // splash droplets round moving legs (amendment 26)
         }
 #endif
-        s.x -= BulletDip(c, lo);         // bullets and grenades (amendment 29)
+        s.x -= ImpactDip(xz);            // bullets and grenades (amendment 30)
     }
     s.x *= exp(-kLevelRelax * dt);
     g_zOut[id.xy] = float2(s.x, 0.0);

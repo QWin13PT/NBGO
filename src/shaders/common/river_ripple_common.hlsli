@@ -32,6 +32,24 @@ int2 RipLoAt(float2 centre, float cell)
     return int2(floor(centre / cell)) - RIP_PN / 2;
 }
 
+// Bullet impacts (amendment 30): water_hit_ps sums the world position of every splash pixel near the river into 1 m buckets
+// (64 x 64 round the camera, toroidal, a stamp says which world bucket an entry holds): x, z = fixed-point offsets in the bucket
+// (x 4095), count, stamp. The ripples stamp a round crater at each bucket's centre on the first frame it is seen (river_ripple_cs
+// ImpactDip). Marking the cells under the splash pushed a square patch down (human 2026-10-18: "bullets make square ripples").
+static const float kRipBucket = 1.0;
+#define RIP_BUCKETS 64
+
+uint RipBucketIndex(int2 bc)
+{
+    int2 t = bc & (RIP_BUCKETS - 1);
+    return uint(t.y * RIP_BUCKETS + t.x);
+}
+
+uint RipBucketStamp(int2 bc)
+{
+    return ((uint(bc.x) & 0x7FFFu) << 16 | (uint(bc.y) & 0xFFFFu)) + 1u;
+}
+
 // how far inside a grid's usable area a world point is (m; <= 0 outside), for fades: the window minus its sponge
 float RipInside(float2 xz, float2 centre, float cell)
 {

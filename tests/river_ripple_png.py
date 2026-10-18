@@ -44,7 +44,7 @@ for casc, cell, name in ((0, 0.02, "near"), (1, 0.08, "far")):
     x0, z0 = cxc - 2.5, czc + 1.0
     rows = []
     for scen, cx, cz in (("walk", x0 + 3.0, z0 + 0.15), ("current", cxc - 2.5 + 1.0, czc + 1.0 + 0.15),
-                         ("wall", cxc + 12 * cell, czc), ("rain", cxc, czc)):
+                         ("wall", cxc + 12 * cell, czc), ("impact", cxc + 0.313, czc - 0.471), ("rain", cxc, czc)):
         files = glob.glob(os.path.join(d, "ripple_%s*_c%d.f32" % (scen, casc)))
         files = sorted(files, key=lambda p: int(os.path.basename(p).split("_")[2]) if os.path.basename(p).count("_") >= 3 else 0)
         if files:

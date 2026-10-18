@@ -1043,6 +1043,58 @@ Human 2026-10-16: "region looks". The river shows its bed as it is at any depth;
 
 Human 2026-10-16: "fix/improve the menu". Developer tools, Water > Rivers: the core the human approved (flow follow, deformation, ripples, fine ripples, reflections, Fox's whitewater) first; then "New layers: try them one at a time" with every change not yet confirmed in game (shadows like the ground, river models, soft plants, wakes, bullets / rain, region look, the caustics' four sync switches, moved from Water > Caustics) and a button "Turn all new layers off (the last look you approved)" (`water_new_layers_off`: the 9 October river, the caustics' old pattern with the boost; feedback "one layer at a time"); then Tuning and the Archived experiments (standing waves, the flow look), collapsed. Every control kept (120 labels before and after). End-user WATER page: a Rivers row (GAME / IMPROVED = river v3 off / on, saved to `[water] river3_enable`), the part of the river work the human approved; the rest stays in the developer tools until confirmed. Preview: `tests/emu/run_ui_emu.bat` (it currently needs stand-ins for other sessions' hair / depth-of-field names).
 
+### Amendment 2026-10-18 (31) — under water in photo mode (a new layer)
+
+Human 2026-10-18: "on this game we can't go underwater, but the camera on photo mode can. can we add a simple underwater stuff, just for those edge cases?"
+
+**Decision** (`water_underwater_ps.hlsl`, `mgsvcs_underwater.h`; `[water] underwater_photo`, 0 = off, a new layer; developer tools > Water > "Under water view (photo mode)"):
+1. **Where:** at Fox's colour grade draw (display space, after every water draw), only while photo mode is on and water was drawn in the last second. The grade's input image is copied and drawn back over itself with one fullscreen triangle; the grade then runs as usual (film filters too).
+2. **Under or not, decided on the GPU:** the eye is under water when it is at least 2 cm below the river map's surface height in the eye's 0.5 m cell (a cell some river mesh covered) or below the sea level (Fox's ocean cVSObject, when the sea drew in the last second). Above the water the pass copies the image unchanged.
+3. **The look under water:**
+   - What the pixel shows fades into the water's colour over its distance (Fox's depth; the sky counts as 400 m): Beer-Lambert absorption plus silt scatter. Each map's numbers from amendment 22 (Afghanistan clear, Africa silty); the sea 0.45 / 0.07 / 0.03 per m with turbidity 0.08. Seen from inside, the coefficients are doubled, because the water around the eye is murkier than the bed looks from above (by eye, not measured).
+   - The water's own colour dims with the eye's depth (the light came down through the water above).
+   - Looking up, the surface from below: inside Snell's window (48.6 degrees round the vertical, n = 1.333) the world above shows through, with a shimmer; outside it the water's colour stands in for total internal reflection (the real mirrored water is not traced).
+   - A faint wobble of the image (0.15 % of the screen).
+4. **Inputs:** Fox's scene constants (VS b2, copied into our buffer) and depth (PS t13), taken at the first main-view river draw of each frame (amendment 30's frame clock) or the first main-view ocean draw.
+
+Limits:
+- Fox's river surface is not drawn from below, so what the pixel shows above the surface is the world beyond it. HYPOTHESIS: Fox culls its back faces.
+- No light shafts, no caustics on the camera, no particles.
+- A camera beside a river but over a bank cell counts as dry.
+
+Checks: fxc /WX vs 0.03 s, ps 0.05 s; plugin builds /W3 /WX. No capture with the camera under water exists, so it is UNVERIFIED offline and in game.
+
+### Amendment 2026-10-18 (30) — after the first test of our look and ripples v2: round bullet rings, the sun behind mountains, weaker caustics, the menu, the Afghanistan flicker
+
+Human 2026-10-18 after testing: "bullets make square ripples instead of round, thin ones"; "sometimes there's a mountain between the sun and the water, but it still reflects the sun"; "caustics underwater are too strong"; "the menu is a mess, too much outdated water stuff"; "some stuff at the top of the water is flickering on rivers in Afghanistan".
+
+**Decision:**
+1. **Bullets: one round crater per impact.**
+   - Before, `water_hit_ps` marked the ripple cells under every splash pixel, frame after frame. The ripples read those marks as a crater, so the crater took the square shape of the splash sprite's pixels.
+   - Now `water_hit_ps` sums the splash pixels per 1 m world bucket (u7: a 64 x 64 toroidal table of fixed-point offsets x 4095, pixel count and a stamp that rejects aliases).
+   - `river_ripple_cs` stamps ONE round Mexican-hat crater (1.5 cm deep, sigma = max(3.5 cm, 1.25 cells)) at the bucket's centroid. This happens only on the first frame a bucket appears (it was not in the previous frame's copy) and only when at least 8 pixels splashed.
+   - The plugin copies the table to "previous" after both grids, then clears it.
+   - The dispersion turns the crater into a train of thin rings. On the far grid a sigma of 1 cell drew a cross (roundness 0.21); 1.25 cells is round.
+2. **The sun behind mountains (our look only; Fox's look stays an exact port).** The sun highlight is the reflection of the sun, so its reflected ray points at the sun. It is now multiplied by three terms:
+   - 1 - the SSR and voxel links' hit coverage: a mountain or bank the reflected ray hits hides the sun, even beyond the shadow map's range;
+   - the chain's sky visibility along the reflected ray (`skyVis`: the ray tested against the sun's shadow map, where reflection occlusion is on);
+   - the raw sun shadow term, in place of Fox's correction-blended shadow.
+3. **Caustics under water:** `caustics_under` default 1.0 -> 0.5, in the INI and the plugin. Deploy keeps menu values (`MENU_SAVED_KEYS`), so the deployed INI is set by hand once.
+4. **Menu:** developer tools > Water rebuilt:
+   - Rivers: our look first, then "The river you approved", New layers, Tuning;
+   - Sea (Mother Base): preset, waves, look, foam / legs / spray, weather;
+   - Caustics, including the sync switches;
+   - Under water (amendment 31);
+   - Debug views;
+   - Archived (collapsed): standing waves, flow stretch / phase, the old 3 x caustics boost, rivers v1 / v1b / v2.
+   All 121 controls are kept (checked by script).
+5. **The Afghanistan flicker.** HYPOTHESIS. The log showed Afghanistan's river with 0 river cells, 0 flow-map draws, about 6 river v3 frames per 5 s, and rain. The river's "new frame" was a 4 ms gap between main river draws, and rain and Afghanistan's other shader builds (amendment 25) draw several river passes. So the per-frame steps (ripple time, the look's state) ran irregularly, or a side pass was taken as the main view.
+   - The frame clock is now the lighting combine's counter (`g_waterCombineSerial`, counted at each combine). The 4 ms gap is used only when no combine was seen for 0.5 s.
+   - The main-view rule also accepts a river draw into a depth of the main depth's size with a full-width viewport.
+   - A log line "river passes (5 s)" counts the main draws by reason, the other draws, combine frames and river frames. The next Afghanistan visit confirms or rejects the cause.
+
+Checks: ripple test PASS on both grids, with the new test "impact" (roundness, weakest / strongest direction: near 0.84, far 0.75). `tests/emu/run_river_look.bat` PASS (rings 13.4 % of the water in our look against 5.6 % through Fox's). All shaders compile with fxc /WX (river look 1.5-1.8 s; the combine's GI variant 4.8 s). The plugin builds /WX. In game: UNVERIFIED.
+
 ### Amendment 2026-10-18 (29) — fine ripples: two grids (2 cm near Snake, 8 cm far), reflecting walls, bullet craters
 
 Human 2026-10-18: "do the ripples interact between each ripple or just go through?", the Jeschke & Wojtan paper (NVIDIA PDF, the basis of round 7), then the ripple upgrade as proposed: ripples bounce off rocks, banks and legs, a 2 cm grid near Snake, real bullet craters, longer range.

@@ -242,7 +242,8 @@ static double g_waterRainSeen = -100.0;
 static double g_waterWeatherT = -1.0;
 static ID3D11PixelShader* g_waterRainPs[2] = { NULL, NULL };
 static float g_waterRainRipples = 1.0f;    // rain drops on water (interaction field impulses)
-static float g_waterCausticUnder = 1.0f;     // refracted sun on what is under water
+static float g_waterCausticUnder = 0.5f;     // refracted sun on what is under water (1.0 until 2026-10-18: too strong once our river
+                                              // look shows the bed clearly; human "caustics underwater are too strong")
 static float g_waterCausticReflect = 1.0f;   // reflected sun on what is above / beside water
 // Caustics in step with river v3 and our lighting (ADR-0031 amendment 7; human 2026-10-12): each its own switch, all 0 = as before
 static int g_waterCaRiverSync = 1;     // the bright net moves like the visible ripples (v3's solved flow, the same 2 s cycle)
@@ -255,6 +256,13 @@ static ID3D11ShaderResourceView* g_waterSurfSrv = NULL;
 static ID3D11UnorderedAccessView* g_waterSurfUav = NULL;
 static ID3D11SamplerState* g_waterWrapSmp = NULL;
 static ID3D11Buffer* g_waterSeaCb = NULL;    // copy of Fox's ocean cVSObject (m_world row 1 w = sea level)
+// Underwater view in photo mode (ADR-0037 amendment 31, mgsvcs_underwater.h, water_underwater_ps.hlsl): drawn at Fox's grade when
+// the photo camera is below the river surface or the sea level. These are taken at the last main water draw of the frame.
+static int g_waterUnderwater = 0;                    // [water] underwater_photo (a new layer: off until you try it)
+static ID3D11Buffer* g_uwSceneCb = NULL;             // copy of Fox's scene constants (b2) of that draw
+static ID3D11ShaderResourceView* g_uwDepthSrv = NULL;   // its depth (PS t13)
+static double g_uwNoteT = -10.0;                     // when they were taken
+static void underwater_at_grade(ID3D11DeviceContext* ctx);
 static int g_waterSeaCopied = 0;
 static int g_waterSurfRan = 0;
 static int g_waterSeaRecent = 0;
@@ -2921,7 +2929,17 @@ static void water_river_obstacles(ID3D11DeviceContext* ctx, ID3D11Buffer* vsScen
 // main depth buffer (the one Fox's lighting combine reads, noted below) or, for half-resolution water, a
 // depth half its width with a matching viewport. Counts per kind for the log.
 static ID3D11Resource* g_waterMainDepth = NULL;   // not referenced (pointer identity only)
-static UINT g_waterMainDepthW = 0;
+static UINT g_waterMainDepthW = 0, g_waterMainDepthH = 0;
+// The lighting combine is drawn once per frame, before the rivers (normal or rain combine): its count is the rivers' frame clock
+// (2026-10-18: "first main river draw after a 4 ms gap" fired ~21 times a second in Africa and ~once a second in Afghanistan in
+// rain, so the river's solve, time and flow pattern jumped - the flicker on Afghanistan's rivers, HYPOTHESIS until the log line
+// "river passes (5 s)" confirms it).
+static volatile LONG g_waterCombineSerial = 0;
+static double g_waterCombineT = -10.0;
+static LONG g_waterRiverFrameSerial = -1;
+static LONG g_waterRiverMainById = 0, g_waterRiverMainByHalf = 0, g_waterRiverMainBySize = 0, g_waterRiverFrames5s = 0;
+static double g_waterRiverPassLogT = -10.0;
+static LONG g_waterCombineSerialLog = 0;
 static LONG g_waterPassMain = 0, g_waterPassOther = 0;
 static UINT g_waterPassOtherVpW = 0, g_waterPassOtherDepthW = 0;
 
@@ -2944,10 +2962,59 @@ static void water_note_main_depth(ID3D11DeviceContext* ctx)
             }
             g_waterMainDepth = r;
             g_waterMainDepthW = dd.Width;
+            g_waterMainDepthH = dd.Height;
             r->Release();
+            InterlockedIncrement(&g_waterCombineSerial);
+            g_waterCombineT = water_now();
         }
         dsrv->Release();
     }
+}
+
+// The underwater view's inputs from a main water draw: Fox's scene constants (b2 VS, copied into our buffer) and its depth (PS t13)
+static void water_uw_note(ID3D11DeviceContext* ctx, ID3D11Device* dev)
+{
+    if (!g_waterUnderwater || dev == NULL)
+    {
+        return;
+    }
+    ID3D11Buffer* sc = NULL;
+    ctx->VSGetConstantBuffers(2, 1, &sc);
+    if (sc != NULL)
+    {
+        D3D11_BUFFER_DESC bd = {};
+        sc->GetDesc(&bd);
+        if (g_uwSceneCb != NULL)
+        {
+            D3D11_BUFFER_DESC od = {};
+            g_uwSceneCb->GetDesc(&od);
+            if (od.ByteWidth != bd.ByteWidth)
+            {
+                gi_release((IUnknown**)&g_uwSceneCb);
+            }
+        }
+        if (g_uwSceneCb == NULL)
+        {
+            D3D11_BUFFER_DESC nd = {};
+            nd.ByteWidth = bd.ByteWidth;
+            nd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            nd.Usage = D3D11_USAGE_DEFAULT;
+            dev->CreateBuffer(&nd, NULL, &g_uwSceneCb);
+        }
+        if (g_uwSceneCb != NULL)
+        {
+            ctx->CopyResource(g_uwSceneCb, sc);
+        }
+        sc->Release();
+    }
+    ID3D11ShaderResourceView* d = NULL;
+    ctx->PSGetShaderResources(13, 1, &d);
+    if (d != NULL)
+    {
+        gi_release((IUnknown**)&g_uwDepthSrv);
+        g_uwDepthSrv = d;   // keeps the reference
+    }
+    g_uwNoteT = water_now();
 }
 
 static int water_is_main_pass(ID3D11DeviceContext* ctx, int river)
@@ -2977,8 +3044,26 @@ static int water_is_main_pass(ID3D11DeviceContext* ctx, int river)
     int main;
     if (g_waterMainDepth != NULL)
     {
-        main = (r == g_waterMainDepth) ||
-            (nvp > 0 && dd.Width * 2 == g_waterMainDepthW && (UINT)vp[0].Width == dd.Width);
+        int byId = r == g_waterMainDepth;
+        int byHalf = nvp > 0 && dd.Width * 2 == g_waterMainDepthW && (UINT)vp[0].Width == dd.Width;
+        // rivers: a full-resolution pass whose depth is another texture of the main depth's size (a copy) is the main view too
+        int bySize = river && nvp > 0 && dd.Width == g_waterMainDepthW && dd.Height == g_waterMainDepthH && (UINT)vp[0].Width == dd.Width;
+        main = byId || byHalf || bySize;
+        if (river)
+        {
+            if (byId)
+            {
+                InterlockedIncrement(&g_waterRiverMainById);
+            }
+            else if (byHalf)
+            {
+                InterlockedIncrement(&g_waterRiverMainByHalf);
+            }
+            else if (bySize)
+            {
+                InterlockedIncrement(&g_waterRiverMainBySize);
+            }
+        }
     }
     else
     {
@@ -3029,7 +3114,32 @@ static int water_river3d_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, CsDra
     if (water_prepare_locked(dev) && water_river3d_prepare_locked(dev))
     {
         double now = water_now();
-        if (mainPass && (now - g_waterLastRiverMain) > 0.004)
+        // a new frame: this frame's lighting combine has been drawn since the river's last frame (the old 4 ms gap only when no
+        // combine was seen for half a second)
+        int combineLive = (now - g_waterCombineT) < 0.5;
+        int newFrame = mainPass && (combineLive ? (g_waterCombineSerial != g_waterRiverFrameSerial) : (now - g_waterLastRiverMain) > 0.004);
+        if (newFrame)
+        {
+            g_waterRiverFrameSerial = g_waterCombineSerial;
+            InterlockedIncrement(&g_waterRiverFrames5s);
+            water_uw_note(ctx, dev);
+        }
+        if (now - g_waterRiverPassLogT > 5.0)
+        {
+            // which river draws count as the main view, and why (log "river passes (5 s)"; see water_is_main_pass)
+            char line[256];
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: river passes (5 s): main %ld (same depth %ld, half %ld, same size %ld), "
+                "other %ld (last: viewport %ux%u, depth %u); main depth %ux%u; combine frames %ld, river frames %ld",
+                g_waterRiverDrawsMain, g_waterRiverMainById, g_waterRiverMainByHalf, g_waterRiverMainBySize, g_waterRiverDrawsOther,
+                g_waterRiverOtherW, g_waterRiverOtherH, g_waterPassOtherDepthW, g_waterMainDepthW, g_waterMainDepthH,
+                g_waterCombineSerial - g_waterCombineSerialLog, g_waterRiverFrames5s);
+            log_core(line);
+            g_waterRiverDrawsMain = g_waterRiverDrawsOther = 0;
+            g_waterRiverMainById = g_waterRiverMainByHalf = g_waterRiverMainBySize = g_waterRiverFrames5s = 0;
+            g_waterRiverPassLogT = now;
+            g_waterCombineSerialLog = g_waterCombineSerial;
+        }
+        if (newFrame)
         {
             // new frame: flow map from last frame's river surfaces, then start a fresh list
             float params[64];
@@ -3429,6 +3539,11 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
         water_note_main_depth(ctx);
         return 0;
     }
+    if (g_bloomGradeOrigPs != NULL && t_lastPs == g_bloomGradeOrigPs)
+    {
+        underwater_at_grade(ctx);   // Fox's colour grade: the photo camera under water (amendment 31); the grade itself draws as usual
+        return 0;
+    }
     if (t_lastPs != NULL && (t_lastPs == g_waterFoxSplashPs[0] || t_lastPs == g_waterFoxSplashPs[1] || t_lastPs == g_waterFoxSplashPs[2] ||
         t_lastPs == g_waterFoxSplashPs[3] || t_lastPs == g_waterFoxSplashPs[4]))
     {
@@ -3556,6 +3671,10 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
         int oceanObs = slot < 2 && g_waterFieldReady && g_waterInteract && g_waterCsRiverObs != NULL &&
             water_river3d_prepare_locked(dev);
         int oceanMain = slot < 2 ? water_is_main_pass(ctx, 0) : 0;
+        if (oceanMain && (now - g_uwNoteT) > 0.004)
+        {
+            water_uw_note(ctx, dev);   // the underwater view's scene constants and depth (amendment 31), once a frame
+        }
         int oceanFirst = slot < 2 && oceanMain && (now - g_waterLastOceanMain) > 0.004;   // first main-view ocean draw of the frame
         if (oceanFirst)
         {
@@ -3777,6 +3896,7 @@ static void water_ini_line(const char* line, const char* val)
         return;   // river3_* keys (must come first: "enable", "debug_view" ... would match inside them)
     }
     if (strstr(line, "shader_cache")) g_waterShaderCache = atoi(val) != 0;
+    else if (strstr(line, "underwater_photo")) g_waterUnderwater = atoi(val) != 0;
     else if (strstr(line, "sky_reflection")) g_waterSkyRefl = atoi(val) != 0;
     else if (strstr(line, "preset")) { int n = atoi(val); g_waterPreset = n < 0 ? 0 : (n > 2 ? 2 : n); water_apply_preset(g_waterPreset); }
     else if (strstr(line, "river_3d")) g_waterRiver3d = atoi(val) != 0;
