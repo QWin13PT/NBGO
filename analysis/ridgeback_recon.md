@@ -220,3 +220,9 @@ T0 (puppy) dropped before it ran; its code stays archived ([ridgeback] puppy_tes
 - `tools/ridgeback_ears_pose.py`: every ear-weighted vertex turns about the ear root on the skull edge (x +-0.088,
   y 0.347) by 78 deg x its ear weight about z (normals / tangents too, half floats); 362 vertices in mesh 3, size
   unchanged; then the B3 rebind. B4 = default build. Icon data regenerated from B4 (30/30 offline). UNVERIFIED in game.
+
+### VERIFIED 2026-10-18 (human: "It works!") - PARKED
+- B4 hanging ears + the own prompt icon work in game. Log: "dog icon sheet found (256 x 256, worst cell difference 1,
+  9 mips)" after 3 other HUD sheets were checked and rejected; SnakeBite lists "Ridgeback B4".
+- Parked per the focus order (memory project-focus-order). Open for later: names (no text tables found in memory),
+  a true second buddy entry via the cut BATTLE_GEAR slot (research spike), D-Dog's other UI pictures if any.
