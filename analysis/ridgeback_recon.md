@@ -226,3 +226,8 @@ T0 (puppy) dropped before it ran; its code stays archived ([ridgeback] puppy_tes
   9 mips)" after 3 other HUD sheets were checked and rejected; SnakeBite lists "Ridgeback B4".
 - Parked per the focus order (memory project-focus-order). Open for later: names (no text tables found in memory),
   a true second buddy entry via the cut BATTLE_GEAR slot (research spike), D-Dog's other UI pictures if any.
+
+### v1 (human 2026-10-18: "no need to change names, a solid v1 version of this mod")
+- v1 = Buddy dog switch + B4 pack (hanging ears) + own prompt icon. Name switch archived: `[ridgeback] names = 0`
+  (its memory scan never found the text tables and cost up to 20 background passes per start).
+- Possible later (not planned): the cut BATTLE_GEAR slot for a true second buddy entry.

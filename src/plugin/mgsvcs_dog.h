@@ -107,7 +107,7 @@ struct DogLangEntry
 static DogLangEntry g_dogLang[96];
 static int g_dogLangN = 0;
 static int g_dogLangTables = 0;
-static int g_dogNames = 1;          // [ridgeback] names
+static int g_dogNames = 0;          // [ridgeback] names (archived 2026-10-18: no tables found, names not wanted)
 static int g_dogIcon = 1;           // [ridgeback] icon (mgsvcs_dog_icon.h)
 static int g_dogLangWritten = 0;
 static volatile LONG g_dogLangState = 0;   // 0 not scanned, 1 scanning, 2 found, -1 none found
