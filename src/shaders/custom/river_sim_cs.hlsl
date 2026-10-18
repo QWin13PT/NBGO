@@ -9,8 +9,8 @@
 //                not "within 12 cm of the terrain": otherwise a prop that left (Snake) would never be forgotten.
 //                Also marks the waterline contact map u7 (0.25 m cells): depth pixels 3-50 cm above the river surface,
 //                independent of the heightmap (legs, rock edges, logs) for the wave field, and the fine ripple contact
-//                u4 (4 cm cells, 20 m round the camera, pixels 2-30 cm above the surface: the legs' outline) for
-//                river_ripple_cs.
+//                (pixels 2-30 cm above the surface: the legs' outline) on the ripples' two grids for river_ripple_cs:
+//                u4 near (2 cm, 4 m ahead of the camera), u5 far (8 cm, round the camera).
 //   prep_main    per cell: terrain bed (u0), persistent obstacle state (u5), geometry (u2): x = depth H (0 if not
 //                fluid), y = kind, zw = authored flow (m/s) scaled by the reach slope. Resets cells the window just wrapped.
 //                A prop only becomes an OBSTACLE once it has been there for about five seconds (static coverage w > 0.7):
@@ -24,6 +24,7 @@
 //   check_main   terrain-vs-depth self-check for the log (counters in g_centre[8..16], only when r3.w = 1)
 // Reference + test: tests/river_flow_ref.py, tests/river_gpu_test.cpp.
 #include "river_common.hlsli"
+#include "river_ripple_common.hlsli"
 
 Texture2D<float> g_depth : register(t1);
 Texture2D<float4> g_geomIn : register(t2);
@@ -38,7 +39,8 @@ RWStructuredBuffer<float4> g_obsState : register(u5);   // x top height (-1e9 = 
 RWBuffer<int> g_centre : register(u6);
 RWTexture2D<float4> g_flow : register(u7);       // vel_main
 RWTexture2D<uint> g_contact : register(u7);      // obs_main only: waterline contact map, 512 x 512 (0.25 m cells)
-RWTexture2D<uint> g_ripContact : register(u4);   // obs_main only: fine ripple contact, 512 x 512 (4 cm cells round the camera)
+RWTexture2D<uint> g_ripContact : register(u4);   // obs_main only: fine ripple contact, NEAR grid (2 cm, 4 m ahead of the camera)
+RWTexture2D<uint> g_ripContactFar : register(u5); // obs_main only: fine ripple contact, FAR grid (8 cm, round the camera)
 // Plants (ADR-0037 amendment 20; human 2026-10-16: "the plants shouldn't produce ripples, and should produce less foam since they are
 // not a hard obstacle"): Fox's G-buffer material index tells them apart (43 = grass / foliage, analysis/materials.md).
 Texture2D<float4> g_matIn : register(t9);        // obs_main only: Fox's "specular" G-buffer target, z = material index / 255 (unbound: none)
@@ -138,11 +140,18 @@ void obs_main(uint3 id : SV_DispatchThreadID)
     }
     if (r11.x > 0.0 && dy > 0.02 && dy < 0.3)
     {
-        int2 cr = int2(floor(wp.xz / 0.04));
-        int2 dr = cr - (int2(floor(eye.xz / 0.04)) - 256);
-        if (all(dr >= 0) && all(dr < 512))
+        // the fine ripples' two grids (river_ripple_common.hlsli, amendment 29): what stands in the water at the waterline
+        int2 cn = int2(floor(wp.xz / kRipCellNear));
+        int2 dn = cn - RipLoAt(RipCentreNear(eye, g_view[2].xyz), kRipCellNear);
+        if (all(dn >= 0) && all(dn < RIP_PN))
         {
-            g_ripContact[uint2(cr & 511)] = 1u;
+            g_ripContact[uint2(cn & RIP_PMASK)] = 1u;
+        }
+        int2 cf = int2(floor(wp.xz / kRipCellFar));
+        int2 df = cf - RipLoAt(eye.xz, kRipCellFar);
+        if (all(df >= 0) && all(df < RIP_PN))
+        {
+            g_ripContactFar[uint2(cf & RIP_PMASK)] = 1u;
         }
     }
     if (above > r2.x && dy < r2.y)

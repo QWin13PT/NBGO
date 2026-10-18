@@ -9,7 +9,7 @@ setlocal
 set "ROOT=%~dp0..\.."
 set "CAP=africa_water"
 set "OUT=%TEMP%\mgsvcs_river_look"
-set "RIP=%TEMP%\mgsvcs_ripple_test\ripple_rain.f32"
+set "RIP=%TEMP%\mgsvcs_ripple_test\ripple_rain_c0.f32"
 if not exist "%OUT%" mkdir "%OUT%"
 if not exist "%RIP%" (
   echo missing %RIP%: run tests\run_ripple_test.bat first

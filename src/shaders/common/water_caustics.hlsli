@@ -76,7 +76,7 @@ cbuffer cMgsvcsSunC : register(b9)
     float4 g_sunP3;   // atmosphere: x shadow fade (diffuse sky), y sun colour through the model's air, z haze (1 = clear)
 };
 Texture2D<float4> g_caAtmoTrans : register(t24);   // the atmosphere's transmittance (atmo_sky_cs.hlsl), for the sun colour
-Texture2D<float4> g_caRip : register(t25);         // river v3 fine ripples (river_ripple_cs): x height (m), 4 cm texels, 20.48 m toroidal
+Texture2D<float4> g_caRip : register(t25);         // river v3 fine ripples, far grid (river_ripple_cs): x height (m), 8 cm texels, 40.96 m toroidal
 
 // Fox's 4-tap dithered filter, as sun_light_ps.hlsl FoxShadow (sun_shadow_soft.hlsli needs it under this name)
 #define g_ShadowTexture g_foxShadowMap
@@ -375,8 +375,10 @@ float CaSkyContrast()
     return (CaFlags() & 8u) ? 1.0 - saturate(g_sunP3.x) : 1.0;
 }
 
-// Curvature (hxx, hzz, hxz) of river v3's 4 cm ripples at xz (rings round the legs, the V behind a leg): within ~9 m of the
-// camera where the ripple field lives, faded out where a pixel covers more than ~4 cm (they would only sparkle).
+// Curvature (hxx, hzz, hxz) of river v3's fine ripples at xz (rings round the legs, the V behind a leg, raindrops, bullets): the
+// ripples' FAR grid (8 cm cells round the camera, river_ripple_common.hlsli; amendment 29, 4 cm and 9 m before), faded out near its
+// edge and where a pixel covers more than ~8 cm (they would only sparkle).
+static const float kCaRipCell = 0.08;   // = kRipCellFar
 float3 CaRippleHessian(float2 xz, float3 eye, float footprint)
 {
     if (!(CaFlags() & 4u))
@@ -385,14 +387,15 @@ float3 CaRippleHessian(float2 xz, float3 eye, float footprint)
     }
     uint rw, rh;
     g_caRip.GetDimensions(rw, rh);
-    float near = saturate((9.0 - max(abs(xz.x - eye.x), abs(xz.y - eye.z))) / 1.5) * saturate(2.0 - footprint / 0.04);
+    const float reach = (256.0 - 32.0) * kCaRipCell;
+    float near = saturate((reach - max(abs(xz.x - eye.x), abs(xz.y - eye.z))) / 2.0) * saturate(2.0 - footprint / kCaRipCell);
     if (rw == 0u || near <= 0.0)
     {
         return 0.0;
     }
-    const float e = 0.04;
-    float2 u = xz / 20.48;
-    float d = e / 20.48;
+    const float e = kCaRipCell;
+    float2 u = xz / (512.0 * kCaRipCell);
+    float d = e / (512.0 * kCaRipCell);
     float h0 = g_caRip.SampleLevel(g_samplerLinear_Wrap, u, 0).x;
     float hpx = g_caRip.SampleLevel(g_samplerLinear_Wrap, u + float2(d, 0), 0).x;
     float hmx = g_caRip.SampleLevel(g_samplerLinear_Wrap, u - float2(d, 0), 0).x;

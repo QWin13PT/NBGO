@@ -167,6 +167,7 @@ copy /Y "%ROOT%\src\shaders\custom\water_river_obstacle_cs.hlsl" "%ROOT%\dist\mg
 copy /Y "%ROOT%\src\shaders\common\river_constants.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\river_terrain.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\river_common.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\common\river_ripple_common.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\river_tess3.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\river_sim_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\river3_tess_ds.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul

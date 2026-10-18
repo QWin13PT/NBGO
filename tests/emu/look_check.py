@@ -3,7 +3,7 @@
   _look0 / _lookrip   our look (MGSVCS_R3_LOOK) without / with the same field
   _lookdbg1..4        our look's debug views: Fresnel, reflection, the water below, sun highlight
 PASS when the look changes only the water (nothing outside the river draws differs from Fox's look), no water pixel is NaN-black
-where Fox's is lit, the rings show (they change at least 20 % of the water pixels by more than 3 / 255) and the reflection view
+where Fox's is lit, the rings show (at least 5 % of the water pixels change by more than 3 / 255, and more than in Fox's look) and the reflection view
 mirrors the scene (its water is not one flat colour). Whether it looks better is for the eye (the side-by-side PNG): a pixel count
 cannot say it - Fox's look with the 6 x tilt and the painted light bands changes slightly more pixels, but reads as a blotchy bed.
 Writes PNGs: side by side (Fox | ours), a close crop with rings, and the four debug views.
@@ -63,6 +63,8 @@ if out is not None:
     Image.fromarray(fox0.astype(np.uint8)).save(out / f"emu_{cap}_fox0.png")
 refl_spread = dbg[1][water].std()
 print(f"reflection view: spread {refl_spread:.1f} / 255 over the water (a flat sky colour would be ~0)")
-ok = outside.sum() == 0 and black == 0 and rip_look >= 0.2 and refl_spread > 8.0
+# rings: they must show (5 % of the water: the field is a sparse rain of 2 cm drops laid 5 x larger) and show more than through
+# Fox's light (since amendment 29 Fox's look gets the 2 cm field too, with its bands; until then a 4 cm one at 2.5 x)
+ok = outside.sum() == 0 and black == 0 and rip_look >= 0.05 and rip_look > rip_fox and refl_spread > 8.0
 print("RESULT:", "PASS" if ok else "FAIL")
 sys.exit(0 if ok else 1)

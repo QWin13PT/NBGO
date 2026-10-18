@@ -3,16 +3,19 @@
 // africa_water_shooting.rdc), with Fox's own vertex shader, mesh, depth test and blend state; this pixel shader writes no colour.
 // Every splash pixel within ~1.2 m of the river surface (river map: coverage + surface height) marks the hit maps:
 //   u4  512^2 cells of 0.25 m (the wave field's grid, cell & 511), within 60 m of the camera
-//   u5  512^2 cells of 4 cm (the fine ripples' grid, cell & 511), within 9.5 m of the camera
-// river_hits_cs.hlsl folds them into the next frame's waterline contact maps: a splash that appears and goes is a contact that
-// arrives and leaves, which the wave field and the fine ripples already turn into waves and rings (and a little foam).
+//   u5  the fine ripples' FAR grid (8 cm, round the camera) and u6 their NEAR grid (2 cm, 4 m ahead of the camera)
+//       (river_ripple_common.hlsli, amendment 29)
+// river_hits_cs.hlsl folds the wave field's marks into the next frame's waterline contact map (a splash that appears and goes is a
+// contact that arrives and leaves: waves and a little foam); the fine ripples read their marks themselves as craters (BulletDip).
 // Linkage: the splash PS takes SV_Position in input register 0 (both Liquid2Final builds), so this PS reads only that.
 #define RIVER_NO_TERRAIN
 #include "water_common.hlsli"
 #include "river_common.hlsli"
+#include "river_ripple_common.hlsli"
 
 RWTexture2D<uint> g_hitWave : register(u4);
-RWTexture2D<uint> g_hitRip : register(u5);
+RWTexture2D<uint> g_hitRip : register(u5);       // far grid
+RWTexture2D<uint> g_hitRipNear : register(u6);   // near grid
 
 float3 HitEye()
 {
@@ -42,8 +45,16 @@ void main(float4 pos : SV_Position)
     {
         g_hitWave[uint2(int2(floor(wp.xz / 0.25)) & 511)] = 1u;
     }
-    if (max(d.x, d.y) < 9.5)
+    int2 cf = int2(floor(wp.xz / kRipCellFar));
+    int2 df = cf - RipLoAt(eye.xz, kRipCellFar);
+    if (all(df >= 0) && all(df < RIP_PN))
     {
-        g_hitRip[uint2(int2(floor(wp.xz / 0.04)) & 511)] = 1u;
+        g_hitRip[uint2(cf & RIP_PMASK)] = 1u;
+    }
+    int2 cn = int2(floor(wp.xz / kRipCellNear));
+    int2 dn = cn - RipLoAt(RipCentreNear(eye, WViewDirToWorld(float3(0.0, 0.0, 1.0))), kRipCellNear);
+    if (all(dn >= 0) && all(dn < RIP_PN))
+    {
+        g_hitRipNear[uint2(cn & RIP_PMASK)] = 1u;
     }
 }

@@ -55,6 +55,7 @@
 #define RIVER_NO_MAP
 #include "water_common.hlsli"
 #include "river_common.hlsli"
+#include "river_ripple_common.hlsli"
 #include "river_lace.hlsli"
 #include "voxel_water.hlsli"   // lighting session (ADR-0039): voxel reflections behind the SSR
 #include "water_reflect.hlsli" // the reflection chain shared with the sea (MGSVCS_R3_CHAIN): SSR -> voxel world -> real sky
@@ -76,7 +77,8 @@ Texture2D g_fxShadow : register(t14);
 #if MGSVCS_RIVER_V3
 Texture2D<float4> g_r3Flow : register(t16);
 Texture2D<float4> g_r3Surf : register(t20);
-Texture2D<float4> g_r3Rip : register(t21);    // fine ripples (river_ripple_cs): x height (m; z 0), 4 cm texels, 20.48 m toroidal
+Texture2D<float4> g_r3Rip : register(t21);    // fine ripples, NEAR grid (river_ripple_cs): x height (m), 2 cm texels, round Snake
+Texture2D<float4> g_r3RipFar : register(t22); // fine ripples, FAR grid: x height (m), 8 cm texels, round the camera (unbound = none)
 Texture2D<float4> g_r3SkyPano : register(t27); // the real sky map (water_skypano_cs.hlsl, fed from this draw's scene copy; unbound = none)
 Texture2D<float4> g_r3SkyRows : register(t28); // its mean per elevation row
 // The sun pass's shadow filter on the water (b9 = the sun settings; unbound = Fox's one tap, so the port check stays exact).
@@ -417,45 +419,80 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
     float ripLight = 0.0;
     if (r11.x > 0.0 && waterFrac > 0.0)
     {
-        // fine ripples round the legs, the rings when wading, the V of small waves behind a leg in a current (20 m round the
-        // camera); faded where a pixel covers more than ~4 cm of water (they would only sparkle)
-        float ripFade = saturate((9.0 - max(abs(xzw.x - eyeW.x), abs(xzw.y - eyeW.z))) / 1.5);
-        float ripScale = 1.0;
-#if MGSVCS_R3_FORCE_WATER
-        ripFade = 1.0;
-        ripScale = 2.5;   // emulator: the capture's water is 15-60 m away, so the field is laid 2.5 x larger (same slopes) to show there
-#endif
+        // fine ripples round the legs, the rings when wading, splash drops, raindrops, bullets, the V of small waves behind a leg in
+        // a current, on the ripples' two grids (river_ripple_common.hlsli, amendment 29): NEAR (2 cm) round Snake where it reaches,
+        // FAR (8 cm, ~18 m round the camera) elsewhere - not both, they hold the same waves at two resolutions. Each faded where a
+        // pixel covers more than ~2 of its cells (they would only sparkle).
         float fwr = max(length(dPdx.xz), length(dPdy.xz));
-        float detail = saturate(2.0 - fwr / (0.04 * ripScale)) * ripFade * waterFrac;
+        float wN = saturate(RipInside(xzw, RipCentreNear(eyeW, g_view[2].xyz), kRipCellNear) / 0.8);
+        float detN = saturate(2.0 - fwr / kRipCellNear) * wN;
+        float detF = saturate(2.0 - fwr / kRipCellFar) * saturate(RipInside(xzw, eyeW.xz, kRipCellFar) / 2.0) * (1.0 - wN);
+        float scaleN = 1.0;
+#if MGSVCS_R3_FORCE_WATER
+        // emulator: the field loaded into the near grid is laid everywhere, 5 x larger (same slopes): the capture's water is
+        // 15-60 m away
+        scaleN = 5.0;
+        detN = saturate(2.0 - fwr / (kRipCellNear * scaleN));
+        detF = 0.0;
+#endif
+        float2 tilt = 0.0;
+        float lapR = 0.0;
+        float slopeDbg = 0.0;
+        float heightDbg = 0.0;
+        [unroll]
+        for (int g = 0; g < 2; ++g)
+        {
+            float det = g == 0 ? detN : detF;
+            if (det <= 0.0)
+            {
+                continue;
+            }
+            float cell = g == 0 ? kRipCellNear * scaleN : kRipCellFar;
+            float2 ruv = xzw / (512.0 * cell);
+            const float e = 1.0 / 512.0;
+            float hC, hL, hR, hD, hU;
+            if (g == 0)
+            {
+                hC = g_r3Rip.SampleLevel(g_samplerLinearWrap, ruv, 0).x;
+                hL = g_r3Rip.SampleLevel(g_samplerLinearWrap, ruv - float2(e, 0.0), 0).x;
+                hR = g_r3Rip.SampleLevel(g_samplerLinearWrap, ruv + float2(e, 0.0), 0).x;
+                hD = g_r3Rip.SampleLevel(g_samplerLinearWrap, ruv - float2(0.0, e), 0).x;
+                hU = g_r3Rip.SampleLevel(g_samplerLinearWrap, ruv + float2(0.0, e), 0).x;
+            }
+            else
+            {
+                hC = g_r3RipFar.SampleLevel(g_samplerLinearWrap, ruv, 0).x;
+                hL = g_r3RipFar.SampleLevel(g_samplerLinearWrap, ruv - float2(e, 0.0), 0).x;
+                hR = g_r3RipFar.SampleLevel(g_samplerLinearWrap, ruv + float2(e, 0.0), 0).x;
+                hD = g_r3RipFar.SampleLevel(g_samplerLinearWrap, ruv - float2(0.0, e), 0).x;
+                hU = g_r3RipFar.SampleLevel(g_samplerLinearWrap, ruv + float2(0.0, e), 0).x;
+            }
+            // Rings a few mm high tilt the water by only a few per cent; real ripples are steeper (their finest waves are below
+            // the grid), so the tilt is scaled up (r11.x) and then softly capped at ~0.4: rings 1 m out read clearly while the
+            // water right at a leg does not fold over.
+            float2 t = float2(hR - hL, hU - hD) * (r11.x / (2.0 * cell));
+            t *= 0.4 / (0.4 + length(t));
+            tilt += t * det;
+            lapR += (hL + hR + hD + hU - 4.0 * hC) / (cell * cell) * det;
+            slopeDbg = max(slopeDbg, length(float2(hR - hL, hU - hD)) / (2.0 * cell) * 10.0 * det);
+            heightDbg = max(heightDbg, abs(hC) * 300.0 * det);
+        }
+        float detail = saturate(detN + detF) * waterFrac;
         if (detail > 0.0)
         {
-            float2 ruv = xzw / (512.0 * 0.04 * ripScale);
-            const float e = 1.0 / 512.0;
-            float4 qC = g_r3Rip.SampleLevel(g_samplerLinearWrap, ruv, 0);
-            float4 qL = g_r3Rip.SampleLevel(g_samplerLinearWrap, ruv - float2(e, 0.0), 0);
-            float4 qR = g_r3Rip.SampleLevel(g_samplerLinearWrap, ruv + float2(e, 0.0), 0);
-            float4 qD = g_r3Rip.SampleLevel(g_samplerLinearWrap, ruv - float2(0.0, e), 0);
-            float4 qU = g_r3Rip.SampleLevel(g_samplerLinearWrap, ruv + float2(0.0, e), 0);
-            float hC = qC.x + qC.z, hL = qL.x + qL.z, hR = qR.x + qR.z, hD = qD.x + qD.z, hU = qU.x + qU.z;
-            // Rings a few mm high on a 4 cm grid tilt the water by only a few per cent; real ripples are steeper (their finest
-            // waves are below the grid), so the tilt is scaled up (r11.x) and then softly capped at ~0.4: rings 1 m out read
-            // clearly while the water right at a leg does not fold over.
-            float2 tilt = float2(hR - hL, hU - hD) * (r11.x / (2.0 * 0.04));
-            tilt *= 0.4 / (0.4 + length(tilt));
-            ripTilt = tilt * detail;
+            ripTilt = tilt * waterFrac;
             N.xz -= ripTilt;
             N = normalize(N);
             // Seen from above, shallow clear water shows ripples mostly by what they do to the light under them: a crest is a
             // small lens (brighter band), a trough spreads the light (darker band) - the moving rings on the bed. Fox's river
             // reflects little at these angles and bends the view of the bed by only a pixel or two, so without this the rings
             // were there but invisible (emulator, Africa capture: 0.8 % of the pixels changed at 4 x the tilt).
-            float lapR = (hL + hR + hD + hU - 4.0 * hC) / (0.04 * 0.04);
 #if !MGSVCS_R3_LOOK
-            ripLight = clamp(-lapR * 0.06 * r11.x, -0.45, 0.45) * detail;   // (our look shows the rings by reflection and refraction)
+            ripLight = clamp(-lapR * waterFrac * 0.06 * r11.x, -0.45, 0.45);   // (our look shows the rings by reflection and refraction)
 #endif
 #if MGSVCS_R3_RIP_DEBUG
-            // debug: r = ripple slope, g = ripple height (|h| x 300), b = how much of it is drawn here
-            return float4(saturate(length(float2(hR - hL, hU - hD)) / (2.0 * 0.04) * 10.0), saturate(abs(hL) * 300.0), detail, 1.0);
+            // debug: r = ripple slope, g = ripple height (|h| x 300), b = how much of it is drawn here (near grid: full blue)
+            return float4(saturate(slopeDbg), saturate(heightDbg), saturate(detN + 0.5 * detF), 1.0);
 #endif
         }
     }

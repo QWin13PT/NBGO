@@ -1043,6 +1043,39 @@ Human 2026-10-16: "region looks". The river shows its bed as it is at any depth;
 
 Human 2026-10-16: "fix/improve the menu". Developer tools, Water > Rivers: the core the human approved (flow follow, deformation, ripples, fine ripples, reflections, Fox's whitewater) first; then "New layers: try them one at a time" with every change not yet confirmed in game (shadows like the ground, river models, soft plants, wakes, bullets / rain, region look, the caustics' four sync switches, moved from Water > Caustics) and a button "Turn all new layers off (the last look you approved)" (`water_new_layers_off`: the 9 October river, the caustics' old pattern with the boost; feedback "one layer at a time"); then Tuning and the Archived experiments (standing waves, the flow look), collapsed. Every control kept (120 labels before and after). End-user WATER page: a Rivers row (GAME / IMPROVED = river v3 off / on, saved to `[water] river3_enable`), the part of the river work the human approved; the rest stays in the developer tools until confirmed. Preview: `tests/emu/run_ui_emu.bat` (it currently needs stand-ins for other sessions' hair / depth-of-field names).
 
+### Amendment 2026-10-18 (29) — fine ripples: two grids (2 cm near Snake, 8 cm far), reflecting walls, bullet craters
+
+Human 2026-10-18: "do the ripples interact between each ripple or just go through?", the Jeschke & Wojtan paper (NVIDIA PDF, the basis of round 7), then the ripple upgrade as proposed: ripples bounce off rocks, banks and legs, a 2 cm grid near Snake, real bullet craters, longer range.
+
+What was wrong:
+- Ripples superpose linearly, which is right for small ripples. But `finalize_main` zeroed h and phi wherever the coarse map was not water, so a ring that reached a rock or the bank disappeared, and legs never blocked anything.
+- One 4 cm grid of 20 m round the camera could not hold the 1-3 cm ringlets of a real wade (Nyquist 8 cm) and was drawn only to 9 m.
+- Bullets entered as a contact that arrives and leaves.
+
+**Decision:**
+1. **Flow-rate form, the paper's (sec. 4.6) walls.**
+   - State: h on cell centres, flow rates q on the +x / +z faces, plus a contact coverage.
+   - `spectrum_main` computes the dispersive gradient c(k)^2 G h in Fourier space. G is the staggered gradient symbol e^(i k dx/2) i K, with K = (2/dx) sin(k dx/2), the grid's own wave number, and c^2 = omega^2 / K^2. Combined with the finite-volume `h -= dt div q`, the dispersion is exact.
+   - Symplectic Euler (q from h, then h from the new q) with omega_e = (2/dt) sin(omega dt / 2): exact at a constant dt and stable at any dt. The paper's exponential q step relies on its bulk shallow-water solver for h; alone it damps (determinant cos(omega dt)).
+   - Closed faces (q = 0) at dry cells and, on the near grid, at the waterline contact of what has STOOD in a cell for a while (coverage over ~0.4 s > 0.7): rocks, banks, a standing leg. Walls that moved with a walking leg threw grid-sized stripes into the wake (ripple test images). A walking leg is a source only.
+   - Water inside a contact wall settles (0.15 s). Damping is on q (2 x the old amplitude rate; short waves through 4 x the viscosity as diffusion of q). The mean level relaxes at 0.05 /s.
+2. **Two grids** (`river_ripple_common.hlsli`, `river_ripple_cs.hlsl` built twice with `MGSVCS_RIP_CASCADE`):
+   - NEAR: 2 cm cells, 10.24 m, centred 4 m ahead of the camera on the ground (round Snake in the third-person view). Legs, splash drops, close rain and bullets; contact walls.
+   - FAR: 8 cm cells, 40.96 m round the camera, drawn to ~18 m (twice the old range). Bullets and rain far out, the coarse version of everything else.
+   - The surface shader draws the near grid where it reaches (faded over its last 0.8 m) and the far grid elsewhere, not both. The caustics read the far grid (8 cm constants).
+   - Drops: 5 x 5 cells near (10 cm), 3 x 3 far.
+3. **Bullets:** `water_hit_ps` marks both ripple grids (u5 far, u6 near). The ripples read last frame's marks themselves as a crater (3 x 3 smoothed, 4 mm of level per frame of marking; the dispersion turns it into the ring train). The plugin clears them after the ripple passes. `river_hits_cs` keeps the wave field's marks and only counts the ripples'.
+
+**Verified offline** (`tests/run_ripple_test.bat`, both grids):
+- Dispersion: 3-32 cells per wavelength match real water within 0.19 % (near) / 0.29 % (far).
+- Walls: a drop beside a dry rock keeps 103 % / 101 % of the open-water wave energy (it was lost before), with 0 inside the rock.
+- Walk, current and rain: PASS. The images show a clean walking wake, standing legs reflecting rings, a V wake behind a leg in a current, and crisp raindrop rings.
+- All shaders compile with fxc /WX (the near advect pass 0.7 s once the drop-shape mean was made a constant; it took 7.5 s before). The combine's GI variant compiles in 6.6 s. The plugin builds /WX.
+- `tests/emu/run_river_look.bat` still PASSes; the rings show 2.4 x more in our look than through Fox's light.
+- **Cost:** ~1.1 ms per grid per frame (near 1.17, far 1.04 on an RTX 4060 laptop), ~2.2 ms in all, against the 0.7 ms water budget. Performance comes after the visual verdict (human 2026-10-12). The far grid could step every other frame, or stop where the near grid covers the view.
+
+UNVERIFIED in game.
+
 ### Amendment 2026-10-18 (28) — our river look: Fox's surface lit like water (a new layer, switchable against Fox's)
 
 Human 2026-10-18, after testing the ripples: "Those ripples do not look good. Should we try replacing the fox system with ours instead of building on top of it?", then "build our own river look (reflections, sun highlights on the ripples, refraction, depth colour) on Fox's meshes, switchable against Fox's, then the ripple upgrade in it".

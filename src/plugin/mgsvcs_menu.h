@@ -2010,7 +2010,7 @@ static void menu_draw_ui(void)
                         ImGui::SliderFloat("Ripples follow the current##water", &g_river3FlowFollow, 0.0f, 1.0f, "%.2f");
                         ImGui::SliderFloat("Surface deformation (rocks, legs)##water", &g_river3Slope, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Ripples (waves from bodies)##water", &g_river3Ripples, 0.0f, 4.0f, "%.2f");
-                        ImGui::SliderFloat("Fine ripples (rings round the legs, 4 cm)##water", &g_river3FineRipples, 0.0f, 16.0f, "%.1f");
+                        ImGui::SliderFloat("Fine ripples (rings round the legs, 2 cm near Snake)##water", &g_river3FineRipples, 0.0f, 16.0f, "%.1f");
                         ImGui::SliderFloat("Reflections of the scene##water", &g_river3Reflect, 0.0f, 1.0f, "%.2f");
                         ImGui::SliderFloat("Sky in the reflections##water", &g_river3SkyRefl, 0.0f, 1.0f, "%.2f");
                         bool ww = g_river3FoxWhitewater != 0;
@@ -2071,7 +2071,7 @@ static void menu_draw_ui(void)
                                 menu_help("Where a shot or an explosion splashes into a river, the water rings out from that spot (with Fox's "
                                     "own splash). Needs Ripples / Fine ripples on. Off = Fox's splash only.");
                                 ImGui::SliderFloat("Raindrops ring on the river##water", &g_river3RainRipples, 0.0f, 4.0f, "%.2f");
-                                menu_help("While it rains, drops ring on the river near you (fine ripples, ~10 m round the camera). 1 = steady "
+                                menu_help("While it rains, drops ring on the river near you (fine ripples, ~18 m round the camera). 1 = steady "
                                     "rain, more = a downpour. 0 = off.");
                             }
                             {
