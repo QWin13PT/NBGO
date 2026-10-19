@@ -1055,6 +1055,37 @@ Human 2026-10-16: "region looks". The river shows its bed as it is at any depth;
 
 Human 2026-10-16: "fix/improve the menu". Developer tools, Water > Rivers: the core the human approved (flow follow, deformation, ripples, fine ripples, reflections, Fox's whitewater) first; then "New layers: try them one at a time" with every change not yet confirmed in game (shadows like the ground, river models, soft plants, wakes, bullets / rain, region look, the caustics' four sync switches, moved from Water > Caustics) and a button "Turn all new layers off (the last look you approved)" (`water_new_layers_off`: the 9 October river, the caustics' old pattern with the boost; feedback "one layer at a time"); then Tuning and the Archived experiments (standing waves, the flow look), collapsed. Every control kept (120 labels before and after). End-user WATER page: a Rivers row (GAME / IMPROVED = river v3 off / on, saved to `[water] river3_enable`), the part of the river work the human approved; the rest stays in the developer tools until confirmed. Preview: `tests/emu/run_ui_emu.bat` (it currently needs stand-ins for other sessions' hair / depth-of-field names).
 
+### Amendment 2026-10-19 (34) — mud stirred up from the bed (a new layer)
+
+Human 2026-10-19: "Also add the mud effect you suggested on calmer water" (item 4 of the list toward RDR2 / Crimson Desert rivers: "walking, a horse or D-Walker crossing shallow water stirs up a brown cloud that drifts downstream and settles").
+
+**Decision** (`river_mud_cs.hlsl`, `river_mud.hlsli`, `river3_surface_ps.hlsl` both looks; `[water] river3_mud` 0 = off, a new layer; `river3_mud_settle` 30 s; developer tools > Water > Rivers > New layers; constants r19-r20, 84 floats):
+1. **Where mud comes from:** the wave field's activity (`river_wave_cs.hlsl`: contact arriving and leaving = legs, hooves and wheels moving; the current pushing on what stands in it). It counts only in shallow water (full below 0.7 m, none past 1.6 m, where nothing touches the bed). It comes in puffs (random per cell and frame), scaled by the map's bed: Africa 1 (mud), Afghanistan 0.5 (gravel), unknown 0.75.
+2. **How it moves:** a concentration on the wave field's own grid (512 x 512 cells of 0.25 m, toroidal, the same window).
+   - Carried by the current with its eddies, using MacCormack advection (a forward step corrected by stepping back, clamped to the cells it came from). It keeps the cloud's shape instead of blurring it the way plain semi-Lagrangian steps do.
+   - Mixed: D = 0.004 + 0.02 x speed m^2/s.
+   - Settles back to the bed over `mud_settle` in 0.4 m of water (0.5-2.5 x that with depth). Nothing over banks or rocks.
+   - Result: in calm water the cloud hangs round the walker and slowly spreads; a current draws it out into a plume that breaks into puffs.
+3. **Drawn in the water, under the reflection:**
+   - Our look adds the mud to its light under the surface: it absorbs and scatters along the view path (6 per unit of concentration per metre), in-scattering in the map's silt colour, weighted against the water's own scattering. Silt colours: Africa (0.30, 0.24, 0.16), Afghanistan (0.28, 0.27, 0.23), unknown (0.29, 0.25, 0.19). It hides the bed, takes the sun shadow (turbid water shows shadows), and leaves the reflection and the sun highlight above it.
+   - Fox's look: the transmitted part (1 - Fresnel) fades into the lit silt colour by the same path rule, under the foam.
+   - Billows: the 0.25 m field x swirled, contrasty integer-hashed noise of 10-40 cm (0.2-2.6 x), drifting slowly.
+4. **Tuned on images:**
+   - First version: orange, too saturated; smooth smudges; too faint in 20-30 cm of water looking down, at strength 2.5.
+   - Fixes: greyer silt, swirled contrasty billows, strength 6.
+   - On the Africa frame the silt still read milky, so the colours went darker.
+
+**Verified offline:**
+- `tests/run_mud_test.bat`: the synthetic channel with swirl, 40 s, one walker pacing in the calm water behind the groyne and one wading back and forth across the current at x = 40 m.
+  - The calm cloud peaks at 3.7, with 5.8 m^2 above 0.15.
+  - The crossing's plume is carried 25 m downstream (it reaches x = 65 m).
+  - 4.4 % of the water is above 0.15; nothing on banks or rocks; the field stays finite.
+  - Mud passes 0.02 ms per frame. Images: `captures/results/mud_*_40s.png`.
+- `tests/emu/run_river_look.bat` with `EMU_R3_MUD=1` (30 clouds laid on the Africa river-model frame): the mud changes only the water, in both looks. PASS. `captures/results/emu_africa_water_mud_before_after.png`.
+- fxc /WX: mud passes 0.2 s; the surface shader's variants 2.7 s / 4.1 s (unchanged by the mud). The plugin builds /WX.
+
+In game: UNVERIFIED. HYPOTHESIS: the wave field marks horses and vehicles as it marks Snake (it reads depth contact, whoever makes it).
+
 ### Amendment 2026-10-19 (33) — travelling foam: bubble rafts carried by the current (a new layer)
 
 Human 2026-10-19, after the list of improvements toward RDR2 / Crimson Desert rivers: "do 1 first. but don't make just a white blob for foam, need something realistic".

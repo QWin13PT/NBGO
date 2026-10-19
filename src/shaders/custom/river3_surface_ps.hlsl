@@ -60,6 +60,7 @@
 #if MGSVCS_RIVER_V3
 #define RAFT_SHADING
 #include "river_foamraft.hlsli"   // travelling foam (ADR-0037 amendment 33): t23 rafts, t24 bins, t25 far coverage
+#include "river_mud.hlsli"        // river mud (amendment 34): t26 silt stirred up from the bed
 #endif
 #include "voxel_water.hlsli"   // lighting session (ADR-0039): voxel reflections behind the SSR
 #include "water_reflect.hlsli" // the reflection chain shared with the sea (MGSVCS_R3_CHAIN): SSR -> voxel world -> real sky
@@ -733,7 +734,10 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
             scatC = tinted.rgb;       // Fox's own colour for this water
         }
         float3 inLight = ambient + shadow * saturate(L.y) * sunColor;   // the light in the water: sky and sun through the surface
-        float3 below = refr * exp(-(sigA + sigS) * path) + scatC * inLight * (1.0 - exp(-sigS * path));
+        // the mud stirred up from the bed (amendment 34) scatters too, in its own colour: it clouds the bed under the reflection
+        float sigM = r19.w > 0.0 ? r19.w * R3MudAt(xzw, eyeW.xz, r4.w) * winFade : 0.0;
+        float3 below = refr * exp(-(sigA + sigS + sigM) * path) +
+            (scatC * sigS + r19.xyz * sigM) / max(sigS + sigM, 1e-4) * inLight * (1.0 - exp(-(sigS + sigM) * path));
 
         // the surroundings: the reflection chain (screen space -> voxel world -> real sky over Fox's sky picture, blocked rays mirror
         // the underside), with the rippled normal (r17.y of it) so the rings break up the mirrored banks and sky
@@ -901,6 +905,21 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
     float4 outC = float4(fogged * a0, a0);
 #if MGSVCS_RIVER_V3
     float edgeC = saturate(max(sceneZ.x - viewZ, 0.0) * 25.0);   // foam fades in the last few cm before what stands in the water
+#if !MGSVCS_R3_LOOK
+    if (r19.w > 0.0 && winFade > 0.0)
+    {
+        // the mud stirred up from the bed (amendment 34) in Fox's look: what the water lets through fades into the mud's colour along
+        // the view path (our look does this in its light under the surface)
+        float mudPath = clamp(sceneZ.x - viewZ, 0.0, 15.0);
+        float mA = (1.0 - exp(-r19.w * R3MudAt(xzw, eyeW.xz, r4.w) * mudPath)) * (1.0 - fresnel) * winFade * edgeC;
+        if (mA > 0.003)
+        {
+            float3 mudCol = r19.xyz * (ambient + shadow * saturate(L.y) * sunColor);
+            float3 mudEnc = WFoxGammaEncode(saturate(fog.rgb + fog.a * mudCol));
+            outC = float4(mudEnc * mA + outC.rgb * (1.0 - mA), mA + outC.a * (1.0 - mA));
+        }
+    }
+#endif
     if (r6.w > 0.0 && (r9.x < 0.5 || MGSVCS_RIVER_MODEL))   // the model shader has no whitewater material: always the drawn foam
     {
         // fallback when Fox's whitewater is not used: foam lace and streaks over the water, lit like the water; foam sits right at the contact line, so only a few cm of fade

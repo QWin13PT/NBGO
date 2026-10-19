@@ -181,6 +181,8 @@ copy /Y "%ROOT%\src\shaders\custom\river_scroll_cs.hlsl" "%ROOT%\dist\mgsvcs_sha
 copy /Y "%ROOT%\src\shaders\custom\river_foam_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\river_foamraft_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\river_foamraft.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\river_mud_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\common\river_mud.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\river_wave_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\river_surf_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\river_stand_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul

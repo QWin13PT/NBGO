@@ -416,6 +416,8 @@ MENU_SAVED_KEYS = {
     ("water", "river3_foam_rafts"),
     ("water", "river3_foam_life"),
     ("water", "river3_foam_size"),
+    ("water", "river3_mud"),
+    ("water", "river3_mud_settle"),
     ("water", "river3_swirl_dip"),
     ("water", "river3_swirl_friction"),
     ("water", "river3_wet"),

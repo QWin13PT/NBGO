@@ -45,7 +45,12 @@ cbuffer cRiverSim : register(b8)
                  // z strength of Fox's small-wave normal maps (1 = as Fox draws them), w debug view (0 = the look, 1 Fresnel,
                  // 2 reflection, 3 the water below the surface, 4 sun highlight)
     float4 r18;  // x 1 = the flow-following ripples take a new pattern every cycle (ADR-0037 amendment 32; 0 = the pattern repeats
-                 // every 2 s, as before), yzw unused
+                 // every 2 s, as before); travelling foam (amendment 33, river_foamraft_cs.hlsl): y amount (0 = off), z fade time (s),
+                 // w raft size
+    float4 r19;  // river mud (amendment 34, river_mud_cs.hlsl): xyz the mud's colour (this map's silt), w how strongly it clouds the
+                 // water (per unit of concentration and metre of view path; 0 = off)
+    float4 r20;  // river mud: x how much is stirred up (0 = off), y settling time (s, in 0.4 m of water), z mixing, w this map's bed
+                 // (1 mud, 0.5 gravel)
 };
 
 #endif

@@ -49,6 +49,16 @@ if (d / f"emu_{cap}_ours_lookfoam.bgra").is_file():
         print(f"foam rafts, {name}: {share * 100:.1f} % of the water changed, {out_ch} pixels changed outside the water")
         if out_ch > 0 or share < 0.002:
             foam_ok = False
+# mud (amendment 34), if run: it changes only the water and clouds a share of it
+if (d / f"emu_{cap}_ours_lookmud.bgra").is_file():
+    lookmud, foxmud = load("lookmud"), load("foxmud")
+    for name, a, b0 in (("our look", lookmud, lookrip), ("Fox's look", foxmud, foxrip)):
+        ch = np.abs(a - b0).max(-1) > 3
+        out_ch = int((ch & ~water).sum())
+        share = (ch & water).sum() / n
+        print(f"mud, {name}: {share * 100:.1f} % of the water changed, {out_ch} pixels changed outside the water")
+        if out_ch > 0 or share < 0.005:
+            foam_ok = False
 print(f"rings visible (pixels changed > 3/255 by the ripple field): Fox's look {rip_fox * 100:.1f} %, our look {rip_look * 100:.1f} % "
       f"(mean change {mean_fox:.2f} vs {mean_look:.2f} / 255)")
 print(f"water brightness: Fox {lum(fox0)[water].mean():.1f}, ours {lum(look0)[water].mean():.1f} (0-255); "
@@ -77,6 +87,10 @@ if out is not None:
         Image.fromarray(np.concatenate([foxfoam, lookfoam], axis=1).astype(np.uint8)).save(out / f"emu_{cap}_foam_side.png")
         crop = np.concatenate([lookrip[y0:y0 + 120, x0:x0 + 200], lookfoam[y0:y0 + 120, x0:x0 + 200]], axis=1).astype(np.uint8)
         Image.fromarray(crop).resize((crop.shape[1] * 3, crop.shape[0] * 3), Image.NEAREST).save(out / f"emu_{cap}_foam_crop.png")
+    if (d / f"emu_{cap}_ours_lookmud.bgra").is_file():
+        # the mud: side by side (Fox's look | our look) and ours without | with it
+        Image.fromarray(np.concatenate([foxmud, lookmud], axis=1).astype(np.uint8)).save(out / f"emu_{cap}_mud_side.png")
+        Image.fromarray(np.concatenate([lookrip, lookmud], axis=1).astype(np.uint8)).save(out / f"emu_{cap}_mud_before_after.png")
 refl_spread = dbg[1][water].std()
 print(f"reflection view: spread {refl_spread:.1f} / 255 over the water (a flat sky colour would be ~0)")
 # rings: they must show (5 % of the water: the field is a sparse rain of 2 cm drops laid 5 x larger) and show more than through

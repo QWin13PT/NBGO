@@ -387,6 +387,7 @@ int main(int argc, char** argv)
     ID3D11ShaderResourceView* r3FoamSrv = nullptr;   // EMU_R3_FOAM: foam field of river_foam_cs.hlsl run to steady state on the dump
     ID3D11ShaderResourceView* r3RipSrv = nullptr;    // EMU_R3_RIP=<512 x 512 float32 heights from tests/run_ripple_test.bat>: fine ripples (t21)
     ID3D11ShaderResourceView* raftSrv[3] = {};       // EMU_R3_RAFTS: travelling foam (t23 rafts, t24 bins, t25 far coverage)
+    ID3D11ShaderResourceView* mudSrv = nullptr;      // EMU_R3_MUD: river mud (t26)
     ID3D11PixelShader* r3Overlay = nullptr;   // EMU_R3_OVERLAY=1: river3_overlay_ps.hlsl drawn over Fox's surface (debug views)
     if (tessAmp >= 0.0f)
     {
@@ -488,7 +489,7 @@ int main(int argc, char** argv)
                 g_dev->CreateShaderResourceView(t, nullptr, &r3Srv[i]);
             }
             float foamAmt = getenv("EMU_R3_FOAM_AMT") ? (float)atof(getenv("EMU_R3_FOAM_AMT")) : 0.8f;
-            float rc[76] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
+            float rc[84] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
                 1.0f, getenv("EMU_R3_CHOP") ? (float)atof(getenv("EMU_R3_CHOP")) : 0.12f,
                 getenv("EMU_R3_DEBUG") ? (float)atof(getenv("EMU_R3_DEBUG")) : 0.0f, tessTime,
                 0, 1.0f / 60.0f, getenv("EMU_R3_DISP") ? (float)atof(getenv("EMU_R3_DISP")) : 1.0f, 1.0f,   // r5.z displacement scale: 0 must equal Fox
@@ -617,6 +618,39 @@ int main(int argc, char** argv)
                 if (ft) g_dev->CreateShaderResourceView(ft, nullptr, &raftSrv[2]);
                 rc[73] = 1.0f; rc[74] = 25.0f; rc[75] = 1.0f;
                 printf("EMU_R3_RAFTS: %d foam rafts round the camera (%.1f, %.1f)\n", nR, eye[0], eye[2]);
+            }
+            if (getenv("EMU_R3_MUD"))
+            {
+                // EMU_R3_MUD=1: river mud (ADR-0037 amendment 34): 30 clouds (0.8-2.5 m, concentration 0.5-2) +-15 m round the camera on
+                // the 512 x 512 x 0.25 m toroidal grid (texel = world cell & 511), Africa's silt
+                std::vector<float> mf(512 * 512, 0.0f);
+                unsigned ms = 777u;
+                auto mr = [&]() { ms = ms * 1664525u + 1013904223u; return (float)(ms >> 8) / 16777216.0f; };
+                for (int b = 0; b < 30; ++b)
+                {
+                    float cx = eye[0] + (mr() - 0.5f) * 30.0f, cz = eye[2] + (mr() - 0.5f) * 30.0f;
+                    float rad = 0.8f + 1.7f * mr(), amp = 0.5f + 1.5f * mr();
+                    int x0 = (int)floorf((cx - 3.0f * rad) / 0.25f), x1 = (int)floorf((cx + 3.0f * rad) / 0.25f);
+                    int z0 = (int)floorf((cz - 3.0f * rad) / 0.25f), z1 = (int)floorf((cz + 3.0f * rad) / 0.25f);
+                    for (int z = z0; z <= z1; ++z)
+                        for (int x = x0; x <= x1; ++x)
+                        {
+                            float dx = (x + 0.5f) * 0.25f - cx, dz = (z + 0.5f) * 0.25f - cz;
+                            mf[(size_t)(z & 511) * 512 + (size_t)(x & 511)] += amp * expf(-(dx * dx + dz * dz) / (rad * rad));
+                        }
+                }
+                D3D11_TEXTURE2D_DESC md = {};
+                md.Width = md.Height = 512;
+                md.MipLevels = md.ArraySize = 1;
+                md.Format = DXGI_FORMAT_R32_FLOAT;
+                md.SampleDesc.Count = 1;
+                md.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                D3D11_SUBRESOURCE_DATA msd = { mf.data(), 512 * 4, 0 };
+                ID3D11Texture2D* mt = nullptr;
+                g_dev->CreateTexture2D(&md, &msd, &mt);
+                if (mt) g_dev->CreateShaderResourceView(mt, nullptr, &mudSrv);
+                rc[76] = 0.30f; rc[77] = 0.24f; rc[78] = 0.16f; rc[79] = 6.0f;   // r19: Africa's silt, strength
+                printf("EMU_R3_MUD: 30 mud clouds round the camera\n");
             }
             std::vector<char> rcv((char*)rc, (char*)rc + sizeof(rc));
             r3Cb = MakeBuffer(rcv, D3D11_BIND_CONSTANT_BUFFER);
@@ -1385,6 +1419,7 @@ int main(int argc, char** argv)
                 g_ctx->PSSetShaderResources(16, 6, ovs);
                 g_ctx->PSSetConstantBuffers(8, 1, &r3Cb);
                 if (raftSrv[0]) g_ctx->PSSetShaderResources(23, 3, raftSrv);   // EMU_R3_RAFTS
+                if (mudSrv) g_ctx->PSSetShaderResources(26, 1, &mudSrv);       // EMU_R3_MUD
             }
             if (sunCb)
             {

@@ -64,6 +64,15 @@ static float g_river3RaftLife = 25.0f;      // [water] river3_foam_life: s for a
 static float g_river3RaftSize = 1.0f;       // [water] river3_foam_size: raft size (1 = 3.5-21 cm across)
 static int g_r3RaftWasOn = 0;              // the rafts ran last frame (0: cleared at the next start)
 static int g_r3RaftDrawLogged = 0;
+// River mud (ADR-0037 amendment 34, river_mud_cs.hlsl / river_mud.hlsli): silt stirred up from the bed where something moves through
+// shallow water, carried by the current, settling back; the surface shader clouds the water with it. Off by default (a new layer).
+static float g_river3Mud = 0.0f;            // [water] river3_mud: how much mud is stirred up (0 = off; 1 = designed)
+static float g_river3MudSettle = 30.0f;     // [water] river3_mud_settle: s for the silt to settle (in 0.4 m of water; deeper is slower)
+static int g_r3MudWasOn = 0;
+static int g_r3MudDrawLogged = 0;
+static int river3_mud_ready(ID3D11Device* dev);
+static int river3_mud_on(void);
+static void river3_mud_pass(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* waves);
 static int river3_rafts_ready(ID3D11Device* dev);
 static int river3_rafts_on(void);
 static void river3_rafts_pass(ID3D11DeviceContext* ctx);
@@ -144,6 +153,9 @@ static River3Tex g_r3Bed = {}, g_r3Obs = {}, g_r3Geom = {}, g_r3P = {}, g_r3Rhs 
 static River3Tex g_r3Foam[2] = {};                          // persistent foam amount, ping-pong
 static River3Tex g_r3FoamSrc = {};                          // this frame's foam source (river_foam_cs u1): where the travelling
                                                             // foam rafts are born (amendment 33; only while they are on)
+static River3Tex g_r3Mud[2] = {};                           // river mud (amendment 34): 512^2 x 0.25 m concentration, ping-pong
+static River3Tex g_r3MudHat = {};                           // its forward step (MacCormack)
+static int g_r3MudCur = 0;
 static int g_r3FoamCur = 0;                                 // index of the texture holding the latest foam
 static ID3D11ComputeShader* g_r3FoamCs = NULL;              // river_foam_cs.hlsl (optional)
 static River3Tex g_r3Wave[2] = {};                          // wave field, fine grid (512^2, 0.25 m): height, velocity, contact background, activity; ping-pong
@@ -217,7 +229,7 @@ static ID3D11ComputeShader* g_r3Cs[R3_CS_COUNT] = {};
 static ID3D11ComputeShader* g_r3ScrollCs = NULL;            // river_scroll_cs.hlsl: filtered scroll rate per river material
 static ID3D11Texture2D* g_r3FlowMapStage = NULL;            // river map copy for the world-flow statistics in the log
 #define R3_SCROLL_SLOT 28
-#define R3_CB_FLOATS 76
+#define R3_CB_FLOATS 84
 static ID3D11DomainShader* g_river3Ds = NULL;
 static ID3D11PixelShader* g_river3OverlayPs = NULL;         // per-pixel pass over Fox's surface (debug views today)
 static int g_river3Ready = 0;
@@ -980,6 +992,20 @@ static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
     c[73] = river3_rafts_on() ? g_river3Rafts : 0.0f;   // r18.y: travelling foam amount (0 = off: the passes do not run)
     c[74] = g_river3RaftLife;                   // r18.z: s for a raft's bubbles to pop
     c[75] = g_river3RaftSize;                   // r18.w: raft size
+    {
+        // r19 / r20: river mud (amendment 34): each map's silt (Afghanistan grey-tan on gravel, Africa brown on mud)
+        const int mrg = (g_river3Region >= 1 && g_river3Region <= 2) ? g_river3Region : 0;
+        static const float kMudColour[3][4] = { { 0.29f, 0.25f, 0.19f, 0.75f }, { 0.28f, 0.27f, 0.23f, 0.5f }, { 0.30f, 0.24f, 0.16f, 1.0f } };
+        const int mudOn = river3_mud_on();
+        c[76] = kMudColour[mrg][0];
+        c[77] = kMudColour[mrg][1];
+        c[78] = kMudColour[mrg][2];
+        c[79] = mudOn ? 6.0f : 0.0f;            // r19.w: how strongly it clouds the water (per unit and metre of view path)
+        c[80] = mudOn ? g_river3Mud : 0.0f;     // r20.x: how much is stirred up
+        c[81] = g_river3MudSettle;              // r20.y: settling time (s)
+        c[82] = 1.0f;                           // r20.z: mixing
+        c[83] = kMudColour[mrg][3];             // r20.w: this map's bed (1 mud, 0.5 gravel)
+    }
 }
 
 // Fine ripples (river_ripple_cs): need their shaders and textures and the surface shader (they are drawn as its normal detail)
@@ -1512,6 +1538,15 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
             g_r3RaftWasOn = 0;
         }
     }
+    // 7a') mud stirred up by bodies moving in shallow water (the wave field's activity), carried, settling (amendment 34)
+    if (river3_mud_ready(dev) && wavesOn)
+    {
+        river3_mud_pass(ctx, g_r3Wave[g_r3WaveCur].s);
+    }
+    else if (g_river3Mud <= 0.0f)
+    {
+        g_r3MudWasOn = 0;
+    }
     // 7b) spray: thrown at every impact on a rock / log / leg (river_spray_cs), then all spray particles moved (water_spray_cs)
     if (river3_spray_on() && dt > 0.0f)
     {
@@ -1838,6 +1873,18 @@ static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* 
         (chain ? g_river3ChainPs[model ? 1 : 0] : (model ? g_river3ModelPs : g_river3SurfacePs)), NULL, 0);
     ctx->PSSetShaderResources(16, 7, srv);
     ID3D11ShaderResourceView* oRaft[3] = { NULL, NULL, NULL };
+    ID3D11ShaderResourceView* oMud = NULL;
+    const int mudDraw = river3_mud_on();
+    if (mudDraw)
+    {
+        ctx->PSGetShaderResources(26, 1, &oMud);
+        ctx->PSSetShaderResources(26, 1, &g_r3Mud[g_r3MudCur].s);   // t26: the mud (amendment 34)
+        if (!g_r3MudDrawLogged)
+        {
+            g_r3MudDrawLogged = 1;
+            log_core("mgsvcs_core: river drawn with mud stirred up from the bed");
+        }
+    }
     const int rafts = river3_rafts_on();
     if (rafts)
     {
@@ -1868,6 +1915,11 @@ static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* 
     if (rafts)
     {
         river3_rafts_unbind_ps(ctx, oRaft);
+    }
+    if (mudDraw)
+    {
+        ctx->PSSetShaderResources(26, 1, &oMud);
+        gi_release((IUnknown**)&oMud);
     }
     ctx->PSSetConstantBuffers(8, 1, &oCb8);
     if (chain)
@@ -2308,6 +2360,8 @@ static int river3_ini_line(const char* line, const char* val)
     else if (strstr(line, "river3_flow_layer")) { int n = atoi(val); g_river3Layer = n < 0 ? 0 : (n > 2 ? 2 : n); }
     else if (strstr(line, "river3_scroll")) g_river3Scroll = atoi(val) != 0;
     else if (strstr(line, "river3_flow_smooth")) g_river3Smooth = water_clampf(val, 0.1f, 10.0f);
+    else if (strstr(line, "river3_mud_settle")) g_river3MudSettle = water_clampf(val, 5.0f, 120.0f);
+    else if (strstr(line, "river3_mud")) g_river3Mud = water_clampf(val, 0.0f, 3.0f);
     else if (strstr(line, "river3_foam_rafts")) g_river3Rafts = water_clampf(val, 0.0f, 3.0f);
     else if (strstr(line, "river3_foam_life")) g_river3RaftLife = water_clampf(val, 3.0f, 120.0f);
     else if (strstr(line, "river3_foam_size")) g_river3RaftSize = water_clampf(val, 0.3f, 3.0f);
@@ -2842,4 +2896,93 @@ static void river3_rafts_unbind_ps(ID3D11DeviceContext* ctx, ID3D11ShaderResourc
     {
         gi_release((IUnknown**)&old3[i]);
     }
+}
+
+// ---- river mud (human 2026-10-19: "Also add the mud effect you suggested on calmer water"; ADR-0037 amendment 34). river_mud_cs.hlsl
+// after the foam: adv_main (last frame's mud carried one step -> the temp), fin_main (MacCormack correction, mixing, settling, new mud
+// where the wave field's activity shows bodies moving in shallow water). 512 x 512 x 0.25 m, the wave field's window. The surface
+// shader reads it at t26 (river_mud.hlsli).
+static ID3D11ComputeShader* g_r3MudCs[2] = { NULL, NULL };   // adv_main, fin_main
+static int g_r3MudReady = 0;
+static int g_r3MudFailed = 0;
+
+static int river3_mud_on(void)
+{
+    return g_river3Mud > 0.0f && g_r3MudReady;
+}
+
+static int river3_mud_ready(ID3D11Device* dev)
+{
+    if (g_river3Mud <= 0.0f || g_r3MudFailed || dev == NULL)
+    {
+        return 0;
+    }
+    if (g_r3MudReady)
+    {
+        return 1;
+    }
+    g_r3MudCs[0] = water_cs_entry(dev, "river_mud_cs.hlsl", NULL, "adv_main");
+    g_r3MudCs[1] = water_cs_entry(dev, "river_mud_cs.hlsl", NULL, "fin_main");
+    water_log_compiles("river mud");
+    int ok = g_r3MudCs[0] != NULL && g_r3MudCs[1] != NULL &&
+        river3_make_tex(dev, &g_r3Mud[0], DXGI_FORMAT_R32_FLOAT, 1, 1, NULL, 0, 512) &&
+        river3_make_tex(dev, &g_r3Mud[1], DXGI_FORMAT_R32_FLOAT, 1, 1, NULL, 0, 512) &&
+        river3_make_tex(dev, &g_r3MudHat, DXGI_FORMAT_R32_FLOAT, 1, 1, NULL, 0, 512);
+    if (!ok)
+    {
+        g_r3MudFailed = 1;
+        for (int i = 0; i < 2; ++i)
+        {
+            gi_release((IUnknown**)&g_r3MudCs[i]);
+        }
+        River3Tex* ts[3] = { &g_r3Mud[0], &g_r3Mud[1], &g_r3MudHat };
+        for (int i = 0; i < 3; ++i)
+        {
+            gi_release((IUnknown**)&ts[i]->s);
+            gi_release((IUnknown**)&ts[i]->u);
+            gi_release((IUnknown**)&ts[i]->t);
+        }
+        log_core("mgsvcs_core: river mud failed (off)");
+        return 0;
+    }
+    g_r3MudReady = 1;
+    g_r3MudWasOn = 0;
+    log_core("mgsvcs_core: river mud ready (512 x 512 x 0.25 m)");
+    return 1;
+}
+
+// After the foam of a river frame (b2 the scene, b8 cRiverSim bound by river3_frame). waves: this frame's wave field (w = activity).
+static void river3_mud_pass(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* waves)
+{
+    if (!g_r3MudWasOn)
+    {
+        const float zero4[4] = { 0, 0, 0, 0 };
+        ctx->ClearUnorderedAccessViewFloat(g_r3Mud[0].u, zero4);
+        ctx->ClearUnorderedAccessViewFloat(g_r3Mud[1].u, zero4);
+        g_r3MudWasOn = 1;
+    }
+    ID3D11ShaderResourceView* n11[11] = {};
+    ID3D11UnorderedAccessView* n1 = NULL;
+    const int prev = g_r3MudCur, next = 1 - g_r3MudCur;
+    {
+        // adv: t2 geom, t6 flow, t7 last frame's mud; u0 the temp
+        ID3D11ShaderResourceView* in[8] = { NULL, NULL, g_r3Geom.s, NULL, NULL, NULL, g_r3Flow.s, g_r3Mud[prev].s };
+        ctx->CSSetShaderResources(0, 8, in);
+        ctx->CSSetUnorderedAccessViews(0, 1, &g_r3MudHat.u, NULL);
+        ctx->CSSetShader(g_r3MudCs[0], NULL, 0);
+        ctx->Dispatch(512 / 8, 512 / 8, 1);
+        ctx->CSSetShaderResources(0, 11, n11);
+        ctx->CSSetUnorderedAccessViews(0, 1, &n1, NULL);
+    }
+    {
+        // fin: t2 geom, t6 flow, t7 last frame's mud, t8 waves (activity), t10 the temp; u0 this frame's mud
+        ID3D11ShaderResourceView* in[11] = { NULL, NULL, g_r3Geom.s, NULL, NULL, NULL, g_r3Flow.s, g_r3Mud[prev].s, waves, NULL, g_r3MudHat.s };
+        ctx->CSSetShaderResources(0, 11, in);
+        ctx->CSSetUnorderedAccessViews(0, 1, &g_r3Mud[next].u, NULL);
+        ctx->CSSetShader(g_r3MudCs[1], NULL, 0);
+        ctx->Dispatch(512 / 8, 512 / 8, 1);
+        ctx->CSSetShaderResources(0, 11, n11);
+        ctx->CSSetUnorderedAccessViews(0, 1, &n1, NULL);
+    }
+    g_r3MudCur = next;
 }

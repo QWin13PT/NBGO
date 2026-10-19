@@ -461,6 +461,8 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "river3_foam_rafts", &g_river3Rafts, 0.0f },
     { "water", "river3_foam_life", &g_river3RaftLife, 0.0f },
     { "water", "river3_foam_size", &g_river3RaftSize, 0.0f },
+    { "water", "river3_mud", &g_river3Mud, 0.0f },
+    { "water", "river3_mud_settle", &g_river3MudSettle, 0.0f },
     { "water", "river3_swirl_dip", &g_river3SwirlDip, 0.0f },
     { "water", "river3_swirl_friction", &g_river3SwirlFriction, 0.0f },
     { "water", "river3_wet", &g_river3Wet, 0.0f },
@@ -814,6 +816,7 @@ static void water_new_layers_off(void)
     g_river3Splash = 0.0f;
     g_river3Swirl = 0.0f;
     g_river3Rafts = 0.0f;
+    g_river3Mud = 0.0f;
     g_river3Wet = 0.0f;
     g_river3Look = 0;
     g_waterUnderwater = 0;
@@ -1949,6 +1952,14 @@ static void menu_draw_ui(void)
                             {
                                 ImGui::SliderFloat("Travelling foam: lasts (s)##water", &g_river3RaftLife, 3.0f, 120.0f, "%.0f");
                                 ImGui::SliderFloat("Travelling foam: patch size##water", &g_river3RaftSize, 0.3f, 3.0f, "%.2f");
+                            }
+                            ImGui::SliderFloat("Mud stirred up when wading##water", &g_river3Mud, 0.0f, 3.0f, "%.2f");
+                            menu_help("Walking, a horse or a vehicle through shallow water stirs silt up from the bed: a brown cloud that "
+                                "hangs round you in calm water and is drawn out into a plume by a current, then settles. More in Africa's "
+                                "muddy rivers than on Afghanistan's gravel. 1 = natural, 0 = off.");
+                            if (g_river3Mud > 0.0f)
+                            {
+                                ImGui::SliderFloat("Mud: settles in (s)##water", &g_river3MudSettle, 5.0f, 120.0f, "%.0f");
                             }
                             ImGui::SliderFloat("Wet banks and rocks##water", &g_river3Wet, 0.0f, 2.0f, "%.2f");
                             menu_help("Ground, rocks and roots above the river are soaked dark and glossy where the water reaches, drying "

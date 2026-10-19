@@ -72,6 +72,15 @@ set EMU_R3_PANO=
 set EMU_TAG=_foxfoam
 "%OUT%\water_emu.exe" %CAP% "%OUT%" >nul
 set EMU_R3_RAFTS=
+REM mud stirred up from the bed (amendment 34), Fox's look and ours
+set EMU_R3_MUD=1
+set EMU_TAG=_foxmud
+"%OUT%\water_emu.exe" %CAP% "%OUT%" >nul
+set EMU_PS_DEFS=%LOOK%
+set EMU_R3_PANO=1
+set EMU_TAG=_lookmud
+"%OUT%\water_emu.exe" %CAP% "%OUT%" >nul
+set EMU_R3_MUD=
 python tests\emu\look_check.py "%OUT%" %CAP% 960 540 captures\results
 set ERR=%ERRORLEVEL%
 popd
