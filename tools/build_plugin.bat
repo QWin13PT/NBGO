@@ -67,6 +67,9 @@ copy /Y "%ROOT%\src\shaders\custom\ground_terrain_vs.hlsl" "%ROOT%\dist\mgsvcs_s
 copy /Y "%ROOT%\src\shaders\custom\ground_grass_vs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\replacements\47d41359f6b415ce-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\replacements\b94d5406d4afc98b-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+REM S2: the rain combine wrappers (the plugin inlines the normal copy above into them before compiling)
+copy /Y "%ROOT%\src\shaders\replacements\d7138b85de8a18b7-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\replacements\ecc2ed5838132f1a-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\replacements\d5e8cbe4ed6207cf-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\replacements\971f77fd83bf5c66-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\replacements\786feb31ca8af0d0-vs_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
@@ -102,6 +105,8 @@ copy /Y "%ROOT%\src\shaders\custom\rt_prep_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\
 copy /Y "%ROOT%\src\shaders\custom\rt_pack_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\rt_view.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\rt_resolve_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\rt_fill_pyr_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\cloud_alpha.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\rt_so_gs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\rt_rad_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\atmo_sky_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul

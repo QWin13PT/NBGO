@@ -86,14 +86,36 @@ static int g_rtWorldRebuild = 10;       // its BLAS is rebuilt every N passes
 static float g_rtLeaf = 1.0f;           // leaf / grass cards block this share of the rays that cross them
 static int g_rtSameFrame = 0;           // trace this frame's rays before the shadow passes (no lag; the GPUs take turns: slower)
 static int g_rtCharCast = 1;            // with same-frame tracing, characters also cast ray sun / lamp shadows
+// The map the player is on (mgsvcs_photolua.h: the game's TppLocation each second): 0 unknown, 1 Afghanistan, 2 Africa,
+// 3 Mother Base; the clouds' cover / base / type depend on it (mgsvcs_clouds.h)
+static volatile LONG g_skyRegion = 0;
+static float g_cloudsCoverTest = -1.0f;   // [clouds] cover_override: >= 0 = this cover everywhere (testing), < 0 = weather x region
+static float g_cloudBaseNow = 1500.0f;    // the clouds' base this frame (m, clouds_run), for the shadow map's plane
+static float g_cloudCoverShown = 0.0f;    // the clouds' cover and wetness as drawn (clouds_run), for the fog's sky light
+// The haze is ours ([clouds] own_haze, on): while our clouds draw, the fog takes its sky light from our clouds over the clear
+// physical sky (cloud_march_cs [3] x atmo_sky_cs [28]), the game's own fog is not kept and does not take over in bad weather
+// (human 2026-10-19: "the game changes the haze colour based on weather, but our cloud system should dictate that")
+static int g_cloudsOwnHaze = 1;
+static DWORD g_cloudsHazeTick = 0;                 // last frame our clouds drew with own_haze on
+static ID3D11ShaderResourceView* g_cloudAmbShared = NULL;   // the clouds' ambient buffer (mgsvcs_clouds.h), [3] the ratio
+static inline int clouds_own_haze(void)
+{
+    return g_cloudsOwnHaze && g_cloudsHazeTick != 0 && GetTickCount() - g_cloudsHazeTick < 1000 && g_cloudAmbShared != NULL;
+}
+static float g_cloudWetShown = 0.0f;
+static int g_sunDistantCopy = 1;        // [lighting] distant_sun: our copy of Fox's distant sun too (S5: cloud shadows past the cascades)
+static int g_atmoTrueSun = 1;           // [lighting] true_sun: our sky, anchor and clouds use the visible sky's sun (not Fox's clamped light)
+static int g_cloudsSunLevel = 0;        // [lighting] cloud_sun_level: clouds lit by the ground's sun (pi x S1 anchor), not matched to Fox's sky
+static int g_rtFillNearest = 1;         // pixels without a ray result (turn edges) take the nearest rays' correction ([lighting] rt_fill_nearest)
 static int g_rtDenoise = 0;
 
 // Atmosphere state (ADR-0030 extended, mgsvcs_atmo.h): one description of the air per frame from the game's weather.
 struct AtmoState
 {
     int known;          // the weather struct was readable this frame
-    int weather[3];     // current, transition, target (0 clear, 1 cloudy, 2 rain, 3 sandstorm, 4 fog, 5 pouring)
-    float blend;        // 0..1 from current to target
+    int weather[3];     // from, requested, to (0 clear, 1 cloudy, 2 rain, 3 sandstorm, 4 fog, 5 pouring): Fox's current (+0x10),
+                        // requested (+0x18, asked for but not fading yet; log only) and next (+0x14, the one being faded to)
+    float blend;        // 0..1 from weather[0] to weather[2] (Fox's fade, +0x1C)
     float todHours;     // time of day, hours (-1 unknown)
     float diffuse;      // d: 0 clear .. 1 fully diffuse
     float cone;         // ray sun cone half angle (radians)
@@ -118,16 +140,21 @@ struct AtmoWx
     float overcast;    // how much the sky copy hands back to Fox's own overcast sky (ADR-0044 A3)
     float fogGround;   // ground fog of the volumetric fog (x 1e-3 / m)
     float fogHeight;   // its height (m)
-    float cloud[5];    // volumetric clouds: coverage, type (0 stratus .. 1 cumulonimbus), wetness (rain darkness), cirrus, base (m)
+    // Fox's "cloudy" weather is an overcast sky (its sky switches to the grey set, overcast flattening 1: world_state_research 1.3),
+    // so our cloudy row is a deck with breaks, not broken cumulus (human 2026-10-19: "the sky changes colors instead of just
+    // being filled with clouds"). Clear = a few small fair-weather cumulus and little cirrus (human 2026-10-19: "clear sky has
+    // 0 to small clouds", the cirrus streaks read as "big lines"); the cover then rises through cloudy (deck) to rain.
+    float cloud[7];    // volumetric clouds: coverage, type (0 stratus .. 1 cumulonimbus), wetness (rain darkness), cirrus, base (m),
+                       // mid-level sheet amount and altitude (m) ([clouds] formation)
 };
 static AtmoWx g_atmoWx[kAtmoWxCount] = {
-    //  d      haze   overc  fog    fog h     cover  type   wet    cirrus base
-    { 0.0f,  1.0f,  0.0f,  0.0f,  50.0f, { 0.32f, 0.55f, 0.00f, 0.70f, 1500.0f } },   // 0 clear
-    { 0.55f, 2.0f,  0.6f,  0.3f,  60.0f, { 0.62f, 0.65f, 0.25f, 0.40f, 1400.0f } },   // 1 cloudy
-    { 0.85f, 3.0f,  1.0f,  2.0f,  40.0f, { 0.97f, 0.40f, 0.90f, 0.00f, 900.0f } },    // 2 rain
-    { 0.9f,  8.0f,  0.7f,  10.0f, 80.0f, { 0.35f, 0.45f, 0.00f, 0.30f, 1800.0f } },   // 3 sandstorm
-    { 0.8f,  12.0f, 1.0f,  20.0f, 40.0f, { 0.75f, 0.15f, 0.30f, 0.00f, 500.0f } },    // 4 fog
-    { 0.9f,  4.0f,  1.0f,  3.0f,  40.0f, { 1.00f, 0.60f, 1.00f, 0.00f, 700.0f } },    // 5 pouring (new)
+    //  d      haze   overc  fog    fog h     cover  type   wet    cirrus base     sheet  sheet alt
+    { 0.0f,  1.0f,  0.0f,  0.0f,  50.0f, { 0.12f, 0.45f, 0.00f, 0.15f, 1600.0f, 0.05f, 6000.0f } },   // 0 clear
+    { 0.55f, 2.0f,  0.6f,  0.3f,  60.0f, { 0.90f, 0.45f, 0.35f, 0.10f, 1100.0f, 0.70f, 4800.0f } },   // 1 cloudy
+    { 0.85f, 3.0f,  1.0f,  2.0f,  40.0f, { 0.97f, 0.40f, 0.90f, 0.00f, 900.0f, 0.45f, 4200.0f } },    // 2 rain
+    { 0.9f,  8.0f,  0.7f,  10.0f, 80.0f, { 0.10f, 0.40f, 0.00f, 0.20f, 1800.0f, 0.05f, 6000.0f } },   // 3 sandstorm
+    { 0.8f,  12.0f, 1.0f,  20.0f, 40.0f, { 0.75f, 0.15f, 0.30f, 0.00f, 500.0f, 0.00f, 5000.0f } },    // 4 fog
+    { 0.9f,  4.0f,  1.0f,  3.0f,  40.0f, { 1.00f, 0.60f, 1.00f, 0.00f, 700.0f, 0.45f, 4200.0f } },    // 5 pouring (new)
 };
 
 static inline int atmo_wx_ok(int id)
@@ -151,6 +178,12 @@ struct AtmoFox
     float lightDir[4];    // state [0]: world direction of the light the sun pass draws (sun by day, moon by night), w = valid
     float lightRaw[4];    // state [17]: cPSLight[1].rgb (Fox light units, before exposure), w = cPSScene[23].z (exposure)
     float fog[16];        // state [18..21]: cPSScene[24..27] (fogParam x3, fog colour) of the ambient pass's scene constants
+    float anchor[4];      // state [22]: S1 brightness anchor (held, now, updated this frame, valid)
+    float m3[4];          // state [23]: sky share of the light on open ground (Fox-matched sky, physical sky, ratio, valid)
+    float cal[4];         // state [24]: physical sky calibration to Fox's at clear high sun (held, now, correction in use, valid)
+    float useSun[4];      // state [25]: the sun the model is lit by (w 2 = the visible sky's sun, 1 = Fox's light)
+    float skySun[4];      // state [26]: the visible sky's sun (Fox's sky draw), w = valid
+    float kPair[4];       // state [27]: anchor against Fox's light / against the visible sun, light height, sky sun height (sin)
     DWORD tick;           // last readback that carried them (0 = never)
 };
 static AtmoFox g_atmoFox = {};
@@ -159,7 +192,7 @@ static float g_atmoSoftMax = 6.0f;                                         // sh
 static float g_atmoFadeMax = 0.6f;                                         // shadow strength lost at d = 1
 // stage 3: the Hillaire sky model (atmo_sky_cs.hlsl), matched to Fox's sky map level
 static int g_atmoSkyOn = 1;                                                // compute the model sky every frame
-static int g_atmoSkyLight = 0;                                             // sky light (voxel band, rays) reads the model sky
+static int g_atmoSkyLight = 1;                                             // sky light (voxel band, rays) reads the model sky
 static int g_atmoSkyView = 0;                                              // comparison discs (model | Fox) over the image
 // (haze per weather: g_atmoWx[].haze)
 // ADR-0044 A3 (human 2026-10-16: "fix the rain sky"): the model sky has no clouds, so under overcast the physical sky drew a
@@ -184,6 +217,20 @@ static float g_atmoFogLamps = 1.0f;                                        // la
 static float g_atmoFogSky = 1.0f;                                          // the sky lights the fog
 static float g_atmoFogStrength = 1.0f;                                     // overall
 static float g_atmoFoxFogKeep = 0.2f;                                      // how much of Fox's own fog stays (1 = all of it)
+// Fog hand-back (Lighting v1, after S2 put our fog into rain): our fog's air has no clouds yet (S3-S6), so in bad weather it
+// stays clear-sky blue and bright where Fox's is grey (S2 test 2026-10-18). Like the sky (sky_overcast), it gives way to Fox's
+// own fog by the weather's overcast amount: ours x (1 - overcast), Fox's kept share -> 1. Clear weather: unchanged.
+static int g_atmoFogOvercast = 1;                                          // [lighting] fog_overcast
+static inline int clouds_own_haze(void);
+static inline float atmo_fog_overcast(void)
+{
+    if (!g_atmoFogOvercast || !g_atmo.known || clouds_own_haze())   // our clouds own the haze: no hand-back to Fox's fog
+    {
+        return 0.0f;
+    }
+    const float ov = atmo_wx_mix(g_atmo, &AtmoWx::overcast);
+    return ov < 0.0f ? 0.0f : (ov > 1.0f ? 1.0f : ov);
+}
 static float g_atmoFogEye = 1.7f;                                          // eye height above the ground (m)
 static float g_atmoFogG = 0.7f;                                            // forward scattering of the haze (glow toward the sun)
 static DWORD g_atmoFogTick = 0;
@@ -191,6 +238,10 @@ static DWORD g_atmoFogTick = 0;
 static float g_atmoTakeover = 0.0f;     // ambient: 0 = Fox's ambient reshaped by the rays, 1 = ours (ray bounce + physical sky)
 static float g_atmoBalance = 0.0f;      // sky level: 0 = matched to Fox's sky, 1 = from the sun's real strength (physical)
 static float g_atmoPhysMul = 1.0f;      // correction on the physical sky level (calibration)
+// S1 brightness anchor (ADR-0044 A2): the physical sky level from Fox's sun as measured on clear days and held through other
+// weather (Fox dims its own sun ~10x in rain), instead of this frame's sun, and calibrated so the physical sky equals Fox's at
+// clear high sun (held, day and night). Developer tools; off = the live value and correction 1 (as before).
+static int g_atmoAnchorHold = 1;        // [lighting] sun_anchor_hold
 static DWORD g_atmoDomeTick = 0;                                           // last time our sky dome was drawn
 static DWORD g_atmoSkyTick = 0;                                            // last frame the model sky was computed
 static float g_atmoGain[4] = { 0.0f, 0.0f, 0.0f, 0.0f };                   // read back for the menu (not needed by the GPU)
@@ -216,8 +267,10 @@ static const char* atmo_weather_name(int id)
              // edge-aware denoiser on the ray results (per frame, no history)
 static int g_rtLamp = 0;                // ray-traced lamp shadows (lamps Fox draws without a shadow map: our lamp PS)
 static int g_rtLampRays = 2;            // shadow rays per lamp, for the 4 strongest lamps of each pixel
+static float g_rtSkyHandBack = 0.0f;   // S3: last share of Fox's sky map in the ray sky light (menu readout)
 static DWORD g_rtResolveTick = 0;      // last time the ray light was applied (menu status)
 static int g_rtFailed = 0;
+static int g_rtPyrLevels = 0;          // levels of the ray hole-fill pyramid (mgsvcs_rt.h; 0 = not built: menu status)
 static char g_rtStatus[256] = "off";
 
 static inline int lm_unified(void)
@@ -354,6 +407,34 @@ static int lm_parse_key(const char* section, const char* line, const char* eq)
     {
         g_atmoSkyOvercast = atoi(eq + 1) != 0 ? 1 : 0;
     }
+    else if (strstr(line, "sun_anchor_hold"))
+    {
+        g_atmoAnchorHold = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "fog_overcast"))
+    {
+        g_atmoFogOvercast = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "distant_sun"))
+    {
+        g_sunDistantCopy = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "true_sun"))
+    {
+        g_atmoTrueSun = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "cloud_sun_level"))
+    {
+        g_cloudsSunLevel = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "sky_light"))
+    {
+        g_atmoSkyLight = atoi(eq + 1) != 0 ? 1 : 0;   // S3
+    }
+    else if (strstr(line, "rt_fill_nearest"))
+    {
+        g_rtFillNearest = atoi(eq + 1) != 0 ? 1 : 0;
+    }
     else if (strstr(line, "interior_lift_max"))   // the longer interior_lift_* keys before interior_lift
     {
         g_lmLiftMax = (float)atof(eq + 1);
@@ -411,6 +492,9 @@ static void lm_safe_defaults(void)
     g_rtDenoise = 0;
     g_rtLeaf = 1.0f;
     g_rtSameFrame = 0;
+    g_rtFillNearest = 0;
+    g_atmoTrueSun = 0;
+    g_cloudsSunLevel = 0;
     g_rtRays = 8;
     g_rtLight = 1;
     g_atmoOn = 0;
@@ -422,5 +506,7 @@ static void lm_safe_defaults(void)
     g_atmoTakeover = 0.0f;
     g_atmoBalance = 0.0f;
     g_atmoPhysMul = 1.0f;
+    g_atmoAnchorHold = 0;
+    g_atmoFogOvercast = 0;
     g_lmInteriorLift = 0;   // ADR-0044 A2 step 3: until its A/B verdict
 }

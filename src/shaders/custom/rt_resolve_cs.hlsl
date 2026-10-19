@@ -20,7 +20,8 @@
 // t0 depth, t1 Fox G-buffer normal, t2 near-field B raw (H, T), t3 near-field R raw (R, fade), t4 ray result (bent normal
 // octahedral xy, sky visibility z (-1 = sky), sun visibility w), t5 the ray pass's positions (world - E_rt, distance), t9 Fox's sky map; s0 linear clamp;
 // b2 cPSScene, b10 Fox's sky object (sky map rect), b12 (E_rt xyz, w 1 = ray result valid; x reach of the ray light (m),
-// y sky map valid, zw unused), b13 sizes (x,y half res, z,w full res). u0 = B out, u1 = R out (the blur reads these).
+// y sky map valid, zw unused), b13 sizes (x,y half res, z,w full res). u0 = B out, u1 = R out (the blur reads these);
+// u2 = the fill pyramid's mip 0 (g_rtP2.z, rt_fill_pyr_cs.hlsl).
 
 cbuffer cPSScene : register(b2)
 {
@@ -35,7 +36,9 @@ cbuffer cMgsvcsRtResolve : register(b12)
     float4 g_rtE;
     float4 g_rtP;   // x reach (m), y sky map valid, z sky light from the model, w physical takeover (0 = Fox's ambient reshaped,
                     // 1 = ambient = our bounce + the physical sky through the rays; Fox's ambient only where there is no data)
-    float4 g_rtP2;  // x 1 = stand-alone (no near-field inputs, ADR-0044 B1), yzw unused
+    float4 g_rtP2;  // x 1 = stand-alone (no near-field inputs, ADR-0044 B1), y S3: share of Fox's sky map in bad weather (our
+                    // sky has no clouds yet: it gives way by the weather's overcast amount, as the visible sky does),
+                    // z 1 = hole fill from the nearest rays (u2 = the fill pyramid's mip 0), w unused
 };
 cbuffer cMgsvcsGi : register(b13)
 {
@@ -54,6 +57,7 @@ Texture2D<float4> g_foxAmb : register(t6);   // Fox's ambient light (the light b
 SamplerState g_lin : register(s0);
 RWTexture2D<float4> g_outB : register(u0);
 RWTexture2D<float4> g_outR : register(u1);
+RWTexture2D<float4> g_outPyr : register(u2);   // g_rtP2.z: the fill pyramid's mip 0 (C x w, w)
 
 float2 Unpack2(uint v)
 {
@@ -89,10 +93,22 @@ float3 FoxSky(float3 d)
     return g_skyMap.SampleLevel(g_lin, uv, 0).xyz;
 }
 
-// The sky light for world direction d: the matched model sky (ADR-0030 extended, g_rtP.z) or Fox's sky map.
+// The sky light for world direction d: the matched model sky (ADR-0030 extended, g_rtP.z; S3 of Lighting v1) or Fox's sky map.
+// S3: in bad weather the model (clear air only, until the clouds reach the sky light in S6) blends toward Fox's sky map, which
+// carries Fox's overcast, by g_rtP2.y; the sky the scene is lit by stays the sky that is drawn.
 float3 SkyLight(float3 d)
 {
-    return g_rtP.z > 0.5 ? AtmoSkyMatched(g_atmo, d) : FoxSky(d);
+    float3 sky;
+    if (g_rtP.z > 0.5)
+    {
+        float3 ours = AtmoSkyMatched(g_atmo, d);
+        sky = (g_rtP.y > 0.5 && g_rtP2.y > 0.0) ? lerp(ours, FoxSky(d), saturate(g_rtP2.y)) : ours;
+    }
+    else
+    {
+        sky = FoxSky(d);
+    }
+    return sky;
 }
 
 [numthreads(8, 8, 1)]
@@ -105,6 +121,7 @@ void main(uint3 id : SV_DispatchThreadID)
     const bool alone = g_rtP2.x > 0.5;
     float4 B = alone ? float4(0.0, 0.0, 0.0, 1.0) : g_nfB[id.xy];
     float4 R = alone ? float4(1.0, 1.0, 1.0, 0.0) : g_nfR[id.xy];
+    float4 pyr0 = float4(0.0, 0.0, 0.0, 0.0);   // the fill pyramid's mip 0: empty unless a ray result belongs here
     int2 px = clamp(int2(id.xy) * 2 + 1, int2(0, 0), int2(g_size.zw) - 1);
     float d = g_depth.Load(int3(px, 0));
     if (d > 0.0 && g_rtE.w > 0.5)
@@ -210,9 +227,51 @@ void main(uint3 id : SV_DispatchThreadID)
             float3 Rt = R.rgb * open / max(fox, foxLevel * 0.02);
             R.rgb = clamp(lerp(R.rgb, Rt, tk), 0.0, 8.0);
         }
+        // The sky model's guess for this pixel: our sky / Fox's sky at the normal (Fox's ambient re-coloured to our sky, Fox's own
+        // shadowing kept); 1 with S3 off. Relative, not an absolute floor: at night Fox's sky map is below the 1e-3 the day used,
+        // which left the night edge on Fox's ambient again (human 2026-10-18); only a truly black sky (moonless, or no map) keeps
+        // Fox's.
+        float3 Rm = float3(1.0, 1.0, 1.0);
+        if (alone && sky && g_rtP.z > 0.5 && dot(open, 1.0) > 1e-9)
+        {
+            Rm = clamp(SkyLight(N) / max(open, 1e-9), 0.1, 10.0);
+        }
+        const float fadeHere = saturate((g_rtP.x - dist) / max(g_rtP.x * 0.25, 1.0));
+        if (g_rtP2.z > 0.5)
+        {
+            // Hole fill from the nearest rays (one rule for every light): a pixel with a ray result stores what the rays found
+            // beyond the guess, C = R / Rm (shelter, bounce), in the fill pyramid; a pixel without one is marked with a negative
+            // fade and gets Rm x the nearest pixels' C in the blur (voxel_nf_blur_cs.hlsl FILL_PYRAMID), at any distance. The
+            // guess alone (below) held at noon and at night but not at dusk, where the bounce outweighs the sky (human
+            // 2026-10-18): what it lacks is in C, which the rays measured in this very light.
+            if (rayDone)
+            {
+                pyr0 = float4(clamp(R.rgb / Rm, 0.0, 16.0), 1.0);
+            }
+            else if (alone)
+            {
+                R = float4(Rm, -fadeHere);
+            }
+        }
+        else
+        {
+            // (the switch off) S3 (our sky as the sky light): a pixel that comes from outside the last ray frame (the strip a fast
+            // turn uncovers) has no ray result and no neighbour with one for the hole fill, so it showed Fox's ambient = an "S3
+            // off" border while turning (human 2026-10-18). There, the guess, with the ray light's distance fade, so it lands
+            // where the rays' result is. Holes inside the frame keep the neighbour fill; S3 off: unchanged.
+            const bool offWindow = any(c0 < int2(-1, -1)) || any(c0 > int2(g_size.xy));
+            if (!rayDone && alone && sky && g_rtP.z > 0.5 && offWindow)
+            {
+                R = float4(Rm, fadeHere);
+            }
+        }
     }
     B = all(B == B) && all(abs(B) < 1e4) ? B : float4(0.0, 0.0, 0.0, 1.0);
     R = all(R == R) && all(abs(R) < 1e4) ? R : float4(1.0, 1.0, 1.0, 0.0);
     g_outB[id.xy] = B;
     g_outR[id.xy] = R;
+    if (g_rtP2.z > 0.5)
+    {
+        g_outPyr[id.xy] = all(pyr0 == pyr0) ? pyr0 : float4(0.0, 0.0, 0.0, 0.0);
+    }
 }

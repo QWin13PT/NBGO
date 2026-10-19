@@ -26,8 +26,39 @@ static const char kPhLuaChunk[] =
     "local want, state = MgsvCsPhotoWant, MgsvCsPhotoState\n"
     "local M = {}\n"
     "local paused = false\n"
+    // the map for the clouds (mgsvcs_clouds.h): asked once a second, the game's own TppLocation tests, all pcall-protected
+    "local rgn, rgnN = 0, 0\n"
+    "local function regionNow()\n"
+    "  local L = rawget(_G, 'TppLocation')\n"
+    "  if type(L) == 'table' then\n"
+    "    local function is(n) local f = L[n] if type(f) ~= 'function' then return false end local ok, r = pcall(f) return ok and r == true end\n"
+    "    if is('IsAfghan') then return 1 elseif is('IsMiddleAfrica') then return 2 elseif is('IsMotherBase') or is('IsMBQF') then return 3 end\n"
+    "  end\n"
+    // second path: the location code against TppDefine.LOCATION_ID (names, not numbers)
+    "  local V, D = rawget(_G, 'vars'), rawget(_G, 'TppDefine')\n"
+    "  local lc = nil\n"
+    "  pcall(function() lc = V.locationCode end)\n"
+    "  local ids = nil\n"
+    "  pcall(function() ids = D.LOCATION_ID end)\n"
+    "  if lc ~= nil and type(ids) == 'table' then\n"
+    "    if lc == ids.AFGH then return 1 elseif lc == ids.MAFR then return 2 elseif lc == ids.MTBS or lc == ids.MBQF then return 3 end\n"
+    "  end\n"
+    "  if type(L) ~= 'table' then return 4 end\n"
+    "  return 0\n"
+    "end\n"
+    "local function region()\n"
+    "  rgnN = rgnN - 1\n"
+    "  if rgnN > 0 then return rgn end\n"
+    "  rgnN = 60\n"
+    "  local ok, r = pcall(regionNow)\n"
+    "  rgn = ok and r or 0\n"
+    "  return rgn\n"
+    "end\n"
+    // also after every script load (mgsvcs_photolua.h photo_lua_after_load): the update above only runs from the next mission
+    // start / checkpoint load, the loads of a new map come before that
+    "rawset(_G, 'MgsvCsRegionPoll', function() local ok, r = pcall(regionNow) local lc = -1 pcall(function() lc = vars.locationCode end) if ok then MgsvCsRegionSet(r, lc) else MgsvCsRegionSet(5, lc) end end)\n"
     "local function step()\n"
-    "  local w = want()\n"
+    "  local w = want(region())\n"
     "  if w == 1 and not paused then\n"
     "    TppPause.RegisterPause('MgsvCsPhoto')\n"
     "    TppGameStatus.Set('MgsvCsPhoto', 'S_DISABLE_PLAYER_PAD')\n"
@@ -68,6 +99,18 @@ static const char kPhLuaChunk[] =
 static int ph_lua_want_cf(lua_State* L)
 {
     g_phLuaTick = GetTickCount();
+    if (g_hlType(L, 1) == kHlTNumber)
+    {
+        // MgsvCsPhotoWant(region): the map for the clouds (0 unknown, 1 Afghanistan, 2 Africa, 3 Mother Base)
+        const LONG r = (LONG)g_hlTonumber(L, 1);
+        if (InterlockedExchange(&g_skyRegion, r) != r)
+        {
+            static const char* const kName[4] = { "unknown", "Afghanistan", "Africa", "Mother Base" };
+            char line[96];
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: region for the clouds: %s", kName[r >= 0 && r < 4 ? r : 0]);
+            log_core(line);
+        }
+    }
     g_hlPushnumber(L, g_photoActive && g_phPauseWant ? 1.0 : 0.0);
     return 1;
 }
@@ -93,6 +136,30 @@ static int ph_lua_state_cf(lua_State* L)
     return 0;
 }
 
+// MgsvCsRegionSet(region): the map for the clouds (0 unknown, 1 Afghanistan, 2 Africa, 3 Mother Base), logged when it changes
+static int ph_lua_region_cf(lua_State* L)
+{
+    if (g_hlType(L, 1) == kHlTNumber)
+    {
+        // 4 = no TppLocation table yet, 5 = the query failed: logged, used as unknown
+        const LONG raw = (LONG)g_hlTonumber(L, 1);
+        const LONG r = raw >= 1 && raw <= 3 ? raw : 0;
+        static volatile LONG s_lastRaw = -100;
+        const double lc = g_hlType(L, 2) == kHlTNumber ? g_hlTonumber(L, 2) : -1.0;
+        InterlockedExchange(&g_skyRegion, r);
+        if (InterlockedExchange(&s_lastRaw, raw) != raw)
+        {
+            static const char* const kName[6] = { "unknown", "Afghanistan", "Africa", "Mother Base", "unknown (no TppLocation yet)",
+                "unknown (query failed)" };
+            char line[128];
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: region for the clouds: %s (vars.locationCode %.0f)",
+                kName[raw >= 0 && raw < 6 ? raw : 0], lc);
+            log_core(line);
+        }
+    }
+    return 0;
+}
+
 // Runs under lua_pcall. Returns MgsvCsPhotoEnsure()'s code (number) or a load error (string).
 static int ph_lua_inject_cf(lua_State* L)
 {
@@ -115,6 +182,9 @@ static int ph_lua_inject_cf(lua_State* L)
         g_hlRawset(L, g);
         g_hlPushstring(L, "MgsvCsPhotoState");
         g_hlPushcclosure(L, ph_lua_state_cf, 0);
+        g_hlRawset(L, g);
+        g_hlPushstring(L, "MgsvCsRegionSet");
+        g_hlPushcclosure(L, ph_lua_region_cf, 0);
         g_hlRawset(L, g);
         if (g_hlLoadbuffer(L, kPhLuaChunk, sizeof(kPhLuaChunk) - 1, "=mgsvcs_photolua") != 0)
         {
@@ -154,6 +224,17 @@ static void photo_lua_after_load(lua_State* L)
                  "start / checkpoint load");
     }
     g_hlSettop(L, top);
+    {
+        // the map for the clouds, after every script load (a new map loads many): MgsvCsRegionPoll from the chunk
+        g_hlPushvalue(L, kHlGlobalsIndex);
+        const int g = hl_gettop(L);
+        hl_rawget_global(L, g, "MgsvCsRegionPoll");
+        if (g_hlType(L, -1) == kHlTFunction)
+        {
+            g_hlPcall(L, 0, 0, 0);
+        }
+        g_hlSettop(L, top);
+    }
 }
 
 // The panel: is the module's OnUpdate running (called within the last 1.5 s)?

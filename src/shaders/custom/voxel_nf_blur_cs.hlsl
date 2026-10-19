@@ -3,6 +3,10 @@
 // FILL_HOLES (ADR-0044 B1, the ray-traced GI on its own, rt_resolve_cs.hlsl): every sample is also weighted by its R.a (fade =
 // "a ray result belongs to this pixel"), so pixels without one (fast turns, moving things) take their valid neighbours' light
 // instead of passing Fox's ambient through; with no valid neighbour they stay neutral (Fox's ambient).
+// FILL_PYRAMID (with FILL_HOLES; rt_resolve_cs.hlsl g_rtP2.z): the resolve marks a pixel without a ray result with a negative
+// fade and its sky model's guess Rm in rgb. With no valid neighbour in the 5 x 5 it takes Rm x the nearest pixels' C (ray
+// result / their guess) from the fill pyramid (t4, rt_fill_pyr_cs.hlsl; s0 linear), read from fine to coarse, so any hole,
+// however wide (the strip of a fast turn), gets what the rays found nearby in this light; no rays anywhere: the guess alone.
 // t0 depth, t1 Fox G-buffer normal, t2 raw B (H, T), t3 raw R (ratio, fade); u0 blurred B, u1 blurred R; b2 cPSScene, b13 sizes.
 cbuffer cPSScene : register(b2)
 {
@@ -19,6 +23,34 @@ Texture2D g_inB : register(t2);
 Texture2D g_inR : register(t3);
 RWTexture2D<float4> g_outB : register(u0);
 RWTexture2D<float4> g_outR : register(u1);
+#ifdef FILL_PYRAMID
+Texture2D<float4> g_pyr : register(t4);
+SamplerState g_lin : register(s0);
+
+// the nearest rays' C at this pixel: each level's mean C (premultiplied by coverage) composited front to back, finest first
+float3 PyrC(int2 hp, int2 hs)
+{
+    uint w;
+    uint h;
+    uint levels;
+    g_pyr.GetDimensions(0, w, h, levels);
+    float2 uv = (float2(hp) + 0.5) / float2(hs);
+    float3 c = 0.0;
+    float a = 0.0;
+    [loop]
+    for (uint l = 1; l < levels && a < 0.99; ++l)
+    {
+        float4 v = g_pyr.SampleLevel(g_lin, uv, (float)l);
+        if (v.a > 1e-5)
+        {
+            float k = (1.0 - a) * saturate(v.a * 4.0);
+            c += k * v.rgb / v.a;
+            a += k;
+        }
+    }
+    return a > 1e-4 ? c / a : float3(1.0, 1.0, 1.0);
+}
+#endif
 
 float ViewZ(float d)
 {
@@ -79,7 +111,12 @@ void main(uint3 id : SV_DispatchThreadID)
                 wsum += w;
             }
         }
-#ifdef FILL_HOLES
+#ifdef FILL_PYRAMID
+        if (wsum <= 1e-4 && r.a < 0.0)
+        {
+            r = float4(clamp(r.rgb * PyrC(int2(id.xy), hs), 0.0, 8.0), -r.a);   // 8: the resolve's own limit
+        }
+#elif defined(FILL_HOLES)
         if (wsum <= 1e-4 && saturate(r.a) <= 0.0)
         {
             // no valid neighbour on the same surface (a moving character, the edge of a fast turn): the light ratio of what is
@@ -122,6 +159,9 @@ void main(uint3 id : SV_DispatchThreadID)
             r = sr / wsum;
         }
     }
+#ifdef FILL_PYRAMID
+    r.a = abs(r.a);   // a hole marker that got no fill (no depth) leaves as its plain fade
+#endif
     g_outB[id.xy] = b;
     g_outR[id.xy] = r;
 }

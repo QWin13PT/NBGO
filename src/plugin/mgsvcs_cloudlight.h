@@ -78,7 +78,8 @@ static void cloudlight_shadow_run(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneC
     map[0] = floorf((eye[0] - kClShadowSize * 0.5f) / kClShadowSnap) * kClShadowSnap;
     map[1] = floorf((eye[2] - kClShadowSize * 0.5f) / kClShadowSnap) * kClShadowSnap;
     map[2] = kClShadowSize;
-    map[3] = floorf((wx[4] + g_cloudsBase) / 10.0f + 0.5f) * 10.0f;   // the clouds' base (clouds_run: g_cLayer.x)
+    map[3] = floorf(g_cloudBaseNow / 10.0f + 0.5f) * 10.0f;   // the clouds' base as clouds_run set it (weather + region + offset)
+    (void)wx;
     ctx->UpdateSubresource(g_clShadowCb, 0, NULL, map, 0, 0);
 
     ID3D11ComputeShader* oldCs = NULL;

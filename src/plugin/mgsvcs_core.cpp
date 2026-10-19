@@ -69,6 +69,7 @@ static int atmo_fog_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* dept
 static ID3D11ShaderResourceView* g_atmoFogSrvPub = NULL;   // = g_atmoFogSrv once created (mgsvcs_atmo.h)
 static void rt_before_execute(ID3D11DeviceContext* ctx, ID3D11CommandList* list);
 static void rt_after_execute_list(ID3D11DeviceContext* ctx, ID3D11CommandList* list);
+static ID3D11ShaderResourceView* rt_fill_pyramid(ID3D11DeviceContext* ctx);
 static void rt_on_finish(ID3D11DeviceContext* ctx, ID3D11CommandList* list);
 static void rt_after_blit(ID3D11DeviceContext* ctx);
 static int rt_resolve(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth, ID3D11ShaderResourceView* normal,
@@ -464,6 +465,24 @@ static volatile int g_giNeedClear = 0;       // new GI targets: clear before fir
 static volatile int g_csSunFresh = 0;       // contact-shadow redirect produced this frame's sun-only light
 static ID3D11PixelShader* g_toneOrigPs = NULL;
 static ID3D11PixelShader* g_toneAltPs = NULL;
+// S2 (ADR-0044 amendment 2026-10-17 (2)): Fox's RAIN lighting combine DR_TonemapRainFilter_ps [0] and its _NoIR variant [1],
+// and our copies of them (src/shaders/replacements/<hash>-ps_replace.hlsl: the normal combine copy + Fox's rain sheen, checked
+// against Fox's DXBC by tests/emu/run_rain_emu.bat), swapped in exactly like the normal combine, so our layers stay on in rain.
+static ID3D11PixelShader* g_rainOrigPs[2] = { NULL, NULL };
+static ID3D11PixelShader* g_rainAltPs[2] = { NULL, NULL };
+static ID3D11PixelShader* g_rainDebugPs[2] = { NULL, NULL };
+static ID3D11PixelShader* g_rainGiPs[2] = { NULL, NULL };
+static int g_rainCopy = 1;           // [tonemap] rain_copy: start with our rain copies (1) or Fox's (0); the copies always
+                                     // compile when Fox creates its rain combine, so the menu switch works either way (a
+                                     // deploy resets this key: S2 test 2026-10-18 ran without it)
+static int g_rainCompiled = 0;       // bit per variant [0] / [1] that compiled
+static int g_rainBindLogged = 0;
+// Fox's lighting combine as this draw's pixel shader: the normal one, or (S2 on) the rain one. The draw handlers that feed our
+// combine copy (b12 settings, GI / shafts / caustics) key on this.
+static inline int fox_combine_ps(ID3D11PixelShader* ps)
+{
+    return ps != NULL && (ps == g_toneOrigPs || (g_rainCopy && (ps == g_rainOrigPs[0] || ps == g_rainOrigPs[1])));
+}
 static ID3D11Device* g_toneDevice = NULL;
 static int g_toneBindLogged = 0;
 static int g_bloomCapturedLogged = 0;
@@ -1803,6 +1822,7 @@ static void record_pixel_shader(const void* bytecode, SIZE_T length)
 //   3 shadow        binds anything whose name contains "shadow"
 //   4 light buffer  binds a name containing "LightDiffuse"/"LightSpecular" (e.g. a CS UAV)
 static const uint64_t kLightCombinePsHash = 0xb94d5406d4afc98bull;
+static const uint64_t kRainCombinePsHash[2] = { 0xd7138b85de8a18b7ull, 0xecc2ed5838132f1aull };   // S2: rain, rain _NoIR
 static const size_t kMaxAsmDumps = 192;
 static uint64_t g_asmDumped[kMaxAsmDumps];
 static size_t g_asmDumpedCount = 0;
@@ -2468,7 +2488,15 @@ static void gi_prepare(ID3D11Device* device);
 static void gi_on_sun_created(ID3D11PixelShader* ps, uint64_t hash);
 static ID3D11PixelShader* g_toneGiPs = NULL;   // our combine copy + screen-space indirect light (t14)
 
+static ID3D11PixelShader* tone_compile_named(ID3D11Device* device, const char* src, const char* name, int debug, int gi);
+
 static ID3D11PixelShader* tone_compile(ID3D11Device* device, const char* src, int debug, int gi)
+{
+    return tone_compile_named(device, src, "mgsvcs_shaders\\b94d5406d4afc98b-ps_replace.hlsl", debug, gi);
+}
+
+// name: the source's path (its folder resolves the includes; the rain copies include the normal copy)
+static ID3D11PixelShader* tone_compile_named(ID3D11Device* device, const char* src, const char* name, int debug, int gi)
 {
     ID3DBlob* blob = NULL;
     ID3DBlob* err = NULL;
@@ -2494,7 +2522,7 @@ static ID3D11PixelShader* tone_compile(ID3D11Device* device, const char* src, in
     macros[4].Name = NULL;
     macros[4].Definition = NULL;
     // Source name with its folder + the standard include handler: the GI variant includes water_caustics.hlsli.
-    if (FAILED(sc_D3DCompile(src, strlen(src), "mgsvcs_shaders\\b94d5406d4afc98b-ps_replace.hlsl", macros,
+    if (FAILED(sc_D3DCompile(src, strlen(src), name, macros,
             D3D_COMPILE_STANDARD_FILE_INCLUDE, "main",
             "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err)))
     {
@@ -2568,6 +2596,75 @@ static ID3D11PixelShader* tone_ps_for_device(ID3D11Device* device)
     return g_toneAltPs;
 }
 
+// S2: our copies of rain combine ri (0 rain, 1 _NoIR), compiled when Fox creates it, with the normal copy's variants
+// (plain, debug view, GI / extras when armed).
+static void rain_ps_compile(ID3D11Device* device, int ri)
+{
+    char path[96];
+    char line[200];
+    _snprintf_s(path, sizeof(path), _TRUNCATE, "mgsvcs_shaders\\%016llx-ps_replace.hlsl", (unsigned long long)kRainCombinePsHash[ri]);
+    char* wrap = read_whole_file(path);
+    char* base = read_whole_file("mgsvcs_shaders\\b94d5406d4afc98b-ps_replace.hlsl");
+    if (wrap == NULL || base == NULL)
+    {
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: rain combine copy missing (%s or the normal copy): Fox's rain "
+            "combine stays", path);
+        log_core(line);
+        free(wrap);
+        free(base);
+        return;
+    }
+    // The wrapper's #include of the normal copy, inlined here: the shader cache keys on the source text and the *.hlsli files
+    // only, so an included .hlsl would leave a stale rain copy in the cache after the normal copy changes.
+    const char* inc = strstr(wrap, "#include \"b94d5406d4afc98b-ps_replace.hlsl\"");
+    char* src = NULL;
+    if (inc != NULL)
+    {
+        const char* after = strchr(inc, '\n');
+        after = after != NULL ? after + 1 : inc + strlen(inc);
+        const size_t n1 = (size_t)(inc - wrap), n2 = strlen(base), n3 = strlen(after);
+        src = (char*)malloc(n1 + n2 + n3 + 2);
+        if (src != NULL)
+        {
+            memcpy(src, wrap, n1);
+            memcpy(src + n1, base, n2);
+            src[n1 + n2] = '\n';
+            memcpy(src + n1 + n2 + 1, after, n3 + 1);
+        }
+    }
+    free(base);
+    if (src == NULL)
+    {
+        log_core("mgsvcs_core: rain combine copy: the wrapper does not include the normal copy as expected; compiled as is");
+        src = wrap;
+    }
+    else
+    {
+        free(wrap);
+    }
+    ID3D11PixelShader** v[3] = { &g_rainAltPs[ri], &g_rainDebugPs[ri], &g_rainGiPs[ri] };
+    for (int k = 0; k < 3; ++k)
+    {
+        if (*v[k] != NULL)
+        {
+            (*v[k])->Release();
+            *v[k] = NULL;
+        }
+    }
+    g_rainAltPs[ri] = tone_compile_named(device, src, path, 0, 0);
+    g_rainDebugPs[ri] = tone_compile_named(device, src, path, 1, 0);
+    if (combine_ext_armed())
+    {
+        g_rainGiPs[ri] = tone_compile_named(device, src, path, 0, 1);
+    }
+    free(src);
+    g_rainCompiled = g_rainAltPs[ri] != NULL ? (g_rainCompiled | (1 << ri)) : (g_rainCompiled & ~(1 << ri));
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: rain combine copy %016llx compiled: plain %s, debug %s, extras %s",
+        (unsigned long long)kRainCombinePsHash[ri], g_rainAltPs[ri] ? "ok" : "FAILED", g_rainDebugPs[ri] ? "ok" : "failed",
+        g_rainGiPs[ri] ? "ok" : (combine_ext_armed() ? "failed" : "not armed"));
+    log_core(line);
+}
+
 static void smaa_on_fxaa_created(ID3D11Device* device, ID3D11PixelShader* fxaa);
 static ID3D11ShaderResourceView* cs_mask_view_srv(void);
 static ID3D11ShaderResourceView* gi_view_srv(void);
@@ -2625,6 +2722,32 @@ static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
             tone_ps_for_device(self);
             log_core("mgsvcs_core: tonemap combine captured b94d5406d4afc98b");
         }
+        if (!g_inCreateMagenta && tone_armed() && bytecode != NULL && length != 0 && out_shader != NULL &&
+            *out_shader != NULL)
+        {
+            const uint64_t rainHash = fnv1a64(bytecode, (size_t)length);
+            for (int ri = 0; ri < 2; ++ri)
+            {
+                if (rainHash != kRainCombinePsHash[ri])
+                {
+                    continue;
+                }
+                if (g_rainOrigPs[ri] != NULL && g_rainOrigPs[ri] != *out_shader)
+                {
+                    g_rainOrigPs[ri]->Release();
+                    g_rainOrigPs[ri] = NULL;
+                }
+                if (g_rainOrigPs[ri] == NULL)
+                {
+                    g_rainOrigPs[ri] = *out_shader;
+                    g_rainOrigPs[ri]->AddRef();
+                }
+                rain_ps_compile(self, ri);
+                char line[96];
+                _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: rain combine captured %016llx (S2)", (unsigned long long)rainHash);
+                log_core(line);
+            }
+        }
         if (!g_inCreateMagenta && smaa_armed() && bytecode != NULL && length != 0 && out_shader != NULL &&
             *out_shader != NULL && fnv1a64(bytecode, (size_t)length) == kDlaaFxaaPsHash)
         {
@@ -2668,7 +2791,8 @@ static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
             *out_shader != NULL)
         {
             uint64_t sun_hash = fnv1a64(bytecode, (size_t)length);
-            if (sun_hash == 0x94ebfbaef8847e35ull || sun_hash == 0x88bb7688e2536007ull)
+            if (sun_hash == 0x94ebfbaef8847e35ull || sun_hash == 0x88bb7688e2536007ull ||
+                sun_hash == 0xed19abbea3709f3eull || sun_hash == 0x5be2263f291b5ed3ull)   // + the distant pass (S5)
             {
                 sun_on_created(self, *out_shader, sun_hash);
             }
@@ -3014,6 +3138,29 @@ static void STDMETHODCALLTYPE HookPSSetShader(
         {
             g_toneBindLogged = 1;
             log_core("mgsvcs_core: tonemap bind-time swap active");
+        }
+    }
+    for (int ri = 0; ri < 2; ++ri)
+    {
+        // S2: the rain combine, chosen exactly as the normal one above; [tonemap] rain_copy / the menu switch off = Fox's
+        if (g_rainOrigPs[ri] != NULL && g_rainAltPs[ri] != NULL &&
+            (shader == g_rainOrigPs[ri] || shader == g_rainAltPs[ri] || (shader == g_rainDebugPs[ri] && shader != NULL) ||
+                (shader == g_rainGiPs[ri] && shader != NULL)))
+        {
+            bind = g_toneLive == 2 && g_rainDebugPs[ri] != NULL ? g_rainDebugPs[ri] : (g_toneLive ? g_rainAltPs[ri] : g_rainOrigPs[ri]);
+            if (g_toneLive != 2 && g_rainGiPs[ri] != NULL && combine_extras_live())
+            {
+                bind = g_rainGiPs[ri];
+            }
+            if (!g_rainCopy)
+            {
+                bind = g_rainOrigPs[ri];
+            }
+            if (!g_rainBindLogged && bind != g_rainOrigPs[ri])
+            {
+                g_rainBindLogged = 1;
+                log_core("mgsvcs_core: rain combine bind-time swap active (S2: our lighting in rain)");
+            }
         }
     }
     if (g_statusHud && g_blitOrigPs != NULL)
@@ -6721,17 +6868,19 @@ static ID3D11BlendState* cs_blend_locked(ID3D11Device* dev, ID3D11BlendState* fo
 // shadow factor can be a contact-hardening (PCSS) filter on Fox's own cascaded shadow atlas. At the sun draw we bind
 // our PS instead of Fox's (settings in b12), either inside the contact-shadow redirect (its temporaries then hold
 // our light) or on its own when contact shadows are off.
-static ID3D11PixelShader* g_sunFoxPs[2] = { NULL, NULL };   // 0 = ES (94ebfb..), 1 = no env specular (88bb76..)
-static ID3D11PixelShader* g_sunOurPs[2] = { NULL, NULL };
+// 0 = ES (94ebfb..), 1 = no env specular (88bb76..); Lighting v1 S5, the distant pass beyond the cascade box: 2 = ES
+// (ed19ab..), 3 = rain (5be226..), our copies compiled with MGSVCS_SUN_DISTANT
+static ID3D11PixelShader* g_sunFoxPs[4] = { NULL, NULL, NULL, NULL };
+static ID3D11PixelShader* g_sunOurPs[4] = { NULL, NULL, NULL, NULL };
 static ID3D11Buffer* g_sunCb = NULL;
-static float g_sunCbVals[20] = { -1.0f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+static float g_sunCbVals[24] = { -1.0f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 static SRWLOCK g_sunLock = SRWLOCK_INIT;
 
 static void sun_on_created(ID3D11Device* device, ID3D11PixelShader* ps, uint64_t hash)
 {
-    int slot = hash == kSunEsPsHash ? 0 : 1;
+    int slot = hash == kSunEsPsHash ? 0 : (hash == kSunPsHash ? 1 : (hash == 0xed19abbea3709f3eull ? 2 : 3));
     ID3DBlob* blob = NULL;
-    D3D_SHADER_MACRO macros[2];
+    D3D_SHADER_MACRO macros[3];
     char def[8];
 
     if (!sun_armed() || device == NULL || ps == NULL || g_sunFoxPs[slot] != NULL)
@@ -6740,25 +6889,39 @@ static void sun_on_created(ID3D11Device* device, ID3D11PixelShader* ps, uint64_t
     }
     g_sunFoxPs[slot] = ps;
     g_sunFoxPs[slot]->AddRef();
-    log_core(slot == 0 ? "mgsvcs_core: sun soft shadows captured sun ES 94ebfbaef8847e35"
-                       : "mgsvcs_core: sun soft shadows captured sun 88bb7688e2536007");
+    static const char* const kCaptured[4] = { "mgsvcs_core: sun soft shadows captured sun ES 94ebfbaef8847e35",
+        "mgsvcs_core: sun soft shadows captured sun 88bb7688e2536007",
+        "mgsvcs_core: sun captured the distant sun ES ed19abbea3709f3e (S5)",
+        "mgsvcs_core: sun captured the distant sun 5be2263f291b5ed3 (rain, S5)" };
+    log_core(kCaptured[slot]);
     g_inCreateMagenta = 1;
-    sprintf_s(def, sizeof(def), "%d", slot == 0 ? 1 : 0);
+    sprintf_s(def, sizeof(def), "%d", (slot == 0 || slot == 2) ? 1 : 0);
     macros[0].Name = "MGSVCS_SUN_ES";
     macros[0].Definition = def;
-    macros[1].Name = NULL;
-    macros[1].Definition = NULL;
+    macros[1].Name = slot >= 2 ? "MGSVCS_SUN_DISTANT" : NULL;
+    macros[1].Definition = slot >= 2 ? "1" : NULL;
+    macros[2].Name = NULL;
+    macros[2].Definition = NULL;
     if (!cs_compile(device, "sun_light_ps.hlsl", "ps_5_0", macros, &blob) ||
         FAILED(g_origCreatePs(device, blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &g_sunOurPs[slot])))
     {
         g_sunOurPs[slot] = NULL;
-        g_sunFailed = 1;
-        log_core("mgsvcs_core: sun soft shadows disabled (shader build failed, sun stays vanilla)");
+        if (slot < 2)
+        {
+            g_sunFailed = 1;
+            log_core("mgsvcs_core: sun soft shadows disabled (shader build failed, sun stays vanilla)");
+        }
+        else
+        {
+            log_core("mgsvcs_core: sun: the distant copy failed to build (Fox's distant sun stays: no cloud shadows past the cascades)");
+        }
     }
     else
     {
-        log_core(slot == 0 ? "mgsvcs_core: sun soft shadows compiled (ES variant)"
-                           : "mgsvcs_core: sun soft shadows compiled (no env specular variant)");
+        static const char* const kCompiled[4] = { "mgsvcs_core: sun soft shadows compiled (ES variant)",
+            "mgsvcs_core: sun soft shadows compiled (no env specular variant)",
+            "mgsvcs_core: sun distant copy compiled (ES, S5)", "mgsvcs_core: sun distant copy compiled (rain, S5)" };
+        log_core(kCompiled[slot]);
     }
     if (blob != NULL)
     {
@@ -6782,13 +6945,21 @@ static ID3D11PixelShader* sun_our_ps(ID3D11PixelShader* fox)
     {
         return g_sunOurPs[1];
     }
+    if (g_sunDistantCopy && fox == g_sunFoxPs[2])
+    {
+        return g_sunOurPs[2];
+    }
+    if (g_sunDistantCopy && fox == g_sunFoxPs[3])
+    {
+        return g_sunOurPs[3];
+    }
     return NULL;
 }
 
 // Settings buffer for b12 (immutable, rebuilt when a value changes; the command lists Fox records keep the old one).
 static ID3D11Buffer* sun_settings_cb(ID3D11Device* dev)
 {
-    float v[20];
+    float v[24];
     ID3D11Buffer* out;
     // ADR-0044 B2: while the volumetric clouds' shadow map is valid the clouds dim the sun themselves (t16), so the weather's
     // guessed softening and shadow fade below are not applied
@@ -6818,6 +6989,12 @@ static ID3D11Buffer* sun_settings_cb(ID3D11Device* dev)
     v[17] = clouds ? g_cloudShadowMap[1] : 0.0f;
     v[18] = clouds ? 1.0f / g_cloudShadowMap[2] : 0.0f;
     v[19] = clouds ? g_cloudShadowMap[3] : 0.0f;
+    // [lighting] true_sun: the sunlight colour at the visible sun's height (state [25], read back; quantised), -2 = the light's
+    const int trueSun = g_atmoTrueSun && g_atmoFox.useSun[3] > 1.5f && GetTickCount() - g_atmoFox.tick < 2000;
+    v[20] = trueSun ? floorf(g_atmoFox.useSun[1] * 256.0f + 0.5f) / 256.0f : -2.0f;
+    v[21] = 0.0f;
+    v[22] = 0.0f;
+    v[23] = 0.0f;
     AcquireSRWLockExclusive(&g_sunLock);
     if (g_sunCb == NULL || memcmp(v, g_sunCbVals, sizeof(v)) != 0)
     {
@@ -9034,7 +9211,7 @@ static int tone_params_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, 
     float params[36] = {};
     int ok = 0;
     if ((g_toneLive == 0 && !combine_extras_live()) || fn == NULL || t_lastPsCtx != ctx || t_lastPs == NULL ||
-        t_lastPs != g_toneOrigPs)
+        !fox_combine_ps(t_lastPs))
     {
         return 0;
     }
@@ -9112,7 +9289,7 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
     int ok;
 
     if (!combine_extras_live() || g_toneLive == 2 || g_toneGiPs == NULL || fn == NULL || t_lastPsCtx != ctx ||
-        t_lastPs == NULL || t_lastPs != g_toneOrigPs)
+        t_lastPs == NULL || !fox_combine_ps(t_lastPs))
     {
         return 0;
     }
@@ -9189,7 +9366,9 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         {
             params[24] = 1.0f;               // the combine reads t22
             params[34] = 1.0f;               // ... as fog: hdr x a + rgb
-            params[35] = g_atmoFoxFogKeep;   // Fox's own fog kept
+            // Fox's own fog kept (+ hand-back); none while our clouds own the haze (its colour follows the weather)
+            const float keep = clouds_own_haze() ? 0.0f : g_atmoFoxFogKeep;
+            params[35] = keep + (1.0f - keep) * atmo_fog_overcast();
         }
         if (g_giNeedClear || (!giRun && !g_giOffCleared))
         {
@@ -10370,6 +10549,7 @@ static __declspec(thread) int t_inAmb = 0;
 static ID3D11ComputeShader* g_nfCs = NULL;        // voxel_nf_cs.hlsl
 static ID3D11ComputeShader* g_nfBlurCs = NULL;    // voxel_nf_blur_cs.hlsl
 static ID3D11ComputeShader* g_rtFillBlurCs = NULL;   // voxel_nf_blur_cs.hlsl FILL_HOLES: the ray-traced GI on its own (ADR-0044 B1)
+static ID3D11ComputeShader* g_rtFillPyrCs = NULL;    // + FILL_PYRAMID: holes from the nearest rays ([lighting] rt_fill_nearest)
 static ID3D11PixelShader* g_ambNfMulPs = NULL;    // voxel_ao_apply_ps.hlsl AMB_NF_MUL
 static ID3D11PixelShader* g_ambNfAddPs = NULL;    // voxel_ao_apply_ps.hlsl AMB_NF_ADD
 static ID3D11BlendState* g_ambAddBlend = NULL;
@@ -10481,6 +10661,8 @@ static int amb_prepare(ID3D11Device* dev)
         {
             const D3D_SHADER_MACRO fill[2] = { { "FILL_HOLES", "1" }, { NULL, NULL } };
             g_rtFillBlurCs = gi_compile_cs(dev, "voxel_nf_blur_cs.hlsl", fill);
+            const D3D_SHADER_MACRO fillPyr[3] = { { "FILL_HOLES", "1" }, { "FILL_PYRAMID", "1" }, { NULL, NULL } };
+            g_rtFillPyrCs = gi_compile_cs(dev, "voxel_nf_blur_cs.hlsl", fillPyr);
         }
         g_inCreateMagenta = 1;
         if (mb != NULL && g_origCreatePs != NULL)
@@ -11066,16 +11248,18 @@ static void amb_after_draw(ID3D11DeviceContext* ctx)
             ctx->CSSetSamplers(0, 1, &g_aoSmp);
             if (rt_resolve(ctx, depth, normal, NULL, NULL, skyOk ? g_skyMapSrv : NULL, hw, hh, atmoSky))
             {
+                ID3D11ShaderResourceView* pyr = g_rtFillPyrCs != NULL ? rt_fill_pyramid(ctx) : NULL;   // S3 follow-up
                 srv[0] = depth;
                 srv[1] = normal;
                 srv[2] = g_rtResSrv[0];
                 srv[3] = g_rtResSrv[1];
-                srv[4] = NULL;
+                srv[4] = pyr;
                 srv[5] = NULL;
                 ctx->CSSetConstantBuffers(2, 1, &scene);
                 ctx->CSSetConstantBuffers(13, 1, &g_aoSizeCb);
                 ctx->CSSetShaderResources(0, 6, srv);
-                ctx->CSSetShader(g_rtFillBlurCs, NULL, 0);
+                ctx->CSSetSamplers(0, 1, &g_aoSmp);
+                ctx->CSSetShader(pyr != NULL ? g_rtFillPyrCs : g_rtFillBlurCs, NULL, 0);
                 ctx->CSSetUnorderedAccessViews(0, 2, &g_nfUav[2], NULL);
                 ctx->Dispatch((hw + 7) / 8, (hh + 7) / 8, 1);
                 ctx->CSSetUnorderedAccessViews(0, 2, nullUav2, NULL);
@@ -12745,6 +12929,10 @@ static void read_ini(void)
             else if (_stricmp(section, "tonemap") == 0 && strstr(line, "source_log"))
             {
                 g_toneSourceLog = atoi(eq + 1) != 0;
+            }
+            else if (_stricmp(section, "tonemap") == 0 && strstr(line, "rain_copy"))
+            {
+                g_rainCopy = atoi(eq + 1) != 0;   // S2
             }
             else if (strstr(line, "log_combine"))
             {

@@ -25,6 +25,10 @@ cbuffer cMgsvcsFog : register(b9)
     float4 g_f2;   // x march distance (m), y steps, z lamps in fog, w sky light in fog
     float4 g_f3;   // x sunlight colour through the model's air (0 Fox's), y haze for the sun's dimming, z overall strength, w ground
                    // under the camera (m below the eye)
+    float4 g_f4;   // the clouds' shadow map (atmo_cloudshadow_cs.hlsl): x, z origin (world m), z 1 / size (m), w cloud base plane y
+    float4 g_f5;   // x 1 = the map is valid: the clouds shade the sunlit air too (human 2026-10-19: "the fog at distance doesn't
+                   // match the lighting or the clouds"), y the clouds' cover now, z their wetness (rain), w 1 = our clouds own the
+                   // haze: sky light = our clear physical sky (state [28]) x the clouds' ratio (t6 [3]), not the weather's
 };
 cbuffer cMgsvcsSize : register(b13)
 {
@@ -40,6 +44,8 @@ Texture2D g_shadow : register(t1);
 StructuredBuffer<float4> g_atmo : register(t3);
 Texture2D<float4> g_trans : register(t4);
 ByteAddressBuffer g_lamps : register(t5);
+Texture2D<float> g_cloudMap : register(t2);   // the clouds' shadow map (g_f5.x)
+StructuredBuffer<float4> g_cloudAmb : register(t6);   // the clouds' ambient (cloud_march_cs pass 0): [3] sky light under them / clear
 SamplerComparisonState g_cmp : register(s0);
 SamplerState g_lin : register(s1);
 RWTexture2D<float4> g_out : register(u0);
@@ -107,6 +113,24 @@ float SunVisibility(float3 p, float res)
     float2 uv = CascadeAtlasUv(cas.x, cas.yz, 0.5 / res);
     float lit = 1.0 - g_shadow.SampleCmpLevelZero(g_cmp, uv, cas.w);
     return lit + (1.0 - lit) * range;
+}
+
+// the clouds' transmittance toward the sun at world point p (Lw = world direction to the sun), as the sun pass looks it up:
+// where the sun ray from p crosses the cloud-base plane; outside the map or the sun down: 1
+float CloudSunT(float3 p, float3 Lw)
+{
+    if (g_f5.x < 0.5 || Lw.y <= 0.02)
+    {
+        return 1.0;
+    }
+    float2 xz = p.xz + Lw.xz / Lw.y * (g_f4.w - p.y);
+    float2 uv = (xz - g_f4.xy) * g_f4.z;
+    if (any(uv <= 0.0) || any(uv >= 1.0))
+    {
+        return 1.0;
+    }
+    float t = g_cloudMap.SampleLevel(g_lin, uv, 0);
+    return t == t ? saturate(t) : 1.0;
 }
 
 // pi x Henyey-Greenstein (the shafts' units: Fox's diffuse light)
@@ -187,11 +211,14 @@ void main(uint3 id : SV_DispatchThreadID)
     {
         // as the sun pass (B): colour through the model's air, Fox's brightness, dimmed by extra haze
         float3 Lw = normalize(ToWorldDir(g_light[0].xyz));
-        float3 T = g_trans.SampleLevel(g_lin, AtmoTransUv(kAtmoRg + ATMO_CAM_H, Lw.y), 0).rgb;
+        // the colour at the height of the visible sun ([lighting] true_sun: atmo_sky_cs [25].w = 2), which goes lower than
+        // Fox's light; else the light's own
+        float muC = g_atmo[25].w > 1.5 ? g_atmo[25].y : Lw.y;
+        float3 T = g_trans.SampleLevel(g_lin, AtmoTransUv(kAtmoRg + ATMO_CAM_H, muC), 0).rgb;
         float lumT = dot(T, float3(0.2126, 0.7152, 0.0722));
         float lumF = dot(sunColour, float3(0.2126, 0.7152, 0.0722));
-        float elevDeg = degrees(asin(clamp(Lw.y, -1.0, 1.0)));
-        float airMass = 1.0 / (max(Lw.y, 0.0) + 0.50572 * pow(max(elevDeg + 6.07995, 0.01), -1.6364));
+        float elevDeg = degrees(asin(clamp(muC, -1.0, 1.0)));
+        float airMass = 1.0 / (max(muC, 0.0) + 0.50572 * pow(max(elevDeg + 6.07995, 0.01), -1.6364));
         float dim = exp(-(max(g_f3.y, 1.0) - 1.0) * 0.0106 * min(airMass, 40.0));
         float3 phys = lumT > 1e-6 ? T * (lumF / lumT) * dim : sunColour;
         sunColour = lerp(sunColour, phys, saturate(g_f3.x));
@@ -204,6 +231,28 @@ void main(uint3 id : SV_DispatchThreadID)
     {
         sky = (AtmoSkyMatched(g_atmo, float3(0.0, 1.0, 0.0)) + AtmoSkyMatched(g_atmo, normalize(float3(Ew.x, 0.0, Ew.z) + 1e-4)))
             * 0.5 * g_f2.w * 0.25 * kPi;   // pi x isotropic phase (1/4pi) x 4pi of sky ~ the mean sky radiance x pi
+        float4 phys = g_atmo[28];
+        float4 rc = g_cloudAmb[3];
+        if (g_f5.w > 0.5 && phys.w > 0.5 && rc.w > 0.5)
+        {
+            // our clouds own the haze: the clear model sky at its physical level (the weather does not change it) x what our
+            // clouds let through and add (the sky traced through them from the camera, cloud_march_cs pass 0)
+            float3 E0[9];
+            [unroll]
+            for (int c = 0; c < 9; ++c)
+            {
+                E0[c] = g_atmo[8 + c].rgb;
+            }
+            sky = (AtmoShEval(E0, float3(0.0, 1.0, 0.0)) + AtmoShEval(E0, normalize(float3(Ew.x, 0.0, Ew.z) + 1e-4))) * 0.5 *
+                phys.x * rc.rgb * g_f2.w * 0.25 * kPi;
+        }
+        else
+        {
+            // under our clouds the air is lit by the grey cloud deck, not the clear blue sky: toward grey by the clouds' cover,
+            // darker in rain (human 2026-10-19: bright blue haze under grey clouds)
+            float cov = saturate(g_f5.y);
+            sky = lerp(sky, dot(sky, float3(0.2126, 0.7152, 0.0722)) * (1.0 - 0.5 * saturate(g_f5.z)), cov);
+        }
     }
     // the 4 lamps nearest to the ray segment (by their light at the closest point)
     float3 pwCam = float3(g_scene[8].w, g_scene[9].w, g_scene[10].w);
@@ -241,6 +290,8 @@ void main(uint3 id : SV_DispatchThreadID)
         }
     }
 
+    // the world direction to the sun for the clouds' shadow map
+    float3 LwCloud = normalize(ToWorldDir(g_light[0].xyz));
     // march: S per metre = sigma_s x (sun x shadow x phase + sky + lamps), integrated exactly per step
     float3 Lsum = 0.0;
     float3 T = 1.0;
@@ -261,7 +312,7 @@ void main(uint3 id : SV_DispatchThreadID)
         float2 d = Density(h);
         float3 sigS = d.x * 0.9 + d.y * albedoFog;   // haze albedo 0.9
         float3 sigT = (d.x + d.y).xxx;
-        float3 S = sunColour * phSun * SunVisibility(pV, res) + sky;
+        float3 S = sunColour * phSun * SunVisibility(pV, res) * CloudSunT(pwCam + pW, LwCloud) + sky;
         [unroll]
         for (int k2 = 0; k2 < 4; ++k2)
         {
@@ -287,7 +338,10 @@ void main(uint3 id : SV_DispatchThreadID)
         float2 d = Density(camH + Ew.y * (dist + rest * 0.5));
         float3 sigS = d.x * 0.9 + d.y * albedoFog;
         float3 sigT = (d.x + d.y).xxx;
-        float3 S = (sunColour * phSun + sky) * sigS;
+        // the clouds' shadow over that stretch: three points on it (the map reaches 10 km around the camera)
+        float cl = (CloudSunT(pwCam + Ew * (dist + rest * 0.2), LwCloud) + CloudSunT(pwCam + Ew * (dist + rest * 0.5), LwCloud) +
+            CloudSunT(pwCam + Ew * (dist + rest * 0.8), LwCloud)) / 3.0;
+        float3 S = (sunColour * phSun * cl + sky) * sigS;
         float3 Ts = exp(-sigT * min(rest, 1e5));
         Lsum += T * (S - S * Ts) / max(sigT, 1e-7);
         T *= Ts;

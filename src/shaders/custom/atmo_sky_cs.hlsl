@@ -8,10 +8,18 @@
 //   3 VIEW   192 x 108: sky view (single scattering of the sun + multiple scattering), camera ATMO_CAM_H above the ground
 //   4 MATCH  128 thr  : the model's sky as order-2 SH, cosine-convolved (/ pi: the same quantity as Fox's sky map) -> state
 //                       [8..16]; the per-channel gain that makes it equal to Fox's sky map over the upper hemisphere, smoothed
-//                       over frames -> [4]; Fox's and the model's levels -> [5], [6]
+//                       over frames -> [4]; Fox's and the model's levels -> [5], [6]; S1 brightness anchor -> [22] (held, now,
+//                       updated this frame, valid); sky share of the light on open ground (M3) -> [23]; the physical sky's
+//                       calibration to Fox's at clear, high sun -> [24] (held, now, correction in use, valid); the anchor
+//                       against Fox's light direction and against the visible sky's sun -> [27] (log)
+// The sun the model is lit by ([25], pass 0): Fox's light direction, or with [lighting] true_sun the visible sky's sun ([26],
+// from Fox's sky draw). Fox keeps its light (the shadows) at least ~24 deg up and dims / reddens it by the clock, while its sky's
+// sun goes down to the horizon; the sky view, the SH sky light, the anchor and the clouds' light follow [25]; what must agree
+// with Fox's shading (M3's sun on the ground, cloud shadows) keeps [0].
 // Media (b0): Rayleigh, Mie (haze; the atmosphere state thickens it with the weather), ozone; ground albedo 0.3.
 // b0 settings, b2 cPSScene (this frame), b3 copy of the last sun pass's cPSLight, b10 Fox's sky object (sky map rect);
-// t0 transmittance, t1 multiple scattering, t2 sky view, t9 Fox's sky map; s0 linear clamp; u0 state (structured float4 x 24),
+// b4 copy of Fox's sky draw cPSMaterial (its sun: [3]);
+// t0 transmittance, t1 multiple scattering, t2 sky view, t9 Fox's sky map; s0 linear clamp; u0 state (structured float4 x 28),
 // u1 the LUT this pass writes.
 #include "atmo_sky.hlsli"
 
@@ -26,7 +34,16 @@ cbuffer cAtmo : register(b0)
     float4 g_flags;   // x sun light copy valid, y match blend per frame (0..1), z sky map valid, w physical colour (0 = Fox's
                       // colour per channel, 1 = the model's colour, matched in brightness only)
     float4 g_more;    // x sun-to-sky balance (0 = the sky matched to Fox's sky map, 1 = the model's sky for the sun's real
-                      // strength: Fox's sun at the ground / the model's transmittance), y correction factor on that
+                      // strength: Fox's sun at the ground / the model's transmittance), y correction factor on that,
+                      // z S1 anchor mode (bit 0: this frame may update the held anchor; bit 1: the physical level uses it;
+                      // bit 2: the physical level uses the held calibration to Fox's sky),
+                      // w the anchor's smoothing share this frame (1 - exp(-dt / 10 s))
+    float4 g_sun2;    // x 1 = the model is lit by the visible sky's sun ([lighting] true_sun), y 1 = b4 holds a fresh copy of
+                      // Fox's sky constants
+};
+cbuffer cSkyMat : register(b4)
+{
+    float4 g_skyMat[8];   // Fox's sky draw cPSMaterial (a frame old): [3].xyz world direction toward its sun, w its intensity
 };
 cbuffer cPSScene : register(b2)
 {
@@ -131,6 +148,17 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
         s = l > 1e-4 ? float4(Lw / l, 1.0) : s;
     }
     g_state[0] = s;
+    // the visible sky's sun ([26], always: the log compares both) and the sun the model is lit by ([25]: that one with
+    // g_sun2.x, w = 2; else the light's, so with the switch off nothing changes). Log 2026-10-18: at 17.8 h Fox's light is still
+    // 25 deg up with 1/12 of its noon light, deep orange; capture twilight AFR: the sky's sun at 10.5 deg.
+    float4 skySun = float4(0.0, 0.0, 0.0, 0.0);
+    if (g_sun2.y > 0.5)
+    {
+        float ls = length(g_skyMat[3].xyz);
+        skySun = ls > 1e-4 ? float4(g_skyMat[3].xyz / ls, 1.0) : skySun;
+    }
+    g_state[26] = skySun;
+    g_state[25] = (g_sun2.x > 0.5 && skySun.w > 0.5) ? float4(skySun.xyz, 2.0) : s;
     g_state[1] = g_scene[8];
     g_state[2] = g_scene[9];
     g_state[3] = g_scene[10];
@@ -255,7 +283,7 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
         vz = zha + beta * c * c;
     }
     float az = uv.x * 2.0 * kAtmoPi;
-    float4 sunS = g_state[0];
+    float4 sunS = g_state[25];   // the sun the model is lit by (pass 0)
     float3 sunW = normalize(sunS.xyz);
     // local frame: y up; the sun's azimuth is +x, the view direction is rotated by az from it
     float sunEl = asin(clamp(sunW.y, -1.0, 1.0));
@@ -302,7 +330,7 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
     float ph = k * 2.39996323;
     float sz = sqrt(max(1.0 - cz * cz, 0.0));
     float3 d = float3(sz * cos(ph), cz, sz * sin(ph));
-    float3 sunW = g_state[0].xyz;
+    float3 sunW = g_state[25].xyz;   // as pass 3 (the sky view is built around it)
     float3 L = d.y >= 0.0 ? AtmoSkyLut(g_view, g_lin, d, sunW) : 0.3 * AtmoSkyLut(g_view, g_lin, float3(d.x, -d.y, d.z), sunW);
     float b9[9];
     AtmoSh9(d, b9);
@@ -357,17 +385,78 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
         float lumO = dot(o2, float3(0.2126, 0.7152, 0.0722));
         float gainLum = (g_flags.z > 0.5 && lumO > 1e-8) ? dot(f, float3(0.2126, 0.7152, 0.0722)) / lumO : 0.0;
         float3 gain = lerp(gainRgb, gainLum.xxx, saturate(g_flags.w));
-        // physical balance: the model's sky per unit sunlight above the air x the sun's strength above the air in Fox's units
-        // (its light at the ground through the model's air: Fox's sun / transmittance); at night the moon plays that role
-        if (g_more.x > 0.0 && g_flags.x > 0.5)
+        const float3 kLum = float3(0.2126, 0.7152, 0.0722);
+        // S1 brightness anchor (ADR-0044; world_state_research 4.2 k_anchor): Fox's sun above the air = its raw light (before
+        // exposure) / the model's transmittance toward it. Updated on clear, steady daytime frames with the sun above 15 deg
+        // (bit 0 of g_more.z from the CPU, plus the elevation here), smoothed (g_more.w), held otherwise: Fox dims its own sun
+        // ~10x in rain (probe run 2026-10-18), and our clouds will dim it physically (S4-S6), so a live value would dim twice.
+        uint aMode = (uint)(g_more.z + 0.5);
+        // the transmittance toward the sun the model is lit by: with the visible sun the anchor no longer drifts with the clock
+        // (against Fox's clamped light it fell 26 800 -> 2 300 from noon to 17.8 h, log 2026-10-18)
+        float muS = max(g_state[25].y, 0.02);
+        float3 Ts = Trans(kAtmoRg + ATMO_CAM_H, muS);
+        float lumRaw = g_flags.x > 0.5 ? dot(g_light[1].xyz, kLum) : 0.0;
+        float kNow = lumRaw / max(dot(Ts, kLum), 0.01);
+        float4 anc = g_state[22];
+        // Only the sun is taken: its raw light is ~1e4 (clear noon ~2.7e4 above the air), the moon ~5, and right after a level
+        // load one stray value of ~0.1 was once taken as the first measurement (test 2026-10-18: 40 s to recover). A value more
+        // than 4x off the held one replaces it at once (a bad first value, or a new level), smaller differences are smoothed.
+        bool upd = (aMode & 1u) != 0u && lumRaw > 100.0 && kNow == kNow && kNow > 0.0 && kNow < 1e12 && g_state[25].y > 0.26;
+        if (upd)
         {
-            float3 sunF = g_scene[23].z * g_light[1].xyz;
-            float lumF = dot(sunF, float3(0.2126, 0.7152, 0.0722));
-            float muS = max(g_state[0].y, 0.02);
-            float3 Ts = Trans(kAtmoRg + ATMO_CAM_H, muS);
-            float eTop = lumF / max(dot(Ts, float3(0.2126, 0.7152, 0.0722)), 0.01);
-            float gPhys = eTop * max(g_more.y, 0.0);
-            gain = (gPhys == gPhys && gPhys > 0.0) ? lerp(gain, gPhys.xxx, saturate(g_more.x)) : gain;
+            float r = anc.w > 0.5 ? kNow / max(anc.x, 1e-12) : 0.0;
+            anc.x = (r > 0.25 && r < 4.0) ? lerp(anc.x, kNow, saturate(g_more.w)) : kNow;
+            anc.w = 1.0;
+        }
+        anc.y = kNow;
+        anc.z = upd ? 1.0 : 0.0;
+        g_state[22] = anc;
+        // [27], log: the anchor against Fox's light direction and against the visible sky's sun, with both heights (sin); the one
+        // that stays constant over a clear day is the right sun for the model
+        float kLight = lumRaw / max(dot(Trans(kAtmoRg + ATMO_CAM_H, max(g_state[0].y, 0.02)), kLum), 0.01);
+        float4 sky26 = g_state[26];
+        float kSky = sky26.w > 0.5 ? lumRaw / max(dot(Trans(kAtmoRg + ATMO_CAM_H, max(sky26.y, 0.02)), kLum), 0.01) : 0.0;
+        g_state[27] = float4(kLight, kSky, g_state[0].y, sky26.w > 0.5 ? sky26.y : -2.0);
+        // physical balance: the model's sky per unit sunlight above the air x the sun's strength above the air in Fox's units
+        // (Fox's sun at the ground / the model's transmittance, x exposure); with the S1 hold on (bit 1, Fox's day only) the
+        // held anchor x this frame's exposure; at night the moon plays that role, live
+        float eTop = (((aMode & 2u) != 0u && anc.w > 0.5) ? anc.x : kNow) * g_scene[23].z;
+        // Calibration (S1 step 2, the GAME anchor of world_state_research 4.6: "equals Fox at clear noon by construction"): on
+        // the frames the anchor updates with the sun above 30 deg, c = Fox-matched sky / physical sky at correction 1, both on
+        // open level ground; held otherwise and used by day and night while the S1 switch is on (bit 2). The menu's correction
+        // slider multiplies on top (1 = exactly Fox at clear high sun). Test 2026-10-18 without it: physical = 0.109x Fox.
+        float3 evalUp = AtmoShEval(E, float3(0.0, 1.0, 0.0));
+        float skyM = dot(evalUp * gain, kLum);
+        float pUnitNow = dot(evalUp, kLum) * kNow * g_scene[23].z;
+        float4 cal = g_state[24];
+        bool calUpd = upd && g_state[25].y > 0.5 && g_flags.z > 0.5 && skyM > 0.0 && pUnitNow > 0.0;
+        float cNow = calUpd ? skyM / pUnitNow : cal.y;
+        if (calUpd)
+        {
+            float r2 = cal.w > 0.5 ? cNow / max(cal.x, 1e-12) : 0.0;
+            cal.x = (r2 > 0.25 && r2 < 4.0) ? lerp(cal.x, cNow, saturate(g_more.w)) : cNow;
+            cal.w = 1.0;
+        }
+        cal.y = cNow;
+        float corr = max(g_more.y, 0.0) * (((aMode & 4u) != 0u && cal.w > 0.5) ? cal.x : 1.0);
+        cal.z = corr;
+        g_state[24] = cal;
+        float gPhys = eTop * corr;
+        // [28] the physical sky level (S1: the anchor x exposure x the calibration to Fox at clear high sun): the weather does not
+        // move it, so the haze under our clouds uses it instead of the match to Fox's (weather) sky map
+        g_state[28] = float4(gPhys.xxx, (g_flags.x > 0.5 && gPhys == gPhys && gPhys > 0.0) ? 1.0 : 0.0);
+        bool physOk = g_flags.x > 0.5 && gPhys == gPhys && gPhys > 0.0;
+        // M3, the sun-to-sky balance gate (world_state_research 4.8; real clear days 15-35 %): the sky's share of the light on
+        // open level ground, sky / (sky + sun x sin(elevation)). Fox's sun constant and its sky map are both "light received /
+        // pi" (FINDINGS: o0 = N.L x colour, x albedo in the combine), so pi cancels. [23] = (with the sky matched to Fox's,
+        // with the physical level, physical / matched sky level, valid)
+        float skyP = physOk ? dot(evalUp, kLum) * gPhys : 0.0;
+        float sunH = lumRaw * g_scene[23].z * max(g_state[0].y, 0.0);
+        g_state[23] = float4(skyM / max(skyM + sunH, 1e-12), skyP / max(skyP + sunH, 1e-12), skyP / max(skyM, 1e-12),
+            (g_flags.x > 0.5 && g_flags.z > 0.5) ? 1.0 : 0.0);
+        if (g_more.x > 0.0 && physOk)
+        {
+            gain = lerp(gain, gPhys.xxx, saturate(g_more.x));
         }
         gain = all(gain == gain) ? clamp(gain, 0.0, 1e6) : 0.0;
         float4 old = g_state[4];

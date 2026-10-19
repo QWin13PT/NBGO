@@ -140,6 +140,14 @@ static void atmo_update(void)
 static ID3D11ComputeShader* g_atmoCs[5] = {};
 static ID3D11Buffer* g_atmoCb = NULL;
 static ID3D11Buffer* g_atmoStateBuf = NULL;
+static const int kAtmoStateRows = 29;   // [28] the physical sky level (for the haze under our clouds)
+                                        // float4 rows of the state ([24] sky calibration; [25] the sun the model is lit by,
+                                        // [26] the visible sky's sun, [27] anchor against both: [lighting] true_sun)
+// The visible sky's sun: Fox's sky draw cPSMaterial (b4, 128 bytes; [3] = world direction toward its sun) copied at that draw
+// (atmo_sky_sun_capture), read by atmo_sky_cs pass 0 a frame later
+static ID3D11Buffer* g_skySunCopy = NULL;
+static DWORD g_skySunTick = 0;
+static __declspec(thread) ID3D11PixelShader* t_skyFoxPs = NULL;   // Fox's sky shader last seen bound on this thread
 static ID3D11UnorderedAccessView* g_atmoStateUav = NULL;
 static ID3D11ShaderResourceView* g_atmoStateSrv = NULL;
 static ID3D11Texture2D* g_atmoLut[3] = {};                 // transmittance, multiple scattering, sky view
@@ -186,19 +194,19 @@ static int atmo_ensure(ID3D11Device* dev)
     if (ok)
     {
         D3D11_BUFFER_DESC bd = {};
-        bd.ByteWidth = 24 * 16;
+        bd.ByteWidth = kAtmoStateRows * 16;
         bd.Usage = D3D11_USAGE_DEFAULT;
         bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
         bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
         bd.StructureByteStride = 16;
-        const float zero[24 * 4] = {};
+        const float zero[kAtmoStateRows * 4] = {};
         D3D11_SUBRESOURCE_DATA init = { zero, 0, 0 };
         D3D11_BUFFER_DESC sd = {};
-        sd.ByteWidth = 24 * 16;   // the whole state (S0: rows 17..21 carry Fox's light and fog for the log)
+        sd.ByteWidth = kAtmoStateRows * 16;   // the whole state (S0: rows 17..21 carry Fox's light and fog; S1: 22..24)
         sd.Usage = D3D11_USAGE_STAGING;
         sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         D3D11_BUFFER_DESC cd = {};
-        cd.ByteWidth = 64;
+        cd.ByteWidth = 80;
         cd.Usage = D3D11_USAGE_DEFAULT;
         cd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         ok = SUCCEEDED(dev->CreateBuffer(&bd, &init, &g_atmoStateBuf)) &&
@@ -247,10 +255,29 @@ static int atmo_sky_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* skyM
         sand = (a == 3 ? 1.0f - g_atmo.blend : 0.0f) + (b == 3 ? g_atmo.blend : 0.0f);
     }
     const int sunOk = g_sunLightCopied && g_sunLightCopy != NULL;
-    float cb[16] = { haze, 1.1f, 1.0f, 1.0f, 1.0f, 1.0f + 0.5f * sand, 1.0f + 2.0f * sand, 0.8f,
+    // S1 brightness anchor (pass 4): bit 0 = this frame may update the held value (clear and steady weather inside Fox's day:
+    // its IsNight bounds 06:04:33 / 18:14:13, analysis/ghidra_recon.md, with 15 minutes kept off each end, where the light pass
+    // may already draw the moon; the shader also wants the sun above 15 deg); bit 1 = the physical sky level uses the held value
+    // (hold on, Fox's day); bit 2 = it uses the held calibration to Fox's sky (hold on, day and night). Smoothed over ~10 s
+    // of clear frames.
+    static DWORD anchorTick = 0;
+    const DWORD anchorNow = GetTickCount();
+    float anchorDt = anchorTick == 0 ? 0.0f : (float)(anchorNow - anchorTick) * 0.001f;
+    anchorDt = anchorDt > 1.0f ? 1.0f : anchorDt;
+    anchorTick = anchorNow;
+    const int foxDay = g_atmo.todHours >= 6.33f && g_atmo.todHours <= 17.99f;
+    const int clearSteady = g_atmo.known && g_atmo.weather[0] == 0 && g_atmo.weather[2] == 0;
+    const float anchorMode = (float)((foxDay && clearSteady ? 1 : 0) + (g_atmoAnchorHold && foxDay ? 2 : 0) +
+        (g_atmoAnchorHold ? 4 : 0));
+    const float anchorRate = 1.0f - expf(-anchorDt / 10.0f);
+    const int skySunOk = g_skySunCopy != NULL && g_skySunTick != 0 && GetTickCount() - g_skySunTick < 1000;
+    float cb[20] = { haze, 1.1f, 1.0f, 1.0f, 1.0f, 1.0f + 0.5f * sand, 1.0f + 2.0f * sand, 0.8f,
         sunOk ? 1.0f : 0.0f, g_atmoMatchRate, skyMap != NULL ? 1.0f : 0.0f, g_atmoColour,
-        g_atmoBalance, g_atmoPhysMul, 0.0f, 0.0f };   // [12] sun-to-sky balance, [13] its correction
+        g_atmoBalance, g_atmoPhysMul, anchorMode, anchorRate,     // [12] sun-to-sky balance, [13] its correction, [14..15] S1
+        g_atmoTrueSun ? 1.0f : 0.0f, skySunOk ? 1.0f : 0.0f, 0.0f, 0.0f };   // [16] true_sun, [17] Fox's sky constants fresh
     ctx->UpdateSubresource(g_atmoCb, 0, NULL, cb, 0, 0);
+    ID3D11Buffer* oldB4 = NULL;
+    ctx->CSGetConstantBuffers(4, 1, &oldB4);
     ID3D11Buffer* oldCb[3] = { NULL, NULL, NULL };   // b0, b3, b10
     ID3D11ShaderResourceView* oldSrv[3] = { NULL, NULL, NULL };
     ID3D11ShaderResourceView* oldT9 = NULL;
@@ -271,6 +298,10 @@ static int atmo_sky_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* skyM
         ctx->CSSetConstantBuffers(3, 1, &g_sunLightCopy);
     }
     ctx->CSSetConstantBuffers(10, 1, &g_skyObjCopy);
+    if (skySunOk)
+    {
+        ctx->CSSetConstantBuffers(4, 1, &g_skySunCopy);
+    }
     ctx->CSSetSamplers(0, 1, &smp);
     ctx->CSSetShaderResources(9, 1, &skyMap);
     const UINT groups[5][2] = { { 1, 1 }, { 256 / 8, 64 / 8 }, { 32 / 8, 32 / 8 }, { 192 / 8, (108 + 7) / 8 }, { 1, 1 } };
@@ -290,6 +321,8 @@ static int atmo_sky_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* skyM
     ctx->CSSetConstantBuffers(0, 1, &oldCb[0]);
     ctx->CSSetConstantBuffers(3, 1, &oldCb[1]);
     ctx->CSSetConstantBuffers(10, 1, &oldCb[2]);
+    ctx->CSSetConstantBuffers(4, 1, &oldB4);
+    gi_release((IUnknown**)&oldB4);
     ctx->CSSetShaderResources(0, 3, oldSrv);
     ctx->CSSetShaderResources(9, 1, &oldT9);
     ctx->CSSetUnorderedAccessViews(0, 2, oldUav, NULL);
@@ -311,6 +344,36 @@ static int atmo_sky_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* skyM
 static int atmo_sky_for_light(void)
 {
     return g_atmoSkyOn && g_atmoSkyLight && g_atmoReady && GetTickCount() - g_atmoSkyTick < 500;
+}
+
+// S1 brightness anchor log (every 10 s while the model sky runs): the held and live anchor, and the sky's share of the light on
+// open ground (M3) with the sky matched to Fox's and with the physical level (real clear days: 15-35 %).
+static void atmo_log_anchor(DWORD now)
+{
+    static DWORD last = 0;
+    if (now - last < 10000)
+    {
+        return;
+    }
+    last = now;
+    const float* a = g_atmoFox.anchor;
+    const float* m = g_atmoFox.m3;
+    const float* c = g_atmoFox.cal;
+    const float* kp = g_atmoFox.kPair;
+    char line[720];
+    _snprintf_s(line, sizeof(line), _TRUNCATE,
+        "mgsvcs_core: anchor (S1): k held %.5g (now %.5g, %s), hold %s | calibration x%.4g (now x%.4g, %s), correction in use "
+        "x%.4g | sky share on open ground (M3, real 15-35 %%): Fox-matched sky %.1f %%, physical sky %.1f %% (%.3gx the matched "
+        "level)%s | time %.2f h, wx %s(%d) -> %s(%d), sky level %.2f, slider %.2f | sun: light %.1f deg, visible %.1f deg, "
+        "model lit by the %s | k vs light %.5g, k vs visible sun %.5g",
+        (double)a[0], (double)a[1], a[3] < 0.5f ? "never measured yet" : (a[2] > 0.5f ? "updating" : "held"),
+        g_atmoAnchorHold ? "on" : "off", (double)c[0], (double)c[1], c[3] < 0.5f ? "not measured yet" : "held",
+        (double)c[2], 100.0 * m[0], 100.0 * m[1], (double)m[2], m[3] > 0.5f ? "" : " (not valid)", (double)g_atmo.todHours,
+        atmo_weather_name(g_atmo.weather[0]), g_atmo.weather[0], atmo_weather_name(g_atmo.weather[2]), g_atmo.weather[2],
+        (double)g_atmoBalance, (double)g_atmoPhysMul, asin(kp[2] < -1.0f ? -1.0 : (kp[2] > 1.0f ? 1.0 : (double)kp[2])) * 57.29578,
+        kp[3] < -1.5f ? -99.0 : asin(kp[3] > 1.0f ? 1.0 : (double)kp[3]) * 57.29578,
+        g_atmoFox.useSun[3] > 1.5f ? "visible sun" : "light", (double)kp[0], (double)kp[1]);
+    log_core(line);
 }
 
 // Immediate context (with atmo_update): read back the gain for the menu every half second (copy now, map next time).
@@ -339,11 +402,18 @@ static void atmo_readback(ID3D11DeviceContext* ctx)
             memcpy(g_atmoFox.lightDir, f + 0 * 4, sizeof(g_atmoFox.lightDir));
             memcpy(g_atmoFox.lightRaw, f + 17 * 4, sizeof(g_atmoFox.lightRaw));
             memcpy(g_atmoFox.fog, f + 18 * 4, sizeof(g_atmoFox.fog));
+            memcpy(g_atmoFox.anchor, f + 22 * 4, sizeof(g_atmoFox.anchor));   // S1
+            memcpy(g_atmoFox.m3, f + 23 * 4, sizeof(g_atmoFox.m3));
+            memcpy(g_atmoFox.cal, f + 24 * 4, sizeof(g_atmoFox.cal));
+            memcpy(g_atmoFox.useSun, f + 25 * 4, sizeof(g_atmoFox.useSun));   // [lighting] true_sun
+            memcpy(g_atmoFox.skySun, f + 26 * 4, sizeof(g_atmoFox.skySun));
+            memcpy(g_atmoFox.kPair, f + 27 * 4, sizeof(g_atmoFox.kPair));
             g_atmoFox.tick = now;
             ctx->Unmap(g_atmoStage, 0);
+            atmo_log_anchor(now);
         }
     }
-    D3D11_BOX box = { 0, 0, 0, 24 * 16, 1, 1 };
+    D3D11_BOX box = { 0, 0, 0, kAtmoStateRows * 16, 1, 1 };
     ctx->CopySubresourceRegion(g_atmoStage, 0, 0, 0, 0, g_atmoStateBuf, 0, &box);
     copied = 1;
 }
@@ -552,7 +622,7 @@ static void skydome_classify(ID3D11Device* device, const void* bytes, SIZE_T siz
     if (g_skyDomeCb == NULL)
     {
         D3D11_BUFFER_DESC cd = {};
-        cd.ByteWidth = 16;
+        cd.ByteWidth = 32;   // g_skyP + g_skyP2 (sky_dome_ps.hlsl)
         cd.Usage = D3D11_USAGE_DEFAULT;
         cd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         ID3D11Buffer* nb = NULL;
@@ -611,6 +681,7 @@ static ID3D11PixelShader* skydome_bind(ID3D11DeviceContext* ctx, ID3D11PixelShad
     {
         return NULL;
     }
+    t_skyFoxPs = shader;   // its draw copies Fox's sky constants (atmo_sky_sun_capture), whatever the sky copy does
     if (InterlockedExchange(&g_skyDomeSeen, 1) == 0)
     {
         log_core("mgsvcs_core: sky dome: Fox binds its sky shader (bind-time swap ready)");
@@ -627,7 +698,7 @@ static ID3D11PixelShader* skydome_bind(ID3D11DeviceContext* ctx, ID3D11PixelShad
     {
         ov = atmo_wx_mix(g_atmo, &AtmoWx::overcast);
     }
-    float v[4] = { g_atmoDome, g_atmoColour, 0.0f, ov };
+    float v[8] = { g_atmoDome, g_atmoColour, 0.0f, ov, 0.0f, 0.0f, 0.0f, 0.0f };
     ctx->UpdateSubresource(g_skyDomeCb, 0, NULL, v, 0, 0);
     ctx->PSGetShaderResources(4, 1, &t_skyOldT4);
     ctx->PSGetConstantBuffers(13, 1, &t_skyOldB13);
@@ -637,6 +708,49 @@ static ID3D11PixelShader* skydome_bind(ID3D11DeviceContext* ctx, ID3D11PixelShad
     t_skyCtx = ctx;
     g_atmoDomeTick = GetTickCount();
     return ours;
+}
+
+// At every draw (mgsvcs_clouds.h clouds_draw, first thing): when the shader Fox drew with is its sky shader, copy its
+// cPSMaterial (b4: [3] = world direction toward the visible sun) for atmo_sky_cs pass 0 ([lighting] true_sun; the log compares
+// both suns either way). As g_skyObjCopy: a default-usage constant buffer, filled on the context that draws.
+static void atmo_sky_sun_capture(ID3D11DeviceContext* ctx)
+{
+    if (t_skyFoxPs == NULL || t_lastPs != t_skyFoxPs || t_lastPsCtx != ctx || ctx == NULL)
+    {
+        return;
+    }
+    ID3D11Buffer* mat = NULL;
+    ctx->PSGetConstantBuffers(4, 1, &mat);
+    if (mat == NULL)
+    {
+        return;
+    }
+    D3D11_BUFFER_DESC md = {};
+    mat->GetDesc(&md);
+    if (md.ByteWidth >= 128)
+    {
+        if (g_skySunCopy == NULL)
+        {
+            ID3D11Device* dev = NULL;
+            ctx->GetDevice(&dev);
+            if (dev != NULL)
+            {
+                D3D11_BUFFER_DESC bd = {};
+                bd.ByteWidth = 128;
+                bd.Usage = D3D11_USAGE_DEFAULT;
+                bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+                dev->CreateBuffer(&bd, NULL, &g_skySunCopy);
+                dev->Release();
+            }
+        }
+        if (g_skySunCopy != NULL)
+        {
+            D3D11_BOX box = { 0, 0, 0, 128, 1, 1 };
+            ctx->CopySubresourceRegion(g_skySunCopy, 0, 0, 0, 0, mat, 0, &box);
+            g_skySunTick = GetTickCount();
+        }
+    }
+    mat->Release();
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -673,7 +787,7 @@ static int atmo_fog_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* dept
     {
         g_atmoFogCs = gi_compile_cs(dev, "atmo_fog_cs.hlsl", NULL);
         D3D11_BUFFER_DESC cd = {};
-        cd.ByteWidth = 64;
+        cd.ByteWidth = 96;   // g_f0..g_f5
         cd.Usage = D3D11_USAGE_DEFAULT;
         cd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (g_atmoFogCs == NULL || FAILED(dev->CreateBuffer(&cd, NULL, &g_atmoFogCb)))
@@ -725,10 +839,14 @@ static int atmo_fog_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* dept
         height = atmo_wx_mix(g_atmo, &AtmoWx::fogHeight);
         sand = (a == 3 ? 1.0f - t : 0.0f) + (b == 3 ? t : 0.0f);
     }
-    float cb[16] = { g_atmoFogHaze * 1e-5f, g_atmo.haze, ground, height,
+    const int cloudMap = cloud_shadow_valid();   // the clouds' shadows in the fog (t2, g_f4 / g_f5)
+    float cb[24] = { g_atmoFogHaze * 1e-5f, g_atmo.haze, ground, height,
         0.95f, 0.95f - 0.15f * sand, 0.95f - 0.4f * sand, g_atmoFogG,
         g_atmoFogDist, (float)g_atmoFogSteps, g_atmoFogLamps, g_atmoFogSky,
-        g_atmoSun * g_atmo.day, g_atmo.haze, g_atmoFogStrength, g_atmoFogEye };
+        g_atmoSun * g_atmo.day, g_atmo.haze, g_atmoFogStrength * (1.0f - atmo_fog_overcast()), g_atmoFogEye,   // hand-back
+        g_cloudShadowMap[0], g_cloudShadowMap[1], g_cloudShadowMap[2] > 0.0f ? 1.0f / g_cloudShadowMap[2] : 0.0f,
+        g_cloudShadowMap[3], cloudMap ? 1.0f : 0.0f, cloudMap ? g_cloudCoverShown : 0.0f, cloudMap ? g_cloudWetShown : 0.0f,
+        clouds_own_haze() ? 1.0f : 0.0f };
     ctx->UpdateSubresource(g_atmoFogCb, 0, NULL, cb, 0, 0);
     ID3D11ComputeShader* oldCs = NULL;
     ID3D11ClassInstance* oldInst[16];
@@ -745,7 +863,12 @@ static int atmo_fog_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* dept
     ctx->CSGetShaderResources(0, 6, oldSrv);
     ctx->CSGetSamplers(0, 2, oldSmp);
     ctx->CSGetUnorderedAccessViews(0, 1, &oldUav);
-    ID3D11ShaderResourceView* in6[6] = { depth, g_sunShadowSrv, NULL, g_atmoStateSrv, g_atmoLutSrv[0], g_ltSrv };
+    ID3D11ShaderResourceView* in6[6] = { depth, g_sunShadowSrv, cloudMap ? g_cloudShadowSrv : NULL, g_atmoStateSrv,
+        g_atmoLutSrv[0], g_ltSrv };
+    ID3D11ShaderResourceView* oldT6 = NULL;
+    ctx->CSGetShaderResources(6, 1, &oldT6);
+    ID3D11ShaderResourceView* amb = clouds_own_haze() ? g_cloudAmbShared : NULL;
+    ctx->CSSetShaderResources(6, 1, &amb);
     ID3D11SamplerState* smp2[2] = { g_sunShadowSmp, linSmp };
     ID3D11ShaderResourceView* null6[6] = {};
     ID3D11UnorderedAccessView* nullUav = NULL;
@@ -766,6 +889,8 @@ static int atmo_fog_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* dept
     ctx->CSSetConstantBuffers(11, 1, &oldCb[2]);
     ctx->CSSetConstantBuffers(13, 1, &oldCb[3]);
     ctx->CSSetShaderResources(0, 6, oldSrv);
+    ctx->CSSetShaderResources(6, 1, &oldT6);   // the clouds' ambient (own haze)
+    gi_release((IUnknown**)&oldT6);
     ctx->CSSetSamplers(0, 2, oldSmp);
     ctx->CSSetUnorderedAccessViews(0, 1, &oldUav, NULL);
     gi_release((IUnknown**)&oldCs);

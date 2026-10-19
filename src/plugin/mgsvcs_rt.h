@@ -86,6 +86,15 @@ static float g_rtKickE[4];                               // origin of the slot j
 static ID3D11ComputeShader* g_rtResolveCs = NULL;
 static ID3D11Texture2D* g_rtResTex[2] = { NULL, NULL };
 static ID3D11UnorderedAccessView* g_rtResUav[2] = { NULL, NULL };
+// Hole fill from the nearest rays (S3 follow-up, [lighting] rt_fill_nearest): the fill pyramid, half res with all its mips;
+// mip 0 written by the resolve (u2), the rest by rt_fill_pyr_cs.hlsl, read by the FILL_PYRAMID blur. NULL = not available.
+static const int kRtPyrMax = 12;
+static ID3D11Texture2D* g_rtPyrTex = NULL;
+static ID3D11ShaderResourceView* g_rtPyrSrvAll = NULL;
+static ID3D11ShaderResourceView* g_rtPyrSrv[kRtPyrMax] = {};
+static ID3D11UnorderedAccessView* g_rtPyrUav[kRtPyrMax] = {};
+static ID3D11ComputeShader* g_rtPyrCs = NULL;
+static int g_rtPyrWritten = 0;   // this frame's resolve wrote mip 0
 static ID3D11Buffer* g_rtResolveCb = NULL;
 static ID3D11Texture2D* g_rtResStage = NULL;            // staging copy of the resolve output (ambient factor statistics)
 static int g_rtResStageFull = 0;
@@ -813,6 +822,45 @@ static int rt_init(ID3D11DeviceContext* ctx)
             }
         }
         g_rtAmbCapCs = g_rtAmbCapTex[0] != NULL ? (ID3D11ComputeShader*)rt_compile11(dev, "rt_rad_cs.hlsl", "cs_5_0", "AMB_CAP") : NULL;
+        if (resOk)
+        {
+            // the fill pyramid (no hard failure: without it the hole fill keeps its old search)
+            int levels = 1;
+            for (UINT m = g_rtHw > g_rtHh ? g_rtHw : g_rtHh; m > 1 && levels < kRtPyrMax; m >>= 1)
+            {
+                ++levels;
+            }
+            D3D11_TEXTURE2D_DESC td = {};
+            td.Width = g_rtHw;
+            td.Height = g_rtHh;
+            td.MipLevels = (UINT)levels;
+            td.ArraySize = 1;
+            td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            td.SampleDesc.Count = 1;
+            td.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+            int pyrOk = SUCCEEDED(dev->CreateTexture2D(&td, NULL, &g_rtPyrTex)) &&
+                SUCCEEDED(dev->CreateShaderResourceView(g_rtPyrTex, NULL, &g_rtPyrSrvAll));
+            for (int l = 0; l < levels && pyrOk; ++l)
+            {
+                D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+                ud.Format = td.Format;
+                ud.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+                ud.Texture2D.MipSlice = (UINT)l;
+                D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+                sd.Format = td.Format;
+                sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+                sd.Texture2D.MostDetailedMip = (UINT)l;
+                sd.Texture2D.MipLevels = 1;
+                pyrOk = SUCCEEDED(dev->CreateUnorderedAccessView(g_rtPyrTex, &ud, &g_rtPyrUav[l])) &&
+                    SUCCEEDED(dev->CreateShaderResourceView(g_rtPyrTex, &sd, &g_rtPyrSrv[l]));
+            }
+            g_rtPyrCs = pyrOk ? (ID3D11ComputeShader*)rt_compile11(dev, "rt_fill_pyr_cs.hlsl", "cs_5_0", NULL) : NULL;
+            g_rtPyrLevels = g_rtPyrCs != NULL ? levels : 0;
+            if (g_rtPyrLevels == 0)
+            {
+                log_core("mgsvcs_core: RT hole fill from the nearest rays not available (pyramid build failed)");
+            }
+        }
         g_rtAmbCapCb = rt_cb11(dev, 16);
         g_rtResolveCs = resOk ? (ID3D11ComputeShader*)rt_compile11(dev, "rt_resolve_cs.hlsl", "cs_5_0", NULL) : NULL;
         g_rtResolveCb = rt_cb11(dev, 48);
@@ -1985,9 +2033,20 @@ static int rt_resolve(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth,
     // against the open sky darkened shelters twice, since Fox's sheltered ambient (probes) is already darker (B1 test: dark
     // places far too dark).
     const int alone = nfB == NULL || nfR == NULL;
+    // S3: with our sky as the sky light, its hand-back to Fox's sky map in bad weather (the visible sky's sky_overcast amount)
+    float skyHandBack = 0.0f;
+    if (atmoSky && g_atmoSkyOvercast && g_atmo.known)
+    {
+        skyHandBack = atmo_wx_mix(g_atmo, &AtmoWx::overcast);
+        skyHandBack = skyHandBack < 0.0f ? 0.0f : (skyHandBack > 1.0f ? 1.0f : skyHandBack);
+    }
+    g_rtSkyHandBack = skyHandBack;
+    // hole fill from the nearest rays (stand-alone only: the voxel band fills its own holes)
+    const int pyr = alone && g_rtFillNearest && g_rtPyrLevels > 0;
+    g_rtPyrWritten = 0;
     float cb[12] = { g_rtShowE[0], g_rtShowE[1], g_rtShowE[2], g_rtShowE[3], g_rtReach, skyMap != NULL ? 1.0f : 0.0f,
         atmoSky ? 1.0f : 0.0f, alone ? 1.0f : (atmoSky ? g_atmoTakeover : 0.0f),   // z: the model sky (t11), w: takeover
-        alone ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f };
+        alone ? 1.0f : 0.0f, skyHandBack, pyr ? 1.0f : 0.0f, 0.0f };              // y: S3 hand-back, z: fill pyramid
     // Fox's ambient for the takeover: the light buffer its ambient upsample just drew (render target 0). It is unbound from the
     // output merger while this pass reads it (a resource bound as a target cannot be read), and bound back after.
     ID3D11RenderTargetView* oldRtv[8] = {};
@@ -2001,17 +2060,23 @@ static int rt_resolve(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth,
     ctx->OMSetRenderTargets(0, NULL, NULL);
     ID3D11ShaderResourceView* in6[6] = { depth, normal, nfB, nfR, g_rtOutSrv, g_rtShowPosSrv };
     ID3D11ShaderResourceView* null6[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
-    ID3D11UnorderedAccessView* null2[2] = { NULL, NULL };
+    ID3D11UnorderedAccessView* null3[3] = { NULL, NULL, NULL };
+    ID3D11UnorderedAccessView* out3[3] = { g_rtResUav[0], g_rtResUav[1], pyr ? g_rtPyrUav[0] : NULL };
     ctx->UpdateSubresource(g_rtResolveCb, 0, NULL, cb, 0, 0);
     ctx->CSSetConstantBuffers(12, 1, &g_rtResolveCb);
     ctx->CSSetShaderResources(0, 6, in6);
     ctx->CSSetShaderResources(9, 1, &skyMap);
     ctx->CSSetShaderResources(11, 1, &g_atmoStateSrv);
     ctx->CSSetShaderResources(6, 1, &foxAmb);
+    ID3D11UnorderedAccessView* oldU2 = NULL;
+    ctx->CSGetUnorderedAccessViews(2, 1, &oldU2);
     ctx->CSSetShader(g_rtResolveCs, NULL, 0);
-    ctx->CSSetUnorderedAccessViews(0, 2, g_rtResUav, NULL);
+    ctx->CSSetUnorderedAccessViews(0, 3, out3, NULL);
     ctx->Dispatch((hw + 7) / 8, (hh + 7) / 8, 1);
-    ctx->CSSetUnorderedAccessViews(0, 2, null2, NULL);
+    ctx->CSSetUnorderedAccessViews(0, 3, null3, NULL);
+    ctx->CSSetUnorderedAccessViews(2, 1, &oldU2, NULL);
+    gi_release((IUnknown**)&oldU2);
+    g_rtPyrWritten = pyr;
     ctx->CSSetShaderResources(0, 6, null6);
     ctx->CSSetShaderResources(9, 1, null6);
     ctx->CSSetShaderResources(11, 1, null6);
@@ -2233,6 +2298,35 @@ static float rt_half(unsigned short h)
     unsigned int m = h & 1023u;
     float v = e == 0 ? (float)m * (1.0f / 16777216.0f) : (e == 31 ? 65504.0f : ldexpf(1.0f + (float)m / 1024.0f, (int)e - 15));
     return s ? -v : v;
+}
+
+// After rt_resolve wrote the fill pyramid's mip 0 (rt_fill_nearest): the coarser levels, each the 2 x 2 mean of the one below
+// (rt_fill_pyr_cs.hlsl). Returns the pyramid (all mips) for the FILL_PYRAMID blur at t4, NULL when the fill is off. Uses and
+// clears t0 / u0 (the caller binds the blur's own after this).
+static ID3D11ShaderResourceView* rt_fill_pyramid(ID3D11DeviceContext* ctx)
+{
+    if (!g_rtPyrWritten || g_rtPyrCs == NULL || g_rtPyrLevels < 2)
+    {
+        return NULL;
+    }
+    g_rtPyrWritten = 0;
+    ID3D11ShaderResourceView* nullSrv = NULL;
+    ID3D11UnorderedAccessView* nullUav = NULL;
+    ctx->CSSetShader(g_rtPyrCs, NULL, 0);
+    for (int l = 1; l < g_rtPyrLevels; ++l)
+    {
+        UINT w = g_rtHw >> l;
+        UINT h = g_rtHh >> l;
+        w = w < 1 ? 1 : w;
+        h = h < 1 ? 1 : h;
+        ctx->CSSetShaderResources(0, 1, &nullSrv);
+        ctx->CSSetUnorderedAccessViews(0, 1, &g_rtPyrUav[l], NULL);
+        ctx->CSSetShaderResources(0, 1, &g_rtPyrSrv[l - 1]);
+        ctx->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
+    }
+    ctx->CSSetShaderResources(0, 1, &nullSrv);
+    ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
+    return g_rtPyrSrvAll;
 }
 
 // Immediate context, once a second: statistics of the ambient factor the resolve applied (copy now, read the previous copy).

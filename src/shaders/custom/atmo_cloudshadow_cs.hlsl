@@ -12,6 +12,7 @@
 // s4 / s5); u0 the map (R16_FLOAT).
 
 #define CLOUD_GAME 1
+#define CLOUD_SUN_ROW 0   // shadows on the ground follow Fox's light direction, as its own shadows do
 #include "cloud_common.hlsli"
 
 cbuffer cMgsvcsCloudShadow : register(b12)

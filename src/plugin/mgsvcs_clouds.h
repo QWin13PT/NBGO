@@ -26,6 +26,23 @@ static float g_cloudsPowder = 1.0f;       // dark rims away from the sun
 static float g_cloudsBright = 1.0f;       // overall brightness in Fox's units
 static float g_cloudsStep = 300.0f;       // longest march step (m): smaller = finer, slower
 static float g_cloudsFresh = 0.35f;       // share of a new sample taken by its pixel (lower = smoother, slower to react)
+// Lighting v1 S4 (formation v2, [clouds] formation, off by default): cells that form and dissolve, cumulus that boils, banks
+// tens of km wide, towers in the densest parts, anvils, a mid-level sheet (altocumulus / altostratus, per weather), cumulus
+// that builds through the afternoon (Fox's clock), clouds that lead a turn for the worse and lag a clearing
+static int g_cloudsFormation = 1;
+static float g_cloudsEvolve = 2.0f;       // formation time per real second (cells, boil)
+static double g_cloudEvolveT = 0.0;       // formation time (s), wraps at 10 000 (the shader's drift speeds tile there)
+// The clear sky behind our clouds in every weather ([clouds] clear_sky, on with the clouds; human 2026-10-19): a copy of Fox's
+// clear-weather sky table (its sky draw's t3, which Fox re-bakes grey in overcast), refreshed every 2 s while the weather is
+// clear and steady, bound in its place for the sky draw in other weathers (sky_dome_ps.hlsl g_skyP2.x: clear constants).
+static int g_cloudsClearSky = 1;
+static ID3D11Texture2D* g_skyClearTex = NULL;
+static ID3D11ShaderResourceView* g_skyClearSrv = NULL;
+static DWORD g_skyClearTick = 0;
+static SRWLOCK g_skyClearLock = SRWLOCK_INIT;
+// The cover follows the weather fast when it rises and slowly when it falls (a clearing sky takes minutes, human 2026-10-19:
+// "slowly as it approaches overcast/rain it increases the number of clouds like a real weather system")
+static float g_cloudCoverNow = -1.0f;
 // per Fox weather id: coverage, type (0 stratus .. 1 cumulonimbus), wetness, cirrus, base (m) = g_atmoWx[id].cloud
 // (mgsvcs_lightmodel.h: the one weather table of world state S0, same values as this file's table before)
 
@@ -58,6 +75,14 @@ static ID3D11ShaderResourceView* g_cloudImgSrv[2] = {};
 static ID3D11UnorderedAccessView* g_cloudImgUav[2] = {};
 static ID3D11SamplerState* g_cloudSmp[2] = {};      // linear wrap, linear clamp
 static ID3D11BlendState* g_cloudStarBlend = NULL;
+// The sky's alpha around Fox's star draw (fix 2026-10-19, cloud_alpha.hlsl): the image's alpha holds the HDR luminance the
+// bloom and the DOF bake read, and our sky leaves 0 there as Fox's does; the clouds' opacity goes in only for the star draw.
+static ID3D11VertexShader* g_cloudAlphaVs = NULL;
+static ID3D11PixelShader* g_cloudAlphaPs[2] = { NULL, NULL };   // 0 back to 0, 1 the clouds' opacity
+static ID3D11BlendState* g_cloudAlphaBlend = NULL;
+static ID3D11DepthStencilState* g_cloudAlphaDss = NULL;
+static ID3D11RasterizerState* g_cloudAlphaRs = NULL;
+static ID3D11Buffer* g_cloudAlphaCb = NULL;
 static UINT g_cloudW = 0;                           // half-resolution image size
 static UINT g_cloudH = 0;
 static int g_cloudCur = 0;
@@ -80,6 +105,11 @@ static void clouds_ini_line(const char* line, const char* val)
     else if (strstr(line, "clouds_on")) g_cloudsOn = i != 0;
     else if (strstr(line, "fox_too")) g_cloudsFoxToo = i != 0;
     else if (strstr(line, "stars")) g_cloudsStars = i != 0;
+    else if (strstr(line, "formation")) g_cloudsFormation = i != 0;
+    else if (strstr(line, "clear_sky")) g_cloudsClearSky = i != 0;
+    else if (strstr(line, "cover_override")) g_cloudsCoverTest = f;
+    else if (strstr(line, "own_haze")) g_cloudsOwnHaze = i != 0;
+    else if (strstr(line, "evolve")) g_cloudsEvolve = f;
     else if (strstr(line, "cover")) g_cloudsCover = f;
     else if (strstr(line, "base_offset")) g_cloudsBase = f;
     else if (strstr(line, "wind_dir")) g_cloudsWindDir = f;
@@ -227,7 +257,7 @@ static int clouds_ensure(ID3D11Device* dev)
     if (ok)
     {
         D3D11_BUFFER_DESC cd = {};
-        cd.ByteWidth = 13 * 16;
+        cd.ByteWidth = 14 * 16;   // + g_cHaze
         cd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         D3D11_BUFFER_DESC nd = {};
         nd.ByteWidth = 16;
@@ -241,6 +271,7 @@ static int clouds_ensure(ID3D11Device* dev)
     ok = ok && clouds_make_tex2d(dev, 512, 512, DXGI_FORMAT_R16G16B16A16_FLOAT, &g_cloudWeatherTex, &g_cloudNoiseSrv[2],
         &g_cloudNoiseUav[2]);
     ok = ok && clouds_make_buf(dev, 4, &g_cloudAmbBuf, &g_cloudAmbSrv, &g_cloudAmbUav);
+    g_cloudAmbShared = ok ? g_cloudAmbSrv : NULL;   // [3]: the sky light under the clouds, for the fog (mgsvcs_atmo.h)
     ok = ok && clouds_make_buf(dev, 8, &g_cloudCamBuf, &g_cloudCamSrv, &g_cloudCamUav);
     if (ok)
     {
@@ -262,6 +293,48 @@ static int clouds_ensure(ID3D11Device* dev)
         bs.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
         bs.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
         ok = ok && SUCCEEDED(dev->CreateBlendState(&bs, &g_cloudStarBlend));
+    }
+    if (ok)
+    {
+        // the sky's alpha around the star draw (cloud_alpha.hlsl); no hard failure: without it the stars show through clouds
+        ID3DBlob* vb = NULL;
+        ID3DBlob* pb[2] = { NULL, NULL };
+        D3D_SHADER_MACRO mv[2] = { { "CLOUD_ALPHA_VS", "1" }, { NULL, NULL } };
+        D3D_SHADER_MACRO ms[2] = { { "CLOUD_ALPHA_SET", "1" }, { NULL, NULL } };
+        int aok = cs_compile(dev, "cloud_alpha.hlsl", "vs_5_0", mv, &vb) && cs_compile(dev, "cloud_alpha.hlsl", "ps_5_0", NULL, &pb[0]) &&
+            cs_compile(dev, "cloud_alpha.hlsl", "ps_5_0", ms, &pb[1]);
+        aok = aok && SUCCEEDED(dev->CreateVertexShader(vb->GetBufferPointer(), vb->GetBufferSize(), NULL, &g_cloudAlphaVs));
+        for (int i = 0; i < 2 && aok; ++i)
+        {
+            aok = SUCCEEDED(g_origCreatePs(dev, pb[i]->GetBufferPointer(), pb[i]->GetBufferSize(), NULL, &g_cloudAlphaPs[i]));
+        }
+        gi_release((IUnknown**)&vb);
+        gi_release((IUnknown**)&pb[0]);
+        gi_release((IUnknown**)&pb[1]);
+        D3D11_BLEND_DESC ab = {};
+        ab.RenderTarget[0].BlendEnable = FALSE;
+        ab.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALPHA;
+        D3D11_DEPTH_STENCIL_DESC dd = {};
+        dd.DepthEnable = TRUE;
+        dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+        dd.DepthFunc = D3D11_COMPARISON_GREATER_EQUAL;   // reversed Z: the triangle sits at 0 = the far plane, sky pixels only
+        D3D11_RASTERIZER_DESC rd = {};
+        rd.FillMode = D3D11_FILL_SOLID;
+        rd.CullMode = D3D11_CULL_NONE;
+        rd.DepthClipEnable = TRUE;
+        D3D11_BUFFER_DESC ad = {};
+        ad.ByteWidth = 16;
+        ad.Usage = D3D11_USAGE_DEFAULT;
+        ad.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        aok = aok && SUCCEEDED(dev->CreateBlendState(&ab, &g_cloudAlphaBlend)) &&
+            SUCCEEDED(dev->CreateDepthStencilState(&dd, &g_cloudAlphaDss)) && SUCCEEDED(dev->CreateRasterizerState(&rd, &g_cloudAlphaRs)) &&
+            SUCCEEDED(dev->CreateBuffer(&ad, NULL, &g_cloudAlphaCb));
+        if (!aok)
+        {
+            g_cloudAlphaPs[0] = NULL;
+            g_cloudAlphaPs[1] = NULL;
+            log_core("mgsvcs_core: clouds: sky alpha passes failed (cloud_alpha.hlsl): stars show through the clouds");
+        }
     }
     if (!ok)
     {
@@ -318,7 +391,14 @@ static int clouds_ensure_image(ID3D11Device* dev, UINT fullW, UINT fullH)
 }
 
 // the weather's clouds, blended like the rest of the atmosphere state
-static void clouds_weather(float out[5])
+static float clouds_smooth01(float x)
+{
+    x = x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f : x);
+    return x * x * (3.0f - 2.0f * x);
+}
+
+// out: coverage, type, wetness, cirrus, base (m), sheet amount, sheet altitude (m); n = how many (5 or 7)
+static void clouds_weather(float* out, int n = 5)
 {
     int a = 0;
     int b = 0;
@@ -329,9 +409,19 @@ static void clouds_weather(float out[5])
         b = atmo_wx_ok(g_atmo.weather[2]) ? g_atmo.weather[2] : a;
         t = g_atmo.blend < 0.0f ? 0.0f : (g_atmo.blend > 1.0f ? 1.0f : g_atmo.blend);
     }
-    for (int k = 0; k < 5; ++k)
+    // formation v2: the clouds lead a turn for the worse and lag a clearing; the rain's darkness follows the clouds
+    float tc = t;
+    float tw = t;
+    if (g_cloudsFormation && a != b)
     {
-        out[k] = g_atmoWx[a].cloud[k] + (g_atmoWx[b].cloud[k] - g_atmoWx[a].cloud[k]) * t;
+        const int worse = g_atmoWx[b].cloud[0] > g_atmoWx[a].cloud[0];
+        tc = worse ? clouds_smooth01(t / 0.6f) : clouds_smooth01((t - 0.4f) / 0.6f);
+        tw = worse ? clouds_smooth01((t - 0.35f) / 0.65f) : clouds_smooth01(t / 0.6f);
+    }
+    for (int k = 0; k < n && k < 7; ++k)
+    {
+        const float tk = k == 2 ? tw : tc;
+        out[k] = g_atmoWx[a].cloud[k] + (g_atmoWx[b].cloud[k] - g_atmoWx[a].cloud[k]) * tk;
     }
 }
 
@@ -360,24 +450,87 @@ static int clouds_run(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, UINT full
     double ang = g_cloudsWindDir * 3.14159265 / 180.0;
     g_cloudWindX = fmod(g_cloudWindX + cos(ang) * g_cloudsWind * dt, 32000.0 * 7.0);
     g_cloudWindZ = fmod(g_cloudWindZ + sin(ang) * g_cloudsWind * dt, 32000.0 * 7.0);
-    float wx[5];
-    clouds_weather(wx);
-    float cover = wx[0] * g_cloudsCover;
+    float wx[7];
+    clouds_weather(wx, 7);
+    g_cloudEvolveT = fmod(g_cloudEvolveT + dt * (g_cloudsEvolve > 0.0f ? g_cloudsEvolve : 0.0f), 10000.0);
+    if (g_cloudsFormation)
+    {
+        // time of day (Fox's clock): cumulus builds through the morning, peaks mid-afternoon, flattens in the evening; decks
+        // (stratus, rain) do not follow it
+        const float hr = g_atmo.todHours;
+        float conv = 0.25f;
+        if (hr > 6.0f && hr < 20.0f)
+        {
+            conv = hr < 15.0f ? 0.25f + 0.75f * clouds_smooth01((hr - 8.0f) / 7.0f) : 1.0f - 0.7f * clouds_smooth01((hr - 15.0f) / 4.5f);
+        }
+        const float cu = clouds_smooth01((wx[1] - 0.35f) / 0.15f) * (1.0f - clouds_smooth01((wx[1] - 0.85f) / 0.1f)) * (1.0f - wx[2]);
+        wx[0] *= 1.0f + cu * (conv - 0.6f) * 0.5f;
+        wx[1] += cu * (conv - 0.5f) * 0.3f;
+    }
+    {
+        // the map (human 2026-10-19: "the amount of clouds should be based on weather and location"): Afghanistan is dry
+        // (fewer clouds, higher and flatter), Africa humid (more, lower, more convective), Mother Base the open sea (low marine
+        // cumulus); a deck (overcast, rain: cover near 1) stays as the weather says
+        static const float kRegion[4][3] = {   // cover x, base + (m), type +
+            { 1.0f, 0.0f, 0.0f }, { 0.6f, 600.0f, -0.05f }, { 1.35f, -200.0f, 0.05f }, { 1.1f, -400.0f, -0.05f } };
+        const LONG rg = g_skyRegion;
+        const float* rf = kRegion[rg >= 0 && rg < 4 ? rg : 0];
+        const float deck = clouds_smooth01((wx[0] - 0.7f) / 0.2f);
+        wx[0] = wx[0] * rf[0] + (wx[0] - wx[0] * rf[0]) * deck;
+        wx[4] += rf[1];
+        wx[1] += rf[2] * (1.0f - deck);
+    }
+    {
+        // the cover rises with the weather in ~15 s and falls over ~1 min (a clearing); a gap in drawing (a load) jumps to it
+        const float target = wx[0];
+        const int jump = g_cloudCoverNow < 0.0f || GetTickCount() - g_cloudTick > 2000;
+        const float tau = target > g_cloudCoverNow ? 15.0f : 60.0f;
+        g_cloudCoverNow = jump ? target : g_cloudCoverNow + (target - g_cloudCoverNow) * (1.0f - expf(-(float)dt / tau));
+        wx[0] = g_cloudCoverNow;
+    }
+    // the amount: x the menu's amount (0 = no clouds of any kind: cirrus and the mid-level sheet too; human 2026-10-19: "when
+    // clouds are 0 it still shows some weird clouds"), or the testing override (that cover everywhere, at once)
+    const int test = g_cloudsCoverTest >= 0.0f;
+    float cover = test ? g_cloudsCoverTest : wx[0] * g_cloudsCover;
     cover = cover < 0.0f ? 0.0f : (cover > 1.0f ? 1.0f : cover);
-    float cb[13][4] = {
-        { wx[4] + g_cloudsBase, 9000.0f, 32000.0f, 9000.0f },
+    float amt = test ? (g_cloudsCoverTest > 0.0f ? 1.0f : 0.0f) : g_cloudsCover;
+    amt = amt < 0.0f ? 0.0f : (amt > 1.0f ? 1.0f : amt);
+    wx[3] *= amt;
+    wx[5] *= amt;
+    g_cloudBaseNow = wx[4] + g_cloudsBase;
+    g_cloudCoverShown = cover;
+    g_cloudsHazeTick = g_cloudsOwnHaze ? GetTickCount() : 0;
+    g_cloudWetShown = wx[2];
+    // our fog's air on the clouds (cloud_common.hlsli CloudAirHazeT): the haze and ground fog the land gets, x the fog's strength,
+    // while our fog runs (as atmo_fog_run sets them)
+    float hazeExt = 0.0f;
+    float fogExt = 0.0f;
+    float fogH = 50.0f;
+    if (atmo_fog_wanted())
+    {
+        const float k = g_atmoFogStrength * (1.0f - atmo_fog_overcast());
+        hazeExt = g_atmoFogHaze * 1e-5f * g_atmo.haze * k;
+        if (g_atmo.known)
+        {
+            fogExt = atmo_wx_mix(g_atmo, &AtmoWx::fogGround) * 1e-3f * k;
+            fogH = atmo_wx_mix(g_atmo, &AtmoWx::fogHeight);
+        }
+    }
+    float cb[14][4] = {
+        { g_cloudBaseNow, 9000.0f, 32000.0f, 9000.0f },
         { (float)g_cloudWindX, (float)g_cloudWindZ, (float)g_cloudWindX * 0.3f, (float)g_cloudWindZ * 0.3f },
         { 7000.0f, 500.0f, g_cloudsErosion, 0.08f * g_cloudsDensity },
         { cover, wx[1], wx[2], wx[3] },
         { 0.8f, -0.3f, 0.25f, 0.5f },
         { g_cloudsAmbient, g_cloudsPowder, 1.0f, g_atmo.haze > 0.0f ? g_atmo.haze : 1.0f },
-        { 0.0f, 1.0f, 0.0f, 0.0f },
+        { 0.0f, 1.0f, 0.0f, (float)g_cloudEvolveT },                                // w formation time
         { 0.0f, 0.0f, 0.0f, (float)(g_cloudFrame & 0xffff) },
-        { 0.0f, 0.0f, 0.0f, 0.0f },
-        { 0.0f, 0.0f, 0.0f, 0.0f },
-        { 0.0f, 0.0f, 0.0f, 0.0f },
+        { 0.0f, 0.0f, 0.0f, g_cloudsFormation ? wx[5] : 0.0f },                        // w mid-level sheet amount
+        { 0.0f, 0.0f, 0.0f, wx[6] },                                                    // w its altitude (m)
+        { 0.0f, 0.0f, 0.0f, g_cloudsFormation ? 1.0f : 0.0f },                         // w formation v2
         { (float)g_cloudW, (float)g_cloudH, g_cloudsStep < 50.0f ? 50.0f : g_cloudsStep, 60000.0f },
         { (float)(g_cloudFrame & 3), g_cloudHistValid ? 1.0f : 0.0f, g_cloudsFresh, 0.06f },
+        { hazeExt, g_cloudsOwnHaze ? 1.0f : 0.0f, fogExt, fogH },                      // g_cHaze
     };
     ctx->UpdateSubresource(g_cloudCb, 0, NULL, cb, 0, 0);
 
@@ -482,9 +635,137 @@ static int clouds_run(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, UINT full
     return 1;
 }
 
+// At the sky draw: copy Fox's clear-weather sky table (t3) while the weather is clear and steady (every 2 s; the copy keeps
+// the view's format). Any thread: the device creates, the drawing context copies.
+static void clouds_keep_clear_table(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* fox, DWORD now)
+{
+    if (fox == NULL || now - g_skyClearTick < 2000)
+    {
+        return;
+    }
+    ID3D11Resource* res = NULL;
+    fox->GetResource(&res);
+    ID3D11Texture2D* src = NULL;
+    if (res == NULL || FAILED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&src)) || src == NULL)
+    {
+        gi_release((IUnknown**)&res);
+        return;
+    }
+    gi_release((IUnknown**)&res);
+    D3D11_TEXTURE2D_DESC sd = {};
+    src->GetDesc(&sd);
+    AcquireSRWLockExclusive(&g_skyClearLock);
+    D3D11_TEXTURE2D_DESC cd = {};
+    if (g_skyClearTex != NULL)
+    {
+        g_skyClearTex->GetDesc(&cd);
+    }
+    if (g_skyClearTex == NULL || cd.Width != sd.Width || cd.Height != sd.Height || cd.Format != sd.Format ||
+        cd.MipLevels != sd.MipLevels || cd.ArraySize != sd.ArraySize)
+    {
+        gi_release((IUnknown**)&g_skyClearSrv);
+        gi_release((IUnknown**)&g_skyClearTex);
+        ID3D11Device* dev = NULL;
+        ctx->GetDevice(&dev);
+        if (dev != NULL)
+        {
+            D3D11_TEXTURE2D_DESC nd = sd;
+            nd.Usage = D3D11_USAGE_DEFAULT;
+            nd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            nd.CPUAccessFlags = 0;
+            nd.MiscFlags = 0;
+            D3D11_SHADER_RESOURCE_VIEW_DESC vd = {};
+            fox->GetDesc(&vd);
+            if (FAILED(dev->CreateTexture2D(&nd, NULL, &g_skyClearTex)) ||
+                FAILED(dev->CreateShaderResourceView(g_skyClearTex, &vd, &g_skyClearSrv)))
+            {
+                gi_release((IUnknown**)&g_skyClearSrv);
+                gi_release((IUnknown**)&g_skyClearTex);
+            }
+            dev->Release();
+        }
+    }
+    if (g_skyClearTex != NULL)
+    {
+        ctx->CopyResource(g_skyClearTex, src);
+        g_skyClearTick = now;
+    }
+    ReleaseSRWLockExclusive(&g_skyClearLock);
+    src->Release();
+}
+
+// One full-screen pass on the sky pixels (depth test against the bound depth) that writes only alpha: set = the clouds'
+// opacity from this frame's cloud image, else 0 (cloud_alpha.hlsl). Everything it touches is put back.
+static void clouds_alpha_pass(ID3D11DeviceContext* ctx, int set, UINT w, UINT h)
+{
+    float v[4] = { (float)w, (float)h, 0.0f, 0.0f };
+    ctx->UpdateSubresource(g_cloudAlphaCb, 0, NULL, v, 0, 0);
+    ID3D11VertexShader* oldVs = NULL;
+    ID3D11GeometryShader* oldGs = NULL;
+    ID3D11PixelShader* oldPs = NULL;
+    ID3D11InputLayout* oldIl = NULL;
+    D3D11_PRIMITIVE_TOPOLOGY oldTopo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    ID3D11Buffer* oldCb = NULL;
+    ID3D11ShaderResourceView* oldSrv = NULL;
+    ID3D11SamplerState* oldSmp = NULL;
+    ID3D11BlendState* oldBs = NULL;
+    FLOAT oldBf[4];
+    UINT oldMask = 0;
+    ID3D11DepthStencilState* oldDss = NULL;
+    UINT oldRef = 0;
+    ID3D11RasterizerState* oldRs = NULL;
+    ctx->VSGetShader(&oldVs, NULL, NULL);
+    ctx->GSGetShader(&oldGs, NULL, NULL);
+    ctx->PSGetShader(&oldPs, NULL, NULL);
+    ctx->IAGetInputLayout(&oldIl);
+    ctx->IAGetPrimitiveTopology(&oldTopo);
+    ctx->PSGetConstantBuffers(0, 1, &oldCb);
+    ctx->PSGetShaderResources(0, 1, &oldSrv);
+    ctx->PSGetSamplers(0, 1, &oldSmp);
+    ctx->OMGetBlendState(&oldBs, oldBf, &oldMask);
+    ctx->OMGetDepthStencilState(&oldDss, &oldRef);
+    ctx->RSGetState(&oldRs);
+    ID3D11ShaderResourceView* img = set ? g_cloudImgSrv[1 - g_cloudCur] : NULL;   // this frame's (the sky draw flipped it)
+    ctx->VSSetShader(g_cloudAlphaVs, NULL, 0);
+    ctx->GSSetShader(NULL, NULL, 0);
+    ctx->PSSetShader(g_cloudAlphaPs[set ? 1 : 0], NULL, 0);
+    ctx->IASetInputLayout(NULL);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->PSSetConstantBuffers(0, 1, &g_cloudAlphaCb);
+    ctx->PSSetShaderResources(0, 1, &img);
+    ctx->PSSetSamplers(0, 1, &g_cloudSmp[1]);
+    const FLOAT bf[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    ctx->OMSetBlendState(g_cloudAlphaBlend, bf, 0xffffffffu);
+    ctx->OMSetDepthStencilState(g_cloudAlphaDss, 0);
+    ctx->RSSetState(g_cloudAlphaRs);
+    ctx->Draw(3, 0);
+    ctx->VSSetShader(oldVs, NULL, 0);
+    ctx->GSSetShader(oldGs, NULL, 0);
+    ctx->PSSetShader(oldPs, NULL, 0);
+    ctx->IASetInputLayout(oldIl);
+    ctx->IASetPrimitiveTopology(oldTopo);
+    ctx->PSSetConstantBuffers(0, 1, &oldCb);
+    ctx->PSSetShaderResources(0, 1, &oldSrv);
+    ctx->PSSetSamplers(0, 1, &oldSmp);
+    ctx->OMSetBlendState(oldBs, oldBf, oldMask);
+    ctx->OMSetDepthStencilState(oldDss, oldRef);
+    ctx->RSSetState(oldRs);
+    gi_release((IUnknown**)&oldVs);
+    gi_release((IUnknown**)&oldGs);
+    gi_release((IUnknown**)&oldPs);
+    gi_release((IUnknown**)&oldIl);
+    gi_release((IUnknown**)&oldCb);
+    gi_release((IUnknown**)&oldSrv);
+    gi_release((IUnknown**)&oldSmp);
+    gi_release((IUnknown**)&oldBs);
+    gi_release((IUnknown**)&oldDss);
+    gi_release((IUnknown**)&oldRs);
+}
+
 // Draw hooks (Draw / DrawIndexed), before Fox's draw. 1 = handled (the draw was issued or skipped here).
 static int clouds_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c)
 {
+    atmo_sky_sun_capture(ctx);   // Fox's sky constants (its visible sun), clouds or not
     if (!g_cloudsEnable || !g_cloudsOn || g_cloudFailed || fn == NULL || t_lastPsCtx != ctx || t_lastPs == NULL)
     {
         return 0;
@@ -495,13 +776,42 @@ static int clouds_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT 
     {
         return !g_cloudsFoxToo && now - g_cloudTick < 250;
     }
-    // Fox's stars: x the cloud transmittance (our sky wrote the cloud opacity to alpha)
+    // Fox's stars: x the cloud transmittance. Our sky leaves alpha at 0 (the HDR luminance the bloom reads, as Fox's sky does),
+    // so the clouds' opacity goes into alpha for this draw only and back to 0 after it (fix 2026-10-19)
     if (g_cloudStarPsN > 0 && clouds_ps_in(t_lastPs, g_cloudStarPs, g_cloudStarPsN))
     {
-        if (!g_cloudsStars || g_cloudStarBlend == NULL || now - g_cloudTick > 250)
+        if (!g_cloudsStars || g_cloudStarBlend == NULL || now - g_cloudTick > 250 || g_cloudAlphaPs[1] == NULL)
         {
             return 0;
         }
+        ID3D11RenderTargetView* rtv = NULL;
+        ID3D11DepthStencilView* dsv = NULL;
+        ctx->OMGetRenderTargets(1, &rtv, &dsv);
+        UINT w = 0;
+        UINT h = 0;
+        if (rtv != NULL)
+        {
+            ID3D11Resource* res = NULL;
+            rtv->GetResource(&res);
+            ID3D11Texture2D* tex = NULL;
+            if (res != NULL && SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex)) && tex != NULL)
+            {
+                D3D11_TEXTURE2D_DESC td = {};
+                tex->GetDesc(&td);
+                w = td.Width;
+                h = td.Height;
+                tex->Release();
+            }
+            gi_release((IUnknown**)&res);
+            rtv->Release();
+        }
+        const int depthOk = dsv != NULL;
+        gi_release((IUnknown**)&dsv);
+        if (!depthOk || w < 64 || h < 64)
+        {
+            return 0;   // without the depth the alpha passes would cover the ground too: the stars draw as Fox's
+        }
+        clouds_alpha_pass(ctx, 1, w, h);
         ID3D11BlendState* oldBs = NULL;
         float oldF[4];
         UINT oldMask = 0;
@@ -510,6 +820,7 @@ static int clouds_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT 
         issue(ctx, fn, a, b, c);
         ctx->OMSetBlendState(oldBs, oldF, oldMask);
         gi_release((IUnknown**)&oldBs);
+        clouds_alpha_pass(ctx, 0, w, h);
         return 1;
     }
     // Fox's sky with our copy bound (skydome_bind set t_skyPending): march, then draw with the clouds
@@ -550,16 +861,41 @@ static int clouds_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT 
     // ADR-0044 B2 (lighting session, 2026-10-14): the clouds' sun / moon light fades with the day (0 = the light pass draws the
     // moon); at night the model sky is near black, so the brightness match exploded and the clouds glowed (human: "very bright
     // at dark, some sort of bloom"). At night the clouds take the night sky's glow only (sky_dome_ps.hlsl).
-    float v[4] = { g_atmoDome, g_atmoColour, 1.0f, g_cloudsBright * (g_atmo.day > 0.0f ? g_atmo.day : 0.0f) };
+    // [lighting] cloud_sun_level (Lighting v1 S4): the clouds lit by the ground's sun, pi x the S1 anchor (held; it measures on
+    // clear days and is right at every hour with [lighting] true_sun), z = 2 (sky_dome_ps.hlsl); without a measured anchor
+    // (a session that started in bad weather) the match to Fox's sky as before
+    const float dayF = g_atmo.day > 0.0f ? g_atmo.day : 0.0f;
+    const int sunLevel = g_cloudsSunLevel && g_atmoFox.anchor[3] > 0.5f && g_atmoFox.anchor[0] > 0.0f &&
+        GetTickCount() - g_atmoFox.tick < 2000;
+    // the clear sky behind the clouds: keep Fox's clear table while clear, put the copy in its place in other weathers
+    const int clearSteady = g_atmo.known && g_atmo.weather[0] == 0 && g_atmo.weather[2] == 0;
+    ID3D11ShaderResourceView* foxT3 = NULL;
+    ctx->PSGetShaderResources(3, 1, &foxT3);
+    if (clearSteady)
+    {
+        clouds_keep_clear_table(ctx, foxT3, now);
+    }
+    const int useClear = g_cloudsClearSky && !clearSteady && g_skyClearSrv != NULL && g_skyClearTick != 0;
+    float v[8] = { g_atmoDome, g_atmoColour, sunLevel ? 2.0f : 1.0f,
+        g_cloudsBright * dayF * (sunLevel ? 3.14159265f * g_atmoFox.anchor[0] : 1.0f), useClear ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f };
     ctx->UpdateSubresource(g_skyDomeCb, 0, NULL, v, 0, 0);
     ID3D11ShaderResourceView* oldT5 = NULL;
     ctx->PSGetShaderResources(5, 1, &oldT5);
     ctx->PSSetShaderResources(5, 1, &g_cloudImgSrv[g_cloudCur]);
+    if (useClear)
+    {
+        ctx->PSSetShaderResources(3, 1, &g_skyClearSrv);
+    }
     issue(ctx, fn, a, b, c);
+    if (useClear)
+    {
+        ctx->PSSetShaderResources(3, 1, &foxT3);
+    }
+    gi_release((IUnknown**)&foxT3);
     ctx->PSSetShaderResources(5, 1, &oldT5);
     gi_release((IUnknown**)&oldT5);
     // back to "no clouds" for any other draw with the copy bound before Fox binds its next shader
-    float v0[4] = { g_atmoDome, g_atmoColour, 0.0f, 0.0f };
+    float v0[8] = { g_atmoDome, g_atmoColour, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
     ctx->UpdateSubresource(g_skyDomeCb, 0, NULL, v0, 0, 0);
     g_cloudCur = 1 - g_cloudCur;
     g_cloudTick = now;

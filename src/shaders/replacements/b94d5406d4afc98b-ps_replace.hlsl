@@ -14,6 +14,10 @@
 // the contact-shadow redirect's sun-only temporary (t15) and its applied darkness (t16), and AO then
 // darkens only ambient + lamps + GI: AO * spec + (sun + AO * (diff - sun + gi)) * albedo.
 // t15/t16 unbound (contact shadows off) -> sun = 0 -> Fox's maths.
+// MGSVCS_RAIN = 1 (S2, ADR-0044 amendment 2026-10-17 (2)): the same copy for Fox's RAIN combine DR_TonemapRainFilter_ps
+// (d7138b85de8a18b7; with MGSVCS_RAIN_NOIR = 1 its _NoIR variant ecc2ed5838132f1a, no shelter map): + Fox's rain sheen
+// (rain_sheen, t0..t4, cPSMaterial as 8 rows) after our extras and before the shafts / fog, as Fox adds it before its fog.
+// Undefined / 0: this file compiles to exactly the bytecode it had before (checked by hash).
 
 #ifndef MGSVCS_TONE_HUE
 #define MGSVCS_TONE_HUE 0.0
@@ -23,6 +27,12 @@
 #endif
 #ifndef MGSVCS_TONE_GI
 #define MGSVCS_TONE_GI 0
+#endif
+#ifndef MGSVCS_RAIN
+#define MGSVCS_RAIN 0
+#endif
+#ifndef MGSVCS_RAIN_NOIR
+#define MGSVCS_RAIN_NOIR 0
 #endif
 
 cbuffer cPSSystem : register(b0)
@@ -35,7 +45,12 @@ cbuffer cPSScene : register(b2)
 };
 cbuffer cPSMaterial : register(b4)
 {
+#if MGSVCS_RAIN
+    float4 g_mat[8];        // [0].xyz TppTonemap (a, T, b); rain: [1] sheen scale, bias, scale, floor tiling; [2] fade m;
+                            // [3] shelter centre (x, -z), capture height; [4] 1 / fade lengths, 1 / height range; [7] floor uv
+#else
     float4 g_mat[1];        // [0].xyz = TppTonemap (a, T, b)
+#endif
 };
 
 SamplerState g_samplerPoint_Wrap : register(s8);
@@ -49,6 +64,15 @@ Texture2D inLightSpecular : register(t10);
 Texture2D inDepth : register(t11);
 Texture2D g_tex_fog : register(t12);
 Texture2D inOcclusion : register(t13);
+#if MGSVCS_RAIN
+Texture2D inFloorNormalMap : register(t0);       // .y = sheen grey blend (world-tiled)
+TextureCube inReflectionCubeMap : register(t1);  // blurred environment
+#if !MGSVCS_RAIN_NOIR
+Texture2D inViewportCaptureMap : register(t2);   // shelter map: R, B heights, G, A transmittance
+#endif
+Texture2D inSpecular : register(t3);             // G-buffer RT2: .y = specular
+Texture2D inNormal : register(t4);               // G-buffer RT1: view normal (encoded)
+#endif
 #if MGSVCS_TONE_GI
 Texture2D g_gi : register(t14);        // half res: rgb = indirect diffuse light, a = occluded fraction
 Texture2D g_vxRefl : register(t23);    // half res: rgb = signed change to the specular light from voxel reflections (voxel_refl_cs.hlsl), a = blocked fraction
@@ -214,14 +238,100 @@ float3 gt_tonemap(float3 x)
 // Fox TppTonemap, written in the same multiply-by-mask form so edge cases match.
 float3 tpp_tonemap(float3 x, float3 p)
 {
+#if MGSVCS_RAIN
+    // Pick, do not multiply: at x = T - b exactly the shoulder is -inf, and -inf x 0 = NaN (one channel of the pixel went
+    // black in the rain emulator, 2026-10-18; ~1 value in 1e7). The normal combine keeps Fox's form until its own check.
+    float3 shoulderR = (p.z + p.y) + (-1.0 / ((x + p.z - p.y) * p.x));
+    return (x <= p.y) ? x : shoulderR;
+#else
     float3 lin = (x <= p.y) ? 1.0 : 0.0;
     float3 shoulder = (p.z + p.y) + (-1.0 / ((x + p.z - p.y) * p.x));
     return shoulder * (1.0 - lin) + x * lin;
+#endif
 }
+
+#if MGSVCS_RAIN
+// Fox's rain sheen (DR_TonemapRainFilter_ps d7138b85de8a18b7 / _NoIR ecc2ed5838132f1a; analysis/rain_combine_distant_sun_recon.md
+// 1.4 steps 2-11), written in Fox's instruction order and `precise` (Fox's shader was built without optimisation: separate
+// multiplies and adds), so the copy matches Fox to rounding. Up-facing, specular, unsheltered surfaces 5-170 m away reflect a
+// blurred cube, strongest at grazing angles, x AO; at most +1 per channel, added before the fog.
+float3 rain_sheen(float2 uv, float2 clipPos, float ao)
+{
+    // 2-3: view and world position (Fox shifts the clip position by the camera centre offset, cPSScene row 28)
+    precise float2 clip = clipPos + (-g_scene[28].xy);
+    precise float4 proj = g_scene[21];
+    precise float zw = inDepth.SampleLevel(g_samplerPoint_Clamp, uv, 0.0).x;
+    precise float vz = proj.z / (zw + (-proj.w));
+    precise float2 vxy = vz * (clip * proj.xy);
+    precise float4 vpos = float4(vxy, vz, 1.0);
+    precise float3 w = float3(dot(vpos, g_scene[8]), dot(vpos, g_scene[9]), dot(vpos, g_scene[10]));
+    // 4: fade in over 0-5 m, out over 30-170 m (g_mat[2], 1 / lengths in g_mat[4].xy)
+    precise float2 band = min(max(vz.xx, g_mat[2].xz), g_mat[2].yw) + (-g_mat[2].xz);
+    precise float2 fadeAB = g_mat[4].xy * band;
+    precise float fadeOut = 1.0 + (-fadeAB.y);
+    precise float fade = vz >= g_mat[2].z ? fadeOut : fadeAB.x;
+    // 5: floor-map uv (world XZ, tiled)
+    precise float2 uvF = (w.xz * g_mat[7].zw) * g_mat[1].w + g_mat[7].xy;
+    // 6: world normal from the G-buffer
+    precise float3 t4 = inNormal.SampleLevel(g_samplerPoint_Clamp, uv, 0.0).xyz;
+    precise float2 nxy = t4.xy * 2.0 + (-1.0);
+    precise float nz = (t4.z * t4.z) * 2.0 + (-1.0);
+    precise float omz = 1.0 + (-(nz * nz));
+    precise float2 nxy2 = omz * nxy;
+    precise float nlen = rsqrt(omz * dot(nxy, nxy) + 0.0);
+    precise float4 vn = float4(nlen * nxy2, nz, 0.0);
+    precise float3 N = float3(dot(vn, g_scene[8]), dot(vn, g_scene[9]), dot(vn, g_scene[10]));
+#if MGSVCS_RAIN_NOIR
+    precise float shelter = 1.0;
+#else
+    // 7: shelter map (a 66.7 m square round the camera, capture plane eye + 35 m): R, B heights, G, A transmittance
+    precise float3 sp = float3((-w.x) + g_mat[3].x, w.z + g_mat[3].y, (-w.y) + g_mat[3].w);
+    precise float2 sxy = ((sp.xy * 0.03) * float2(0.5, -0.5)) + 0.5;
+    precise float h = 1.0 + (-saturate(sp.z * g_mat[4].z));
+    sxy = sxy + g_sys[2].zw * -0.5;   // Fox's half pixel, in screen units (not the map's)
+    precise float4 cap = inViewportCaptureMap.Sample(g_samplerLinear_Clamp, sxy).xzyw;
+    precise float2 t = saturate(((cap.xy + 0.0001) + (-h)) / 0.0001);
+    precise float2 layer = (1.0 + (-t)) + cap.zw * t;
+    precise float shelter = layer.y * layer.x;
+#endif
+    // 8: facing: 1 for up-facing, falling to 0 at n.y = -3/7 (Fox's constant 1.3333)
+    precise float dirFlag = min(max(N.y + 1.0, 0.25), 1.0);
+    precise float notUp = 1.0 + (-(dirFlag >= 1.0 ? 1.0 : 0.0));
+    precise float bend = 1.0 + (-((dirFlag + (-0.25)) * 1.3333));
+    dirFlag = dirFlag + (-(bend * notUp));
+    // 9: wet mask
+    precise float spec = inSpecular.Sample(g_samplerLinear_Clamp, uv).y;
+    precise float alpha = (spec * (fade * dirFlag)) * shelter;
+    // 10: reflection of the eye ray in a blurred cube (bias -2), greyed by the floor map's green
+    precise float3 V = w + (-g_scene[20].xyz);
+    V = rsqrt(dot(V, V)) * V;
+    precise float blend = inFloorNormalMap.Sample(g_samplerLinear_Wrap, uvF).y;
+    precise float wall = saturate(N.y);
+    precise float vdn = dot(V, N);
+    precise float3 R = V + (-(vdn + vdn)) * N;
+    precise float4 ref = inReflectionCubeMap.SampleBias(g_samplerLinear_Clamp, R, -2.0);
+    precise float bw = blend * wall;
+    precise float3 rc = bw * (ref.aaa + (-ref.rgb)) + ref.rgb;
+    rc = rc * rc;
+    // 11: sheen = clamp(ref^2 x scale x scale + bias) x ((1 - |V.N|)^2 + 0.25) x (wet mask x AO)
+    rc = saturate((rc * g_mat[1].x) * g_mat[1].z + g_mat[1].y);
+    precise float c = 1.0 + (-max(-vdn, vdn));
+    rc = (c * c + 0.25) * rc;
+    rc = rc * (alpha * ao);
+    return saturate(rc);
+}
+#endif
 
 float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Target
 {
+#if MGSVCS_RAIN
+    // Fox's order (add, add, multiply): this uv lands exactly on the GPU's 1/256 filtering step, so a fused or reordered
+    // multiply-add moves some bilinear reads by one step (rain emulator 2026-10-18: up to 0.002 on noisy inputs)
+    precise float2 uvBase = position.xy + (-0.5);
+    precise float2 uv = (uvBase + (127.0 / 256.0)) * g_sys[2].zw;
+#else
     float2 uv = (position.xy - 0.5 + (127.0 / 256.0)) * g_sys[2].zw;
+#endif
 
     float depth = inDepth.Sample(g_samplerPoint_Clamp, uv).x;
     float viewZ = g_scene[21].z / (depth - g_scene[21].w);
@@ -308,6 +418,12 @@ float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Targ
         float3 csun = cdark.g > 0.5 ? min(g_sunDiffuse.Load(int3(cpx, 0)).rgb * (1.0 - cdark.r), diff) : 0.0;
         hdr += WaterCausticLight(uv, cpx, viewZ, csun) * albedo;
     }
+#if MGSVCS_RAIN
+    if (g_giP2.x < 0.5)
+    {
+        hdr += rain_sheen(uv, clipPos, ao);   // Fox's rain sheen, before the shafts / our fog (Fox fogs it too); views skip it
+    }
+#endif
     if (g_shaftP0.x > 0.0 && g_giP2.x < 0.5 && depth > 0.0)
     {
         // Light shafts (sun_shafts_cs.hlsl): sunlight scattered toward the camera by thin haze, added before
@@ -328,6 +444,9 @@ float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Targ
     }
 #else
     float3 hdr = ao * (spec + diff * albedo);
+#if MGSVCS_RAIN
+    hdr += rain_sheen(uv, clipPos, ao);
+#endif
 #endif
 
     // Volumetric fog: 128 depth slices packed 32 x 4 in one atlas, log-depth indexed.

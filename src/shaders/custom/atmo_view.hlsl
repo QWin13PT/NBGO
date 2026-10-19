@@ -56,7 +56,7 @@ float4 main(float4 pos : SV_Position) : SV_Target
     }
     float2 p = left ? pL : pR;
     float3 d = float3(p.x, sqrt(saturate(1.0 - dot(p, p))), -p.y);
-    float3 c = left ? AtmoSkyLut(g_view, g_lin, d, g_st[0].xyz) * g_st[4].rgb : FoxSkyW(d);
+    float3 c = left ? AtmoSkyLut(g_view, g_lin, d, g_st[25].xyz) * g_st[4].rgb : FoxSkyW(d);
     // Fox's average sky level (cosine weighted, state [5] = sum / 64 over the upper half) maps to about 0.35: room to see
     // the bright side and the sun's glow
     float level = max(dot(g_st[5].rgb, float3(0.2126, 0.7152, 0.0722)), 1e-6) * 2.0;

@@ -13,7 +13,9 @@
 // w cloud brightness), t5 the cloud image (mgsvcs_clouds.h: premultiplied light in the model's units, a = transmittance).
 // Clouds (atmosphere stage 5): composited over the sky, moon and stars' background, under Fox's tint, fog, tone curve and sRGB;
 // their light is put in Fox's units the same way as the model sky (x the three-direction match, x the sun's intensity), and
-// the output alpha is their opacity (Fox's own cloud layers leave that there; mgsvcs_clouds.h fades the stars with it).
+// the output alpha is 0, as Fox's sky writes it: the image's alpha holds the HDR luminance (sqrt(L / 32)) that the bloom and
+// the DOF bake read, and the clouds' opacity there glowed as L = 32 (fix 2026-10-19; mgsvcs_clouds.h puts the opacity in alpha
+// only around the star draw, cloud_alpha.hlsl).
 #include "atmo_sky.hlsli"
 
 cbuffer cPSSystem : register(b0)
@@ -36,6 +38,8 @@ cbuffer cMgsvcsSkyDome : register(b13)
 {
     float4 g_skyP;          // x blend to the model sky, y physical colour, z clouds on, w cloud brightness (z = 1) or the
                             // weather's overcast (z = 0, ADR-0044 A3)
+    float4 g_skyP2;         // x 1 = t3 is our copy of Fox's clear-weather table (our clouds over another weather,
+                            // mgsvcs_clouds.h): the clear weather's constants with it; yzw unused
 };
 
 SamplerState inMoonSampler : register(s0);
@@ -55,7 +59,12 @@ void FoxScatter(float3 v, float muV, out float3 ray, out float3 mie, out float3 
     float3 sunDir = g_mat[3].xyz;
     float nu = dot(v, sunDir);
     float phR = (nu * nu + 1.0) * 0.059683;
-    float g = g_mat[2].x;
+    // with our clouds over a non-clear weather the sky behind them is the clear one (human 2026-10-19: "shouldn't the sky be
+    // exactly the same as clear, but with our clouds covering all of it?"): Fox re-bakes its table with grey constants in
+    // overcast (sky draw cPSMaterial: Rayleigh 0.04 grey, Mie g 0.077 vs 0.0058 / 0.0135 / 0.0331 and 0.873, VERIFIED in the
+    // clear and overcast captures), so t3 is then our copy of its clear table and these are the clear constants
+    const bool clearT = g_skyP2.x > 0.5;
+    float g = clearT ? 0.87308 : g_mat[2].x;
     float phM = (1.0 - g * g) * 0.079577 / ((1.0 - nu * g) * (1.0 - nu * g));
     float rmu = muV * 6360.009766;
     float d = -rmu + sqrt(rmu * rmu - 40449728.0 + 40449600.0 + 766800.0);
@@ -75,7 +84,8 @@ void FoxScatter(float3 v, float muV, out float3 ray, out float3 mie, out float3 
     float4 s1 = inInscattering.Sample(g_samplerLinear_Clamp, float2((uMuS + nuI + 1.0) / 8.0, vMu));
     float4 ins = max(s0 * (1.0 - fr) + s1 * fr, 0.0);
     float3 mieRaw = ins.rgb * ins.w / max(ins.r, 0.0001);
-    float3 mieC = (g_mat[0].xxx / g_mat[0].xyz) * mieRaw;
+    float3 betaR = clearT ? float3(0.0058, 0.0135, 0.0331) : g_mat[0].xyz;
+    float3 mieC = (betaR.xxx / betaR) * mieRaw;
     float l = length(ins.rgb) * 0.8;
     mie = phM * mieC;
     glow = (l + mie * 0.2) * 0.1;
@@ -160,7 +170,12 @@ float4 main(float4 pos : SV_Position, float3 v1 : SKY_S1, float4 v2 : SKY_S2, fl
         // the clouds' sunlight fades out as the sun sets (its brightness match to Fox's sky is meaningless once the model's sun
         // is below the horizon); g_skyP.w also carries the day factor (mgsvcs_clouds.h)
         float sunUp = saturate((g_mat[3].y + 0.05) / 0.1);
-        c = c * T + max(cld.rgb, 0.0) * kk * sunI * g_skyP.w * sunUp + night * (1.0 - T) * 0.5;
+        // z = 2 ([lighting] cloud_sun_level, Lighting v1 S4): the clouds in the ground's units: their light per unit sun above
+        // the air x pi x the S1 anchor (Fox's sun above the air; its units are light / pi) x brightness x day (all in w) x this
+        // frame's exposure, so a sunlit cloud is as bright as a white thing in the same sun. z = 1: matched to Fox's sky like
+        // the model sky (kk x Fox's sun in the sky): in game "glowing white blobs" (human 2026-10-14).
+        float3 cloudK = g_skyP.z > 1.5 ? (g_skyP.w * g_scene[23].z).xxx : kk * sunI * g_skyP.w;
+        c = c * T + max(cld.rgb, 0.0) * cloudK * sunUp + night * (1.0 - T) * 0.5;
         cloudA = 1.0 - T;
     }
     c *= float3(g_mat[0].w, g_mat[4].w, g_mat[6].w);
@@ -184,5 +199,5 @@ float4 main(float4 pos : SV_Position, float3 v1 : SKY_S1, float4 v2 : SKY_S2, fl
     float3 lo = c * 12.92;
     float3 hi = exp(log(max(c, 0.00001)) * 0.416667) * 1.055 - 0.055;
     c = c <= 0.003131 ? lo : hi;
-    return float4(c, cloudA);
+    return float4(c, 0.0 * cloudA);   // 0: no HDR luminance on the sky, as Fox's (cloudA stays for a debug view)
 }

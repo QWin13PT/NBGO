@@ -1,6 +1,8 @@
 // Volumetric clouds (atmosphere stage 5): passes chosen by CLOUD_PASS.
 //   0 AMBIENT 64 threads: the sky light the clouds receive, from the sky view LUT -> u0 [0] mean radiance of the upper hemisphere,
-//                         [1] mean radiance from below (ground, albedo 0.3, lit by the sun through the air + the sky)
+//                         [1] mean radiance from below (ground, albedo 0.3, lit by the sun through the air + the sky),
+//                         [2] the clouds' mean underside light (rgb, model units), w the open sky's share (cosine-weighted),
+//                         [3] the sky light under our clouds / the clear sky's (rgb, cosine-weighted, from the camera; w valid)
 //   1 MARCH   8x8 tiles : the cloud layer along view rays -> float4: rgb light the clouds send to the camera (premultiplied, the
 //                         air in front applied), a = transmittance (how much of what lies behind shows through); then the cirrus
 //                         sheet behind. Preview: every pixel. Game (CLOUD_GAME): one pixel of every 2x2 block of the half-
@@ -21,6 +23,9 @@
 RWStructuredBuffer<float4> g_ambOut : register(u0);
 groupshared float3 gs_up[64];
 groupshared float3 gs_dn[64];
+groupshared float3 gs_cl[64];   // clear sky x cos
+groupshared float3 gs_cc[64];   // the sky through our clouds x cos
+groupshared float4 gs_cb[64];   // the clouds' own light x cos (rgb), their opacity x cos (w)
 
 [numthreads(64, 1, 1)]
 void main(uint gi : SV_GroupIndex)
@@ -34,6 +39,51 @@ void main(uint gi : SV_GroupIndex)
     float3 d = float3(sz * cos(ph), cz, sz * sin(ph));
     gs_up[gi] = CloudSkyDir(d);
     gs_dn[gi] = CloudSkyDir(d) * cz;   // cosine-weighted, for the light the ground receives from the sky
+    // [3] the sky light under our clouds (Lighting v1, human 2026-10-19: "our cloud system should dictate the haze, not the
+    // weather"): this direction seen from the camera through the cloud layer (coarse: 20 steps, no detail), the clear sky x the
+    // clouds' transmittance + their own light, against the clear sky alone
+    {
+        float3 clr = CloudSkyDir(d);
+        float3 cam, cR, cU, cF;
+        CloudCamera(cam, cR, cU, cF);
+        float3 Lc = 0.0;
+        float Tc = 1.0;
+        float tA, tB;
+        if (CloudSegment(cam, d, 1e9, tA, tB))
+        {
+            const int N = 20;
+            float ds = min(tB - tA, 30000.0) / N;
+            float cosT = dot(d, s_cloudSun);
+            float ms = g_cPhase.w;
+            float ph0 = CloudPhase(cosT, 1.0);
+            float ph1 = CloudPhase(cosT, ms);
+            float3 upC = CloudSkyDir(float3(0.0, 1.0, 0.0));
+            [loop]
+            for (int i = 0; i < N && Tc > 0.01; ++i)
+            {
+                float3 p = cam + d * (tA + (i + 0.5) * ds);
+                float alt = CloudAltitude(p);
+                CloudWx wx = CloudWeatherAt(p.xz);
+                float dens = CloudDensity(p, alt, wx, 0.0);
+                if (dens > 0.0)
+                {
+                    float sigma = dens * g_cShape.w;
+                    float tauL = CloudSunDepth(p);
+                    float sunP = ph0 * exp(-tauL) + ms * ph1 * exp(-ms * tauL);
+                    sunP = max(sunP, CloudDiffuseFloor(tauL));
+                    float hf = saturate((alt - g_cLayer.x) / max(CloudTopOf(wx.type, 1.0) - g_cLayer.x, 1.0));
+                    float3 amb = upC * lerp(0.12, 1.0, hf * hf) * g_cLight.x * (1.0 - 0.6 * wx.wet);
+                    float3 S = sigma * (1.0 - 0.45 * wx.wet) * (CloudSunAt(p) * sunP + amb);
+                    float Ts = exp(-sigma * ds);
+                    Lc += Tc * (S - S * Ts) / sigma;
+                    Tc *= Ts;
+                }
+            }
+        }
+        gs_cl[gi] = clr * cz;
+        gs_cc[gi] = (clr * Tc + Lc) * cz;
+        gs_cb[gi] = float4(Lc * cz, (1.0 - Tc) * cz);
+    }
     GroupMemoryBarrierWithGroupSync();
     for (uint s = 32; s > 0; s >>= 1)
     {
@@ -41,6 +91,9 @@ void main(uint gi : SV_GroupIndex)
         {
             gs_up[gi] += gs_up[gi + s];
             gs_dn[gi] += gs_dn[gi + s];
+            gs_cl[gi] += gs_cl[gi + s];
+            gs_cc[gi] += gs_cc[gi + s];
+            gs_cb[gi] += gs_cb[gi + s];
         }
         GroupMemoryBarrierWithGroupSync();
     }
@@ -52,6 +105,17 @@ void main(uint gi : SV_GroupIndex)
         float3 g = 0.3 / kAtmoPi * (sunE + skyE);
         g_ambOut[0] = float4(up, 1.0);
         g_ambOut[1] = float4(g, 1.0);
+        // the cosine sum over 64 directions of the upper hemisphere (cz = 1 - k / 64): 32.0
+        float cosSum = 0.0;
+        [unroll]
+        for (int k2 = 0; k2 < 64; ++k2)
+        {
+            cosSum += 1.0 - (k2 + 0.5) / 64.0;
+        }
+        float opaque = gs_cb[0].w;
+        g_ambOut[2] = float4(opaque > 1e-6 ? gs_cb[0].rgb / opaque : 0.0, saturate(1.0 - opaque / cosSum));
+        float3 ratio = gs_cc[0] / max(gs_cl[0], 1e-9);
+        g_ambOut[3] = all(ratio == ratio) ? float4(clamp(ratio, 0.0, 4.0), 1.0) : float4(1.0, 1.0, 1.0, 0.0);
     }
 }
 #else
@@ -116,7 +180,7 @@ float4 CloudMarch(float3 cam, float3 dir, uint2 seedPx, uint frame)
                 float sunP = ph0 * exp(-tauL) + ms * ph1 * exp(-ms * tauL) + ms * ms * ph2 * exp(-ms * ms * tauL);
                 // deep inside thick cloud the octaves die out exponentially, but real decks pass diffused light: the two-stream
                 // diffuse transmission 1 / (1 + 0.75 (1 - g) tau) with g ~ 0.8, isotropic (grey overcast light under a deck)
-                sunP = max(sunP, ms * (0.25 / kAtmoPi) / (1.0 + 0.15 * tauL));
+                sunP = max(sunP, CloudDiffuseFloor(tauL));
                 // powder: the dark rims of a cloud seen away from the sun (light has not built up in its thin outer layer yet)
                 float powder = 1.0 - exp(-sigma * 400.0);
                 sunP *= lerp(1.0, powder, g_cLight.y * saturate(0.5 - 0.5 * cosT));
@@ -142,13 +206,59 @@ float4 CloudMarch(float3 cam, float3 dir, uint2 seedPx, uint frame)
     float3 sky = CloudSkyDir(dir);
     // under an overcast the air below the deck is lit by the deck's grey light, not the clear sky's blue
     float overcast = g_cWeather.x * g_cWeather.x;
-    sky = lerp(sky, dot(sky, float3(0.2126, 0.7152, 0.0722)) * 0.7, overcast);
+    if (g_cHaze.y > 0.5 && g_cloudAmb[3].w > 0.5)
+    {
+        // the haze is ours: lit by what is above it, the open sky (this direction's clear in-scatter) for the open share of the
+        // sky and the clouds' mean underside light for the rest (cloud_march_cs pass 0 [2]); a ratio on the bright horizon tinted
+        // an overcast horizon tan (preview 2026-10-19)
+        float4 cb2 = g_cloudAmb[2];
+        sky = sky * cb2.w + cb2.rgb * (1.0 - cb2.w);
+    }
+    else
+    {
+        sky = lerp(sky, dot(sky, float3(0.2126, 0.7152, 0.0722)) * 0.7, overcast);
+    }
     if (wSum > 1e-4)
     {
-        float3 Ta = CloudAirT(cam, dir, depthW / wSum);
+        float3 Ta = CloudAirHazeT(cam, dir, depthW / wSum);
         L = L * Ta + sky * (1.0 - Ta) * (1.0 - T);
     }
 
+    // mid-level sheet (formation v2: altocumulus / altostratus, g_cCamR.w amount, g_cCamU.w altitude): small cells ("mackerel
+    // sky") in patches that come and go, a uniform grey-white sheet when there is a lot of it; behind the volumetric layer
+    // (cumulus tops are lower), in front of the cirrus. Single scattering, dimmed by its own depth, + a diffuse floor.
+    if (CloudV2() && g_cCamR.w > 0.0)
+    {
+        float a0, a1;
+        if (CloudSphere(o, dir, kCloudRg + g_cCamU.w, a0, a1))
+        {
+            float ta = a0 > 0.0 ? a0 : a1;
+            if (ta > 0.0 && ta < tMax)
+            {
+                float3 p = cam + dir * ta;
+                float2 q = p.xz - g_cWind.xy * 1.25;
+                float patch = g_cloudWeather.SampleLevel(g_cloudWrap, q / (g_cLayer.z * 0.6) + 0.53, 0).b;
+                float amt = saturate((patch - (1.0 - g_cCamR.w)) * 3.0);
+                float4 n = g_cloudBase.SampleLevel(g_cloudWrap, float3(q.x / 4200.0, 0.53, q.y / 3600.0), 0);
+                float cells = saturate((n.b * 0.7 + n.a * 0.3) * 1.6 - 0.55);
+                float dens = amt * lerp(cells, 1.0, smoothstep(0.75, 1.0, g_cCamR.w));
+                float tau = dens * 2.2;
+                if (tau > 0.0)
+                {
+                    float alpha = 1.0 - exp(-tau);
+                    float ph = lerp(CloudHG(cosT, 0.6), CloudHG(cosT, -0.25), 0.25);
+                    // in wet weather the sheet is the upper part of a deep system: more cloud above it, less sun (a gap in a
+                    // rain deck showed a sunlit white sheet, preview 2026-10-18)
+                    float wetDim = 1.0 - 0.75 * g_cWeather.z;
+                    float3 Lc = alpha * (CloudSunAt(p) * wetDim * (ph * exp(-tau * 0.5) + 0.06) + up * lerp(0.8, 0.5, g_cWeather.z));
+                    float3 Ta = CloudAirHazeT(cam, dir, ta);
+                    Lc = Lc * Ta + sky * (1.0 - Ta) * alpha;
+                    L += T * Lc;
+                    T *= 1.0 - alpha;
+                }
+            }
+        }
+    }
     // cirrus sheet (thin ice cloud, single scattering), behind the volumetric layer
     if (g_cWeather.w > 0.0)
     {
@@ -169,7 +279,7 @@ float4 CloudMarch(float3 cam, float3 dir, uint2 seedPx, uint frame)
                 {
                     float alpha = 1.0 - exp(-tau);
                     float3 Lc = alpha * (CloudSunAt(p) * lerp(CloudHG(cosT, 0.65), CloudHG(cosT, -0.2), 0.25) + up * 0.9);
-                    float3 Ta = CloudAirT(cam, dir, tc);
+                    float3 Ta = CloudAirHazeT(cam, dir, tc);
                     Lc = Lc * Ta + sky * (1.0 - Ta) * alpha;
                     L += T * Lc;
                     T *= 1.0 - alpha;

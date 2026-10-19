@@ -528,7 +528,6 @@ static UiRow g_uiSystemRows[] = {
         [](void) -> const char* { return ui_is_armed(1000) ? "PRESS AGAIN" : "PRESS"; }, 0, "RESET" },
 };
 
-static UiPage g_uiPages[] = {
 // WORLD (2026-10-17, human: footprints in the menu with real depth on or off; ADR-0043)
 static UiRow g_uiWorldRows[] = {
     { NULL, "Footprints",
@@ -557,11 +556,12 @@ static UiRow g_uiWorldRows[] = {
         [](void) -> int { return g_groundOn ? 1 : 0; }, 24.0f },
 };
 
+static UiPage g_uiPages[] = {
     { "LIGHT", "LIGHTING", 1, 1, g_uiLightRows, UI_N(g_uiLightRows), g_uiLightAdv, UI_N(g_uiLightAdv) },
     { "ATMOSPHERE", "ATMOSPHERE", 1, 1, g_uiAtmoRows, UI_N(g_uiAtmoRows), g_uiAtmoAdv, UI_N(g_uiAtmoAdv) },
     { "WATER", "WATER", 0, 1, g_uiWaterRows, UI_N(g_uiWaterRows), NULL, 0 },
-    { "IMAGE", "IMAGE", 1, 1, g_uiImageRows, UI_N(g_uiImageRows), g_uiImageAdv, UI_N(g_uiImageAdv) },
     { "WORLD", "WORLD", 0, 1, g_uiWorldRows, UI_N(g_uiWorldRows), NULL, 0 },
+    { "IMAGE", "IMAGE", 1, 1, g_uiImageRows, UI_N(g_uiImageRows), g_uiImageAdv, UI_N(g_uiImageAdv) },
     { "GAMEPLAY", "GAMEPLAY", 0, 1, g_uiGameplayRows, UI_N(g_uiGameplayRows), g_uiGameplayAdv, UI_N(g_uiGameplayAdv) },
     { "SYSTEM", "SYSTEM", 0, 0, g_uiSystemRows, UI_N(g_uiSystemRows), NULL, 0 },
 };

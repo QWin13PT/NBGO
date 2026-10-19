@@ -343,9 +343,11 @@ int main(int argc, char** argv)
     Parse();
     const Draw* sun = nullptr;
     for (auto& d : g_draws)
-        if (d.ps == "94ebfbaef8847e35" || d.ps == "88bb7688e2536007") { sun = &d; break; }
+        if (d.ps == "94ebfbaef8847e35" || d.ps == "88bb7688e2536007" ||
+            d.ps == "ed19abbea3709f3e" || d.ps == "5be2263f291b5ed3") { sun = &d; break; }   // + the distant pass (S5)
     if (!sun) { printf("no sun draw in %s\n", cap.c_str()); return 1; }
-    bool es = sun->ps == "94ebfbaef8847e35";
+    bool es = sun->ps == "94ebfbaef8847e35" || sun->ps == "ed19abbea3709f3e";
+    const bool distant = sun->ps == "ed19abbea3709f3e" || sun->ps == "5be2263f291b5ed3";
     if (getenv("EMU_SUN_ES")) es = atoi(getenv("EMU_SUN_ES")) != 0;
     printf("sun draw EID %d PS %s (ES %d), viewport %.0fx%.0f\n", sun->eid, sun->ps.c_str(), es ? 1 : 0, sun->vp[2], sun->vp[3]);
     for (auto& v : sun->srvs) if (g_tex.count(v.id)) CreateTex(v.id, g_tex[v.id]);
@@ -374,7 +376,9 @@ int main(int argc, char** argv)
 
     char defES[8];
     sprintf_s(defES, "%d", es ? 1 : 0);
-    D3D_SHADER_MACRO macros[] = { { "MGSVCS_SUN_ES", defES }, { nullptr, nullptr } };
+    D3D_SHADER_MACRO macros[] = { { "MGSVCS_SUN_ES", defES }, { "MGSVCS_SUN_DISTANT", distant ? "1" : "0" },
+        { nullptr, nullptr } };
+    printf("our copy: %s\n", distant ? "distant (MGSVCS_SUN_DISTANT)" : "cascaded");
     ID3DBlob* ob = CompileOurs(L"src\\shaders\\custom\\sun_light_ps.hlsl", "ps_5_0", macros);
     if (!ob) return 1;
     ID3D11PixelShader* ourPs = nullptr;

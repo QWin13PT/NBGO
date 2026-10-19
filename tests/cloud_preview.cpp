@@ -147,13 +147,14 @@ static void Unbind()
 
 // Fox weather ids 0 clear, 1 cloudy, 2 rain, 3 sandstorm, 4 fog -> cloud weather (coverage, type, wetness, cirrus) + haze
 // (the game's values per weather now live in one table, g_atmoWx in mgsvcs_lightmodel.h)
-struct Wx { float cov, type, wet, cirrus, haze, base; };
-static const Wx kWx[5] = {
-    { 0.32f, 0.55f, 0.00f, 0.70f, 1.0f, 1500.0f },   // clear: fair-weather cumulus + cirrus
-    { 0.62f, 0.65f, 0.25f, 0.40f, 2.0f, 1400.0f },   // cloudy: towering cumulus, broken
-    { 0.97f, 0.40f, 0.90f, 0.00f, 3.0f,  900.0f },   // rain: thick dark deck, low
-    { 0.35f, 0.45f, 0.00f, 0.30f, 8.0f, 1800.0f },   // sandstorm (the dust itself is the fog pass's job)
-    { 0.75f, 0.15f, 0.30f, 0.00f, 12.0f, 500.0f },   // fog: low stratus
+struct Wx { float cov, type, wet, cirrus, haze, base, sheet, sheetAlt; };
+static const Wx kWx[6] = {
+    { 0.12f, 0.45f, 0.00f, 0.15f, 1.0f, 1600.0f, 0.05f, 6000.0f },   // clear: a few small fair-weather cumulus
+    { 0.90f, 0.45f, 0.35f, 0.10f, 2.0f, 1100.0f, 0.70f, 4800.0f },   // cloudy: Fox's overcast, a deck with breaks
+    { 0.97f, 0.40f, 0.90f, 0.00f, 3.0f,  900.0f, 0.45f, 4200.0f },   // rain: thick dark deck, low
+    { 0.10f, 0.40f, 0.00f, 0.20f, 8.0f, 1800.0f, 0.05f, 6000.0f },   // sandstorm (the dust itself is the fog pass's job)
+    { 0.75f, 0.15f, 0.30f, 0.00f, 12.0f, 500.0f, 0.00f, 5000.0f },   // fog: low stratus
+    { 0.16f, 0.93f, 0.55f, 0.30f, 2.0f, 1200.0f, 0.30f, 5000.0f },   // preview only: isolated storm cells (cumulonimbus, anvils)
 };
 
 struct Shot { const char* name; int wx; float sunAz, sunEl, camYaw, camPitch, camH, exposure; };
@@ -168,6 +169,10 @@ static const Shot kShots[] = {
     { "rain_deck",            2, 120.0f, 40.0f,   0.0f,  6.0f,  40.0f,  8.0f },
     { "fog_stratus",          4, 120.0f, 40.0f,   0.0f,  6.0f,  40.0f,  6.0f },
     { "high_above_valley",    1, 230.0f, 30.0f,  40.0f, -8.0f, 900.0f,  5.0f },
+    { "storm_anvils",         5, 210.0f, 30.0f,   0.0f, 14.0f,  40.0f,  5.0f },
+    { "storm_from_above",     5, 230.0f, 25.0f,  30.0f,  1.0f, 900.0f,  5.0f },
+    { "clear_from_above",     0, 230.0f, 35.0f,  40.0f, -14.0f, 900.0f,  5.0f },   // small clouds and their shadows
+    { "cloudy_sheet_sunset",  1, 200.0f,  6.0f,  10.0f, 12.0f,  40.0f,  9.0f },
 };
 
 int main(int argc, char** argv)
@@ -175,6 +180,9 @@ int main(int argc, char** argv)
     const char* outDir = argc > 1 ? argv[1] : ".";
     const char* filter = argc > 2 ? argv[2] : "";
     const bool temporal = strcmp(filter, "temporal") == 0;   // test the game path (reprojection) on one shot
+    // formation v2 (Lighting v1 S4) and its time (s): cloud_preview <out> <filter> <formation 0/1> <time>
+    const float formation = argc > 3 ? (float)atof(argv[3]) : 0.0f;
+    const float evolveT = argc > 4 ? (float)atof(argv[4]) : 0.0f;
     if (temporal)
     {
         filter = "cloudy_afternoon";
@@ -275,8 +283,9 @@ int main(int argc, char** argv)
     Tex acc = Tex2(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT);
     Tex ldr = Tex2(W, H, DXGI_FORMAT_R8G8B8A8_UNORM);
     Tex amb = Structured(4, nullptr);
-    ID3D11Buffer* atmoCb = Cb(64);
-    ID3D11Buffer* cloudCb = Cb(13 * 16);
+    ID3D11Buffer* atmoCb = Cb(80);
+    ID3D11Buffer* cloudCb = Cb(14 * 16);
+    // our fog's haze on the clouds (g_cHaze): the game's defaults, clear haze 3e-5 / m x the weather's haze; argv[5] = 0 turns it off
     ID3D11Buffer* prevCb = Cb(16);
     D3D11_TEXTURE2D_DESC rd = {};
     rd.Width = W; rd.Height = H; rd.MipLevels = 1; rd.ArraySize = 1; rd.Format = DXGI_FORMAT_R8G8B8A8_UNORM; rd.SampleDesc.Count = 1;
@@ -299,11 +308,13 @@ int main(int argc, char** argv)
         const Wx& wx = kWx[s.wx];
         V3 sun = Dir(s.sunAz, s.sunEl);
         // atmosphere LUTs for this sun (state [0] = sun direction; passes 1..3 as the game runs them)
-        float state[24 * 4] = {};
+        float state[28 * 4] = {};
         state[0] = sun.x; state[1] = sun.y; state[2] = sun.z; state[3] = 1.0f;
-        Tex st = Structured(24, state);
+        state[100] = sun.x; state[101] = sun.y; state[102] = sun.z; state[103] = 1.0f;   // [25] the sun the model is lit by
+        Tex st = Structured(28, state);
         float sand = s.wx == 3 ? 1.0f : 0.0f;
-        float acb[16] = { wx.haze, 1.1f, 1.0f, 1.0f, 1.0f, 1.0f + 0.5f * sand, 1.0f + 2.0f * sand, 0.8f, 0, 0, 0, 0, 0, 0, 0, 0 };
+        float acb[20] = { wx.haze, 1.1f, 1.0f, 1.0f, 1.0f, 1.0f + 0.5f * sand, 1.0f + 2.0f * sand, 0.8f, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0 };
         g_ctx->UpdateSubresource(atmoCb, 0, nullptr, acb, 0, 0);
         g_ctx->CSSetConstantBuffers(0, 1, &atmoCb);
         g_ctx->CSSetSamplers(0, 1, &clampS);
@@ -324,20 +335,22 @@ int main(int argc, char** argv)
         V3 r = Norm(Cross(Mk(0, 1, 0), f));
         V3 u = Cross(f, r);
         float tx = tanf(30.0f * kPi / 180.0f), ty = tx * H / W;
-        float cc[13][4] = {
+        const bool hazeOn = argc > 5 ? atoi(argv[5]) != 0 : true;
+        float cc[14][4] = {
             { wx.base, 9000.0f, 32000.0f, 9000.0f },              // base, top, weather tile, cirrus altitude
             { 0.0f, 0.0f, 0.0f, 0.0f },                           // wind offsets
             { 7000.0f, 500.0f, 0.55f, 0.08f },                    // base tile, detail tile, erosion, extinction
             { wx.cov, wx.type, wx.wet, wx.cirrus },
             { 0.8f, -0.3f, 0.25f, 0.5f },                          // phase forward g, backward g, backward weight, octave factor
             { 0.8f, 1.0f, 1.0f, wx.haze },                        // ambient, powder, sun scale, haze
-            { sun.x, sun.y, sun.z, 0.0f },
+            { sun.x, sun.y, sun.z, evolveT },                     // w formation time (s)
             { 0.0f, s.camH, 0.0f, 0.0f },
-            { r.x * tx, r.y * tx, r.z * tx, 0.0f },
-            { u.x * ty, u.y * ty, u.z * ty, 0.0f },
-            { f.x, f.y, f.z, 0.0f },
+            { r.x * tx, r.y * tx, r.z * tx, formation > 0.5f ? wx.sheet : 0.0f },   // w mid-level sheet amount
+            { u.x * ty, u.y * ty, u.z * ty, wx.sheetAlt },        // w its altitude (m)
+            { f.x, f.y, f.z, formation },                         // w formation v2
             { (float)W, (float)H, 300.0f, 60000.0f },             // size, longest step (m), longest march
             { 0.0f, 0.0f, 0.0f, 0.0f },                           // game only (sample pattern, history)
+            { hazeOn ? 3e-5f * wx.haze : 0.0f, hazeOn ? 1.0f : 0.0f, 0.0f, 50.0f },   // g_cHaze
         };
         g_ctx->UpdateSubresource(cloudCb, 0, nullptr, cc, 0, 0);
         g_ctx->CSSetConstantBuffers(4, 1, &cloudCb);
@@ -351,6 +364,22 @@ int main(int argc, char** argv)
         ID3D11UnorderedAccessView* nu = nullptr;
         g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
         g_ctx->CSSetShaderResources(25, 1, &amb.srv);
+        {
+            // [3] the sky light under the clouds / the clear sky's (cloud_march_cs pass 0), for the haze
+            D3D11_BUFFER_DESC sd = {};
+            sd.ByteWidth = 64; sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ID3D11Buffer* st4 = nullptr;
+            g_dev->CreateBuffer(&sd, nullptr, &st4);
+            g_ctx->CopyResource(st4, amb.res);
+            D3D11_MAPPED_SUBRESOURCE m4 = {};
+            if (SUCCEEDED(g_ctx->Map(st4, 0, D3D11_MAP_READ, 0, &m4)))
+            {
+                const float* a4 = (const float*)m4.pData;
+                printf("%s: sky light under the clouds / clear = %.3f %.3f %.3f (valid %.0f)\n", s.name, a4[12], a4[13], a4[14], a4[15]);
+                g_ctx->Unmap(st4, 0);
+            }
+            st4->Release();
+        }
 
         for (int fr = 0; fr < kFrames; ++fr)
         {
@@ -434,9 +463,10 @@ int main(int argc, char** argv)
             Tex img[2] = { Tex2(cw, ch, DXGI_FORMAT_R16G16B16A16_FLOAT), Tex2(cw, ch, DXGI_FORMAT_R16G16B16A16_FLOAT) };
             Tex camB = Structured(8, nullptr);
             Tex ambG = Structured(4, nullptr);
-            float stG[24 * 4] = {};
+            float stG[28 * 4] = {};
             stG[0] = sun.x; stG[1] = sun.y; stG[2] = sun.z; stG[3] = 1.0f;
-            Tex stB = Structured(24, stG);
+            stG[100] = sun.x; stG[101] = sun.y; stG[102] = sun.z; stG[103] = 1.0f;   // [25] (CloudInit reads it in the game)
+            Tex stB = Structured(28, stG);
             ID3D11Buffer* sceneCb = Cb(30 * 16);
             int cur = 0;
             const int kTurnFrames = 24;
@@ -456,7 +486,7 @@ int main(int argc, char** argv)
                 float r21[4] = { -tx, ty, 0.0f, 0.0f };
                 memcpy(sc[8], r8, 16); memcpy(sc[9], r9, 16); memcpy(sc[10], r10, 16); memcpy(sc[20], r20, 16); memcpy(sc[21], r21, 16);
                 g_ctx->UpdateSubresource(sceneCb, 0, nullptr, sc, 0, 0);
-                float gc[13][4];
+                float gc[14][4];
                 memcpy(gc, cc, sizeof(gc));
                 gc[7][3] = (float)fr;
                 float v11[4] = { (float)cw, (float)ch, 300.0f, 60000.0f };

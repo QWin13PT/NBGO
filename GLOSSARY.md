@@ -688,3 +688,23 @@ which removes the checkerboard pattern a centred grid lets through.
 
 A small push that spins a swirl back up after the grid's blurring has slowed it down (Fedkiw, Stam and Jensen, 2001). Too much
 of it turns every tiny ripple in the numbers into noise, so it is kept gentle.
+
+## Visible sun (true sun)
+
+The sun as the game's sky draws it. Fox lights the world from a separate light direction that never drops below about
+24 degrees above the horizon (shadows stay short) and only dims and reddens that light toward dusk, while the sun in its
+sky goes down to the horizon. With `[lighting] true_sun` our sky model, the S1 anchor and the clouds' light follow the
+visible sun, so dusk gets a dusk sky; shadow directions stay Fox's.
+
+## Fill pyramid
+
+A stack of ever smaller copies of an image, each the average of the one below, in which empty pixels do not count. A pixel
+without data reads the smallest copy that has data around it, so a hole of any size gets the nearest real values. Used for
+the strip of the screen that the ray-traced light has not reached yet after a fast turn (`[lighting] rt_fill_nearest`).
+
+## Cloud formation v2
+
+`[clouds] formation`: the clouds' shapes from more than one moving field, so cells form and dissolve; cumulus that rises
+("boils"); cloud banks tens of km wide; towers in the densest parts; a mid-level sheet (altocumulus / altostratus) set per
+weather; cumulus that builds through the afternoon; clouds that arrive before rain and leave after it; rain and fog decks
+without holes.
