@@ -38,7 +38,8 @@ cbuffer cMgsvcsRtResolve : register(b12)
                     // 1 = ambient = our bounce + the physical sky through the rays; Fox's ambient only where there is no data)
     float4 g_rtP2;  // x 1 = stand-alone (no near-field inputs, ADR-0044 B1), y S3: share of Fox's sky map in bad weather (our
                     // sky has no clouds yet: it gives way by the weather's overcast amount, as the visible sky does),
-                    // z 1 = hole fill from the nearest rays (u2 = the fill pyramid's mip 0), w unused
+                    // z 1 = hole fill from the nearest rays (u2 = the fill pyramid's mip 0), w 1 = S6: our clouds own the sky
+                    // light (t8 the clouds' ambient [3] x the physical sky level, state [28]; no hand-back to Fox's sky map)
 };
 cbuffer cMgsvcsGi : register(b13)
 {
@@ -53,6 +54,8 @@ Texture2D<uint4> g_rt : register(t4);   // packed ray result (rt_vis_cs.hlsl)
 Texture2D<float4> g_rtPos : register(t5);
 Texture2D<float4> g_skyMap : register(t9);
 StructuredBuffer<float4> g_atmo : register(t11);
+StructuredBuffer<float4> g_cloudAmb : register(t8);   // S6: the clouds' ambient (cloud_march_cs pass 0), [3] + [4] the sky
+                                                       // light under them (AtmoSkyUnderClouds)
 Texture2D<float4> g_foxAmb : register(t6);   // Fox's ambient light (the light buffer right after its ambient upsample)   // atmosphere state (atmo_sky_cs.hlsl): the matched model sky
 SamplerState g_lin : register(s0);
 RWTexture2D<float4> g_outB : register(u0);
@@ -98,15 +101,37 @@ float3 FoxSky(float3 d)
 // carries Fox's overcast, by g_rtP2.y; the sky the scene is lit by stays the sky that is drawn.
 float3 SkyLight(float3 d)
 {
-    float3 sky;
-    if (g_rtP.z > 0.5)
+    float3 sky = 0.0;
+    const float4 phys = g_atmo[28];
+    const float4 rc = g_cloudAmb[3];
+    const float4 rc4 = g_cloudAmb[4];
+    // S6's weight: Fox's day factor ([28].w; 0 at night, where the model sky is black, so the night stays as before S6)
+    const float w6 = (g_rtP2.w > 0.5 && g_rtP.z > 0.5 && rc.w > 0.5 && rc4.w > 0.5) ? saturate(phys.w) : 0.0;
+    if (w6 < 1.0)
     {
-        float3 ours = AtmoSkyMatched(g_atmo, d);
-        sky = (g_rtP.y > 0.5 && g_rtP2.y > 0.0) ? lerp(ours, FoxSky(d), saturate(g_rtP2.y)) : ours;
+        if (g_rtP.z > 0.5)
+        {
+            float3 ours = AtmoSkyMatched(g_atmo, d);
+            sky = (g_rtP.y > 0.5 && g_rtP2.y > 0.0) ? lerp(ours, FoxSky(d), saturate(g_rtP2.y)) : ours;
+        }
+        else
+        {
+            sky = FoxSky(d);
+        }
     }
-    else
+    if (w6 > 0.0)
     {
-        sky = FoxSky(d);
+        // S6 (Lighting v1): our clouds own the sky light: the clear model sky at its physical level (S1: the anchor x exposure x
+        // the calibration to Fox at clear high sun; the weather does not move it), dimmed by our clouds plus their own light
+        // (traced from the camera through them each frame, cloud_march_cs pass 0), as the haze does. No hand-back to Fox's
+        // weather sky map.
+        float3 E0[9];
+        [unroll]
+        for (int c = 0; c < 9; ++c)
+        {
+            E0[c] = g_atmo[8 + c].rgb;
+        }
+        sky = lerp(sky, AtmoSkyUnderClouds(E0, d, rc, rc4) * phys.x, w6);
     }
     return sky;
 }
@@ -237,6 +262,13 @@ void main(uint3 id : SV_DispatchThreadID)
             Rm = clamp(SkyLight(N) / max(open, 1e-9), 0.1, 10.0);
         }
         const float fadeHere = saturate((g_rtP.x - dist) / max(g_rtP.x * 0.25, 1.0));
+        // S6: where the rays fade out with distance, the rest is no longer Fox's own (weather) ambient but Fox's ambient
+        // re-coloured to our clouds' sky (the guess Rm), so the far land is lit by the same sky as the near; holes likewise
+        const bool s6 = alone && g_rtP2.w > 0.5;
+        if (s6 && rayDone)
+        {
+            R = float4(lerp(Rm, R.rgb, saturate(R.a)), 1.0);
+        }
         if (g_rtP2.z > 0.5)
         {
             // Hole fill from the nearest rays (one rule for every light): a pixel with a ray result stores what the rays found
@@ -250,7 +282,7 @@ void main(uint3 id : SV_DispatchThreadID)
             }
             else if (alone)
             {
-                R = float4(Rm, -fadeHere);
+                R = float4(Rm, s6 ? -1.0 : -fadeHere);
             }
         }
         else
@@ -262,7 +294,7 @@ void main(uint3 id : SV_DispatchThreadID)
             const bool offWindow = any(c0 < int2(-1, -1)) || any(c0 > int2(g_size.xy));
             if (!rayDone && alone && sky && g_rtP.z > 0.5 && offWindow)
             {
-                R = float4(Rm, fadeHere);
+                R = float4(Rm, s6 ? 1.0 : fadeHere);
             }
         }
     }

@@ -65,7 +65,9 @@ static void film_on_create_ps(ID3D11PixelShader* ps, uint64_t hash);
 static int clouds_wanted(void);   // atmosphere stage 5 (mgsvcs_clouds.h)
 static void clouds_on_create_ps(const void* bytes, SIZE_T size, ID3D11PixelShader* ps, uint64_t hash);
 static int atmo_fog_wanted(void);
-static int atmo_fog_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth, ID3D11Buffer* sceneCb, ID3D11SamplerState* linSmp);
+static int atmo_fog_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth, ID3D11ShaderResourceView* foxFog,
+    ID3D11Buffer* sceneCb, ID3D11SamplerState* linSmp);
+static int atmo_fog_fox_ok(ID3D11ShaderResourceView* foxFog);   // mgsvcs_atmo.h: the game's fog volume usable for the thickness
 static ID3D11ShaderResourceView* g_atmoFogSrvPub = NULL;   // = g_atmoFogSrv once created (mgsvcs_atmo.h)
 static void rt_before_execute(ID3D11DeviceContext* ctx, ID3D11CommandList* list);
 static void rt_after_execute_list(ID3D11DeviceContext* ctx, ID3D11CommandList* list);
@@ -9367,7 +9369,8 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
             params[24] = 1.0f;               // the combine reads t22
             params[34] = 1.0f;               // ... as fog: hdr x a + rgb
             // Fox's own fog kept (+ hand-back); none while our clouds own the haze (its colour follows the weather)
-            const float keep = clouds_own_haze() ? 0.0f : g_atmoFoxFogKeep;
+            // ... nor while ours carries the game's own thickness (it would count twice)
+            const float keep = (clouds_own_haze() || atmo_fog_fox_ok(combine[4])) ? 0.0f : g_atmoFoxFogKeep;
             params[35] = keep + (1.0f - keep) * atmo_fog_overcast();
         }
         if (g_giNeedClear || (!giRun && !g_giOffCleared))
@@ -9473,7 +9476,7 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         {
             ProfQuery pq;
             int pr = prof_begin(ctx, PROF_SHAFTS, &pq);
-            if (!atmo_fog_run(ctx, combine[3], sceneCb, linClamp))
+            if (!atmo_fog_run(ctx, combine[3], combine[4], sceneCb, linClamp))
             {
                 params[24] = 0.0f;
                 params[34] = 0.0f;

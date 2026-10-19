@@ -78,7 +78,9 @@ static const char* const kUiGameSoft[] = { "GAME", "SOFT" };
 static const char* const kUiGameImproved[] = { "GAME", "IMPROVED" };
 static const char* const kUiGameNatural[] = { "GAME", "NATURAL" };
 static const char* const kUiGamePhysical[] = { "GAME", "PHYSICAL" };
-static const char* const kUiBeams[] = { "OFF", "SUNBEAMS", "VOLUMETRIC" };
+// ADR-0030 stage 4 archived 2026-10-19 (human: "it doesn't work very well, let's use vanilla fog"): the game's own fog, with our
+// sunbeams or without; our volumetric fog is in the developer tools' archive
+static const char* const kUiBeams[] = { "OFF", "SUNBEAMS" };
 static const char* const kUiWaterDetail[] = { "PERFORMANCE", "QUALITY" };
 static const char* const kUiGameFilmic[] = { "GAME", "FILMIC" };
 static const char* const kUiAa[] = { "GAME", "SMAA", "DLAA" };
@@ -229,14 +231,13 @@ static UiRow g_uiAtmoRows[] = {
             (g_atmoSun > 0.0f && g_sunLive != 1 ? "Needs Light > Sun shadows: SOFT." : nullptr); },
         NULL, NULL, 0 },
     { "fog_and_sunbeams", "Fog and sunbeams",
-        "Sunbeams: light shafts through trees and windows. Volumetric: real fog and haze from the same air as the sky, with "
-        "sunbeams, ground fog in bad weather and mist glowing around lamps.", "medium", kUiBeams, 3, 2,
+        "The game's own fog and haze, with sunbeams: light shafts through trees and windows, in the game's fog. Off: the "
+        "game's fog alone.", "medium", kUiBeams, 2, 1,
         [](void) -> int { return tone_armed(); },
-        [](void) -> int { return g_atmoFogOn ? 2 : (g_shaftLive ? 1 : 0); },
+        [](void) -> int { return g_atmoFogOn ? -1 : (g_shaftLive ? 1 : 0); },   // our archived fog on: CUSTOM
         [](int v) {
-            g_atmoFogOn = v == 2 ? 1 : 0;
+            g_atmoFogOn = 0;
             g_shaftLive = (v == 1 && g_shaftEnable && tone_armed()) ? 1 : 0;
-            g_atmoSkyOn = v == 2 ? 1 : g_atmoSkyOn;
         },
         NULL,
         [](int v) -> int { return v != 1 || (g_shaftEnable && !g_shaftFailed); },
@@ -255,14 +256,10 @@ static UiRow g_uiAtmoRows[] = {
 static UiSlider g_uiAtmoAdv[] = {
     { "sky_colour", "Sky colour", "0 keeps the game's sky colour (only the shape changes); 1 takes the physical colour, in "
         "the sky and in the light from it alike.", &g_atmoColour, 0.0f, 1.0f, "%.2f", 0, 0.0f, "SKY AND SUNLIGHT" },
-    { "fog_strength", "Fog strength", "Overall thickness of the volumetric fog and haze.", &g_atmoFogStrength, 0.0f, 3.0f,
-        "%.2f", 0, 0.0f, "FOG AND CLOUDS" },
-    { "clear_air_haze", "Clear-air haze", "How hazy the air is on clear days: more makes far mountains fade into the sky.",
-        &g_atmoFogHaze, 0.0f, 30.0f, "%.1f", 0, 0.0f },
-    { "game_fog_kept", "Game fog kept", "1 keeps the game's own fog on top of the volumetric fog; 0 shows only ours.",
-        &g_atmoFoxFogKeep, 0.0f, 1.0f, "%.2f", 0, 0.0f },
+    // the volumetric fog's sliders (strength, clear-air haze, game fog kept) went to the developer tools' archive with it
+    // (2026-10-19): the game's own fog is the fog now
     { "cloud_amount", "Cloud amount", "1 = as cloudy as the weather says; lower for clearer skies, higher for more cloud.",
-        &g_cloudsCover, 0.0f, 2.0f, "%.2f", 0, 0.0f },
+        &g_cloudsCover, 0.0f, 2.0f, "%.2f", 0, 0.0f, "CLOUDS" },
     { "cloud_brightness", "Cloud brightness", "Overall brightness of the volumetric clouds.", &g_cloudsBright, 0.2f, 3.0f,
         "%.2f", 0, 0.0f },
 };
@@ -847,7 +844,9 @@ static void ui_load_apply(void)
             UiRow* r = &pg->rows[i];
             if (r->key != NULL && r->count >= 2 && ui_ini_value(src, r->key, val, sizeof(val)))
             {
-                const int v = atoi(val);
+                // a choice saved past the end (an option retired since, e.g. VOLUMETRIC fog 2026-10-19) takes the last one
+                int v = atoi(val);
+                v = v >= r->count ? r->count - 1 : v;
                 if (v >= 0 && v < r->count && ui_choice_ok(r, v))
                 {
                     r->set(v);

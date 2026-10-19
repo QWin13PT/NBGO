@@ -39,7 +39,9 @@ cbuffer cAtmo : register(b0)
                       // bit 2: the physical level uses the held calibration to Fox's sky),
                       // w the anchor's smoothing share this frame (1 - exp(-dt / 10 s))
     float4 g_sun2;    // x 1 = the model is lit by the visible sky's sun ([lighting] true_sun), y 1 = b4 holds a fresh copy of
-                      // Fox's sky constants
+                      // Fox's sky constants, z 1 = the weather is steady (no fade), w 1 = steady and clear
+    float4 g_sun3;    // x Fox's light is the sun (0 at its night bounds 06:04:33 / 18:14:13 .. 1 a quarter hour inside the day),
+                      // y sin of the lowest sun the model is lit by while it is ([lighting] sun_floor, 4 deg); zw unused
 };
 cbuffer cSkyMat : register(b4)
 {
@@ -158,7 +160,27 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
         skySun = ls > 1e-4 ? float4(g_skyMat[3].xyz / ls, 1.0) : skySun;
     }
     g_state[26] = skySun;
-    g_state[25] = (g_sun2.x > 0.5 && skySun.w > 0.5) ? float4(skySun.xyz, 2.0) : s;
+    // While Fox's light is the sun the model's sun stays at least g_sun3.y high (4 deg): Fox keeps its day light until 18:14 with
+    // the visible sun already ~3.5 deg down, and that light (its colour 1.95 / 0.80 / 0.13 at 17.8 h, its strength) is our air's
+    // at a ~4 deg sun; below it our air turns the light red (-1.6 deg: 4.5 / 0.07 / 0, test 2026-10-19) and the model sky goes
+    // dark under Fox's still-lit day. The azimuth stays the visible sun's; at night (g_sun3.x = 0) no floor. The floor is full a
+    // few minutes inside Fox's day (x4), so the colour ramp (day factor, 15 min) fades to Fox's own colour, never to a red one.
+    float4 useSun = s;
+    if (g_sun2.x > 0.5 && skySun.w > 0.5)
+    {
+        float3 v = skySun.xyz;
+        float y = lerp(v.y, max(v.y, g_sun3.y), saturate(g_sun3.x * 4.0));
+        if (y > v.y)
+        {
+            float2 h = v.xz;
+            float hl = length(h);
+            h = hl > 1e-5 ? h / hl : float2(1.0, 0.0);
+            float c = sqrt(saturate(1.0 - y * y));
+            v = float3(h.x * c, y, h.y * c);
+        }
+        useSun = float4(v, 2.0);
+    }
+    g_state[25] = useSun;
     g_state[1] = g_scene[8];
     g_state[2] = g_scene[9];
     g_state[3] = g_scene[10];
@@ -444,7 +466,63 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
         float gPhys = eTop * corr;
         // [28] the physical sky level (S1: the anchor x exposure x the calibration to Fox at clear high sun): the weather does not
         // move it, so the haze under our clouds uses it instead of the match to Fox's (weather) sky map
-        g_state[28] = float4(gPhys.xxx, (g_flags.x > 0.5 && gPhys == gPhys && gPhys > 0.0) ? 1.0 : 0.0);
+        // w = the weight of its users (S6 shade, the clouds' haze): Fox's day factor, so at night (the model sky is black there)
+        // they hand back to the paths they replaced, as before S6
+        g_state[28] = float4(gPhys.xxx, (g_flags.x > 0.5 && gPhys == gPhys && gPhys > 0.0) ? saturate(g_sun3.x) : 0.0);
+        // [29..34] S6: the visible sky's clear-weather level through bad weather. Fox scales its sky by weather (cPSMaterial:
+        // [3].w sun intensity, [0/4/6].w tint, [1].w + [5].w the fog over the sky, [7].x night glow; clear vs overcast day
+        // 1.57e5 / 2.36e5, 1.25 1.12 1.10 / 1, 0.3 / 1, 15 706 / 23 560) and by the clock (twilight 79). So the ratio clear /
+        // weather is measured as a weather fades in, against Fox's values just before the fade, and held until the next change:
+        // in bad weather the sky uses Fox's values now x the held ratio (sky_dome_ps.hlsl). [29] ratio sunI, tint rgb; [30]
+        // ratio fog base, fog height term, night glow, w 1 = last frame steady; [31], [32] Fox's values at the last steady
+        // frame; [33], [34] the ratios then.
+        if (g_sun2.y > 0.5)
+        {
+            const float4 nowA = float4(g_skyMat[3].w, g_skyMat[0].w, g_skyMat[4].w, g_skyMat[6].w);
+            const float4 nowB = float4(g_skyMat[1].w, g_skyMat[5].w, g_skyMat[7].x, 0.0);
+            float4 rA = g_state[29];
+            float4 rB = g_state[30];
+            float4 refA = g_state[31];
+            float4 refB = g_state[32];
+            float4 rsA = g_state[33];
+            float4 rsB = g_state[34];
+            if (rA.x <= 0.0 || rA.x != rA.x)
+            {
+                rA = 1.0;
+                rB = float4(1.0, 1.0, 1.0, 0.0);
+                rsA = 1.0;
+                rsB = 1.0;
+                refA = nowA;
+                refB = nowB;
+            }
+            if (g_sun2.z > 0.5)
+            {
+                if (g_sun2.w > 0.5)
+                {
+                    rA = 1.0;
+                    rB.xyz = 1.0;
+                }
+                refA = nowA;
+                refB = nowB;
+                rsA = rA;
+                rsB = rB;
+                rB.w = 1.0;
+            }
+            else
+            {
+                // a fade runs: the ratio at its start x how far Fox's values moved since (0 / 0 = 1: a term neither weather has)
+                float4 qA = (abs(nowA) > 1e-9) ? refA / nowA : ((abs(refA) > 1e-9) ? 20.0 : 1.0);
+                float4 qB = (abs(nowB) > 1e-9) ? refB / nowB : ((abs(refB) > 1e-9) ? 20.0 : 1.0);
+                rA = clamp(rsA * qA, 0.0, 20.0);
+                rB = float4(clamp(rsB.xyz * qB.xyz, 0.0, 20.0), 0.0);
+            }
+            g_state[29] = rA;
+            g_state[30] = rB;
+            g_state[31] = refA;
+            g_state[32] = refB;
+            g_state[33] = rsA;
+            g_state[34] = rsB;
+        }
         bool physOk = g_flags.x > 0.5 && gPhys == gPhys && gPhys > 0.0;
         // M3, the sun-to-sky balance gate (world_state_research 4.8; real clear days 15-35 %): the sky's share of the light on
         // open level ground, sky / (sky + sun x sin(elevation)). Fox's sun constant and its sky map are both "light received /

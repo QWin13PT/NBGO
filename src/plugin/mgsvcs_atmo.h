@@ -104,8 +104,11 @@ static void atmo_update(void)
     s.day = 1.0f;
     if (s.todHours >= 0.0f)
     {
-        float up = (s.todHours - (g_atmoSunrise - 0.25f)) / 0.5f;
-        float down = ((g_atmoSunset + 0.25f) - s.todHours) / 0.5f;
+        // 0 at Fox's night bounds (from there the light pass draws the moon), 1 a quarter hour inside its day. Was 30-minute
+        // ramps centred on 06:00 / 18:30: at 18:21 the moon's light got the sun's colour through our air from a sun 4 deg
+        // below the horizon, deep red (screenshot 20261019130113)
+        float up = (s.todHours - g_atmoSunrise) / 0.25f;
+        float down = (g_atmoSunset - s.todHours) / 0.25f;
         up = up < 0.0f ? 0.0f : (up > 1.0f ? 1.0f : up);
         down = down < 0.0f ? 0.0f : (down > 1.0f ? 1.0f : down);
         s.day = up < down ? up : down;
@@ -140,7 +143,8 @@ static void atmo_update(void)
 static ID3D11ComputeShader* g_atmoCs[5] = {};
 static ID3D11Buffer* g_atmoCb = NULL;
 static ID3D11Buffer* g_atmoStateBuf = NULL;
-static const int kAtmoStateRows = 29;   // [28] the physical sky level (for the haze under our clouds)
+static const int kAtmoStateRows = 35;   // [28] the physical sky level (for the haze under our clouds), [29..34] S6: the visible
+                                        // sky's clear-weather level through bad weather (atmo_sky_cs pass 4)
                                         // float4 rows of the state ([24] sky calibration; [25] the sun the model is lit by,
                                         // [26] the visible sky's sun, [27] anchor against both: [lighting] true_sun)
 // The visible sky's sun: Fox's sky draw cPSMaterial (b4, 128 bytes; [3] = world direction toward its sun) copied at that draw
@@ -206,7 +210,7 @@ static int atmo_ensure(ID3D11Device* dev)
         sd.Usage = D3D11_USAGE_STAGING;
         sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         D3D11_BUFFER_DESC cd = {};
-        cd.ByteWidth = 80;
+        cd.ByteWidth = 96;
         cd.Usage = D3D11_USAGE_DEFAULT;
         cd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         ok = SUCCEEDED(dev->CreateBuffer(&bd, &init, &g_atmoStateBuf)) &&
@@ -267,14 +271,17 @@ static int atmo_sky_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* skyM
     anchorTick = anchorNow;
     const int foxDay = g_atmo.todHours >= 6.33f && g_atmo.todHours <= 17.99f;
     const int clearSteady = g_atmo.known && g_atmo.weather[0] == 0 && g_atmo.weather[2] == 0;
-    const float anchorMode = (float)((foxDay && clearSteady ? 1 : 0) + (g_atmoAnchorHold && foxDay ? 2 : 0) +
+    const float anchorMode = (float)((foxDay && clearSteady ? 1 : 0) + (g_atmoAnchorHold && g_atmo.day > 0.0f ? 2 : 0) +
         (g_atmoAnchorHold ? 4 : 0));
     const float anchorRate = 1.0f - expf(-anchorDt / 10.0f);
     const int skySunOk = g_skySunCopy != NULL && g_skySunTick != 0 && GetTickCount() - g_skySunTick < 1000;
-    float cb[20] = { haze, 1.1f, 1.0f, 1.0f, 1.0f, 1.0f + 0.5f * sand, 1.0f + 2.0f * sand, 0.8f,
+    float cb[24] = { haze, 1.1f, 1.0f, 1.0f, 1.0f, 1.0f + 0.5f * sand, 1.0f + 2.0f * sand, 0.8f,
         sunOk ? 1.0f : 0.0f, g_atmoMatchRate, skyMap != NULL ? 1.0f : 0.0f, g_atmoColour,
         g_atmoBalance, g_atmoPhysMul, anchorMode, anchorRate,     // [12] sun-to-sky balance, [13] its correction, [14..15] S1
-        g_atmoTrueSun ? 1.0f : 0.0f, skySunOk ? 1.0f : 0.0f, 0.0f, 0.0f };   // [16] true_sun, [17] Fox's sky constants fresh
+        g_atmoTrueSun ? 1.0f : 0.0f, skySunOk ? 1.0f : 0.0f,                // [16] true_sun, [17] Fox's sky constants fresh
+        (g_atmo.known && g_atmo.weather[0] == g_atmo.weather[2]) ? 1.0f : 0.0f,   // [18] the weather steady (current = next)
+        (g_atmo.known && g_atmo.weather[0] == g_atmo.weather[2] && g_atmo.weather[0] == 0) ? 1.0f : 0.0f,     // [19] and clear
+        g_atmo.day, sinf(g_atmoSunFloor * 0.01745329f), 0.0f, 0.0f };   // [20] Fox's light is the sun (0..1), [21] the floor
     ctx->UpdateSubresource(g_atmoCb, 0, NULL, cb, 0, 0);
     ID3D11Buffer* oldB4 = NULL;
     ctx->CSGetConstantBuffers(4, 1, &oldB4);
@@ -365,14 +372,16 @@ static void atmo_log_anchor(DWORD now)
         "mgsvcs_core: anchor (S1): k held %.5g (now %.5g, %s), hold %s | calibration x%.4g (now x%.4g, %s), correction in use "
         "x%.4g | sky share on open ground (M3, real 15-35 %%): Fox-matched sky %.1f %%, physical sky %.1f %% (%.3gx the matched "
         "level)%s | time %.2f h, wx %s(%d) -> %s(%d), sky level %.2f, slider %.2f | sun: light %.1f deg, visible %.1f deg, "
-        "model lit by the %s | k vs light %.5g, k vs visible sun %.5g",
+        "model lit by the %s (%.1f deg), day %.2f | k vs light %.5g, k vs visible sun %.5g",
         (double)a[0], (double)a[1], a[3] < 0.5f ? "never measured yet" : (a[2] > 0.5f ? "updating" : "held"),
         g_atmoAnchorHold ? "on" : "off", (double)c[0], (double)c[1], c[3] < 0.5f ? "not measured yet" : "held",
         (double)c[2], 100.0 * m[0], 100.0 * m[1], (double)m[2], m[3] > 0.5f ? "" : " (not valid)", (double)g_atmo.todHours,
         atmo_weather_name(g_atmo.weather[0]), g_atmo.weather[0], atmo_weather_name(g_atmo.weather[2]), g_atmo.weather[2],
         (double)g_atmoBalance, (double)g_atmoPhysMul, asin(kp[2] < -1.0f ? -1.0 : (kp[2] > 1.0f ? 1.0 : (double)kp[2])) * 57.29578,
         kp[3] < -1.5f ? -99.0 : asin(kp[3] > 1.0f ? 1.0 : (double)kp[3]) * 57.29578,
-        g_atmoFox.useSun[3] > 1.5f ? "visible sun" : "light", (double)kp[0], (double)kp[1]);
+        g_atmoFox.useSun[3] > 1.5f ? "visible sun" : "light",
+        asin(g_atmoFox.useSun[1] < -1.0f ? -1.0 : (g_atmoFox.useSun[1] > 1.0f ? 1.0 : (double)g_atmoFox.useSun[1])) * 57.29578,
+        (double)g_atmo.day, (double)kp[0], (double)kp[1]);
     log_core(line);
 }
 
@@ -576,6 +585,16 @@ static __declspec(thread) int t_skyPending = 0;
 static __declspec(thread) ID3D11DeviceContext* t_skyCtx = NULL;
 static __declspec(thread) ID3D11ShaderResourceView* t_skyOldT4 = NULL;
 static __declspec(thread) ID3D11Buffer* t_skyOldB13 = NULL;
+static __declspec(thread) ID3D11ShaderResourceView* t_skyOldT6 = NULL;   // S7: the sky's haze
+// S7 (one air): the haze along every ray to the end of the air (u1 of the fog pass, atmo_fog_run), read by the sky dome (t6)
+static ID3D11Texture2D* g_skyHazeTex = NULL;
+static ID3D11UnorderedAccessView* g_skyHazeUav = NULL;
+static ID3D11ShaderResourceView* g_skyHazeSrv = NULL;
+
+static int atmo_s7_haze_live(void)
+{
+    return g_s7Haze && g_skyHazeSrv != NULL && g_s7HazeTick != 0 && GetTickCount() - g_s7HazeTick < 500;
+}
 
 // CreatePixelShader hook: is this one of Fox's sky shaders? (they alone read a texture named inInscattering)
 static void skydome_classify(ID3D11Device* device, const void* bytes, SIZE_T size, void* ps)
@@ -622,7 +641,7 @@ static void skydome_classify(ID3D11Device* device, const void* bytes, SIZE_T siz
     if (g_skyDomeCb == NULL)
     {
         D3D11_BUFFER_DESC cd = {};
-        cd.ByteWidth = 32;   // g_skyP + g_skyP2 (sky_dome_ps.hlsl)
+        cd.ByteWidth = 80;   // g_skyP .. g_skyP5 (sky_dome_ps.hlsl)
         cd.Usage = D3D11_USAGE_DEFAULT;
         cd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         ID3D11Buffer* nb = NULL;
@@ -652,6 +671,25 @@ static void skydome_classify(ID3D11Device* device, const void* bytes, SIZE_T siz
     log_core(line);
 }
 
+// S7 (Lighting v1, one air, one curve): the sky dome's g_skyP3..5 (v[8..19]): the land's haze (t6) in place of the game's fog
+// column, and the land's eye adaptation and tone curve (the combine's settings, as combine_tone_params sends them)
+static void skydome_s7(float* v)
+{
+    const int gt = g_toneLive == 1 && g_toneCurve == 1;
+    v[8] = atmo_s7_haze_live() ? 1.0f : 0.0f;
+    v[9] = g_s7Curve ? 1.0f : 0.0f;
+    v[10] = g_expK;
+    v[11] = g_toneHue;
+    v[12] = g_gtMax;
+    v[13] = g_gtContrast;
+    v[14] = g_gtLinStart;
+    v[15] = g_gtLinLength;
+    v[16] = g_gtBlack;
+    v[17] = g_gtPedestal;
+    v[18] = gt ? 1.0f : 0.0f;
+    v[19] = (v[8] > 0.5f && g_atmoFogFox && g_atmoFogFoxTick != 0 && GetTickCount() - g_atmoFogFoxTick < 500) ? 1.0f : 0.0f;
+}
+
 // HookPSSetShader, before the bind: put back Fox's t4 / b13 after our sky draw; if Fox binds one of its sky shaders (and the
 // model sky runs), return our copy to bind instead and set its inputs. NULL = bind Fox's shader as asked.
 static ID3D11PixelShader* skydome_bind(ID3D11DeviceContext* ctx, ID3D11PixelShader* shader)
@@ -660,8 +698,10 @@ static ID3D11PixelShader* skydome_bind(ID3D11DeviceContext* ctx, ID3D11PixelShad
     {
         ctx->PSSetShaderResources(4, 1, &t_skyOldT4);
         ctx->PSSetConstantBuffers(13, 1, &t_skyOldB13);
+        ctx->PSSetShaderResources(6, 1, &t_skyOldT6);
         gi_release((IUnknown**)&t_skyOldT4);
         gi_release((IUnknown**)&t_skyOldB13);
+        gi_release((IUnknown**)&t_skyOldT6);
         t_skyPending = 0;
         t_skyCtx = NULL;
     }
@@ -698,12 +738,16 @@ static ID3D11PixelShader* skydome_bind(ID3D11DeviceContext* ctx, ID3D11PixelShad
     {
         ov = atmo_wx_mix(g_atmo, &AtmoWx::overcast);
     }
-    float v[8] = { g_atmoDome, g_atmoColour, 0.0f, ov, 0.0f, 0.0f, 0.0f, 0.0f };
+    float v[20] = { g_atmoDome, g_atmoColour, 0.0f, ov, 0.0f, 0.0f, 0.0f, 0.0f };
+    skydome_s7(v);
     ctx->UpdateSubresource(g_skyDomeCb, 0, NULL, v, 0, 0);
     ctx->PSGetShaderResources(4, 1, &t_skyOldT4);
     ctx->PSGetConstantBuffers(13, 1, &t_skyOldB13);
+    ctx->PSGetShaderResources(6, 1, &t_skyOldT6);
     ctx->PSSetShaderResources(4, 1, &g_atmoLutSrv[2]);
     ctx->PSSetConstantBuffers(13, 1, &g_skyDomeCb);
+    ID3D11ShaderResourceView* haze = v[8] > 0.5f ? g_skyHazeSrv : NULL;
+    ctx->PSSetShaderResources(6, 1, &haze);
     t_skyPending = 1;
     t_skyCtx = ctx;
     g_atmoDomeTick = GetTickCount();
@@ -771,7 +815,43 @@ static int atmo_fog_wanted(void)
         g_sunLightCopy != NULL && g_sunShadowSrv != NULL && g_sunShadowSmp != NULL && g_giCb != NULL && g_giW > 0 && g_giH > 0;
 }
 
-static int atmo_fog_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth, ID3D11Buffer* sceneCb, ID3D11SamplerState* linSmp)
+// The game's fog volume (its combine's t12) as our fog's thickness ([lighting] fog_game_thickness): its 512 x 256 atlas
+static int atmo_fog_fox_ok(ID3D11ShaderResourceView* foxFog)
+{
+    static ID3D11ShaderResourceView* last = NULL;
+    static int lastOk = 0;
+    if (!g_atmoFogFox || foxFog == NULL)
+    {
+        return 0;
+    }
+    if (foxFog != last)
+    {
+        lastOk = 0;
+        ID3D11Resource* r = NULL;
+        foxFog->GetResource(&r);
+        ID3D11Texture2D* t = NULL;
+        if (r != NULL && SUCCEEDED(r->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)) && t != NULL)
+        {
+            D3D11_TEXTURE2D_DESC d = {};
+            t->GetDesc(&d);
+            lastOk = d.Width == 512 && d.Height == 256;
+            t->Release();
+        }
+        gi_release((IUnknown**)&r);
+        last = foxFog;
+        static int logged = 0;
+        if (!logged)
+        {
+            logged = 1;
+            log_core(lastOk ? "mgsvcs_core: atmosphere fog: thickness from the game's own fog volume (512 x 256), our lighting"
+                            : "mgsvcs_core: atmosphere fog: the game's fog volume not as expected; our own haze thickness stays");
+        }
+    }
+    return lastOk;
+}
+
+static int atmo_fog_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth, ID3D11ShaderResourceView* foxFog,
+    ID3D11Buffer* sceneCb, ID3D11SamplerState* linSmp)
 {
     if (!atmo_fog_wanted() || depth == NULL || sceneCb == NULL || linSmp == NULL)
     {
@@ -787,7 +867,7 @@ static int atmo_fog_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* dept
     {
         g_atmoFogCs = gi_compile_cs(dev, "atmo_fog_cs.hlsl", NULL);
         D3D11_BUFFER_DESC cd = {};
-        cd.ByteWidth = 96;   // g_f0..g_f5
+        cd.ByteWidth = 112;   // g_f0..g_f6
         cd.Usage = D3D11_USAGE_DEFAULT;
         cd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (g_atmoFogCs == NULL || FAILED(dev->CreateBuffer(&cd, NULL, &g_atmoFogCb)))
@@ -804,6 +884,9 @@ static int atmo_fog_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* dept
         gi_release((IUnknown**)&g_atmoFogSrv);
         gi_release((IUnknown**)&g_atmoFogUav);
         gi_release((IUnknown**)&g_atmoFogTex);
+        gi_release((IUnknown**)&g_skyHazeSrv);
+        gi_release((IUnknown**)&g_skyHazeUav);
+        gi_release((IUnknown**)&g_skyHazeTex);
         D3D11_TEXTURE2D_DESC td = {};
         td.Width = g_giW;
         td.Height = g_giH;
@@ -824,6 +907,15 @@ static int atmo_fog_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* dept
         }
         g_atmoFogW = g_giW;
         g_atmoFogH = g_giH;
+        // S7: same size and format (without it the sky keeps the game's fog column)
+        if (FAILED(dev->CreateTexture2D(&td, NULL, &g_skyHazeTex)) ||
+            FAILED(dev->CreateUnorderedAccessView(g_skyHazeTex, NULL, &g_skyHazeUav)) ||
+            FAILED(dev->CreateShaderResourceView(g_skyHazeTex, NULL, &g_skyHazeSrv)))
+        {
+            gi_release((IUnknown**)&g_skyHazeSrv);
+            gi_release((IUnknown**)&g_skyHazeUav);
+            gi_release((IUnknown**)&g_skyHazeTex);
+        }
     }
     dev->Release();
     // the weather's air (blended like the diffuseness)
@@ -840,13 +932,16 @@ static int atmo_fog_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* dept
         sand = (a == 3 ? 1.0f - t : 0.0f) + (b == 3 ? t : 0.0f);
     }
     const int cloudMap = cloud_shadow_valid();   // the clouds' shadows in the fog (t2, g_f4 / g_f5)
-    float cb[24] = { g_atmoFogHaze * 1e-5f, g_atmo.haze, ground, height,
+    const int s7 = g_s7Haze && g_skyHazeUav != NULL;   // S7: the haze to the end of the air into u1 for the sky dome
+    const int foxThick = atmo_fog_fox_ok(foxFog);     // the thickness from the game's fog volume (t7)
+    float cb[28] = { g_atmoFogHaze * 1e-5f, g_atmo.haze, ground, height,
         0.95f, 0.95f - 0.15f * sand, 0.95f - 0.4f * sand, g_atmoFogG,
         g_atmoFogDist, (float)g_atmoFogSteps, g_atmoFogLamps, g_atmoFogSky,
         g_atmoSun * g_atmo.day, g_atmo.haze, g_atmoFogStrength * (1.0f - atmo_fog_overcast()), g_atmoFogEye,   // hand-back
         g_cloudShadowMap[0], g_cloudShadowMap[1], g_cloudShadowMap[2] > 0.0f ? 1.0f / g_cloudShadowMap[2] : 0.0f,
         g_cloudShadowMap[3], cloudMap ? 1.0f : 0.0f, cloudMap ? g_cloudCoverShown : 0.0f, cloudMap ? g_cloudWetShown : 0.0f,
-        clouds_own_haze() ? 1.0f : 0.0f };
+        clouds_own_haze() ? 1.0f : 0.0f, s7 ? 1.0f : 0.0f, foxThick ? 1.0f : 0.0f, (foxThick && g_atmoFogFoxLight) ? 1.0f : 0.0f,
+        0.0f };
     ctx->UpdateSubresource(g_atmoFogCb, 0, NULL, cb, 0, 0);
     ID3D11ComputeShader* oldCs = NULL;
     ID3D11ClassInstance* oldInst[16];
@@ -855,6 +950,12 @@ static int atmo_fog_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* dept
     ID3D11ShaderResourceView* oldSrv[6] = {};
     ID3D11SamplerState* oldSmp[2] = { NULL, NULL };
     ID3D11UnorderedAccessView* oldUav = NULL;
+    ID3D11UnorderedAccessView* oldU1 = NULL;
+    ctx->CSGetUnorderedAccessViews(1, 1, &oldU1);
+    ID3D11ShaderResourceView* oldT7 = NULL;   // the game's fog volume
+    ctx->CSGetShaderResources(7, 1, &oldT7);
+    ID3D11ShaderResourceView* fox7 = foxThick ? foxFog : NULL;
+    ctx->CSSetShaderResources(7, 1, &fox7);
     ctx->CSGetShader(&oldCs, oldInst, &oldInstN);
     ctx->CSGetConstantBuffers(2, 1, &oldCb[0]);
     ctx->CSGetConstantBuffers(9, 1, &oldCb[1]);
@@ -880,8 +981,11 @@ static int atmo_fog_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* dept
     ctx->CSSetShaderResources(0, 6, in6);
     ctx->CSSetSamplers(0, 2, smp2);
     ctx->CSSetUnorderedAccessViews(0, 1, &g_atmoFogUav, NULL);
+    ID3D11UnorderedAccessView* u1 = s7 ? g_skyHazeUav : NULL;
+    ctx->CSSetUnorderedAccessViews(1, 1, &u1, NULL);
     ctx->Dispatch((g_giW + 7) / 8, (g_giH + 7) / 8, 1);
     ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
+    ctx->CSSetUnorderedAccessViews(1, 1, &nullUav, NULL);
     ctx->CSSetShaderResources(0, 6, null6);
     ctx->CSSetShader(oldCs, oldInstN > 0 ? oldInst : NULL, oldInstN);
     ctx->CSSetConstantBuffers(2, 1, &oldCb[0]);
@@ -893,6 +997,10 @@ static int atmo_fog_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* dept
     gi_release((IUnknown**)&oldT6);
     ctx->CSSetSamplers(0, 2, oldSmp);
     ctx->CSSetUnorderedAccessViews(0, 1, &oldUav, NULL);
+    ctx->CSSetUnorderedAccessViews(1, 1, &oldU1, NULL);
+    gi_release((IUnknown**)&oldU1);
+    ctx->CSSetShaderResources(7, 1, &oldT7);
+    gi_release((IUnknown**)&oldT7);
     gi_release((IUnknown**)&oldCs);
     for (UINT i = 0; i < oldInstN && i < 16; ++i)
     {
@@ -910,6 +1018,8 @@ static int atmo_fog_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* dept
     gi_release((IUnknown**)&oldSmp[1]);
     gi_release((IUnknown**)&oldUav);
     g_atmoFogTick = GetTickCount();
+    g_s7HazeTick = s7 ? g_atmoFogTick : 0;
+    g_atmoFogFoxTick = foxThick ? g_atmoFogTick : 0;
     g_atmoFogSrvPub = g_atmoFogSrv;
     return 1;
 }

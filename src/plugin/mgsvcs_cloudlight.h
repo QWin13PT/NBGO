@@ -27,11 +27,17 @@ static int cloudlight_ensure(ID3D11Device* dev)
     D3D11_TEXTURE2D_DESC td = {};
     td.Width = kClShadowRes;
     td.Height = kClShadowRes;
-    td.MipLevels = 1;
+    // a full mip chain: its 1 x 1 mip (the mean transmittance) stands for the land and haze past the map (sun pass, fog)
+    td.MipLevels = 0;
     td.ArraySize = 1;
     td.Format = DXGI_FORMAT_R16_FLOAT;
     td.SampleDesc.Count = 1;
-    td.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+    td.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+    D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+    ud.Format = DXGI_FORMAT_R16_FLOAT;
+    ud.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+    ud.Texture2D.MipSlice = 0;
     D3D11_BUFFER_DESC bd = {};
     bd.ByteWidth = 16;
     bd.Usage = D3D11_USAGE_DEFAULT;
@@ -39,7 +45,7 @@ static int cloudlight_ensure(ID3D11Device* dev)
     const D3D_SHADER_MACRO none[1] = { { NULL, NULL } };
     ID3D11ShaderResourceView* srv = NULL;
     if (FAILED(dev->CreateTexture2D(&td, NULL, &g_clShadowTex)) ||
-        FAILED(dev->CreateUnorderedAccessView(g_clShadowTex, NULL, &g_clShadowUav)) ||
+        FAILED(dev->CreateUnorderedAccessView(g_clShadowTex, &ud, &g_clShadowUav)) ||
         FAILED(dev->CreateShaderResourceView(g_clShadowTex, NULL, &srv)) ||
         FAILED(dev->CreateBuffer(&bd, NULL, &g_clShadowCb)) ||
         (g_clShadowCs = gi_compile_cs(dev, "atmo_cloudshadow_cs.hlsl", none)) == NULL)
@@ -50,7 +56,7 @@ static int cloudlight_ensure(ID3D11Device* dev)
         return 0;
     }
     g_cloudShadowSrv = srv;
-    log_core("mgsvcs_core: cloud shadow map ready (256 x 256, 20 km, from the volumetric clouds)");
+    log_core("mgsvcs_core: cloud shadow map ready (256 x 256 + mips, 20 km, from the volumetric clouds; its mean past it)");
     return 1;
 }
 
@@ -110,6 +116,7 @@ static void cloudlight_shadow_run(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneC
     ctx->CSSetUnorderedAccessViews(0, 1, &g_clShadowUav, NULL);
     ctx->Dispatch(kClShadowRes / 8, kClShadowRes / 8, 1);
     ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
+    ctx->GenerateMips(g_cloudShadowSrv);   // the mean (mip 8) for past the map
     ctx->CSSetShaderResources(20, 7, null7);
 
     ctx->CSSetShader(oldCs, oldInstN > 0 ? oldInst : NULL, oldInstN);

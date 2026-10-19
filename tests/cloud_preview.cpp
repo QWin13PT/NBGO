@@ -282,8 +282,8 @@ int main(int argc, char** argv)
     Tex clouds = Tex2(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT);
     Tex acc = Tex2(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT);
     Tex ldr = Tex2(W, H, DXGI_FORMAT_R8G8B8A8_UNORM);
-    Tex amb = Structured(4, nullptr);
-    ID3D11Buffer* atmoCb = Cb(80);
+    Tex amb = Structured(5, nullptr);
+    ID3D11Buffer* atmoCb = Cb(96);
     ID3D11Buffer* cloudCb = Cb(14 * 16);
     // our fog's haze on the clouds (g_cHaze): the game's defaults, clear haze 3e-5 / m x the weather's haze; argv[5] = 0 turns it off
     ID3D11Buffer* prevCb = Cb(16);
@@ -313,8 +313,8 @@ int main(int argc, char** argv)
         state[100] = sun.x; state[101] = sun.y; state[102] = sun.z; state[103] = 1.0f;   // [25] the sun the model is lit by
         Tex st = Structured(28, state);
         float sand = s.wx == 3 ? 1.0f : 0.0f;
-        float acb[20] = { wx.haze, 1.1f, 1.0f, 1.0f, 1.0f, 1.0f + 0.5f * sand, 1.0f + 2.0f * sand, 0.8f, 0, 0, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 0 };
+        float acb[24] = { wx.haze, 1.1f, 1.0f, 1.0f, 1.0f, 1.0f + 0.5f * sand, 1.0f + 2.0f * sand, 0.8f, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 1.0f, 0.0698f, 0, 0 };   // [20] day, [21] sin 4 deg (atmo_sky_cs g_sun3)
         g_ctx->UpdateSubresource(atmoCb, 0, nullptr, acb, 0, 0);
         g_ctx->CSSetConstantBuffers(0, 1, &atmoCb);
         g_ctx->CSSetSamplers(0, 1, &clampS);
@@ -365,9 +365,9 @@ int main(int argc, char** argv)
         g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
         g_ctx->CSSetShaderResources(25, 1, &amb.srv);
         {
-            // [3] the sky light under the clouds / the clear sky's (cloud_march_cs pass 0), for the haze
+            // [3], [4] the sky light under the clouds (cloud_march_cs pass 0), for the haze and the shade
             D3D11_BUFFER_DESC sd = {};
-            sd.ByteWidth = 64; sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            sd.ByteWidth = 80; sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
             ID3D11Buffer* st4 = nullptr;
             g_dev->CreateBuffer(&sd, nullptr, &st4);
             g_ctx->CopyResource(st4, amb.res);
@@ -375,7 +375,8 @@ int main(int argc, char** argv)
             if (SUCCEEDED(g_ctx->Map(st4, 0, D3D11_MAP_READ, 0, &m4)))
             {
                 const float* a4 = (const float*)m4.pData;
-                printf("%s: sky light under the clouds / clear = %.3f %.3f %.3f (valid %.0f)\n", s.name, a4[12], a4[13], a4[14], a4[15]);
+                printf("%s: under the clouds: clear sky passing %.3f, the clouds' own light / clear %.3f %.3f %.3f (valid %.0f %.0f)\n",
+                    s.name, a4[16], a4[12], a4[13], a4[14], a4[15], a4[19]);
                 g_ctx->Unmap(st4, 0);
             }
             st4->Release();
@@ -462,7 +463,7 @@ int main(int argc, char** argv)
             Tex fresh = Tex2(qw, qh, DXGI_FORMAT_R16G16B16A16_FLOAT);
             Tex img[2] = { Tex2(cw, ch, DXGI_FORMAT_R16G16B16A16_FLOAT), Tex2(cw, ch, DXGI_FORMAT_R16G16B16A16_FLOAT) };
             Tex camB = Structured(8, nullptr);
-            Tex ambG = Structured(4, nullptr);
+            Tex ambG = Structured(5, nullptr);
             float stG[28 * 4] = {};
             stG[0] = sun.x; stG[1] = sun.y; stG[2] = sun.z; stG[3] = 1.0f;
             stG[100] = sun.x; stG[101] = sun.y; stG[102] = sun.z; stG[103] = 1.0f;   // [25] (CloudInit reads it in the game)

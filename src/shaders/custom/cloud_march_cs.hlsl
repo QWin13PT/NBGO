@@ -114,8 +114,19 @@ void main(uint gi : SV_GroupIndex)
         }
         float opaque = gs_cb[0].w;
         g_ambOut[2] = float4(opaque > 1e-6 ? gs_cb[0].rgb / opaque : 0.0, saturate(1.0 - opaque / cosSum));
-        float3 ratio = gs_cc[0] / max(gs_cl[0], 1e-9);
-        g_ambOut[3] = all(ratio == ratio) ? float4(clamp(ratio, 0.0, 4.0), 1.0) : float4(1.0, 1.0, 1.0, 0.0);
+        // [3], [4] the sky light under our clouds (S6 shade, the haze) as two terms: the clear sky dimmed by one factor ([4].x:
+        // the share of its light that passes the clouds, luminance-weighted) + the clouds' own light ([3].rgb: its cosine-
+        // weighted mean, relative to the clear sky's luminance; atmo_sky.hlsli AtmoSkyUnderClouds). Was one ratio per channel
+        // (through / clear) clamped at 4: the clear sky has little red, so under broken cloud red hit the clamp while green did
+        // not, and the light came out green (human 2026-10-19, screenshots 20261019142657..142703: the light added between
+        // cover 0 and 0.64 was ~3x greener than red or blue)
+        const float3 kL = float3(0.2126, 0.7152, 0.0722);
+        float clrLum = dot(gs_cl[0], kL);
+        float tbar = clrLum > 1e-9 ? dot(gs_cc[0] - gs_cb[0].rgb, kL) / clrLum : 1.0;
+        float3 lrel = clrLum > 1e-9 ? gs_cb[0].rgb / clrLum : 0.0;
+        bool ok = all(lrel == lrel) && tbar == tbar && clrLum > 1e-9;
+        g_ambOut[3] = ok ? float4(clamp(lrel, 0.0, 8.0), 1.0) : float4(0.0, 0.0, 0.0, 0.0);
+        g_ambOut[4] = ok ? float4(saturate(tbar), 0.0, 0.0, 1.0) : float4(1.0, 0.0, 0.0, 0.0);
     }
 }
 #else

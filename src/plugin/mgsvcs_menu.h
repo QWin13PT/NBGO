@@ -865,6 +865,17 @@ static void menu_draw_ui(void)
     if (ImGui::CollapsingHeader("NOW TESTING (Lighting v1): everything under test, the recommended state ticked",
             ImGuiTreeNodeFlags_DefaultOpen))
     {
+        ImGui::SeparatorText("S7: one curve (the sky finished like the land)");
+        menu_help("The 'one air' half of S7 (our haze on the sky, from the game's fog thickness and light) needs our volumetric "
+            "fog, archived 2026-10-19: see ARCHIVED > Our volumetric fog. With the game's fog the sky has the game's own fog over it.");
+        bool s7c = g_s7Curve != 0;
+        if (ImGui::Checkbox("The sky gets the land's eye adaptation and tone curve##s7", &s7c))
+        {
+            g_s7Curve = s7c ? 1 : 0;
+        }
+        menu_help("The sky is finished like the land: the same slow eye adaptation and the same tone curve (the GT curve when "
+            "the land uses it). With the game's curve and eye adaptation off it changes almost nothing.");
+
         ImGui::SeparatorText("CLOUDS (S4 / S5)");
         bool cloudsOn = g_cloudsOn != 0;
         if (ImGui::Checkbox("Volumetric clouds##nt", &cloudsOn))
@@ -923,9 +934,10 @@ static void menu_draw_ui(void)
         {
             static const char* const kRegionName[4] = { "unknown (x1)", "Afghanistan (dry: x0.6, higher)",
                 "Africa (humid: x1.35, lower)", "Mother Base (sea: x1.1, low)" };
-            const LONG rg = g_skyRegion;
-            ImGui::Text("Cloud cover: weather x region | region: %s | cover now %.2f", kRegionName[rg >= 0 && rg < 4 ? rg : 0],
-                g_cloudCoverNow < 0.0f ? 0.0f : g_cloudCoverNow);
+            const int noWx = !g_atmo.known;   // the title / ACC helicopter: the sea's row (mgsvcs_clouds.h)
+            const LONG rg = noWx ? 3 : g_skyRegion;
+            ImGui::Text("Cloud cover: weather x region | region: %s%s | cover now %.2f", kRegionName[rg >= 0 && rg < 4 ? rg : 0],
+                noWx ? ", no weather (title / ACC helicopter)" : "", g_cloudCoverNow < 0.0f ? 0.0f : g_cloudCoverNow);
             bool test = g_cloudsCoverTest >= 0.0f;
             if (ImGui::Checkbox("Override the cloud cover (testing)##s4", &test))
             {
@@ -954,6 +966,15 @@ static void menu_draw_ui(void)
         {
             g_atmoSkyLight = s3 ? 1 : 0;
         }
+        bool s6 = g_cloudShade != 0;
+        if (ImGui::Checkbox("S6: the shade is lit by our clouds' sky, near and far (not the weather's)##s6", &s6))
+        {
+            g_cloudShade = s6 ? 1 : 0;
+        }
+        menu_help("With our clouds drawing and the ray-traced GI on: the sky light the rays carry is our clear sky at its physical "
+            "level x what our clouds let through and add (the same sky the haze uses), and past the rays' reach the game's "
+            "ambient is re-coloured to that sky. Off: our sky matched to the game's weather sky, handing back to it in bad "
+            "weather, and the game's own ambient far away.");
         {
             const int raysOn = g_rtLive && g_rtLight && !g_rtFailed && GetTickCount() - g_rtResolveTick < 500;
             if (!raysOn)
@@ -1046,6 +1067,15 @@ static void menu_draw_ui(void)
             "toward dusk, while the sun in its sky goes down. On: our sky, the anchor, the clouds' light and the sunlight colour "
             "through our air follow the visible sun, so dusk gets a dusk sky and the anchor is right at every hour (it drifted "
             "12x from noon to 17:50 against the game's light). Shadow directions stay the game's.");
+        ImGui::SliderFloat("Lowest sun for our light while the game's sun is up (deg)##s1floor", &g_atmoSunFloor, 0.0f, 10.0f,
+            "%.1f");
+        menu_help("The game keeps its day light until 18:14 (from 06:04), when the visible sun is already ~3.5 deg below the "
+            "horizon. Below this height our air would turn that light deep red and our sky dark under the game's still-lit day, "
+            "so our model is lit by a sun at least this high until the game switches to the moon. 4 deg = the game's own dusk "
+            "colour (recommended). 0 = the visible sun all the way down (the red dawn of the 2026-10-19 test).");
+        ImGui::Text("Our model's sun: %.1f deg | the game's light is the sun: %.2f (0 = the moon)",
+            (float)(asin(g_atmoFox.useSun[1] > 1.0f ? 1.0f : (g_atmoFox.useSun[1] < -1.0f ? -1.0f : g_atmoFox.useSun[1])) * 57.29578),
+            g_atmo.day);
         if (g_atmoFox.skySun[3] > 0.5f)
         {
             ImGui::Text("Sun height: the game's light %.1f deg, the visible sun %.1f deg | anchor vs light %.4g, vs visible sun %.4g",
@@ -1660,41 +1690,6 @@ static void menu_draw_ui(void)
                     "shape. The discs show it (left) next to the game's sky (right), seen from below, straight up in the "
                     "centre.");
             }
-        }
-    }
-
-    if (ImGui::CollapsingHeader("Volumetric fog and haze"))
-    {
-        menu_about("Fog and distance haze from the same air as the sky (stage 4 of the atmosphere): haze everywhere, thicker with "
-            "bad weather, ground fog in fog / rain, dust in sandstorms. Lit by the sun with real shadows (sunbeams appear by "
-            "themselves), by the sky and by lamps (fog glows around them). Replaces the light shafts while on.",
-            "Distance fades into the sky's colour, sunbeams through trees, glowing fog around lamps at night.");
-        bool fo = g_atmoFogOn != 0;
-        if (ImGui::Checkbox("Volumetric fog (replaces the light shafts)##fog", &fo))
-        {
-            g_atmoFogOn = fo ? 1 : 0;
-        }
-        if (g_atmoFogOn)
-        {
-            ImGui::Text("Fog: %s", GetTickCount() - g_atmoFogTick < 500 ? "running" :
-                "not running (needs the lighting combine extras, the physical sky and the sun's shadows)");
-            ImGui::SliderFloat("Strength##fog", &g_atmoFogStrength, 0.0f, 3.0f, "%.2f");
-            ImGui::SliderFloat("Clear-air haze##fog", &g_atmoFogHaze, 0.0f, 30.0f, "%.1f");
-            ImGui::SliderFloat("Game's own fog kept##fog", &g_atmoFoxFogKeep, 0.0f, 1.0f, "%.2f");
-            ImGui::SliderFloat("Ground fog: cloudy##fog", &g_atmoWx[1].fogGround, 0.0f, 30.0f, "%.1f");
-            ImGui::SliderFloat("Ground fog: rain##fog", &g_atmoWx[2].fogGround, 0.0f, 30.0f, "%.1f");
-            ImGui::SliderFloat("Ground fog: sandstorm##fog", &g_atmoWx[3].fogGround, 0.0f, 50.0f, "%.1f");
-            ImGui::SliderFloat("Ground fog: fog##fog", &g_atmoWx[4].fogGround, 0.0f, 50.0f, "%.1f");
-            ImGui::SliderFloat("Ground fog: pouring##fog", &g_atmoWx[5].fogGround, 0.0f, 50.0f, "%.1f");
-            ImGui::SliderFloat("Sun glow (forward scattering)##fog", &g_atmoFogG, 0.0f, 0.95f, "%.2f");
-            ImGui::SliderFloat("Lamps in fog##fog", &g_atmoFogLamps, 0.0f, 3.0f, "%.2f");
-            ImGui::SliderFloat("Sky light in fog##fog", &g_atmoFogSky, 0.0f, 3.0f, "%.2f");
-            ImGui::SliderFloat("Traced distance (m)##fog", &g_atmoFogDist, 30.0f, 3000.0f, "%.0f");
-            ImGui::SliderInt("Steps##fog", &g_atmoFogSteps, 8, 64);
-            menu_help("Clear-air haze: how hazy the air is in clear weather (more = far mountains fade more). Game's own fog "
-                "kept: 1 = the game's fog stays on top of ours, 0 = only ours. Ground fog per weather: thickness of the low "
-                "fog. Sun glow: how much brighter the haze is toward the sun. Traced distance: how far the shadowed fog "
-                "(sunbeams) is computed; beyond it the haze is smooth.");
         }
     }
 
@@ -2491,6 +2486,79 @@ static void menu_draw_ui(void)
     }
 
     ImGui::SeparatorText("ARCHIVED (off by default, kept for reference)");
+
+    if (ImGui::CollapsingHeader("Our volumetric fog (archived 2026-10-19)"))
+    {
+        menu_help("Archived 2026-10-19 (human: \"it doesn't work very well, let's use vanilla fog\"). The game's own fog is "
+            "volumetric too (128 depth slices; it carries the weather's, the places' and the missions' fogs and matches its own "
+            "sky and distant backdrop mountains); ours was 10-20x thinner (measured on two captures), and with the game's "
+            "thickness its light made a white veil. Default: the game's fog + our sunbeams (player menu). Kept here to compare; "
+            "analysis/lighting_v1_progress.md has the measurements.");
+        menu_about("Fog and distance haze from the same air as the sky (stage 4 of the atmosphere): haze everywhere, thicker with "
+            "bad weather, ground fog in fog / rain, dust in sandstorms. Lit by the sun with real shadows (sunbeams appear by "
+            "themselves), by the sky and by lamps (fog glows around them). Replaces the light shafts while on.",
+            "Distance fades into the sky's colour, sunbeams through trees, glowing fog around lamps at night.");
+        bool fo = g_atmoFogOn != 0;
+        if (ImGui::Checkbox("Volumetric fog (replaces the light shafts)##fog", &fo))
+        {
+            g_atmoFogOn = fo ? 1 : 0;
+        }
+        if (g_atmoFogOn)
+        {
+            ImGui::Text("Fog: %s", GetTickCount() - g_atmoFogTick < 500 ? "running" :
+                "not running (needs the lighting combine extras, the physical sky and the sun's shadows)");
+            ImGui::SliderFloat("Strength##fog", &g_atmoFogStrength, 0.0f, 3.0f, "%.2f");
+            ImGui::SliderFloat("Clear-air haze##fog", &g_atmoFogHaze, 0.0f, 30.0f, "%.1f");
+            ImGui::SliderFloat("Game's own fog kept##fog", &g_atmoFoxFogKeep, 0.0f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Ground fog: cloudy##fog", &g_atmoWx[1].fogGround, 0.0f, 30.0f, "%.1f");
+            ImGui::SliderFloat("Ground fog: rain##fog", &g_atmoWx[2].fogGround, 0.0f, 30.0f, "%.1f");
+            ImGui::SliderFloat("Ground fog: sandstorm##fog", &g_atmoWx[3].fogGround, 0.0f, 50.0f, "%.1f");
+            ImGui::SliderFloat("Ground fog: fog##fog", &g_atmoWx[4].fogGround, 0.0f, 50.0f, "%.1f");
+            ImGui::SliderFloat("Ground fog: pouring##fog", &g_atmoWx[5].fogGround, 0.0f, 50.0f, "%.1f");
+            ImGui::SliderFloat("Sun glow (forward scattering)##fog", &g_atmoFogG, 0.0f, 0.95f, "%.2f");
+            ImGui::SliderFloat("Lamps in fog##fog", &g_atmoFogLamps, 0.0f, 3.0f, "%.2f");
+            ImGui::SliderFloat("Sky light in fog##fog", &g_atmoFogSky, 0.0f, 3.0f, "%.2f");
+            ImGui::SliderFloat("Traced distance (m)##fog", &g_atmoFogDist, 30.0f, 3000.0f, "%.0f");
+            ImGui::SliderInt("Steps##fog", &g_atmoFogSteps, 8, 64);
+            menu_help("Clear-air haze: how hazy the air is in clear weather (more = far mountains fade more). Game's own fog "
+                "kept: 1 = the game's fog stays on top of ours, 0 = only ours. Ground fog per weather: thickness of the low "
+                "fog. Sun glow: how much brighter the haze is toward the sun. Traced distance: how far the shadowed fog "
+                "(sunbeams) is computed; beyond it the haze is smooth.");
+        }
+        if (g_atmoFogOn)
+        {
+            ImGui::SeparatorText("S7 one air (with this fog only)");
+            bool s7h = g_s7Haze != 0;
+            if (ImGui::Checkbox("The sky gets the land's haze (in place of the game's fog over the sky)##s7", &s7h))
+            {
+                g_s7Haze = s7h ? 1 : 0;
+            }
+            menu_help("Our fog (the haze on the land) is carried on along every view ray to the end of the air and laid over the sky "
+                "and the clouds, in place of the game's own weather fog over the sky. Far mountains and the sky behind them then end "
+                "in the same haze: no bright or blue band where the land meets the sky. Needs our fog (AIR AND WEATHER).");
+            bool fogFox = g_atmoFogFox != 0;
+            if (ImGui::Checkbox("Haze thickness from the game's own fog (our light on it)##s7", &fogFox))
+            {
+                g_atmoFogFox = fogFox ? 1 : 0;
+            }
+            menu_help("How thick the fog and the distance haze are comes from the game's own fog, pixel by pixel (its weather, places "
+                "and mission fogs); how they are lit stays ours (sunbeams, cloud shadows, our sky). Off: our own clear-air haze, which "
+                "measured 10-20x thinner than the game's at 0.3-4 km, so the distance looked crisp. The fog strength in AIR AND "
+                "WEATHER then scales the game's thickness: 1.0 = exactly the game's.");
+            bool fogFoxL = g_atmoFogFoxLight != 0;
+            if (ImGui::Checkbox("Haze colour and brightness from the game's fog too (ours as beams and shadows in it)##s7", &fogFoxL))
+            {
+                g_atmoFogFoxLight = fogFoxL ? 1 : 0;
+            }
+            menu_help("With the game's thickness: the haze has the game's own colour and brightness (so far land, the sky and the "
+                "game's distant backdrop mountains match as in the original), and our lighting shapes it: sunbeams through the "
+                "game's shadows, cloud shadows in the air, darker under our clouds; the more our clouds cover the sky, the more it "
+                "takes their grey. Our lamps glow in it on top. Off: our own light at its own level (a white veil with the game's "
+                "thickness, screenshots 2026-10-19).");
+            ImGui::Text("Haze on the sky: %s", atmo_s7_haze_live() ? "running" :
+                (g_s7Haze ? "waiting for our fog (AIR AND WEATHER > fog on)" : "off (the game's fog over the sky)"));
+        }
+    }
 
     bool lmOld = !lm_unified() || ImGui::CollapsingHeader("Older lighting experiments (deprecated)##lm");
     if (lm_unified() && lmOld)

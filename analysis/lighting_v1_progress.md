@@ -171,6 +171,138 @@ colour tinted an overcast horizon tan; this does not. Preview (`cloud_preview.ex
 clouds fade into the horizon, and an overcast or rain horizon is grey like the deck instead of a bright blue band. VERIFIED
 (offline), NEEDS TEST. Cost: cloud_march_cs compiles in ~1 s.
 
+## S6 step 1: our clouds light the shade (`[lighting] cloud_shade = 1`, 2026-10-19)
+
+Before: the shade (ray-traced GI, stand-alone) took its sky light from our sky matched per channel to Fox's weather sky map,
+handing back to Fox's sky map by the weather's overcast amount; beyond the rays' reach Fox's own (weather) ambient stayed.
+Now, while our clouds draw (`clouds_drawing()`): `SkyLight(d)` in rt_resolve_cs = the clear model sky SH at the physical level
+(state [28]) x the sky light under our clouds / clear's (the clouds' ambient [3], t8), the same sky as the haze; no hand-back.
+Where the rays fade out with distance, and in holes, the rest is Fox's ambient re-coloured to that sky (the guess Rm = our
+sky / Fox's sky at the normal, Fox's own shadowing kept) at full weight instead of Fox's own ambient. Built, compiles (/WX);
+NEEDS TEST (clear / cloudy / rain: the shade's colour and level should follow the clouds, and near / far shade match).
+## S6 step 2: the visible sky keeps its clear-weather level (part of `[clouds] clear_sky`, 2026-10-19)
+
+Fox scales its sky by weather (sky draw cPSMaterial: [3].w sun intensity 1.57e5 clear / 2.36e5 overcast, [0/4/6].w tint 1.25
+1.12 1.10 / 1 1 1, [5].w fog over the sky 0.3 / 1, [7].x night glow 15 706 / 23 560) and by the clock (twilight 79), so one
+held clear value would be wrong an hour later. atmo_sky_cs pass 4 (state [29..34]) measures Fox's own ratio clear / weather
+while a weather fades in, against its values just before the fade, and holds it until the next change; in bad weather the sky
+dome (and our clouds' level, which uses the same sun intensity) takes Fox's values now x the held ratio (t7 = the state).
+The "steady" flag is current == next (state weather[0] == weather[2]). Offline replay of the logic (clear -> fade -> overcast
+while the clock dims Fox's values -> fade back): the held sky stays at the clear level, follows the clock, and lands on 1.0x
+in clear without a jump. Built, NEEDS TEST.
+
+Next S6 steps: the non-ray ambient (GI off) and the voxel band; Fox's fog colour over the sky (its fog texture) still follows
+the weather.
+
+## Test round 2026-10-19 (5): red light at dawn / dusk, bright band on the horizon (screenshots 20261019130045..130625)
+
+| Human | Cause (from the log and the code) | Fix | Tag |
+|---|---|---|---|
+| "the lighting becomes red when the sun goes down and up" (18:21: red land, dark blue sky) | Fox's light pass draws the moon from 18:14:13 (its IsNight bound; log: raw light ~340 at 18.20 h, ~8 at 18.24 h), but our day factor ramped 18:15 -> 18:45 around a guessed 18:30: the moon's light got the sun's colour through our air from a sun 4.5 deg below the horizon, (4.7, 0, 0) | the day factor from Fox's night bounds 06:04:33 / 18:14:13: 0 there, 1 a quarter hour inside the day (sun colour, fog, clouds) | VERIFIED (log) cause, NEEDS TEST |
+| same (06:17: everything red, clouds dark) | Fox keeps its day light from 06:04 (until 18:14) with the visible sun still below the horizon (-1.6 deg at 06:17). With `true_sun` the sunlight colour came from our air at -1.6 deg: (4.47, 0.07, 0) at Fox's brightness; the model sky was a dark twilight sky (physical sky light 0.17x Fox's) | while Fox's light is the sun, the sun our model is lit by (state [25]) stays at least 4 deg up (`[lighting] sun_floor`, NOW TESTING S1 slider): our air at 4 deg gives 1.93 / 0.81 / 0.18, Fox's own dusk light is 1.95 / 0.80 / 0.13; the clear-weather log has physical / Fox sky 0.9-1.1 from 2 deg up. The held anchor now covers Fox's whole day. [28].w = the day factor: S6's shade and the clouds' haze blend back to their old paths at night (the model sky is black there; this was only right before S6) | NEEDS TEST |
+| "the fog over the horizon still is not fixed" (rain: a bright band on the far mountains; cover 1.0: a sunlit snowy peak) | the clouds' shadow map covers 20 km around the camera (origin snapped to 2.5 km: 7.5-17.5 km each way); past it the sun pass and the fog took no cloud shadow at all, so far land and the haze in front of it stayed sunlit under a rain deck | the map has a mip chain (GenerateMips after the shadow pass); past it the sun pass and the fog take its mean (1 x 1 mip), faded in over the map's outer 10 %. Offline check: the texture builds with 9 mips, mip 8 = the mean (0.3997 vs 0.4000) | LIKELY cause, NEEDS TEST |
+
+Title helicopter (screenshot 20261019134005, human: "does it make sense how the clouds are positioned?"): the camera sits at
+(0, 1198, 0) for the whole title (log; the ACC is the same scene), the clouds ~1 km above (clear row, base 1600 + 600 m), lit
+by the game's sun: the heights fit. But with no weather the region is the save's (`vars.locationCode` 10 -> Afghanistan: dry,
+x0.6, higher) over open sea. Now, while the game has no weather (title, ACC), the clouds take the sea's row (Mother Base:
+x1.1, type -0.05) with the base kept at least 1600 m (400 m above that camera; the row's -400 m would put the helicopter in the
+cloud bases); the menu's region line says so. Built (dist AF060159), NEEDS TEST. Not changed: the helicopter does not move in
+the world, so our clouds pass the window only with the 8 m/s wind.
+
+Replay of the screenshot times (sun colour / weight, before -> now): 06:17 (4.47, 0.07, 0) x 1.0 -> (1.93, 0.81, 0.18) x 0.83;
+18:10 (4.67, 0.01, 0) x 1.0 -> (1.93, 0.81, 0.18) x 0.27; 18:21 (4.70, 0, 0) x 0.80 -> Fox's own (moon) x 1. Shaders compile
+(atmo_sky_cs pass 4 0.5 s, atmo_fog_cs 0.5 s, the rest < 0.3 s); plugin builds (/WX); cloud preview runs (atmo buffer 96 bytes).
+
+## S7: one air, one curve (`[lighting] sky_haze`, `sky_curve`, NOW TESTING, on; 2026-10-19)
+
+Why (world_state_research L7, L8, L9; the recurring "fog over the horizon"): the land was finished by our fog, our eye
+adaptation and our curve, the sky dome by the game's weather fog column (`g_tex_fog`, base amount 0.3 in clear), no adaptation
+and Fox's TppTonemap. Where far land meets the sky two different airs touched: the seam.
+
+One air: the fog pass (atmo_fog_cs) also writes u1 = the haze along every view ray to the end of the air: the same march as
+the land (Fox's shadows, lamps, the clouds' shadow, our sky light), then the haze and ground-fog layers to infinity in closed
+form. Air mass on the sphere: mu_eff = (mu + sqrt(mu^2 + 4c^2)) / 2, c = sqrt(2H / (pi R)); checked against a numeric
+integration: within 6 % at every height for H = 1.2 km and 100 m (the plain sqrt(mu^2 + c^2) was 22 % off at 0.5 deg). Land
+texels get it too (as if the surface were not there), so the dome's bilinear fetch is smooth at the skyline; the combine still
+gets (0, 0, 0, 1) on sky texels. The sky dome (t6) applies sky x a + rgb after Fox's tint, in place of Fox's fog column; the
+clouds stop applying the land's haze themselves while it runs (it covers them; else it would count twice).
+Level check (estimate, clear noon): the haze's far colour ~0.65 (sky light: SH/pi ~0.04 x level ~20.6 x 0.785) + ~0.15 (sun
+side-on) vs Fox's horizon sky ~0.75 (in-scatter ~0.05 x sunI 12.5 x tint 1.2), so the same order: the far haze should
+meet the horizon, not glow over it. LIKELY, NEEDS TEST.
+Expected visible change: the upper sky loses Fox's 30 % base fog, so it is a deeper blue; the band over the horizon becomes
+the land's haze (grey-blue in clear, grey under our clouds).
+
+One curve: the sky gets the combine's eye-adaptation factor and its curve (GT when the land uses GT; Fox's curve with the sky's
+own constants otherwise) and the hue-preserving shoulder. With the human's settings (Fox's curve, adaptation off) it changes
+almost nothing.
+
+Built (dist 4779D0C3), shaders compile (atmo_fog_cs 0.6 s, sky_dome_ps 0.2 s). Cost: sky texels now run the fog march too
+(not measured). Not done: the water (the sea's own horizon) and the rain combine path.
+
+## Our fog vs the game's: thickness measured (2026-10-19)
+
+Human: "when I replace vanilla fog with our own, things far away seem much crisper". Measured on two captures by exporting
+the game's combine draw (`captures/emu/<capture>_fogcmp`, script in the session scratchpad `fog_compare.py`): the game's fog
+transmittance from its 128-slice volume at every pixel's depth, as DR_VolFog_TppTonemap samples it, against our haze at the
+same pixels (clear-weather density 3e-5 / m x the human's strength 1.31, scale height 1.2 km):
+
+| Capture | 100-300 m | 300-1000 m | 1-2 km | 2-4 km |
+|---|---|---|---|---|
+| `phase2a_field_exhigh` (Afghanistan, night), game / ours | 0.87 / 0.99 | 0.73 / 0.99 | 0.40 / 0.96 | 0.10 / 0.88 |
+| `africa_water` EID 14192 (Africa, day), game / ours | 0.86 / 0.99 | 0.65 / 0.98 | 0.54 / 0.96 | - |
+
+The game's fog is ~10-20x thicker near the ground (extinction ~4-8e-4 / m, visibility ~5-10 km) than ours (~4e-5 / m,
+visibility ~100 km); real clear air is ~1-2e-4 / m (20-40 km). So with ours in place of the game's (its share is 0 while our
+clouds own the haze) the distance loses most of its haze. VERIFIED (two captures). Ours was never calibrated against the game's
+fog (world_state_research L14: the game's fog density is not read). Fix proposed: the thickness from the game's own fog volume
+per pixel (its weather, place, time and mission fogs), the light from ours (sun and shafts, cloud shadows, our sky).
+
+**Built 2026-10-19 (`[lighting] fog_game_thickness = 1`, NOW TESTING S7, dist BA330FAF, not deployed).** The fog pass reads
+the game's fog volume (the combine's t12, bound at t7) as its combine does (`FoxFogT`: zEnc = saturate(log2(vz) x
+cPSScene[25].x) x 127). Each march step's optical depth = the drop of the game's transmittance over it (never rising again) x
+the fog strength (1.0 = the game's own); the light per step stays ours; the albedo is our haze / ground-fog mix at that
+height. The rest to the surface the same way. The game's own fog share is 0 while it runs (no double fog). Replay on both
+captures (`fog_thick_check.py`): the result equals the game's own transmittance within 0.006 at every distance, and the game's
+transmittance never rose along a ray.
+Sky (S7): the game's volume is opaque at its far end (transmittance ~4e-4 in both captures; far end 12 km at night in
+Afghanistan, 37 km in the Africa day frame), so the sky haze goes on by the game's own sky-fog amount and formula
+(`fogAmt = [1].w + [5].w x hf`, this weather's, no clear-weather hold), with our haze (u1) in place of its fog colour. The
+upper sky gets the game's base fog (0.3 in clear) back, in our colour. NEEDS TEST.
+
+**Test 2026-10-19 (screenshots 20261019153253 game fog / 153343 ours thin / 153345 ours with the game's thickness, one
+spot):** the thickness was right, the light was not: our own in-scatter is white and about twice the game's fog colour, so
+with the game's thickness it became a white veil (far valley 214 / 206 / 206 vs the game's 143 / 145 / 142; horizon sky 251
+white, almost no detail), and the game's exposure then darkened the near ground (road 166 vs 197). The game's far backdrop
+mountains carry its own teal fog in vanilla too: they match only a sky and haze of the game's colour.
+Fix (`[lighting] fog_game_light = 1`, NOW TESTING S7, dist 0C615FBE): `FogLightGame` in atmo_fog_cs: the game's own
+in-scatter (its volume's rgb at our opacity) x m, m = our march's light / the same march in clear, unshadowed light
+(luminance, so the hue stays the game's): sunbeams through the game's shadows, cloud shadows, the sky dimmed under our
+clouds; toward our own light at the game's level by our clouds' cover ((cover - 0.3) / 0.6); our lamps' glow on top. The
+sky (S7) the same from the volume's far end, taken by the game's sky-fog amount. In clear, unshadowed, at strength 1.0 it
+is the game's fog exactly (the thickness telescopes to the game's, checked on two captures). NEEDS TEST. atmo_fog_cs
+compiles in 1.6 s (was 0.7).
+
+**Outcome 2026-10-19: archived.** Human after testing the game-light version: "It doesn't work very well. Let's use vanilla
+fog instead." Our volumetric fog (with S7's sky haze, the game-thickness and game-light switches) is in developer tools >
+ARCHIVED > "Our volumetric fog", off by default. The player menu offers OFF / SUNBEAMS (the game's fog + our light shafts),
+ENHANCED picks SUNBEAMS, a saved VOLUMETRIC loads as SUNBEAMS; the fog sliders left the player menu. ADR-0044 amendment
+2026-10-19 (4). Built (dist 5460B3B0), not deployed.
+
+## Green light under broken cloud (fixed 2026-10-19, screenshots 20261019142657 / 142701 / 142703)
+
+Human: "when sunlight and lots of clouds, the lighting looks a bit greenish". The three shots are one spot at cover override
+0.00 / 0.39 / 0.64, clear weather, sun unblocked: green chromaticity (linear) 0.33 -> 0.37-0.39 on every patch, sun and shade;
+the light added between 0 and 0.64 on the sunlit rock was ~(0.04, 0.14, 0.04) (green ~3x red and blue). Cause: the sky light
+under our clouds (S6 shade, the haze) was the clear model sky x ONE RATIO PER CHANNEL (sky through the clouds / clear), clamped
+at 4. The clear sky has little red, so under broken cloud the red ratio hit the clamp while green did not: the light lost red
+and came out green. Fix: two terms, no per-channel division: the clear sky x the luminance share of it that passes the clouds
+(clouds' ambient [4].x) + the clouds' own light ([3].rgb: its cosine-weighted mean / the clear sky's luminance) x the clear
+sky's luminance overhead x (1 + n.y) / 2 (atmo_sky.hlsli `AtmoSkyUnderClouds`; rt_resolve S6 and the fog's own haze, so the
+S7 sky haze too). Preview: the clouds' own light is neutral to warm in every shot (cloudy 0.94 / 0.86 / 0.78, rain 0.34 / 0.31
+/ 0.29, sunset 0.70 / 0.41 / 0.22), the clear sky passing 0.94-0.96 in clear, 0 under decks. VERIFIED (cause from the images
+and the code; fix offline), NEEDS TEST. Built (dist 4F948963).
+
 ## S4a: clouds lit by the ground's sun (`[lighting] cloud_sun_level`, default 0)
 
 In game the clouds were "glowing white blobs" (snapshots 20261014_155624 / 155649: clipped white with a bloom halo). Their

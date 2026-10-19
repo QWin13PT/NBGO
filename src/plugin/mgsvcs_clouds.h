@@ -270,8 +270,8 @@ static int clouds_ensure(ID3D11Device* dev)
     ok = ok && clouds_make_tex3d(dev, 32, &g_cloudDetailTex, &g_cloudNoiseSrv[1], &g_cloudNoiseUav[1]);
     ok = ok && clouds_make_tex2d(dev, 512, 512, DXGI_FORMAT_R16G16B16A16_FLOAT, &g_cloudWeatherTex, &g_cloudNoiseSrv[2],
         &g_cloudNoiseUav[2]);
-    ok = ok && clouds_make_buf(dev, 4, &g_cloudAmbBuf, &g_cloudAmbSrv, &g_cloudAmbUav);
-    g_cloudAmbShared = ok ? g_cloudAmbSrv : NULL;   // [3]: the sky light under the clouds, for the fog (mgsvcs_atmo.h)
+    ok = ok && clouds_make_buf(dev, 5, &g_cloudAmbBuf, &g_cloudAmbSrv, &g_cloudAmbUav);
+    g_cloudAmbShared = ok ? g_cloudAmbSrv : NULL;   // [3], [4]: the sky light under the clouds, for the fog and the shade
     ok = ok && clouds_make_buf(dev, 8, &g_cloudCamBuf, &g_cloudCamSrv, &g_cloudCamUav);
     if (ok)
     {
@@ -473,11 +473,16 @@ static int clouds_run(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, UINT full
         // cumulus); a deck (overcast, rain: cover near 1) stays as the weather says
         static const float kRegion[4][3] = {   // cover x, base + (m), type +
             { 1.0f, 0.0f, 0.0f }, { 0.6f, 600.0f, -0.05f }, { 1.35f, -200.0f, 0.05f }, { 1.1f, -400.0f, -0.05f } };
-        const LONG rg = g_skyRegion;
+        // no weather (the title's helicopter and the ACC, both at eye y ~1198 m over open water; the map then is only the save's,
+        // so the title showed Afghanistan's dry, high clouds over the sea, human 2026-10-19): the sea's row, with the base kept
+        // at least 400 m above that camera (the row's -400 m would put the helicopter in the cloud bases)
+        const int noWx = !g_atmo.known;
+        const LONG rg = noWx ? 3 : g_skyRegion;
         const float* rf = kRegion[rg >= 0 && rg < 4 ? rg : 0];
         const float deck = clouds_smooth01((wx[0] - 0.7f) / 0.2f);
         wx[0] = wx[0] * rf[0] + (wx[0] - wx[0] * rf[0]) * deck;
         wx[4] += rf[1];
+        wx[4] = (noWx && wx[4] < 1600.0f) ? 1600.0f : wx[4];
         wx[1] += rf[2] * (1.0f - deck);
     }
     {
@@ -500,13 +505,16 @@ static int clouds_run(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, UINT full
     g_cloudBaseNow = wx[4] + g_cloudsBase;
     g_cloudCoverShown = cover;
     g_cloudsHazeTick = g_cloudsOwnHaze ? GetTickCount() : 0;
+    g_cloudsDrawTick = GetTickCount();
     g_cloudWetShown = wx[2];
     // our fog's air on the clouds (cloud_common.hlsli CloudAirHazeT): the haze and ground fog the land gets, x the fog's strength,
     // while our fog runs (as atmo_fog_run sets them)
     float hazeExt = 0.0f;
     float fogExt = 0.0f;
     float fogH = 50.0f;
-    if (atmo_fog_wanted())
+    // S7: while the sky gets the land's haze, it covers the clouds too (sky_dome_ps applies it over them): the clouds keep only
+    // the model's air here, else the haze would count twice
+    if (atmo_fog_wanted() && !atmo_s7_haze_live())
     {
         const float k = g_atmoFogStrength * (1.0f - atmo_fog_overcast());
         hazeExt = g_atmoFogHaze * 1e-5f * g_atmo.haze * k;
@@ -876,12 +884,20 @@ static int clouds_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT 
         clouds_keep_clear_table(ctx, foxT3, now);
     }
     const int useClear = g_cloudsClearSky && !clearSteady && g_skyClearSrv != NULL && g_skyClearTick != 0;
-    float v[8] = { g_atmoDome, g_atmoColour, sunLevel ? 2.0f : 1.0f,
-        g_cloudsBright * dayF * (sunLevel ? 3.14159265f * g_atmoFox.anchor[0] : 1.0f), useClear ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f };
+    // S6: the clear weather's sky level held through bad weather (t7 = the atmosphere state, its [29], [30])
+    const int hold = g_cloudsClearSky && g_atmoStateSrv != NULL;
+    float v[20] = { g_atmoDome, g_atmoColour, sunLevel ? 2.0f : 1.0f,
+        g_cloudsBright * dayF * (sunLevel ? 3.14159265f * g_atmoFox.anchor[0] : 1.0f), useClear ? 1.0f : 0.0f,
+        hold ? 1.0f : 0.0f, 0.0f, 0.0f };
+    skydome_s7(v);   // S7: as skydome_bind set it (t6 bound there)
     ctx->UpdateSubresource(g_skyDomeCb, 0, NULL, v, 0, 0);
     ID3D11ShaderResourceView* oldT5 = NULL;
     ctx->PSGetShaderResources(5, 1, &oldT5);
     ctx->PSSetShaderResources(5, 1, &g_cloudImgSrv[g_cloudCur]);
+    ID3D11ShaderResourceView* oldT7 = NULL;
+    ctx->PSGetShaderResources(7, 1, &oldT7);
+    ID3D11ShaderResourceView* st7 = hold ? g_atmoStateSrv : NULL;
+    ctx->PSSetShaderResources(7, 1, &st7);
     if (useClear)
     {
         ctx->PSSetShaderResources(3, 1, &g_skyClearSrv);
@@ -894,8 +910,11 @@ static int clouds_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT 
     gi_release((IUnknown**)&foxT3);
     ctx->PSSetShaderResources(5, 1, &oldT5);
     gi_release((IUnknown**)&oldT5);
+    ctx->PSSetShaderResources(7, 1, &oldT7);
+    gi_release((IUnknown**)&oldT7);
     // back to "no clouds" for any other draw with the copy bound before Fox binds its next shader
-    float v0[8] = { g_atmoDome, g_atmoColour, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    float v0[20] = { g_atmoDome, g_atmoColour, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    skydome_s7(v0);
     ctx->UpdateSubresource(g_skyDomeCb, 0, NULL, v0, 0, 0);
     g_cloudCur = 1 - g_cloudCur;
     g_cloudTick = now;

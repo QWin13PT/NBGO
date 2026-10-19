@@ -98,6 +98,17 @@ float3 AtmoShEval(float3 c[9], float3 d)
     return max(r, 0.0);
 }
 
+// Lighting v1 (S6 shade, the haze): the sky light under our clouds for a surface facing d, in the clear SH's units: the clear
+// model sky (cosine-convolved SH E0) x the share of it that passes the clouds (cl4.x, one factor for all channels) + the
+// clouds' own light (cl3.rgb: its cosine-weighted mean / the clear sky's luminance, cloud_march_cs pass 0) x the clear sky's
+// luminance overhead x how much of the upper hemisphere a surface facing d sees ((1 + d.y) / 2 for a uniform dome).
+float3 AtmoSkyUnderClouds(float3 E0[9], float3 d, float4 cl3, float4 cl4)
+{
+    float3 clear = AtmoShEval(E0, d);
+    float lumUp = dot(AtmoShEval(E0, float3(0.0, 1.0, 0.0)), float3(0.2126, 0.7152, 0.0722));
+    return clear * saturate(cl4.x) + lumUp * max(cl3.rgb, 0.0) * saturate(0.5 + 0.5 * d.y);
+}
+
 // The model sky as Fox's sky map holds it (light received by a surface facing world direction d, / pi), at Fox's level: the
 // state buffer (atmo_sky_cs.hlsl) holds the cosine-convolved SH ([8..16]) and the per-channel gain ([4], w = 1 valid) that
 // matches its upper hemisphere to Fox's sky map.

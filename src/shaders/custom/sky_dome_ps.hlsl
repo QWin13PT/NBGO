@@ -39,7 +39,15 @@ cbuffer cMgsvcsSkyDome : register(b13)
     float4 g_skyP;          // x blend to the model sky, y physical colour, z clouds on, w cloud brightness (z = 1) or the
                             // weather's overcast (z = 0, ADR-0044 A3)
     float4 g_skyP2;         // x 1 = t3 is our copy of Fox's clear-weather table (our clouds over another weather,
-                            // mgsvcs_clouds.h): the clear weather's constants with it; yzw unused
+                            // mgsvcs_clouds.h): the clear weather's constants with it; y 1 = the clear-weather level held
+                            // through bad weather (t7 the atmosphere state [29], [30]: Fox's values now x clear / weather); zw unused
+    float4 g_skyP3;         // S7 (Lighting v1): x 1 = one air (t6 = the land's haze to the end of the air, atmo_fog_cs u1, in place
+                            // of Fox's fog column), y 1 = one curve (the land's eye adaptation and tone curve), z eye-adaptation
+                            // factor (0 = off), w hue-preserving shoulder amount (as the combine's MGSVCS_TONE_HUE)
+    float4 g_skyP4;         // S7 one curve, GT (the combine's g_toneP0): x max brightness P, y contrast a, z linear start m, w length l
+    float4 g_skyP5;         // x black tightness c, y pedestal b, z 1 = the land uses the GT curve (0 = Fox's TppTonemap), w 1 = the
+                            // haze (t6) carries the game's own fog thickness ([lighting] fog_game_thickness): it goes on the sky
+                            // by the game's own sky-fog amount, as its fog column does
 };
 
 SamplerState inMoonSampler : register(s0);
@@ -49,6 +57,8 @@ Texture2D inMoonTexture : register(t0);
 Texture2D inInscattering : register(t3);
 Texture2D<float4> g_modelSky : register(t4);
 Texture2D<float4> g_clouds : register(t5);
+StructuredBuffer<float4> g_atmoSt : register(t7);   // g_skyP2.y: the atmosphere state (atmo_sky_cs pass 4 [29], [30])
+Texture2D<float4> g_skyHaze : register(t6);         // S7 g_skyP3.x: the land's haze to the end of the air (half res)
 Texture2D inMesh : register(t8);
 Texture2D g_tex_fog : register(t12);
 
@@ -97,6 +107,37 @@ float Lum(float3 c)
     return dot(c, float3(0.2126, 0.7152, 0.0722));
 }
 
+// S7 one curve: the Gran Turismo curve (H. Uchimura, CEDEC 2017) with the combine's settings, as its gt_tonemap
+float3 SkyGt(float3 x)
+{
+    float P = g_skyP4.x;
+    float a = g_skyP4.y;
+    float m = g_skyP4.z;
+    float l = g_skyP4.w;
+    float c = g_skyP5.x;
+    float b = g_skyP5.y;
+    float l0 = ((P - m) * l) / a;
+    float S0 = m + l0;
+    float S1 = m + a * l0;
+    float C2 = (a * P) / max(P - S1, 1e-5);
+    float CP = -C2 / P;
+    float3 w0 = 1.0 - smoothstep(0.0, m, x);
+    float3 w2 = step(m + l0, x);
+    float3 w1 = 1.0 - w0 - w2;
+    float3 T = m * pow(abs(max(x, 0.0) / m), c) + b;
+    float3 S = P - (P - S1) * exp(CP * (x - S0));
+    float3 L = m + a * (x - m);
+    return T * w0 + L * w1 + S * w2;
+}
+
+// Fox's TppTonemap (the sky's own constants), as below
+float3 SkyFoxCurve(float3 c, float3 m)
+{
+    float3 below = m.yyy >= c ? 1.0 : 0.0;
+    float3 above = m.z - 1.0 / ((c + m.z - m.y) * m.x) + m.y;
+    return above * (1.0 - below) + c * below;
+}
+
 // Fox's input semantics for registers 1..3, read from its pixel shader at capture time (mgsvcs_atmo.h skydome_classify)
 #ifndef SKY_S1
 #define SKY_S1 TEXCOORD0
@@ -118,8 +159,14 @@ float4 main(float4 pos : SV_Position, float3 v1 : SKY_S1, float4 v2 : SKY_S2, fl
     float4 moon = v3 * inMoonTexture.Sample(inMoonSampler, v2.zw);
     float inside = all(v2.zw <= 1.0) && all(v2.zw >= 0.0) && muV >= 0.0001 ? 1.0 : 0.0;
     float4 mo = float4(min(max(moon.w * moon.xyz, 0.0), 1.0), moon.w) * inside;
-    float sunI = min(g_mat[3].w * g_scene[23].z, 1000.0);
-    float3 night = g_scene[23].z * (g_mat[7].x * float3(0.003284, 0.004110, 0.006240));
+    // S6: with our clouds over a clear sky, the clear weather's level in every weather (Fox's per-weather sky intensity, tint,
+    // fog over the sky and night glow x the held ratio clear / weather; 1 in clear weather or without it)
+    float4 holdA = g_skyP2.y > 0.5 ? g_atmoSt[29] : float4(1.0, 1.0, 1.0, 1.0);
+    float4 holdB = g_skyP2.y > 0.5 ? g_atmoSt[30] : float4(1.0, 1.0, 1.0, 1.0);
+    holdA = all(holdA == holdA) && holdA.x > 0.0 ? holdA : float4(1.0, 1.0, 1.0, 1.0);
+    holdB = all(holdB == holdB) ? holdB : float4(1.0, 1.0, 1.0, 1.0);
+    float sunI = min(g_mat[3].w * holdA.x * g_scene[23].z, 1000.0);
+    float3 night = g_scene[23].z * (g_mat[7].x * holdB.z * float3(0.003284, 0.004110, 0.006240));
     float3 v = float3(n.x, muV, n.z);
     float3 ray, mie, glow;
     FoxScatter(v, muV, ray, mie, glow);
@@ -178,7 +225,23 @@ float4 main(float4 pos : SV_Position, float3 v1 : SKY_S1, float4 v2 : SKY_S2, fl
         c = c * T + max(cld.rgb, 0.0) * cloudK * sunUp + night * (1.0 - T) * 0.5;
         cloudA = 1.0 - T;
     }
-    c *= float3(g_mat[0].w, g_mat[4].w, g_mat[6].w);
+    c *= float3(g_mat[0].w, g_mat[4].w, g_mat[6].w) * holdA.yzw;
+    // S7 (Lighting v1, one air): the land's haze carried on to the end of the air (atmo_fog_cs u1) in place of the game's fog
+    // column, so the far land and the sky behind it end in the same haze (the horizon seam, world_state_research L7)
+    const bool s7Haze = g_skyP3.x > 0.5;
+    // with the game's thickness its volume is opaque at its far end (transmittance ~4e-4 in two captures, 2026-10-19): laid on
+    // as it is it would bury the sky; the game puts only its sky-fog amount of it over the sky (below), so ours does the same
+    const bool s7Fox = s7Haze && g_skyP5.w > 0.5;
+    float4 hz = float4(0.0, 0.0, 0.0, 1.0);
+    if (s7Haze)
+    {
+        hz = g_skyHaze.SampleLevel(g_samplerLinear_Clamp, pos.xy / g_sys[1].xy, 0);
+        hz = all(hz == hz) ? float4(max(hz.rgb, 0.0), saturate(hz.a)) : float4(0.0, 0.0, 0.0, 1.0);
+    }
+    if (s7Haze && !s7Fox)
+    {
+        c = c * hz.a + hz.rgb;
+    }
     // height fog over the sky (Fox's fog texture, its last column)
     float4 fog = g_tex_fog.Sample(g_samplerLinear_Clamp, ndc * float2(0.014648, 0.123047) + float2(0.015625, 0.125) +
         float2(0.96875, 0.75));
@@ -186,15 +249,40 @@ float4 main(float4 pos : SV_Position, float3 v1 : SKY_S1, float4 v2 : SKY_S2, fl
     float h = saturate((muV - 1.0) * g_mat[6].y);
     float hx = h * g_mat[6].x;
     float hf = (h + hx) / (hx + 1.0);
-    float fogAmt = g_mat[1].w + g_mat[5].w * hf;
+    float fogAmt = s7Haze ? 0.0 : g_mat[1].w * holdB.x + g_mat[5].w * holdB.y * hf;
+    if (s7Fox)
+    {
+        // S7 with the game's thickness: the game's own sky-fog formula and amount (this weather's: the land's fog is this
+        // weather's too), with our haze (lit by our sun, clouds and sky) in place of its fog colour and far-end thickness
+        fogAmt = g_mat[1].w + g_mat[5].w * hf;
+        fog = hz;
+    }
     c = c * (1.0 - fogAmt * (1.0 - fog.w)) + fog.rgb * fogAmt;
     // dither
     c += (inMesh.Sample(g_samplerPoint_Wrap, dith).x - 0.5) / 128.0;
     // Fox's tone curve: linear below T, then T + z - 1 / ((x - T + z) * s)
     float3 m = g_mat[1].xyz;
-    float3 below = m.yyy >= c ? 1.0 : 0.0;
-    float3 above = m.z - 1.0 / ((c + m.z - m.y) * m.x) + m.y;
-    c = saturate(above * (1.0 - below) + c * below);
+    if (g_skyP3.y > 0.5)
+    {
+        // S7 (one curve): finished like the land (our combine): its eye adaptation, then its curve (GT when the land uses it,
+        // else Fox's), with its hue-preserving shoulder (world_state_research L8 / L9)
+        c *= g_skyP3.z > 0.0 ? g_skyP3.z : 1.0;
+        const bool gt = g_skyP5.z > 0.5 && g_skyP4.x > 0.0 && g_skyP4.z > 0.0;
+        float3 tc = gt ? SkyGt(c) : SkyFoxCurve(c, m);
+        float mx = max(max(c.r, c.g), c.b);
+        if (g_skyP3.w > 0.0 && mx > m.y)
+        {
+            float3 hp = c * ((gt ? SkyGt(mx.xxx) : SkyFoxCurve(mx.xxx, m)).x / mx);
+            tc = lerp(tc, hp, g_skyP3.w);
+        }
+        c = saturate(tc);
+    }
+    else
+    {
+        float3 below = m.yyy >= c ? 1.0 : 0.0;
+        float3 above = m.z - 1.0 / ((c + m.z - m.y) * m.x) + m.y;
+        c = saturate(above * (1.0 - below) + c * below);
+    }
     // sRGB
     float3 lo = c * 12.92;
     float3 hi = exp(log(max(c, 0.00001)) * 0.416667) * 1.055 - 0.055;

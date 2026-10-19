@@ -310,7 +310,7 @@ Output main(float4 position : SV_Position, float4 clipPos : TEXCOORD0, float4 sa
     if (g_sunP3.w > 0.5)
     {
         // ADR-0044 B2: the volumetric clouds' own shadow. The point's world position, then where its ray toward the sun crosses
-        // the cloud-base plane, looked up in the clouds' shadow map (outside it: no cloud shadow)
+        // the cloud-base plane, looked up in the clouds' shadow map (past it: the map's mean)
         float3 eyeW = float3(g_scene[8].w, g_scene[9].w, g_scene[10].w);
         float3 pW = float3(dot(g_scene[8].xyz, viewPos), dot(g_scene[9].xyz, viewPos), dot(g_scene[10].xyz, viewPos)) + eyeW;
         float3 Lw = float3(dot(g_scene[8].xyz, g_light[0].xyz), dot(g_scene[9].xyz, g_light[0].xyz),
@@ -322,11 +322,13 @@ Output main(float4 position : SV_Position, float4 clipPos : TEXCOORD0, float4 sa
         {
             float2 xz = pW.xz + Lw.xz / Lw.y * (g_sunP4.w - pW.y);
             float2 uv = (xz - g_sunP4.xy) * g_sunP4.z;
-            if (all(uv > 0.0) && all(uv < 1.0))
-            {
-                float t = g_cloudShadow.SampleLevel(g_samplerLinear_Clamp, uv, 0.0);
-                cloudMask = all(t == t) ? saturate(t) : 1.0;
-            }
+            // past the map (land ~7.5-17.5 km away and more: the far mountains) the map's mean, its 1 x 1 mip, faded in over
+            // its outer 10 %; was no cloud shadow there, so far land stayed sunlit under a rain deck (screenshot 20261019130625)
+            float tMean = g_cloudShadow.SampleLevel(g_samplerLinear_Clamp, float2(0.5, 0.5), 8.0);
+            float edge = saturate(min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y)) * 10.0);
+            float t = edge > 0.0 ? g_cloudShadow.SampleLevel(g_samplerLinear_Clamp, uv, 0.0) : tMean;
+            t = lerp(tMean, t, edge);
+            cloudMask = t == t ? saturate(t) : 1.0;
             dbgCloud = float3(uv, cloudMask);
         }
     }

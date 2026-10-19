@@ -2035,7 +2035,9 @@ static int rt_resolve(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth,
     const int alone = nfB == NULL || nfR == NULL;
     // S3: with our sky as the sky light, its hand-back to Fox's sky map in bad weather (the visible sky's sky_overcast amount)
     float skyHandBack = 0.0f;
-    if (atmoSky && g_atmoSkyOvercast && g_atmo.known)
+    // S6: our clouds own the sky light (the stand-alone ray GI with the model sky): no hand-back to Fox's weather sky map
+    const int s6 = alone && atmoSky && g_cloudShade && clouds_drawing() && g_atmo.day > 0.0f;   // night: as before S6
+    if (atmoSky && g_atmoSkyOvercast && g_atmo.known && !s6)
     {
         skyHandBack = atmo_wx_mix(g_atmo, &AtmoWx::overcast);
         skyHandBack = skyHandBack < 0.0f ? 0.0f : (skyHandBack > 1.0f ? 1.0f : skyHandBack);
@@ -2046,7 +2048,7 @@ static int rt_resolve(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth,
     g_rtPyrWritten = 0;
     float cb[12] = { g_rtShowE[0], g_rtShowE[1], g_rtShowE[2], g_rtShowE[3], g_rtReach, skyMap != NULL ? 1.0f : 0.0f,
         atmoSky ? 1.0f : 0.0f, alone ? 1.0f : (atmoSky ? g_atmoTakeover : 0.0f),   // z: the model sky (t11), w: takeover
-        alone ? 1.0f : 0.0f, skyHandBack, pyr ? 1.0f : 0.0f, 0.0f };              // y: S3 hand-back, z: fill pyramid
+        alone ? 1.0f : 0.0f, skyHandBack, pyr ? 1.0f : 0.0f, s6 ? 1.0f : 0.0f };  // y: S3 hand-back, z: fill pyramid, w: S6
     // Fox's ambient for the takeover: the light buffer its ambient upsample just drew (render target 0). It is unbound from the
     // output merger while this pass reads it (a resource bound as a target cannot be read), and bound back after.
     ID3D11RenderTargetView* oldRtv[8] = {};
@@ -2070,12 +2072,18 @@ static int rt_resolve(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth,
     ctx->CSSetShaderResources(6, 1, &foxAmb);
     ID3D11UnorderedAccessView* oldU2 = NULL;
     ctx->CSGetUnorderedAccessViews(2, 1, &oldU2);
+    ID3D11ShaderResourceView* oldT8 = NULL;   // S6: the clouds' ambient
+    ctx->CSGetShaderResources(8, 1, &oldT8);
+    ID3D11ShaderResourceView* cloudAmb = s6 ? g_cloudAmbShared : NULL;
+    ctx->CSSetShaderResources(8, 1, &cloudAmb);
     ctx->CSSetShader(g_rtResolveCs, NULL, 0);
     ctx->CSSetUnorderedAccessViews(0, 3, out3, NULL);
     ctx->Dispatch((hw + 7) / 8, (hh + 7) / 8, 1);
     ctx->CSSetUnorderedAccessViews(0, 3, null3, NULL);
     ctx->CSSetUnorderedAccessViews(2, 1, &oldU2, NULL);
     gi_release((IUnknown**)&oldU2);
+    ctx->CSSetShaderResources(8, 1, &oldT8);
+    gi_release((IUnknown**)&oldT8);
     g_rtPyrWritten = pyr;
     ctx->CSSetShaderResources(0, 6, null6);
     ctx->CSSetShaderResources(9, 1, null6);

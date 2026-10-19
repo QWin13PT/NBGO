@@ -98,6 +98,27 @@ static float g_cloudCoverShown = 0.0f;    // the clouds' cover and wetness as dr
 static int g_cloudsOwnHaze = 1;
 static DWORD g_cloudsHazeTick = 0;                 // last frame our clouds drew with own_haze on
 static ID3D11ShaderResourceView* g_cloudAmbShared = NULL;   // the clouds' ambient buffer (mgsvcs_clouds.h), [3] the ratio
+// S6 (Lighting v1, [lighting] cloud_shade, on): our clouds own the shade light too: the ray-traced sky light and the far ambient
+// take the sky under our clouds (rt_resolve_cs g_rtP2.w), not the game's weather sky map
+static int g_cloudShade = 1;
+// S7 (Lighting v1, "one air, one curve"): the sky dome finished like the land. [lighting] sky_haze: the land's haze (our fog
+// carried to the end of the air) on the sky in place of the game's fog over the sky; [lighting] sky_curve: the land's eye
+// adaptation and tone curve on the sky
+static int g_s7Haze = 1;
+static int g_s7Curve = 1;
+static DWORD g_s7HazeTick = 0;                     // last frame the fog wrote the sky's haze
+// [lighting] fog_game_thickness (2026-10-19): our fog takes how thick it is from the game's own fog volume (per pixel and step;
+// its weather, places and mission fogs) and keeps only our lighting of it; the fog strength then scales the game's thickness
+static int g_atmoFogFox = 1;
+// [lighting] fog_game_light: with it, the fog's light is the game's fog colour and level too; ours only gives it structure
+// (sunbeams, cloud shadows, dimming under our clouds) and, by our clouds' cover, our colour; our lamps glow on top
+static int g_atmoFogFoxLight = 1;
+static DWORD g_atmoFogFoxTick = 0;                 // last frame our fog ran with the game's thickness
+static DWORD g_cloudsDrawTick = 0;                 // last frame our clouds drew (clouds_run)
+static inline int clouds_drawing(void)
+{
+    return g_cloudsDrawTick != 0 && GetTickCount() - g_cloudsDrawTick < 1000 && g_cloudAmbShared != NULL;
+}
 static inline int clouds_own_haze(void)
 {
     return g_cloudsOwnHaze && g_cloudsHazeTick != 0 && GetTickCount() - g_cloudsHazeTick < 1000 && g_cloudAmbShared != NULL;
@@ -205,8 +226,14 @@ static float g_atmoMatchRate = 0.05f;                                      // sh
 static float g_atmoDome = 0.0f;                                            // visible sky: 0 Fox's, 1 the model's scattering
 static float g_atmoColour = 0.5f;                                          // 0 Fox's sky colour .. 1 the model's (sky + sky light)
 static float g_atmoSun = 0.0f;                                             // sunlight colour: 0 Fox's .. 1 through the model's air
-static float g_atmoSunrise = 6.0f;                                         // the light pass switches moon -> sun around here (h)
-static float g_atmoSunset = 18.5f;                                         // and sun -> moon around here (h)
+// Fox's night (IsNight, exe+5356a0: 18:14:13 -> 06:04:33, analysis/ghidra_recon.md): the light pass draws the moon outside
+// these (log 2026-10-19: its raw light falls from ~340 at 18.20 h to ~8 at 18.24 h)
+static float g_atmoSunrise = 6.07583f;                                     // 06:04:33 moon -> sun (h)
+static float g_atmoSunset = 18.23694f;                                     // 18:14:13 sun -> moon (h)
+// Lighting v1 (test 2026-10-19): while Fox's light is the sun, the sun our model is lit by ([lighting] true_sun) stays at least
+// this high (deg). Fox keeps its day light until 18:14 with the visible sun already ~3.5 deg below the horizon; its dusk light
+// (1.95 / 0.80 / 0.13) is our air's colour at a ~4 deg sun, while ours at -1.6 deg is 4.5 / 0.07 / 0 (red). [lighting] sun_floor
+static float g_atmoSunFloor = 4.0f;
 // stage 4: volumetric fog + distance haze (atmo_fog_cs.hlsl) from the same air
 static int g_atmoFogOn = 0;                                                // our fog in the combine (replaces the light shafts)
 static float g_atmoFogHaze = 3.0f;                                         // clear haze near the ground (x 1e-5 / m)
@@ -423,9 +450,34 @@ static int lm_parse_key(const char* section, const char* line, const char* eq)
     {
         g_atmoTrueSun = atoi(eq + 1) != 0 ? 1 : 0;
     }
+    else if (strstr(line, "sun_floor"))
+    {
+        float v = (float)atof(eq + 1);
+        g_atmoSunFloor = v < 0.0f ? 0.0f : (v > 10.0f ? 10.0f : v);
+    }
     else if (strstr(line, "cloud_sun_level"))
     {
         g_cloudsSunLevel = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "cloud_shade"))
+    {
+        g_cloudShade = atoi(eq + 1) != 0 ? 1 : 0;   // S6
+    }
+    else if (strstr(line, "fog_game_thickness"))
+    {
+        g_atmoFogFox = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "fog_game_light"))
+    {
+        g_atmoFogFoxLight = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "sky_haze"))
+    {
+        g_s7Haze = atoi(eq + 1) != 0 ? 1 : 0;   // S7
+    }
+    else if (strstr(line, "sky_curve"))
+    {
+        g_s7Curve = atoi(eq + 1) != 0 ? 1 : 0;   // S7
     }
     else if (strstr(line, "sky_light"))
     {
@@ -495,6 +547,11 @@ static void lm_safe_defaults(void)
     g_rtFillNearest = 0;
     g_atmoTrueSun = 0;
     g_cloudsSunLevel = 0;
+    g_cloudShade = 0;
+    g_s7Haze = 0;
+    g_s7Curve = 0;
+    g_atmoFogFox = 0;
+    g_atmoFogFoxLight = 0;
     g_rtRays = 8;
     g_rtLight = 1;
     g_atmoOn = 0;
