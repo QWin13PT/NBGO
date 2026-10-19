@@ -44,6 +44,8 @@ cbuffer cRiverSim : register(b8)
                  // roughness (GGX alpha), y how much the waves and ripples bend the reflection (1 = fully, 0 = a flat mirror),
                  // z strength of Fox's small-wave normal maps (1 = as Fox draws them), w debug view (0 = the look, 1 Fresnel,
                  // 2 reflection, 3 the water below the surface, 4 sun highlight)
+    float4 r18;  // x 1 = the flow-following ripples take a new pattern every cycle (ADR-0037 amendment 32; 0 = the pattern repeats
+                 // every 2 s, as before), yzw unused
 };
 
 #endif

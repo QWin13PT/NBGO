@@ -94,6 +94,7 @@ static LONG g_r3HitDraws5s = 0;                    // splash draws marked (log)
 static int g_river3SoftShadow = 1;          // sun shadow on the river filtered like the ground (water_shadow.hlsli; ADR-0037 amendments 10, 17);
                                             // 0 = Fox's one comparison tap (the exact port)
 static float g_river3FlowPhase = 0.0f;      // flow look: each place runs the flow-map cycle at its own time, 0 = one cycle for the river
+static int g_river3FlowJump = 1;            // [water] river3_flow_jump: the flow-following ripples take a new pattern every cycle (amendment 32)
 static int g_river3Profile = 1;             // GPU timestamps around river v3's own work, in the log (river3_profile)
 static int g_river3Debug = 0;               // 0 = the look (foam, streaks), 1 depth, 2 speed, 3 Froude, 4 kind, 5 Bernoulli, 6 authored flow, 12 foam
 static float g_river3Foam = 0.8f;           // foam / whitewater drawn (0 = none, 1 = strong)
@@ -201,7 +202,7 @@ static ID3D11ComputeShader* g_r3Cs[R3_CS_COUNT] = {};
 static ID3D11ComputeShader* g_r3ScrollCs = NULL;            // river_scroll_cs.hlsl: filtered scroll rate per river material
 static ID3D11Texture2D* g_r3FlowMapStage = NULL;            // river map copy for the world-flow statistics in the log
 #define R3_SCROLL_SLOT 28
-#define R3_CB_FLOATS 72
+#define R3_CB_FLOATS 76
 static ID3D11DomainShader* g_river3Ds = NULL;
 static ID3D11PixelShader* g_river3OverlayPs = NULL;         // per-pixel pass over Fox's surface (debug views today)
 static int g_river3Ready = 0;
@@ -960,6 +961,7 @@ static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
     c[69] = g_river3LookRipRefl;                //      how much the ripples bend the reflection,
     c[70] = g_river3LookFoxWaves;               //      Fox's small-wave maps,
     c[71] = (float)g_river3LookDebug;           //      debug view
+    c[72] = g_river3FlowJump ? 1.0f : 0.0f;     // r18.x: a new ripple pattern every flow-map cycle (0 = it repeats every 2 s)
 }
 
 // Fine ripples (river_ripple_cs): need their shaders and textures and the surface shader (they are drawn as its normal detail)
@@ -2311,6 +2313,7 @@ static int river3_ini_line(const char* line, const char* val)
     else if (strstr(line, "river3_standing_waves")) g_river3Standing = water_clampf(val, 0.0f, 6.0f);
     else if (strstr(line, "river3_flow_stretch")) g_river3FlowStretch = water_clampf(val, 0.0f, 3.0f);
     else if (strstr(line, "river3_flow_phase")) g_river3FlowPhase = water_clampf(val, 0.0f, 1.0f);
+    else if (strstr(line, "river3_flow_jump")) g_river3FlowJump = atoi(val) != 0;
     else if (strstr(line, "river3_debug")) { int n = atoi(val); g_river3Debug = n < 0 ? 0 : (n > 12 ? 12 : n); }   // 1-6 and 12 views, 7-11 developer tests
     return 1;
 }

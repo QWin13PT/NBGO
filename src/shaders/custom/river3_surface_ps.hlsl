@@ -326,6 +326,19 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
         float w1 = 1.0 - w0;
         float2 d0 = uv0 - uvVel * (ph0 * period);
         float2 d1 = uv0 - uvVel * (ph1 * period);
+        // a new pattern every cycle (r18.x; human 2026-10-19: "the water is going back and forth at some places, mostly in the
+        // reflections"): without it each copy restarts from the same spot, so the pattern repeats exactly every period - still water
+        // swaps between the same two patterns, fast water slides and snaps back. Each copy jumps to another offset of the normal
+        // map at the moment its weight is 0 (its phase wraps), so the jump is never seen: 5/16 and 3/32 of the map per cycle, a
+        // pattern returns after 32 cycles (64 s), and the clock's wrap (4096 s = 2048 cycles) lands on the same step.
+        float2 jump0 = 0.0;
+        float2 jump1 = 0.0;
+        if (r18.x > 0.0)
+        {
+            const float2 kJump = float2(0.3125, 0.09375);
+            jump0 = frac(kJump * fmod(floor(tph), 32.0));
+            jump1 = frac(kJump * fmod(floor(tph + 0.5), 32.0));
+        }
         float3 flowN;
         if (r12.x > 0.0)
         {
@@ -355,8 +368,8 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
                 float2 e1 = d1 - uvDir * (dot(d1 - uvC, uvDir) * sh);
                 float2 gx = dUdx - uvDir * (dot(dUdx, uvDir) * sh);   // uv gradients stretched like the coordinates
                 float2 gy = dUdy - uvDir * (dot(dUdy, uvDir) * sh);
-                float3 g0 = R3FlowNormalGrad(float2(0.13, 0.71), R3M_SCALE0, e0, e1, w0, w1, float2(0.37, 0.19), gx, gy);
-                float3 g1 = R3FlowNormalGrad(float2(0.43, 0.29), R3M_SCALE1 * 0.97, e0, e1, w0, w1, float2(0.23, 0.41), gx, gy);
+                float3 g0 = R3FlowNormalGrad(float2(0.13, 0.71) + jump0, R3M_SCALE0, e0, e1, w0, w1, float2(0.37, 0.19) + jump1 - jump0, gx, gy);
+                float3 g1 = R3FlowNormalGrad(float2(0.43, 0.29) + jump0, R3M_SCALE1 * 0.97, e0, e1, w0, w1, float2(0.23, 0.41) + jump1 - jump0, gx, gy);
                 float3 g = normalize(g0 + g1);
                 // a stretched bump is that much less steep along the flow (direction in the normal map frame from the tangents)
                 float2 un = float2(dot(i.tbn0.xz, fdir), dot(i.tbn1.xz, fdir));
@@ -369,8 +382,8 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
         }
         else
         {
-            float3 f0 = R3FlowNormal(float2(0.13, 0.71), R3M_SCALE0, d0, d1, w0, w1, float2(0.37, 0.19));
-            float3 f1 = R3FlowNormal(float2(0.43, 0.29), R3M_SCALE1 * 0.97, d0, d1, w0, w1, float2(0.23, 0.41));
+            float3 f0 = R3FlowNormal(float2(0.13, 0.71) + jump0, R3M_SCALE0, d0, d1, w0, w1, float2(0.37, 0.19) + jump1 - jump0);
+            float3 f1 = R3FlowNormal(float2(0.43, 0.29) + jump0, R3M_SCALE1 * 0.97, d0, d1, w0, w1, float2(0.23, 0.41) + jump1 - jump0);
             flowN = normalize(f0 + f1);
         }
         ln = normalize(lerp(ln, flowN, flowFollow));

@@ -487,7 +487,7 @@ int main(int argc, char** argv)
                 g_dev->CreateShaderResourceView(t, nullptr, &r3Srv[i]);
             }
             float foamAmt = getenv("EMU_R3_FOAM_AMT") ? (float)atof(getenv("EMU_R3_FOAM_AMT")) : 0.8f;
-            float rc[72] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
+            float rc[76] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
                 1.0f, getenv("EMU_R3_CHOP") ? (float)atof(getenv("EMU_R3_CHOP")) : 0.12f,
                 getenv("EMU_R3_DEBUG") ? (float)atof(getenv("EMU_R3_DEBUG")) : 0.0f, tessTime,
                 0, 1.0f / 60.0f, getenv("EMU_R3_DISP") ? (float)atof(getenv("EMU_R3_DISP")) : 1.0f, 1.0f,   // r5.z displacement scale: 0 must equal Fox
@@ -509,7 +509,8 @@ int main(int argc, char** argv)
                 0.0f, 0.0f, 0.0f, 0.0f,   // r13: plants (no G-buffer material offline), rain
                 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,     // r14, r15: region look (EMU_R3_REGION below)
                 0.0f, 1.0f, 1.0f, 0.0f,     // r16: reflection chain: debug view, real sky share, occlusion (EMU_R3_R16 below)
-                0.06f, 1.0f, 1.0f, 0.0f };  // r17: our river look: sun roughness, ripples in the reflection, Fox's maps, debug (EMU_R3_R17)
+                0.06f, 1.0f, 1.0f, 0.0f,    // r17: our river look: sun roughness, ripples in the reflection, Fox's maps, debug (EMU_R3_R17)
+                getenv("EMU_R3_JUMP") ? (float)atof(getenv("EMU_R3_JUMP")) : 1.0f, 0.0f, 0.0f, 0.0f };   // r18: x new ripple pattern every cycle
             if (getenv("EMU_R3_REGION"))
             {
                 // EMU_R3_REGION=ar,ag,ab,strength,sr,sg,sb,turbidity: the region look's absorption, strength, scatter colour, turbidity

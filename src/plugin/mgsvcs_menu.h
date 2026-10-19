@@ -529,6 +529,7 @@ static MenuIntSetting g_menuInts[] = {
     { "water", "river3_reflect_chain", &g_river3Chain, 0 },
     { "water", "river3_look", &g_river3Look, 0 },
     { "water", "underwater_photo", &g_waterUnderwater, 0 },
+    { "water", "river3_flow_jump", &g_river3FlowJump, 0 },
     { "water", "river3_reflect_occlusion", &g_river3ReflOcclusion, 0 },
     { "water", "caustics_light", &g_waterCausticLight, 0 },
     { "water", "caustics_river_sync", &g_waterCaRiverSync, 0 },
@@ -1896,6 +1897,16 @@ static void menu_draw_ui(void)
                         }
                         ImGui::SeparatorText("The river you approved");
                         ImGui::SliderFloat("Ripples follow the current##water", &g_river3FlowFollow, 0.0f, 1.0f, "%.2f");
+                        {
+                            bool fj = g_river3FlowJump != 0;
+                            if (ImGui::Checkbox("New ripple pattern every cycle (no back and forth)##water", &fj))
+                            {
+                                g_river3FlowJump = fj ? 1 : 0;
+                            }
+                            menu_help("The ripples that follow the current are a pattern dragged along for 2 s and faded into a fresh "
+                                "copy. Off (as before 19 October): every cycle starts from the same spot, so the water swaps back and forth "
+                                "between the same patterns, most visible in the reflections. On: each cycle starts from a new spot.");
+                        }
                         ImGui::SliderFloat("Surface deformation (rocks, legs)##water", &g_river3Slope, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Ripples (waves from bodies)##water", &g_river3Ripples, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Fine ripples (2 cm near Snake, bounce off rocks)##water", &g_river3FineRipples, 0.0f, 16.0f, "%.1f");

@@ -1043,6 +1043,25 @@ Human 2026-10-16: "region looks". The river shows its bed as it is at any depth;
 
 Human 2026-10-16: "fix/improve the menu". Developer tools, Water > Rivers: the core the human approved (flow follow, deformation, ripples, fine ripples, reflections, Fox's whitewater) first; then "New layers: try them one at a time" with every change not yet confirmed in game (shadows like the ground, river models, soft plants, wakes, bullets / rain, region look, the caustics' four sync switches, moved from Water > Caustics) and a button "Turn all new layers off (the last look you approved)" (`water_new_layers_off`: the 9 October river, the caustics' old pattern with the boost; feedback "one layer at a time"); then Tuning and the Archived experiments (standing waves, the flow look), collapsed. Every control kept (120 labels before and after). End-user WATER page: a Rivers row (GAME / IMPROVED = river v3 off / on, saved to `[water] river3_enable`), the part of the river work the human approved; the rest stays in the developer tools until confirmed. Preview: `tests/emu/run_ui_emu.bat` (it currently needs stand-ins for other sessions' hair / depth-of-field names).
 
+### Amendment 2026-10-19 (32) — the flow-following ripples take a new pattern every cycle (no more back and forth)
+
+Human 2026-10-19, in Afghanistan with our look on: "I still see some kind of flicker, like the water is going back and forth at some places, mostly noticeable in reflections".
+
+What was wrong: the ripples that follow the solved current (amendments 2-4, part of the approved river) are a two-phase flow map. Each of two copies of Fox's normal maps is dragged along the current for one 2 s period and cross-faded with the other, half a period apart. Each copy restarted from the same spot every period, so the water was exactly periodic: the emulator frame 2 s later is the same frame, pixel for pixel. Still water swaps between the same two patterns every second; fast water slides downstream and snaps back. Through Fox's light (~5 % reflection, flattened glint normal) this hardly showed; our look reflects 30-60 % at river angles with the full normal, so the reflections showed the loop. HYPOTHESIS that this is what the human saw, until the in-game check: the mechanism is proven, the match is by description.
+
+**Decision** (`river3_surface_ps.hlsl`, both looks; `[water] river3_flow_jump`, default 1; constants grew to r18, 76 floats):
+- Each copy jumps to another offset of the normal maps when its own phase wraps, the moment its weight is 0. The jump is 5/16 and 3/32 of the map per cycle, so a pattern returns only after 32 cycles (64 s). The water clock's wrap (4096 s = 2048 cycles) lands on the same step. The stretched flow look (archived) takes the same jumps.
+- On by default: it fixes the reported flicker in the approved river rather than adding a layer. Developer tools > Water > Rivers > "The river you approved" has the switch ("New ripple pattern every cycle") to compare against the old loop. "Turn all new layers off" leaves it on.
+- The caustics keep their own cycle: their net is procedural with continuously changing terms, so it never repeated the same picture.
+
+**Verified offline** (`tests/emu/run_river_cycle.bat`, our look on the Africa river-model capture with the river test's solved flow):
+- Jump off: frames 2 s apart are identical (mean 0.000 / 255). This is the loop.
+- Jump on: frames 2 s apart differ by a mean 7.67 / 255.
+- A 0.04 s step across either copy's restart changes the water less than the same step mid-cycle (mean 1.16 vs 1.38, 99.9th percentile 51 vs 48 / 255): no pop.
+- `tests/emu/run_river_look.bat` PASS. fxc /WX: our look's variants 1.7-2.1 s. The plugin builds /WX.
+
+In game: UNVERIFIED.
+
 ### Amendment 2026-10-18 (31) — under water in photo mode (a new layer)
 
 Human 2026-10-18: "on this game we can't go underwater, but the camera on photo mode can. can we add a simple underwater stuff, just for those edge cases?"

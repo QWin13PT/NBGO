@@ -418,6 +418,7 @@ MENU_SAVED_KEYS = {
     ("water", "river3_wet"),
     ("water", "river3_look"),
     ("water", "underwater_photo"),
+    ("water", "river3_flow_jump"),
     ("water", "river3_look_roughness"),
     ("water", "river3_look_ripple_reflect"),
     ("water", "river3_look_fox_waves"),
