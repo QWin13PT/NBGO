@@ -38,6 +38,17 @@ mean_fox = np.abs(foxrip - fox0)[water].mean()
 mean_look = np.abs(lookrip - look0)[water].mean()
 lum = lambda a: (a[..., 0] * 0.2126 + a[..., 1] * 0.7152 + a[..., 2] * 0.0722)
 print(f"look: water pixels {n}; pixels changed outside the water {int(outside.sum())}; black water pixels {int(black)}")
+# travelling foam (amendment 33), if run: it changes only the water, adds foam to a share of it, stays finite
+foam_ok = True
+if (d / f"emu_{cap}_ours_lookfoam.bgra").is_file():
+    lookfoam, foxfoam = load("lookfoam"), load("foxfoam")
+    for name, a, b0 in (("our look", lookfoam, lookrip), ("Fox's look", foxfoam, foxrip)):
+        ch = np.abs(a - b0).max(-1) > 3
+        out_ch = int((ch & ~water).sum())
+        share = (ch & water).sum() / n
+        print(f"foam rafts, {name}: {share * 100:.1f} % of the water changed, {out_ch} pixels changed outside the water")
+        if out_ch > 0 or share < 0.002:
+            foam_ok = False
 print(f"rings visible (pixels changed > 3/255 by the ripple field): Fox's look {rip_fox * 100:.1f} %, our look {rip_look * 100:.1f} % "
       f"(mean change {mean_fox:.2f} vs {mean_look:.2f} / 255)")
 print(f"water brightness: Fox {lum(fox0)[water].mean():.1f}, ours {lum(look0)[water].mean():.1f} (0-255); "
@@ -61,10 +72,15 @@ if out is not None:
         Image.fromarray(a.astype(np.uint8)).save(out / f"emu_{cap}_look_dbg_{names[k]}.png")
     Image.fromarray(look0.astype(np.uint8)).save(out / f"emu_{cap}_look0.png")
     Image.fromarray(fox0.astype(np.uint8)).save(out / f"emu_{cap}_fox0.png")
+    if (d / f"emu_{cap}_ours_lookfoam.bgra").is_file():
+        # the foam rafts: side by side (Fox's look | our look) and a 3 x crop of our look without | with them
+        Image.fromarray(np.concatenate([foxfoam, lookfoam], axis=1).astype(np.uint8)).save(out / f"emu_{cap}_foam_side.png")
+        crop = np.concatenate([lookrip[y0:y0 + 120, x0:x0 + 200], lookfoam[y0:y0 + 120, x0:x0 + 200]], axis=1).astype(np.uint8)
+        Image.fromarray(crop).resize((crop.shape[1] * 3, crop.shape[0] * 3), Image.NEAREST).save(out / f"emu_{cap}_foam_crop.png")
 refl_spread = dbg[1][water].std()
 print(f"reflection view: spread {refl_spread:.1f} / 255 over the water (a flat sky colour would be ~0)")
 # rings: they must show (5 % of the water: the field is a sparse rain of 2 cm drops laid 5 x larger) and show more than through
 # Fox's light (since amendment 29 Fox's look gets the 2 cm field too, with its bands; until then a 4 cm one at 2.5 x)
-ok = outside.sum() == 0 and black == 0 and rip_look >= 0.05 and rip_look > rip_fox and refl_spread > 8.0
+ok = outside.sum() == 0 and black == 0 and rip_look >= 0.05 and rip_look > rip_fox and refl_spread > 8.0 and foam_ok
 print("RESULT:", "PASS" if ok else "FAIL")
 sys.exit(0 if ok else 1)

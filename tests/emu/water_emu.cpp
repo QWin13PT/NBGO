@@ -386,6 +386,7 @@ int main(int argc, char** argv)
     ID3D11ShaderResourceView* r3SurfSrv = nullptr;   // river surface map (river_surf_cs.hlsl run on the dump, no waves)
     ID3D11ShaderResourceView* r3FoamSrv = nullptr;   // EMU_R3_FOAM: foam field of river_foam_cs.hlsl run to steady state on the dump
     ID3D11ShaderResourceView* r3RipSrv = nullptr;    // EMU_R3_RIP=<512 x 512 float32 heights from tests/run_ripple_test.bat>: fine ripples (t21)
+    ID3D11ShaderResourceView* raftSrv[3] = {};       // EMU_R3_RAFTS: travelling foam (t23 rafts, t24 bins, t25 far coverage)
     ID3D11PixelShader* r3Overlay = nullptr;   // EMU_R3_OVERLAY=1: river3_overlay_ps.hlsl drawn over Fox's surface (debug views)
     if (tessAmp >= 0.0f)
     {
@@ -547,6 +548,75 @@ int main(int argc, char** argv)
                 g_dev->CreateTexture2D(&rd, &rs, &rt3);
                 g_dev->CreateShaderResourceView(rt3, nullptr, &r3RipSrv);
                 printf("EMU_R3_RIP: fine ripples from %s (%s)\n", getenv("EMU_R3_RIP"), rf ? "ok" : "short read");
+            }
+            if (getenv("EMU_R3_RAFTS"))
+            {
+                // EMU_R3_RAFTS=<count>: travelling foam rafts (ADR-0037 amendment 33) scattered +-25 m round the camera, ages 0-30 s,
+                // binned like river_foamraft_cs.hlsl bin_main (t23 rafts, t24 bins, t25 far coverage left empty)
+                const int nR = atoi(getenv("EMU_R3_RAFTS")) > 0 ? atoi(getenv("EMU_R3_RAFTS")) : 6000;
+                const unsigned RAFT_N = 131072u, BN = 512u, BK = 16u;
+                std::vector<float> rv((size_t)RAFT_N * 8, 0.0f);
+                std::vector<unsigned> bins(2 + (size_t)BN * BN * (1 + BK), 0u);
+                int ocx = (int)floorf(eye[0] / 0.1f) - (int)BN / 2, ocz = (int)floorf(eye[2] / 0.1f) - (int)BN / 2;
+                memcpy(&bins[0], &ocx, 4);
+                memcpy(&bins[1], &ocz, 4);
+                unsigned seed = 12345u;
+                auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return (float)(seed >> 8) / 16777216.0f; };
+                for (int i = 0; i < nR && i < (int)RAFT_N; ++i)
+                {
+                    float x = eye[0] + (rnd() - 0.5f) * 50.0f, z = eye[2] + (rnd() - 0.5f) * 50.0f;
+                    float rs = rnd();
+                    float radius = 0.035f * expf(rs * rs * 1.7918f);
+                    float st = 1.0f + 0.8f * rnd();
+                    float axis = rnd() * 3.14159265f;
+                    float* r = &rv[(size_t)i * 8];
+                    r[0] = x; r[1] = z; r[2] = rnd() * 6.2831853f; r[3] = rnd() * 30.0f;
+                    r[4] = 0.25f + 0.75f * rnd(); r[5] = radius; r[6] = st; r[7] = axis;
+                    float sq = sqrtf(st), A = radius * sq * 1.75f, B = radius / sq * 1.75f;
+                    float ax = cosf(axis), az = sinf(axis);
+                    float ex = sqrtf(A * A * ax * ax + B * B * az * az), ez = sqrtf(A * A * az * az + B * B * ax * ax);
+                    int bx0 = (int)floorf((x - ex) / 0.1f) - ocx, bx1 = (int)floorf((x + ex) / 0.1f) - ocx;
+                    int bz0 = (int)floorf((z - ez) / 0.1f) - ocz, bz1 = (int)floorf((z + ez) / 0.1f) - ocz;
+                    bx0 = bx0 < 0 ? 0 : bx0; bz0 = bz0 < 0 ? 0 : bz0;
+                    bx1 = bx1 > (int)BN - 1 ? (int)BN - 1 : bx1; bz1 = bz1 > (int)BN - 1 ? (int)BN - 1 : bz1;
+                    for (int bz = bz0; bz <= bz1; ++bz)
+                        for (int bx = bx0; bx <= bx1; ++bx)
+                        {
+                            size_t bin = (size_t)bz * BN + (size_t)bx;
+                            unsigned& cnt = bins[2 + bin];
+                            if (cnt < BK) bins[2 + (size_t)BN * BN + bin * BK + cnt] = (unsigned)i;
+                            ++cnt;
+                        }
+                }
+                auto sbuf = [&](const void* data, UINT count, UINT stride) -> ID3D11ShaderResourceView*
+                {
+                    D3D11_BUFFER_DESC bd = {};
+                    bd.ByteWidth = count * stride;
+                    bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+                    bd.StructureByteStride = stride;
+                    D3D11_SUBRESOURCE_DATA sd = { data, 0, 0 };
+                    ID3D11Buffer* b = nullptr;
+                    ID3D11ShaderResourceView* v = nullptr;
+                    g_dev->CreateBuffer(&bd, &sd, &b);
+                    if (b) g_dev->CreateShaderResourceView(b, nullptr, &v);
+                    return v;
+                };
+                raftSrv[0] = sbuf(rv.data(), RAFT_N * 2u, 16);
+                raftSrv[1] = sbuf(bins.data(), (UINT)bins.size(), 4);
+                std::vector<unsigned> farZ(512 * 512, 0u);
+                D3D11_TEXTURE2D_DESC fd = {};
+                fd.Width = fd.Height = 512;
+                fd.MipLevels = fd.ArraySize = 1;
+                fd.Format = DXGI_FORMAT_R32_UINT;
+                fd.SampleDesc.Count = 1;
+                fd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                D3D11_SUBRESOURCE_DATA fs = { farZ.data(), 512 * 4, 0 };
+                ID3D11Texture2D* ft = nullptr;
+                g_dev->CreateTexture2D(&fd, &fs, &ft);
+                if (ft) g_dev->CreateShaderResourceView(ft, nullptr, &raftSrv[2]);
+                rc[73] = 1.0f; rc[74] = 25.0f; rc[75] = 1.0f;
+                printf("EMU_R3_RAFTS: %d foam rafts round the camera (%.1f, %.1f)\n", nR, eye[0], eye[2]);
             }
             std::vector<char> rcv((char*)rc, (char*)rc + sizeof(rc));
             r3Cb = MakeBuffer(rcv, D3D11_BIND_CONSTANT_BUFFER);
@@ -1314,6 +1384,7 @@ int main(int argc, char** argv)
                 ID3D11ShaderResourceView* ovs[6] = { r3Srv[0], r3Srv[1], r3Srv[2], r3FoamSrv, r3SurfSrv, r3RipSrv };   // t21 fine ripples (EMU_R3_RIP)
                 g_ctx->PSSetShaderResources(16, 6, ovs);
                 g_ctx->PSSetConstantBuffers(8, 1, &r3Cb);
+                if (raftSrv[0]) g_ctx->PSSetShaderResources(23, 3, raftSrv);   // EMU_R3_RAFTS
             }
             if (sunCb)
             {

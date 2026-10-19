@@ -458,6 +458,9 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "river3_real_sky", &g_river3RealSky, 0.0f },
     { "water", "river3_splash_drops", &g_river3Splash, 0.0f },
     { "water", "river3_swirl", &g_river3Swirl, 0.0f },
+    { "water", "river3_foam_rafts", &g_river3Rafts, 0.0f },
+    { "water", "river3_foam_life", &g_river3RaftLife, 0.0f },
+    { "water", "river3_foam_size", &g_river3RaftSize, 0.0f },
     { "water", "river3_swirl_dip", &g_river3SwirlDip, 0.0f },
     { "water", "river3_swirl_friction", &g_river3SwirlFriction, 0.0f },
     { "water", "river3_wet", &g_river3Wet, 0.0f },
@@ -810,6 +813,7 @@ static void water_new_layers_off(void)
     g_river3Chain = 0;
     g_river3Splash = 0.0f;
     g_river3Swirl = 0.0f;
+    g_river3Rafts = 0.0f;
     g_river3Wet = 0.0f;
     g_river3Look = 0;
     g_waterUnderwater = 0;
@@ -1937,6 +1941,15 @@ static void menu_draw_ui(void)
                             ImGui::SliderFloat("Swirling flow: eddies behind rocks##water", &g_river3Swirl, 0.0f, 3.0f, "%.2f");
                             menu_help("Rocks in a current shed eddies from alternate sides, and the current carries and mixes them "
                                 "downstream: the ripples, foam and wakes swirl with them. 1 = natural, 0 = off (the steady current).");
+                            ImGui::SliderFloat("Travelling foam (bubble rafts on the current)##water", &g_river3Rafts, 0.0f, 3.0f, "%.2f");
+                            menu_help("What breaks off the foam at rocks and legs floats away: patches of bubbles carried by the current, "
+                                "stretched into lines behind rocks, gathering in eddies and along the banks, their bubbles popping until "
+                                "only a lace is left. 1 = natural, 0 = off. Needs foam on; best with Swirling flow.");
+                            if (g_river3Rafts > 0.0f)
+                            {
+                                ImGui::SliderFloat("Travelling foam: lasts (s)##water", &g_river3RaftLife, 3.0f, 120.0f, "%.0f");
+                                ImGui::SliderFloat("Travelling foam: patch size##water", &g_river3RaftSize, 0.3f, 3.0f, "%.2f");
+                            }
                             ImGui::SliderFloat("Wet banks and rocks##water", &g_river3Wet, 0.0f, 2.0f, "%.2f");
                             menu_help("Ground, rocks and roots above the river are soaked dark and glossy where the water reaches, drying "
                                 "slowly. 1 = natural, 0 = off.");

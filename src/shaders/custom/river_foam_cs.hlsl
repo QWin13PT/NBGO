@@ -18,6 +18,8 @@ Texture2D<float> g_foamPrev : register(t7);
 Texture2D<float4> g_waveIn : register(t8);   // 512^2 fine wave field: w = activity
 Texture2D<uint> g_plantIn : register(t9);    // 256^2: 1 where a plant stands in the water this frame (river_sim_cs obs_main; unbound = none)
 RWTexture2D<float> g_foamOut : register(u0);
+RWTexture2D<float> g_foamSrcOut : register(u1);   // this frame's foam source per cell: where the travelling rafts are born
+                                                  // (river_foamraft_cs.hlsl emit_main; unbound = not written)
 
 float FoamAt(int2 c, int2 lo)
 {
@@ -39,6 +41,7 @@ void main(uint3 id : SV_DispatchThreadID)
     if (G.y != KIND_WATER)
     {
         g_foamOut[id.xy] = 0.0;
+        g_foamSrcOut[id.xy] = 0.0;
         return;
     }
     float4 f = g_flowIn.Load(int3(t, 0));
@@ -81,4 +84,5 @@ void main(uint3 id : SV_DispatchThreadID)
     float plant = (r13.y > 0.0 && g_plantIn.Load(int3(t, 0)) != 0u) ? saturate(speed / 1.5) * r13.y : 0.0;
     float src = 0.9 * impact + 1.2 * act + shore + plant;
     g_foamOut[id.xy] = saturate(F + src * r6.z * dt);
+    g_foamSrcOut[id.xy] = fresh ? 0.0 : src * r6.z;
 }

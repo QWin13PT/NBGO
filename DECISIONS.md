@@ -1055,6 +1055,44 @@ Human 2026-10-16: "region looks". The river shows its bed as it is at any depth;
 
 Human 2026-10-16: "fix/improve the menu". Developer tools, Water > Rivers: the core the human approved (flow follow, deformation, ripples, fine ripples, reflections, Fox's whitewater) first; then "New layers: try them one at a time" with every change not yet confirmed in game (shadows like the ground, river models, soft plants, wakes, bullets / rain, region look, the caustics' four sync switches, moved from Water > Caustics) and a button "Turn all new layers off (the last look you approved)" (`water_new_layers_off`: the 9 October river, the caustics' old pattern with the boost; feedback "one layer at a time"); then Tuning and the Archived experiments (standing waves, the flow look), collapsed. Every control kept (120 labels before and after). End-user WATER page: a Rivers row (GAME / IMPROVED = river v3 off / on, saved to `[water] river3_enable`), the part of the river work the human approved; the rest stays in the developer tools until confirmed. Preview: `tests/emu/run_ui_emu.bat` (it currently needs stand-ins for other sessions' hair / depth-of-field names).
 
+### Amendment 2026-10-19 (33) — travelling foam: bubble rafts carried by the current (a new layer)
+
+Human 2026-10-19, after the list of improvements toward RDR2 / Crimson Desert rivers: "do 1 first. but don't make just a white blob for foam, need something realistic".
+
+What was there: foam is born only where water hits something, as the human asked on 8 October (a rock or log face, a leg in a current, plants; `river_foam_cs.hlsl`). It lives on the 0.5 m grid and is capped at about 3 m of trail. A grid can only draw smooth white smudges, and semi-Lagrangian advection blurs whatever travels on it.
+
+**Decision** (`river_foamraft_cs.hlsl`, `river_foamraft.hlsli`, `river3_surface_ps.hlsl` both looks; `[water] river3_foam_rafts` 0 = off, a new layer; `river3_foam_life` 25 s; `river3_foam_size` 1; developer tools > Water > Rivers > New layers):
+1. **Same birthplaces.** `river_foam_cs` also writes its source per cell (u1). The churn at the rock stays as it was.
+2. **Foam rafts, carried one by one** (GPU, a ring of 131072, the oldest overwritten first):
+   - Born in proportion to the source: 10 rafts / s per unit x the amount. Fewer are born where last frame's foam already covers the water, so foam does not pile up for ever.
+   - 3.5-21 cm across, most of them small.
+   - Carried by the solved current, including the swirl (midpoint rule, so eddies keep their rafts), and spread by a random walk: D = 0.0012 + 0.004 x speed m^2/s. A plume widens behind a rock.
+   - Banks and rocks stop them (they slide along or stay), so foam gathers there.
+   - They spin with the water (half the curl) and are drawn out along the stretching direction, up to 1.8 x with the area kept.
+   - Their foam fades over `foam_life` (exponential; dead below 3 %).
+   - Carried one by one, the rafts keep sharp lines: they line up behind rocks, gather on the eddy line and along banks, and spin in eddies.
+3. **Drawn as bubbles, per pixel, in each raft's own frame**, so the pattern travels and turns with the raft. Every 10 cm bin of a 51 m window round the camera lists up to 16 rafts. Each raft draws:
+   - a ragged, lobed outline (three noise octaves) that frays into islands, with dense and thin parts inside;
+   - a web of 3-5 cm holes: the foam fills each cell up to W from its walls, and W grows with the foam left, so fresh foam has small holes and old foam is a thin web;
+   - larger 8-12 cm holes as it thins;
+   - a mat of 6 mm bubbles;
+   - a few big clear bubbles (1.5-3 cm) with a bright rim and a pinpoint of sun.
+   Each scale fades to its mean when it is under ~2 pixels.
+   Lighting is like the lace: Fox's sun x shadow, wrapped, plus sky light. Albedo goes from white to slightly beige with age. The sun pinpoints show only where the real sun shadow is lit.
+   Beyond ~20 m: a 0.25 m coverage map of the same rafts, drawn through the flow-carried lace (`OvFlowLace`).
+4. **Look tuned on images** (synthetic channel, from above). The first version gave identical stretched ovals, like rice grains, with a regular honeycomb of bubbles. Then came the lace web, the two scales of holes, rounder lobed outlines and less stretch. Full bins (8 slots) cut straight edges into dense foam, so bins went to 16 slots and crowding was added. The view also had a framing bug: the image height was read from the texture, not the shot.
+
+**Verified offline:**
+- `tests/run_foam_test.bat`: the synthetic channel with two boulders, swirl on, 45 s.
+  - Foam reaches 51.6 m downstream of the first boulder (the old trail stopped at ~3 m) and covers 1.4 % of the water.
+  - Close views: outline / area 0.13-0.27 (a solid disc would be ~0.03), holes present, no bin slot dropped.
+  - About 2000 rafts alive; the raft passes take 0.12 ms per frame (RTX 4060 laptop).
+  - Images: `captures/results/foam_*_45s.png`.
+- `tests/emu/run_river_look.bat` with `EMU_R3_RAFTS=6000` (rafts scattered on the Africa river-model frame): the rafts change 4.5 % of the water in our look and 4.6 % in Fox's, 0 pixels outside the water. PASS. `captures/results/emu_africa_water_foam_side.png`.
+- fxc /WX: the surface shader's variants 2.8-3.9 s (1.5-2 s more than before, once per new build: the cache keeps them); raft passes 0.2 s. The plugin builds /WX.
+
+Not measured: the surface shader's cost in game where many rafts overlap. HYPOTHESIS: small, since most water pixels have an empty bin. In game: UNVERIFIED.
+
 ### Amendment 2026-10-19 (32) — the flow-following ripples take a new pattern every cycle (no more back and forth)
 
 Human 2026-10-19, in Afghanistan with our look on: "I still see some kind of flicker, like the water is going back and forth at some places, mostly noticeable in reflections".

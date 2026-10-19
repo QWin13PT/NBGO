@@ -56,6 +56,19 @@ static float g_river3Swirl = 0.0f;          // how strongly rocks shed eddies (0
 static float g_river3SwirlDip = 1.0f;       // how much eddy cores dip the surface (x the Bernoulli exaggeration; 0 = flat)
 static float g_river3SwirlFriction = 20.0f; // s an eddy lasts in 0.3 m of water (bed friction; shallower water stops it sooner)
 static void river3_swirl_pass(ID3D11DeviceContext* ctx, ID3D11Device* dev);
+// Travelling foam (ADR-0037 amendment 33, river_foamraft_cs.hlsl / river_foamraft.hlsli): what breaks off the foam at rocks and legs
+// floats away as foam rafts carried by the current (eddies, banks, shear), drawn as bubbles by the surface shader. Off by default (a
+// new layer); compiled and allocated the first time it is switched on.
+static float g_river3Rafts = 0.0f;          // [water] river3_foam_rafts: how much foam breaks away and travels (0 = off; 1 = designed)
+static float g_river3RaftLife = 25.0f;      // [water] river3_foam_life: s for a raft's bubbles to pop (its foam fades over this)
+static float g_river3RaftSize = 1.0f;       // [water] river3_foam_size: raft size (1 = 3.5-21 cm across)
+static int g_r3RaftWasOn = 0;              // the rafts ran last frame (0: cleared at the next start)
+static int g_r3RaftDrawLogged = 0;
+static int river3_rafts_ready(ID3D11Device* dev);
+static int river3_rafts_on(void);
+static void river3_rafts_pass(ID3D11DeviceContext* ctx);
+static void river3_rafts_bind_ps(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView** old3);
+static void river3_rafts_unbind_ps(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView** old3);
 // Our river look (ADR-0037 amendment 28, MGSVCS_R3_LOOK variant of river3_surface_ps.hlsl, built on the reflection chain): Fox's
 // surface lit by our model (Fresnel reflection with the rippled normal, GGX sun on the full normal, refraction, depth colour by
 // map). Off by default (a new layer): Fox's light model, as approved. Compiled the first time it is switched on.
@@ -129,6 +142,8 @@ struct River3Tex
 };
 static River3Tex g_r3Bed = {}, g_r3Obs = {}, g_r3Geom = {}, g_r3P = {}, g_r3Rhs = {}, g_r3Flow = {};
 static River3Tex g_r3Foam[2] = {};                          // persistent foam amount, ping-pong
+static River3Tex g_r3FoamSrc = {};                          // this frame's foam source (river_foam_cs u1): where the travelling
+                                                            // foam rafts are born (amendment 33; only while they are on)
 static int g_r3FoamCur = 0;                                 // index of the texture holding the latest foam
 static ID3D11ComputeShader* g_r3FoamCs = NULL;              // river_foam_cs.hlsl (optional)
 static River3Tex g_r3Wave[2] = {};                          // wave field, fine grid (512^2, 0.25 m): height, velocity, contact background, activity; ping-pong
@@ -962,6 +977,9 @@ static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
     c[70] = g_river3LookFoxWaves;               //      Fox's small-wave maps,
     c[71] = (float)g_river3LookDebug;           //      debug view
     c[72] = g_river3FlowJump ? 1.0f : 0.0f;     // r18.x: a new ripple pattern every flow-map cycle (0 = it repeats every 2 s)
+    c[73] = river3_rafts_on() ? g_river3Rafts : 0.0f;   // r18.y: travelling foam amount (0 = off: the passes do not run)
+    c[74] = g_river3RaftLife;                   // r18.z: s for a raft's bubbles to pop
+    c[75] = g_river3RaftSize;                   // r18.w: raft size
 }
 
 // Fine ripples (river_ripple_cs): need their shaders and textures and the surface shader (they are drawn as its normal detail)
@@ -1472,17 +1490,27 @@ static int river3_frame(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buffe
     // 7) foam: last frame's foam carried by the new flow, decayed, plus this frame's sources (impacts on obstacles, bodies in the water)
     if (g_r3FoamCs != NULL && g_river3Foam > 0.0f)
     {
+        const int raftsOn = river3_rafts_ready(dev);
         int prev = g_r3FoamCur, next = 1 - g_r3FoamCur;
         ID3D11ShaderResourceView* in[8] = { NULL, g_r3Bed.s, g_r3Geom.s, NULL, NULL, NULL, g_r3Flow.s, g_r3Foam[prev].s };   // t1 bed (plunge), t2 geom, t6 flow, t7 previous foam
         ctx->CSSetShaderResources(0, 8, in);
         ctx->CSSetShaderResources(8, 1, &g_r3Wave[g_r3WaveCur].s);                                                        // t8 wave field (activity)
         ID3D11ShaderResourceView* plantIn = plantsOn ? g_r3Plant.s : NULL;
         ctx->CSSetShaderResources(9, 1, &plantIn);                                                                         // t9 plants in the water
-        ctx->CSSetUnorderedAccessViews(0, 1, &g_r3Foam[next].u, NULL);
+        ID3D11UnorderedAccessView* fu[2] = { g_r3Foam[next].u, raftsOn ? g_r3FoamSrc.u : NULL };   // u1: where foam is born (rafts)
+        ctx->CSSetUnorderedAccessViews(0, 2, fu, NULL);
         ctx->CSSetShader(g_r3FoamCs, NULL, 0);
         ctx->Dispatch(g256, g256, 1);
         clearAll();
         g_r3FoamCur = next;
+        if (raftsOn && dt > 0.0f)
+        {
+            river3_rafts_pass(ctx);   // 7a) travelling foam: emit, move, bins (amendment 33)
+        }
+        else if (!raftsOn)
+        {
+            g_r3RaftWasOn = 0;
+        }
     }
     // 7b) spray: thrown at every impact on a rock / log / leg (river_spray_cs), then all spray particles moved (water_spray_cs)
     if (river3_spray_on() && dt > 0.0f)
@@ -1809,6 +1837,17 @@ static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* 
     g_origPSSet(ctx, look ? g_river3LookPs[model ? 1 : 0] :
         (chain ? g_river3ChainPs[model ? 1 : 0] : (model ? g_river3ModelPs : g_river3SurfacePs)), NULL, 0);
     ctx->PSSetShaderResources(16, 7, srv);
+    ID3D11ShaderResourceView* oRaft[3] = { NULL, NULL, NULL };
+    const int rafts = river3_rafts_on();
+    if (rafts)
+    {
+        river3_rafts_bind_ps(ctx, oRaft);   // t23-t25: the travelling foam (amendment 33)
+        if (!g_r3RaftDrawLogged)
+        {
+            g_r3RaftDrawLogged = 1;
+            log_core("mgsvcs_core: river drawn with travelling foam (bubble rafts)");
+        }
+    }
     ctx->PSSetConstantBuffers(8, 1, &g_river3Cb);
     ID3D11Buffer* sunCb = NULL;
     if (g_river3SoftShadow)
@@ -1826,6 +1865,10 @@ static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* 
     water_sun_cb_restore(ctx, sunCb, oldSunCb);
     g_origPSSet(ctx, oPs, NULL, 0);
     ctx->PSSetShaderResources(16, 7, oSrv);
+    if (rafts)
+    {
+        river3_rafts_unbind_ps(ctx, oRaft);
+    }
     ctx->PSSetConstantBuffers(8, 1, &oCb8);
     if (chain)
     {
@@ -2265,6 +2308,9 @@ static int river3_ini_line(const char* line, const char* val)
     else if (strstr(line, "river3_flow_layer")) { int n = atoi(val); g_river3Layer = n < 0 ? 0 : (n > 2 ? 2 : n); }
     else if (strstr(line, "river3_scroll")) g_river3Scroll = atoi(val) != 0;
     else if (strstr(line, "river3_flow_smooth")) g_river3Smooth = water_clampf(val, 0.1f, 10.0f);
+    else if (strstr(line, "river3_foam_rafts")) g_river3Rafts = water_clampf(val, 0.0f, 3.0f);
+    else if (strstr(line, "river3_foam_life")) g_river3RaftLife = water_clampf(val, 3.0f, 120.0f);
+    else if (strstr(line, "river3_foam_size")) g_river3RaftSize = water_clampf(val, 0.3f, 3.0f);
     else if (strstr(line, "river3_foam_decay")) g_river3FoamDecay = water_clampf(val, 0.3f, 8.0f);
     else if (strstr(line, "river3_foam_source")) g_river3FoamSource = water_clampf(val, 0.0f, 4.0f);
     else if (strstr(line, "river3_foam_shore")) g_river3FoamShore = water_clampf(val, 0.0f, 1.0f);
@@ -2590,4 +2636,210 @@ static void river3_swirl_pass(ID3D11DeviceContext* ctx, ID3D11Device* dev)
     g_r3SwCur = next;
     ctx->CSSetConstantBuffers(10, 1, &oCb10);
     gi_release((IUnknown**)&oCb10);
+}
+
+// ---- travelling foam (human 2026-10-19: "do 1 first. but don't make just a white blob for foam, need something realistic"; ADR-0037
+// amendment 33). river_foamraft_cs.hlsl after the foam pass: emit (new rafts where river_foam_cs made foam this frame, its u1 source
+// map), move (carried by the current, spun and stretched, stopped by banks and rocks, bubbles popping over g_river3RaftLife), bins (10 cm
+// bins round the camera + a 0.25 m far coverage map). The surface shader (river3_surface_ps.hlsl, RaftFoamAt) reads them at t23-t25.
+#define R3_RAFT_N 131072u
+#define R3_RAFT_BIN_N 512u
+#define R3_RAFT_BIN_K 16u
+static const char* const kRiver3RaftEntry[3] = { "emit_main", "move_main", "bin_main" };
+static ID3D11ComputeShader* g_r3RaftCs[3] = { NULL, NULL, NULL };
+static ID3D11Buffer* g_r3Raft = NULL;              // 2 float4 per raft
+static ID3D11ShaderResourceView* g_r3RaftS = NULL;
+static ID3D11UnorderedAccessView* g_r3RaftU = NULL;
+static ID3D11Buffer* g_r3RaftHead = NULL;          // [0] ring head (rafts born so far)
+static ID3D11UnorderedAccessView* g_r3RaftHeadU = NULL;
+static ID3D11Buffer* g_r3RaftStats = NULL;         // per frame: born, alive, bin slots dropped, fullest bin
+static ID3D11UnorderedAccessView* g_r3RaftStatsU = NULL;
+static ID3D11Buffer* g_r3RaftStatsRead = NULL;     // staging copy for the log
+static ID3D11Buffer* g_r3RaftBins = NULL;          // [0..1] window origin, counts, slots
+static ID3D11ShaderResourceView* g_r3RaftBinsS = NULL;
+static ID3D11UnorderedAccessView* g_r3RaftBinsU = NULL;
+static River3Tex g_r3RaftFar = {};                 // 512^2 R32_UINT far coverage (fixed point)
+static int g_r3RaftReady = 0;
+static int g_r3RaftFailed = 0;
+static int g_r3RaftReadPending = 0;
+static double g_r3RaftLogT = -10.0;
+static double g_r3RaftReadT = -10.0;
+
+static int river3_make_sbuf(ID3D11Device* dev, UINT count, UINT stride, ID3D11Buffer** b, ID3D11ShaderResourceView** s,
+                            ID3D11UnorderedAccessView** u)
+{
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = count * stride;
+    bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | (s != NULL ? D3D11_BIND_SHADER_RESOURCE : 0);
+    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    bd.StructureByteStride = stride;
+    if (FAILED(dev->CreateBuffer(&bd, NULL, b)))
+    {
+        return 0;
+    }
+    return (s == NULL || SUCCEEDED(dev->CreateShaderResourceView(*b, NULL, s))) && SUCCEEDED(dev->CreateUnorderedAccessView(*b, NULL, u));
+}
+
+static void river3_rafts_free(void)
+{
+    for (int i = 0; i < 3; ++i)
+    {
+        gi_release((IUnknown**)&g_r3RaftCs[i]);
+    }
+    gi_release((IUnknown**)&g_r3RaftS);
+    gi_release((IUnknown**)&g_r3RaftU);
+    gi_release((IUnknown**)&g_r3Raft);
+    gi_release((IUnknown**)&g_r3RaftHeadU);
+    gi_release((IUnknown**)&g_r3RaftHead);
+    gi_release((IUnknown**)&g_r3RaftStatsU);
+    gi_release((IUnknown**)&g_r3RaftStats);
+    gi_release((IUnknown**)&g_r3RaftStatsRead);
+    gi_release((IUnknown**)&g_r3RaftBinsS);
+    gi_release((IUnknown**)&g_r3RaftBinsU);
+    gi_release((IUnknown**)&g_r3RaftBins);
+    gi_release((IUnknown**)&g_r3RaftFar.s);
+    gi_release((IUnknown**)&g_r3RaftFar.u);
+    gi_release((IUnknown**)&g_r3RaftFar.t);
+    gi_release((IUnknown**)&g_r3FoamSrc.s);
+    gi_release((IUnknown**)&g_r3FoamSrc.u);
+    gi_release((IUnknown**)&g_r3FoamSrc.t);
+}
+
+static int river3_rafts_on(void)
+{
+    return g_river3Rafts > 0.0f && g_r3RaftReady;
+}
+
+static int river3_rafts_ready(ID3D11Device* dev)
+{
+    if (g_river3Rafts <= 0.0f || g_r3RaftFailed || dev == NULL)
+    {
+        return 0;
+    }
+    if (g_r3RaftReady)
+    {
+        return 1;
+    }
+    int ok = 1;
+    for (int i = 0; i < 3 && ok; ++i)
+    {
+        g_r3RaftCs[i] = water_cs_entry(dev, "river_foamraft_cs.hlsl", NULL, kRiver3RaftEntry[i]);
+        ok = g_r3RaftCs[i] != NULL;
+    }
+    water_log_compiles("foam rafts");
+    ok = ok && river3_make_sbuf(dev, R3_RAFT_N * 2u, 16, &g_r3Raft, &g_r3RaftS, &g_r3RaftU) &&
+        river3_make_sbuf(dev, 4, 4, &g_r3RaftHead, NULL, &g_r3RaftHeadU) &&
+        river3_make_sbuf(dev, 4, 4, &g_r3RaftStats, NULL, &g_r3RaftStatsU) &&
+        river3_make_sbuf(dev, 2u + R3_RAFT_BIN_N * R3_RAFT_BIN_N * (1u + R3_RAFT_BIN_K), 4, &g_r3RaftBins, &g_r3RaftBinsS, &g_r3RaftBinsU) &&
+        river3_make_tex(dev, &g_r3RaftFar, DXGI_FORMAT_R32_UINT, 1, 1, NULL, 0, 512) &&
+        river3_make_tex(dev, &g_r3FoamSrc, DXGI_FORMAT_R32_FLOAT, 1, 1);
+    if (ok)
+    {
+        D3D11_BUFFER_DESC sd = {};
+        sd.ByteWidth = 16;
+        sd.Usage = D3D11_USAGE_STAGING;
+        sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ok = SUCCEEDED(dev->CreateBuffer(&sd, NULL, &g_r3RaftStatsRead));
+    }
+    if (!ok)
+    {
+        g_r3RaftFailed = 1;
+        river3_rafts_free();
+        log_core("mgsvcs_core: river foam rafts failed (off)");
+        return 0;
+    }
+    g_r3RaftReady = 1;
+    g_r3RaftWasOn = 0;
+    log_core("mgsvcs_core: river foam rafts ready (131072 rafts, 512 x 512 bins of 10 cm, far map 512 x 512 x 0.25 m)");
+    return 1;
+}
+
+// After the foam pass of a river frame (b2 the scene, b8 cRiverSim bound by river3_frame): emit, move, bins + far map.
+static void river3_rafts_pass(ID3D11DeviceContext* ctx)
+{
+    const UINT zeroU[4] = { 0, 0, 0, 0 };
+    if (!g_r3RaftWasOn)
+    {
+        // (re)started: no rafts, the ring from slot 0, no coverage
+        ctx->ClearUnorderedAccessViewUint(g_r3RaftU, zeroU);
+        ctx->ClearUnorderedAccessViewUint(g_r3RaftHeadU, zeroU);
+        ctx->ClearUnorderedAccessViewUint(g_r3RaftFar.u, zeroU);
+        g_r3RaftWasOn = 1;
+    }
+    double now = water_now();
+    if (g_r3RaftReadPending && (now - g_r3RaftReadT) > 0.3)
+    {
+        D3D11_MAPPED_SUBRESOURCE m = {};
+        if (SUCCEEDED(ctx->Map(g_r3RaftStatsRead, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)))
+        {
+            const UINT* v = (const UINT*)m.pData;
+            char line[200];
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: river foam rafts (5 s): alive %u, born this frame %u, bin slots dropped %u, "
+                "fullest bin %u (amount %.2f, fade %.0f s, size %.2f)", v[1], v[0], v[2], v[3], g_river3Rafts, g_river3RaftLife, g_river3RaftSize);
+            ctx->Unmap(g_r3RaftStatsRead, 0);
+            log_core(line);
+            g_r3RaftReadPending = 0;
+        }
+    }
+    ctx->ClearUnorderedAccessViewUint(g_r3RaftStatsU, zeroU);
+    ID3D11ShaderResourceView* n13[13] = {};
+    ID3D11UnorderedAccessView* n5[5] = {};
+    {
+        // emit: t2 geom, t6 flow, t10 foam source, t12 last frame's coverage; u0 rafts, u1 head, u2 stats
+        ID3D11ShaderResourceView* in[13] = { NULL, NULL, g_r3Geom.s, NULL, NULL, NULL, g_r3Flow.s, NULL, NULL, NULL, g_r3FoamSrc.s, NULL,
+            g_r3RaftFar.s };
+        ctx->CSSetShaderResources(0, 13, in);
+        ID3D11UnorderedAccessView* u[3] = { g_r3RaftU, g_r3RaftHeadU, g_r3RaftStatsU };
+        ctx->CSSetUnorderedAccessViews(0, 3, u, NULL);
+        ctx->CSSetShader(g_r3RaftCs[0], NULL, 0);
+        ctx->Dispatch(R3_N / 8, R3_N / 8, 1);
+        ctx->CSSetShaderResources(0, 13, n13);
+        ctx->CSSetUnorderedAccessViews(0, 5, n5, NULL);
+    }
+    {
+        // move: t2 geom, t6 flow; u0 rafts, u2 stats
+        ID3D11ShaderResourceView* in[7] = { NULL, NULL, g_r3Geom.s, NULL, NULL, NULL, g_r3Flow.s };
+        ctx->CSSetShaderResources(0, 7, in);
+        ID3D11UnorderedAccessView* u[3] = { g_r3RaftU, NULL, g_r3RaftStatsU };
+        ctx->CSSetUnorderedAccessViews(0, 3, u, NULL);
+        ctx->CSSetShader(g_r3RaftCs[1], NULL, 0);
+        ctx->Dispatch(R3_RAFT_N / 64u, 1, 1);
+        ctx->CSSetShaderResources(0, 13, n13);
+        ctx->CSSetUnorderedAccessViews(0, 5, n5, NULL);
+    }
+    ctx->ClearUnorderedAccessViewUint(g_r3RaftBinsU, zeroU);
+    ctx->ClearUnorderedAccessViewUint(g_r3RaftFar.u, zeroU);
+    {
+        // bins + far: t11 rafts; u2 stats, u3 bins, u4 far coverage
+        ctx->CSSetShaderResources(11, 1, &g_r3RaftS);
+        ID3D11UnorderedAccessView* u[5] = { NULL, NULL, g_r3RaftStatsU, g_r3RaftBinsU, g_r3RaftFar.u };
+        ctx->CSSetUnorderedAccessViews(0, 5, u, NULL);
+        ctx->CSSetShader(g_r3RaftCs[2], NULL, 0);
+        ctx->Dispatch(R3_RAFT_N / 64u, 1, 1);
+        ctx->CSSetShaderResources(0, 13, n13);
+        ctx->CSSetUnorderedAccessViews(0, 5, n5, NULL);
+    }
+    if (!g_r3RaftReadPending && (now - g_r3RaftLogT) > 5.0)
+    {
+        ctx->CopyResource(g_r3RaftStatsRead, g_r3RaftStats);
+        g_r3RaftReadPending = 1;
+        g_r3RaftReadT = now;
+        g_r3RaftLogT = now;
+    }
+}
+
+static void river3_rafts_bind_ps(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView** old3)
+{
+    ctx->PSGetShaderResources(23, 3, old3);
+    ID3D11ShaderResourceView* s[3] = { g_r3RaftS, g_r3RaftBinsS, g_r3RaftFar.s };   // t23 rafts, t24 bins, t25 far coverage
+    ctx->PSSetShaderResources(23, 3, s);
+}
+
+static void river3_rafts_unbind_ps(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView** old3)
+{
+    ctx->PSSetShaderResources(23, 3, old3);
+    for (int i = 0; i < 3; ++i)
+    {
+        gi_release((IUnknown**)&old3[i]);
+    }
 }

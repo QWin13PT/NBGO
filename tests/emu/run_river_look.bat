@@ -63,6 +63,15 @@ for %%v in (1 2 3 4) do (
   "%OUT%\water_emu.exe" %CAP% "%OUT%" >nul
 )
 set EMU_R3_R17=0.06,1,1,0
+REM travelling foam rafts (amendment 33) on the water, our look and Fox's
+set EMU_R3_RAFTS=6000
+set EMU_TAG=_lookfoam
+"%OUT%\water_emu.exe" %CAP% "%OUT%" >nul
+set EMU_PS_DEFS=%FOX%
+set EMU_R3_PANO=
+set EMU_TAG=_foxfoam
+"%OUT%\water_emu.exe" %CAP% "%OUT%" >nul
+set EMU_R3_RAFTS=
 python tests\emu\look_check.py "%OUT%" %CAP% 960 540 captures\results
 set ERR=%ERRORLEVEL%
 popd

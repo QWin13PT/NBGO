@@ -57,6 +57,10 @@
 #include "river_common.hlsli"
 #include "river_ripple_common.hlsli"
 #include "river_lace.hlsli"
+#if MGSVCS_RIVER_V3
+#define RAFT_SHADING
+#include "river_foamraft.hlsli"   // travelling foam (ADR-0037 amendment 33): t23 rafts, t24 bins, t25 far coverage
+#endif
 #include "voxel_water.hlsli"   // lighting session (ADR-0039): voxel reflections behind the SSR
 #include "water_reflect.hlsli" // the reflection chain shared with the sea (MGSVCS_R3_CHAIN): SSR -> voxel world -> real sky
 
@@ -295,6 +299,7 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
     float2 dUdx = ddx(uv0);
     float2 dUdy = ddy(uv0);
     float2 xzw = i.world.xz;
+    float fwR = max(fwidth(xzw.x), fwidth(xzw.y));                           // pixel footprint on the water (m)
     float3 eyeW = FoxEye();
     float winFade = saturate((60.0 - max(abs(xzw.x - eyeW.x), abs(xzw.y - eyeW.z))) / 8.0);
     float2 wuv = xzw / (RN * r0.x);                                          // toroidal world uv (128 m)
@@ -893,7 +898,9 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
     float zb1 = saturate(db * (min(sceneZ.y * 1.05, sceneZ.x) - viewZ));
     float b1 = 1.0 - pow(1.0 - zb1, 3.0);
     oSub = float4(fogged * (b1 * alpha), b1 * alpha);
+    float4 outC = float4(fogged * a0, a0);
 #if MGSVCS_RIVER_V3
+    float edgeC = saturate(max(sceneZ.x - viewZ, 0.0) * 25.0);   // foam fades in the last few cm before what stands in the water
     if (r6.w > 0.0 && (r9.x < 0.5 || MGSVCS_RIVER_MODEL))   // the model shader has no whitewater material: always the drawn foam
     {
         // fallback when Fox's whitewater is not used: foam lace and streaks over the water, lit like the water; foam sits right at the contact line, so only a few cm of fade
@@ -917,13 +924,29 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
             float3 Nf = normalize(i.tbn2);
             float3 foamCol = (ambient + shadow * saturate(dot(Nf, L)) * sunColor) * 0.85;
             float3 foamEnc = WFoxGammaEncode(saturate(fog.rgb + fog.a * foamCol));
-            float4 o = float4(fogged * a0, a0);
-            return float4(foamEnc * fa + o.rgb * (1.0 - fa), fa + o.a * (1.0 - fa));
+            outC = float4(foamEnc * fa + outC.rgb * (1.0 - fa), fa + outC.a * (1.0 - fa));
+        }
+    }
+    if (r18.y > 0.0 && winFade > 0.0)
+    {
+        // the travelling foam (ADR-0037 amendment 33): bubble rafts carried by the current, over the water and the churn at the rocks;
+        // lit like the lace (Fox's sun x its shadow, sky light), wrapped (foam scatters light through itself), the bubbles' pinpoints of
+        // sun only where the real sun shadow is lit
+        float3 Hs = normalize(L - E);
+        float farLace = max(abs(xzw.x - eyeW.x), abs(xzw.y - eyeW.z)) > 17.0 ? OvFlowLace(xzw, solved.xy, r4.w, fwR) : 0.5;
+        RaftFoam rf = RaftFoamAt(xzw, fwR, eyeW.xz, Hs, r18.z, farLace);
+        float ra = rf.a * edgeC * winFade;
+        if (ra > 0.003)
+        {
+            float wrapNL = saturate((dot(rf.n, L) + 0.3) / 1.3);
+            float3 rc = rf.albedo * (ambient + shadow * wrapNL * sunColor) * 0.85 + rf.spark * shadowTerm * sunColor;
+            float3 enc = WFoxGammaEncode(saturate(fog.rgb + fog.a * rc));
+            outC = float4(enc * ra + outC.rgb * (1.0 - ra), ra + outC.a * (1.0 - ra));
         }
     }
 #endif
 #if MGSVCS_R3_SSR_DEBUG
     return float4(ssrDbg, 1.0);   // r: screen-space reflection found something, g: weight of the added reflection, b: Fox's reflection rate
 #endif
-    return float4(fogged * a0, a0);
+    return outC;
 }
