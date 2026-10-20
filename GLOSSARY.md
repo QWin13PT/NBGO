@@ -708,3 +708,19 @@ the strip of the screen that the ray-traced light has not reached yet after a fa
 ("boils"); cloud banks tens of km wide; towers in the densest parts; a mid-level sheet (altocumulus / altostratus) set per
 weather; cumulus that builds through the afternoon; clouds that arrive before rain and leave after it; rain and fog decks
 without holes.
+
+## Height from normals (normal integration, Frankot-Chellappa)
+
+Rebuilding a bump map from a normal map. Each normal says how steep the surface is at that texel; adding the slopes up gives the height. An FFT does it for a whole repeating texture at once. Normals that no real surface could have (painted or noisy ones) leave a "residual": how much of the slopes no height explains, 0 = a perfect height, about 0.7 = noise.
+
+## Ground relief (carve-only displacement)
+
+Moving the ground's own triangles (after tessellation splits them small) by a height read from a texture, so bumps are real geometry: they hide what is behind them, cast contact shadows and change the outline against the sky. "Carve only" means the ground is only pushed down, never up: things Fox placed on the flat ground (roads painted on top of it, grass roots, feet) are never buried, at the price of floating a centimetre or two over a dip.
+
+## Fractional tessellation (fractional_odd)
+
+A way of splitting triangles where the number of pieces can be 3.4 instead of only 3 or 4: the new points slide smoothly as the camera moves instead of jumping in when a whole step is reached. Used where the split depends on distance, so walking forward does not make the ground "pop".
+
+## View culling (of patches)
+
+Skipping geometry that cannot be on screen. Fox draws whole 64 m terrain patches, including the parts behind the camera; our hull shader checks each triangle against the edges of the view and gives the ones fully outside zero pieces, so the extra relief triangles are only made where they can be seen.

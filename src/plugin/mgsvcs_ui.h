@@ -551,6 +551,19 @@ static UiRow g_uiWorldRows[] = {
         },
         NULL, NULL, NULL, 1, NULL,
         [](void) -> int { return g_groundOn ? 1 : 0; }, 24.0f },
+    // ADR-0054 (2026-10-20, NOW TESTING): off by default, the ENHANCED preset leaves it alone (one new layer at a time)
+    { NULL, "Ground relief",
+        "Real bumps in the ground near you: sand ripples, ruts, stones and rock plates, rebuilt from the shapes the "
+        "ground's own textures already describe. The ground is only pressed down, so roads and everything standing on it "
+        "stay as they are. Works with footprints off.", "medium",
+        kUiOffOn, 2, -1,
+        [](void) -> int { return ground_armed() && !g_gTessFailed && !g_gReliefFailed; },
+        [](void) -> int { return g_gRelief ? 1 : 0; },
+        [](int v) {
+            g_gRelief = v ? 1 : 0;
+            ini_set_int("ground", "relief", g_gRelief);
+        },
+        NULL, NULL, NULL, 0, NULL, NULL, 0.0f },
 };
 
 static UiPage g_uiPages[] = {

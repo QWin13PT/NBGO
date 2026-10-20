@@ -4,6 +4,35 @@ Architecture Decision Records. Newest first.
 
 ---
 
+## ADR-0054 — Ground relief: real bumps on the terrain from Fox's own normal maps, carved down on the footprint tessellation path
+
+**Status:** accepted, built 2026-10-20 (human: "This won't impact lighting, we can work on it... let's try it"); off by default (`[ground] relief = 0`), UNVERIFIED in game. (ADR-0053 is reserved by the world-state proposal in `analysis/world_state_research.md`.)
+**Date:** 2026-10-20
+**Phase:** world extras, beside ADR-0043 (footprints)
+
+### Context
+
+FINDINGS "Ground relief from the terrain textures" (2026-10-19): Fox's terrain has no height texture (the normal atlas uses A and G only; the other channels are constant). A height rebuilt from the normals by FFT integration is physically right on the sand-ripple layers (29 cm apart, 2 cm high); with the slopes clamped at 2 (63 deg: compressed normals lying flat made 1-2 m spikes) every layer comes out between sigma 0.56 cm (sand) and 3.4 cm (rock slabs). One texture repeat is 4 m (Afghanistan, `m_materials[2]` = 2048). Since ADR-0043 amendment 4 every terrain draw near the camera (depth pre-pass, colour pass, sun shadow) already goes through our VS + HS + DS (`[ground] tessellation = 1` by default since 2026-10-17). Fox's road decals (`NewTerrain_Decal`, reversed Z GreaterEqual, depth write on, no bias) sit on the same flat heightmap.
+
+### Decision
+
+1. **Height build on the GPU, in memory only** (`ground_relief_cs.hlsl`, nothing written to disk, no game file touched): when the plugin first sees Fox's normal atlas (terrain PS t1) it rebuilds one layer per frame: slopes (gx = -nx/nz, gy = +ny/nz, |g| <= `relief_slope_max`) -> DFT (exact for the 480-texel period of a tile, no power of two needed) -> integration with a high-pass (wavelengths above `relief_cutoff` x repeat removed: 1 m) -> inverse -> **carve**: h' = smooth-min(h - `relief_top` x sigma, 0). Result: an R16_FLOAT array (one slice per atlas layer) with mips, in texels. A new atlas (other map, texture setting) rebuilds it.
+2. **Carve only (h' <= 0).** The ground only goes down: road decals (flat heightmap, GreaterEqual) always draw and keep roads flat in depth; nothing Fox placed on the ground (grass roots, props, feet on the collision ground) is buried. Cost: things can float up to the trough depth (about 1-3 cm on sand and dirt).
+3. **Displacement in our domain shader**: Fox's two strongest layers and weights at the vertex (replica of `NSelectMaterials`, as amendment 5's contact pass), heights blended like Fox blends albedo, x per-map per-layer gain (`relief_afgh` / `relief_mafr`, default 1 = the normals' own amplitude) x `relief_strength`, clamped to `relief_max`, faded out between `relief_near` and `relief_far` from the camera, along world up. All three passes use the same code (`precise`), so the colour pass still finds the pre-pass depth (EQUAL).
+4. **Tessellation by distance**: edge factor = edge length / max(`relief_edge`, distance x `relief_edge_per_m`) inside `relief_far`, max with the print factor; partitioning changed from integer to fractional_odd (no popping as the camera moves); patches outside the current pass's view (with the carve depth as margin) get factor 0 (culled) - Fox draws the whole 64 m near patch.
+5. **Latch**: relief live for a frame only when the tessellation stages are live, the atlas is rebuilt and Fox's terrain tables / constants are captured; latched at the camera-velocity draw like the tessellation switch. Works with footprints switched off (relief-only frame: prints off, same latch). Needs Fox's Motion Blur on (same hook).
+6. Toggles: `[ground] relief` (default 0, NOW TESTING row in the developer tools), the parameters above, debug view none (the displaced depth shows in every depth-based effect).
+
+### Verification
+
+Offline: (1) `tests/emu/run_relief_emu.bat` runs the build CS on the exported atlas and compares every layer with the numpy reference (`tools/relief_reference.py`, same maths); (2) `tests/emu/run_terrain_tess_emu.bat` test C on exported terrain patches of `phase2a_field_exhigh`: relief on -> carve only (never nearer than Fox's ground), zero holes for the EQUAL colour pass, relief off = Fox's depth (test A), triangle counts. In game: log line `ground relief built` (layers, ms) and `ground relief live`; human A/B on sand, dirt and rock, roads still drawn, no holes / flicker, frame time.
+
+### Rejected
+
+Parallax occlusion mapping now (needs our own copy of Fox's terrain pixel shader; breaks down at the low grazing view of third person; can come later for pebbles under ~3 cm). Height from albedo brightness (flat on the ripple layers, which have one colour). Mean-centred bumps (hide road decals where the ground rises). A CPU FFT (BC3 read-back and decode, worker thread; the GPU DFT is < 1 ms per layer).
+
+---
+
 ## ADR-0052 — Strand hair in game: lit strands written into Fox's light buffers right before its lighting combine
 
 **Status:** archived 2026-10-17 (amendment 2), with ADR-0048 / 0049: [hair] enable = 0, developer tools > Hair (archived) only. Built 2026-10-16 (human: "go, do the in-game version").

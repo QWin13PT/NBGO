@@ -27,6 +27,8 @@ static void ground_rel(T*& p)
     }
 }
 
+#include "mgsvcs_ground_relief.h"   // ADR-0054: the relief build chain (shared with tests/emu/relief_emu.cpp)
+
 
 // ---- settings ([ground])
 static int g_groundEnable = 1;        // arms the hooks (restart); the menu switch below turns the effect on / off live
@@ -84,6 +86,23 @@ static float g_gLiePress = 0.6f;      // [ground] body_press: fraction of a foot
 static int g_gUnder = 0;              // [ground] contact_from_below
 #define GROUND_UNDER_N 1024           // texels per side (one contact cell each: 25.6 m round the camera)
 #define GROUND_UNDER_RANGE 60.0f      // m of height covered, centred on the eye (ground_prints.hlsl kUnderRange)
+// Ground relief (ADR-0054): real bumps carved into the terrain near the camera, from a height rebuilt from Fox's own
+// normal atlas (mgsvcs_ground_relief.h, one layer per frame when an atlas is first seen), on the tessellation path of
+// amendment 4. Works with footprints switched off. Off by default (one new layer at a time).
+static int g_gRelief = 0;                 // [ground] relief
+static float g_gReliefStrength = 1.0f;    // relief_strength: 1 = the amplitude Fox's normals describe
+static float g_gReliefNear = 10.0f;       // relief_near (m): full depth up to here
+static float g_gReliefFar = 25.0f;        // relief_far (m): gone (Fox's flat triangles) from here
+static float g_gReliefEdge = 0.03f;       // relief_edge (m): finest triangle edge, near the camera
+static float g_gReliefEdgePerM = 0.006f;  // relief_edge_per_m: edge length per metre of distance farther out
+static float g_gReliefMax = 0.10f;        // relief_max (m): deepest carve
+static float g_gReliefSlope = 2.0f;       // relief_slope_max: steepest normal slope kept (compressed normals lying flat spike)
+static float g_gReliefCutoff = 0.25f;     // relief_cutoff: wavelengths above this x the 4 m repeat are removed (drift)
+static float g_gReliefTop = 2.0f;         // relief_top: heights above top x sigma are the flat top (carve only)
+static float g_gReliefSoft = 0.5f;        // relief_soft: rounding of that top (sigma)
+static float g_gReliefAfgh[16] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0 };   // gain per atlas layer
+static float g_gReliefMafr[16] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0 };   // (labels: g_gLayerAfgh / Mafr)
+static int g_gReliefDebug = 0;            // relief_debug: 1 = no view culling of patches (diagnosis)
 
 // ---- Fox shaders we key on
 static const uint64_t kGroundCamVelPs = 0x6c3754e98c3381c0ull;               // MotionBlurCameraVelocity_ps
@@ -176,6 +195,27 @@ static int g_gTessFailed = 0;
 static volatile LONG g_gTessLive = 0;      // latched once a frame at the camera-velocity draw: the next frame's depth
                                           // pre-pass and colour pass must both take our path or both Fox's (EQUAL test)
 static volatile LONG g_gTessDraws = 0;     // terrain draws routed through our stages (log)
+// ground relief (ADR-0054)
+struct GroundReliefParams   // cRelief (b11) in ground_terrain_vs.hlsl: keep in step
+{
+    float rl0[4];        // eye xyz, live
+    float rl1[4];        // near, far, finest edge, edge per metre
+    float rl2[4];        // strength, relief texels per period, deepest carve, debug
+    float afgh[16], mafr[16];
+};
+static ID3D11ShaderResourceView* g_gReliefAtlas = NULL;   // Fox's terrain normal atlas (PS t1), refreshed at terrain draws
+static ID3D11ShaderResourceView* g_gReliefFrom = NULL;    // the atlas the relief array holds (compare only: the reference
+                                                         // above keeps it alive while it is the current one)
+static ReliefGpu g_gReliefGpu = {};
+static ID3D11Buffer* g_gReliefCb = NULL;
+static UINT g_gReliefLayer = 0;            // next layer to build; RELIEF_BUILT_LAYERS + 1 = built
+static float g_gReliefBuiltWith[4] = {};   // slope max, cutoff, top, soft of the array (a change rebuilds it)
+static int g_gReliefReady = 0;             // shaders + constant buffer
+static int g_gReliefFailed = 0;
+static double g_gReliefT0 = 0.0;
+static ID3D11Buffer* g_gReliefStats = NULL;   // staging copy of the sigmas for the log, read a few frames later
+static int g_gReliefStatsWait = 0;
+static volatile LONG g_gReliefLive = 0;      // the relief was live in the last latched frame (log / menu)
 static const uint64_t kGroundGrassVs = 0x1bd79dceb3e4db32ull;   // fox3ddf_fast_wave2_clone_vs (instanced grass)
 static ID3D11VertexShader* g_gFoxGrassVs[GROUND_TVS_SLOTS] = {};
 static ID3D11VertexShader* g_gGrassVs = NULL;   // ground_grass_vs.hlsl with GRASS_BEND
@@ -206,6 +246,34 @@ static void ground_ini_line(const char* line, const char* val)
 {
     float f = (float)atof(val);
     int i = atoi(val);
+    if (strstr(line, "relief"))   // ADR-0054 (first: the generic keys below would match parts of these)
+    {
+        if (strstr(line, "relief_strength")) g_gReliefStrength = f;
+        else if (strstr(line, "relief_near")) g_gReliefNear = f;
+        else if (strstr(line, "relief_far")) g_gReliefFar = f;
+        else if (strstr(line, "relief_edge_per_m")) g_gReliefEdgePerM = f;
+        else if (strstr(line, "relief_edge")) g_gReliefEdge = f;
+        else if (strstr(line, "relief_max")) g_gReliefMax = f;
+        else if (strstr(line, "relief_slope_max")) g_gReliefSlope = f;
+        else if (strstr(line, "relief_cutoff")) g_gReliefCutoff = f;
+        else if (strstr(line, "relief_top")) g_gReliefTop = f;
+        else if (strstr(line, "relief_soft")) g_gReliefSoft = f;
+        else if (strstr(line, "relief_debug")) g_gReliefDebug = i;
+        else if (strstr(line, "relief_afgh") || strstr(line, "relief_mafr"))
+        {
+            float* dst = strstr(line, "relief_afgh") ? g_gReliefAfgh : g_gReliefMafr;
+            const char* q = val;
+            for (int k = 0; k < 16 && *q; ++k)
+            {
+                while (*q == ' ' || *q == ',' || *q == '\t') ++q;
+                if (*q == 0 || *q == '\n' || *q == '\r') break;
+                dst[k] = (float)atof(q);
+                while (*q && *q != ',') ++q;
+            }
+        }
+        else g_gRelief = i != 0;
+        return;
+    }
     if (strstr(line, "enable")) g_groundEnable = i != 0;
     else if (strstr(line, "footprints")) g_groundOn = i != 0;
     else if (strstr(line, "cell_size")) g_gCell = f;
@@ -335,9 +403,24 @@ static void ground_note_gbuffer(ID3D11DeviceContext* ctx)
         return;
     }
     InterlockedIncrement(&g_gGbufDraws);
-    // terrain tables for the layer lookup (amendment 5): the four PS textures, refreshed when they change; the
-    // constants copied on the GPU (identical for every patch of a map, FINDINGS "Terrain layers")
-    if (g_gLayers && g_gTerrPsCb != NULL && g_gTerrVsCb != NULL)
+    // relief (ADR-0054): Fox's terrain normal atlas (PS t1), the source of the height build
+    if (g_gRelief)
+    {
+        ID3D11ShaderResourceView* nrm = NULL;
+        ctx->PSGetShaderResources(1, 1, &nrm);
+        if (nrm != NULL && nrm != g_gReliefAtlas)
+        {
+            AcquireSRWLockExclusive(&g_groundLock);
+            ground_rel(g_gReliefAtlas);
+            g_gReliefAtlas = nrm;
+            nrm = NULL;   // reference moves to the global
+            ReleaseSRWLockExclusive(&g_groundLock);
+        }
+        ground_rel(nrm);
+    }
+    // terrain tables for the layer lookup (amendment 5) and the relief's layer blend: the four PS textures, refreshed
+    // when they change; the constants copied on the GPU (identical for every patch of a map, FINDINGS "Terrain layers")
+    if ((g_gLayers || g_gRelief) && g_gTerrPsCb != NULL && g_gTerrVsCb != NULL)
     {
         ID3D11ShaderResourceView* t[5] = {};
         ctx->PSGetShaderResources(4, 5, t);   // t4 .. t8
@@ -651,6 +734,153 @@ static int ground_tess_prepare(ID3D11Device* dev)
     return g_gTessReady;
 }
 
+// ---------------------------------------------------------------- ground relief (ADR-0054)
+// The five build shaders and the relief constant buffer, at the first frame the switch is on.
+static int ground_relief_prepare(ID3D11Device* dev)
+{
+    if (g_gReliefReady || g_gReliefFailed)
+    {
+        return g_gReliefReady;
+    }
+    double t0 = water_now();
+    int ok = 1;
+    for (int i = 0; i < RELIEF_CS_COUNT && ok; ++i)
+    {
+        ID3DBlob* b = water_compile_entry("ground_relief_cs.hlsl", "cs_5_0", NULL, kReliefEntries[i]);
+        g_inCreateMagenta = 1;
+        if (b != NULL) dev->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), NULL, &g_gReliefGpu.cs[i]);
+        g_inCreateMagenta = 0;
+        if (b != NULL) b->Release();
+        ok = g_gReliefGpu.cs[i] != NULL;
+    }
+    if (ok)
+    {
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = sizeof(GroundReliefParams);
+        bd.Usage = D3D11_USAGE_DEFAULT;
+        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        ok = SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_gReliefCb));
+    }
+    char line[160];
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ground relief shaders %s in %.0f ms", ok ? "ready" : "FAILED (relief stays off)",
+        (water_now() - t0) * 1000.0);
+    log_core(line);
+    water_log_compiles("ground relief");
+    if (ok) g_gReliefReady = 1;
+    else g_gReliefFailed = 1;
+    return g_gReliefReady;
+}
+
+static int ground_relief_built(void)
+{
+    return g_gReliefReady && g_gReliefFrom != NULL && g_gReliefFrom == g_gReliefAtlas && g_gReliefLayer > RELIEF_BUILT_LAYERS;
+}
+
+// One step of the build per footprint frame (inside ground_save / ground_restore: CS slots 0..2 are the saved ones; b0
+// is put back by relief_build_layer): a new atlas (map, texture setting) or new build parameters start over; then one
+// layer per frame (~2 ms on an RTX 4060 Laptop, tests/emu/run_relief_emu.bat), then the mips; the sigmas go to the log.
+static void ground_relief_step(ID3D11DeviceContext* ctx, ID3D11Device* dev)
+{
+    AcquireSRWLockShared(&g_groundLock);
+    ID3D11ShaderResourceView* atlas = g_gReliefAtlas;
+    if (atlas != NULL) atlas->AddRef();
+    ReleaseSRWLockShared(&g_groundLock);
+    if (atlas == NULL)
+    {
+        return;
+    }
+    const float with[4] = { g_gReliefSlope, g_gReliefCutoff, g_gReliefTop, g_gReliefSoft };
+    if (atlas != g_gReliefFrom || memcmp(with, g_gReliefBuiltWith, sizeof(with)) != 0)
+    {
+        ID3D11Resource* res = NULL;
+        atlas->GetResource(&res);
+        D3D11_TEXTURE2D_DESC td = {};
+        if (res != NULL) static_cast<ID3D11Texture2D*>(res)->GetDesc(&td);
+        ground_rel(res);
+        int ok = 1;
+        if (g_gReliefGpu.atlasW != td.Width || g_gReliefGpu.tex == NULL)
+        {
+            ok = relief_create(dev, g_gReliefGpu, td.Width, td.Height);
+        }
+        char line[200];
+        if (ok)
+        {
+            relief_clear(ctx, g_gReliefGpu);
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ground relief building from Fox's normal atlas %ux%u (period %u "
+                "texels, decim %u)", td.Width, td.Height, g_gReliefGpu.n, g_gReliefGpu.decim);
+        }
+        else
+        {
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ground relief: atlas %ux%u (format %d) not the 4 x 4 layout, "
+                "relief stays off", td.Width, td.Height, (int)td.Format);
+        }
+        log_core(line);
+        g_gReliefFrom = atlas;
+        memcpy(g_gReliefBuiltWith, with, sizeof(with));
+        g_gReliefLayer = ok ? 0 : RELIEF_BUILT_LAYERS + 1000;   // a bad atlas: never built (live stays off)
+        g_gReliefT0 = water_now();
+    }
+    if (g_gReliefLayer < RELIEF_BUILT_LAYERS)
+    {
+        ReliefParams rp = { g_gReliefSlope, g_gReliefCutoff, g_gReliefTop, g_gReliefSoft };
+        relief_build_layer(ctx, g_gReliefGpu, atlas, g_gReliefLayer, rp);
+        ++g_gReliefLayer;
+    }
+    else if (g_gReliefLayer == RELIEF_BUILT_LAYERS)
+    {
+        relief_finish(ctx, g_gReliefGpu);
+        ++g_gReliefLayer;
+        if (g_gReliefStats == NULL)
+        {
+            D3D11_BUFFER_DESC bd = {};
+            bd.ByteWidth = (RELIEF_MAXN + RELIEF_LAYERS) * 4;
+            bd.Usage = D3D11_USAGE_STAGING;
+            bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            dev->CreateBuffer(&bd, NULL, &g_gReliefStats);
+        }
+        if (g_gReliefStats != NULL)
+        {
+            ctx->CopyResource(g_gReliefStats, g_gReliefGpu.part);
+            g_gReliefStatsWait = 4;
+        }
+        char line[160];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ground relief built (%d layers over %.2f s)", RELIEF_BUILT_LAYERS,
+            water_now() - g_gReliefT0);
+        log_core(line);
+    }
+    else if (g_gReliefStatsWait > 0 && --g_gReliefStatsWait == 0 && g_gReliefStats != NULL)
+    {
+        D3D11_MAPPED_SUBRESOURCE m = {};
+        if (SUCCEEDED(ctx->Map(g_gReliefStats, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)))
+        {
+            const float* s = (const float*)m.pData + RELIEF_MAXN;
+            char line[400];
+            int n = _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ground relief sigma per layer (texels of %u per repeat):",
+                g_gReliefGpu.n);
+            for (int k = 0; k < RELIEF_BUILT_LAYERS && n > 0 && n < (int)sizeof(line) - 8; ++k)
+            {
+                n += _snprintf_s(line + n, sizeof(line) - n, _TRUNCATE, " %.2f", s[k]);
+            }
+            ctx->Unmap(g_gReliefStats, 0);
+            log_core(line);
+        }
+        else
+        {
+            g_gReliefStatsWait = 2;   // not ready yet: try again
+        }
+    }
+    atlas->Release();
+}
+
+// After Fox's references were dropped (ACC idle): the array stays, but the atlas must be seen again before it is used.
+static void ground_relief_forget_atlas(void)
+{
+    AcquireSRWLockExclusive(&g_groundLock);
+    ground_rel(g_gReliefAtlas);
+    ReleaseSRWLockExclusive(&g_groundLock);
+    g_gReliefFrom = NULL;
+}
+
 static int ground_is_grass(ID3D11VertexShader* vs)
 {
     for (int i = 0; vs != NULL && i < GROUND_TVS_SLOTS && g_gFoxGrassVs[i] != NULL; ++i)
@@ -767,11 +997,16 @@ static int ground_terrain_draw(ID3D11DeviceContext* ctx, void* fn, int instanced
     c1->HSGetConstantBuffers1(12, 1, &oHsCb[3], &hF[3], &hN[3]);
     c1->DSGetConstantBuffers1(12, 1, &oDsCb[3], &dF[3], &dN[3]);
     ID3D11ShaderResourceView* oHsSrv = NULL;
-    ID3D11ShaderResourceView* oDsSrv[2] = {};
-    ID3D11SamplerState* oDsSmp = NULL;
+    ID3D11ShaderResourceView* oDsSrv[7] = {};
+    ID3D11SamplerState* oDsSmp[2] = {};
     ctx->HSGetShaderResources(6, 1, &oHsSrv);
-    ctx->DSGetShaderResources(5, 2, oDsSrv);
-    ctx->DSGetSamplers(0, 1, &oDsSmp);
+    ctx->DSGetShaderResources(5, 7, oDsSrv);   // t5 t6 prints, t7..t11 relief (ADR-0054)
+    ctx->DSGetSamplers(0, 2, oDsSmp);
+    // relief: cRelief b11 on HS + DS, the terrain PS constants copy b3 on DS (plain buffers of ours: no ranges)
+    ID3D11Buffer* oRl[3] = {};
+    ctx->HSGetConstantBuffers(11, 1, &oRl[0]);
+    ctx->DSGetConstantBuffers(11, 1, &oRl[1]);
+    ctx->DSGetConstantBuffers(3, 1, &oRl[2]);
 
     for (int k = 0; k < 3; ++k)
     {
@@ -784,9 +1019,23 @@ static int ground_terrain_draw(ID3D11DeviceContext* ctx, void* fn, int instanced
     ctx->HSSetConstantBuffers(12, 1, &g_gCb);
     ctx->DSSetConstantBuffers(12, 1, &g_gCb);
     ctx->HSSetShaderResources(6, 1, &g_gTiles.s);
-    ID3D11ShaderResourceView* dsSrv[2] = { g_gPrintF.s, g_gTiles.s };
-    ctx->DSSetShaderResources(5, 2, dsSrv);
-    ctx->DSSetSamplers(0, 1, &g_gSmp[0]);
+    // relief (ADR-0054): its constants carry the live flag (0 = the stages ignore everything below)
+    ID3D11ShaderResourceView* dsSrv[7] = { g_gPrintF.s, g_gTiles.s, NULL, NULL, NULL, NULL, NULL };
+    AcquireSRWLockShared(&g_groundLock);
+    for (int k = 0; k < 4; ++k)
+    {
+        dsSrv[2 + k] = g_gTerrSrv[k];
+        if (dsSrv[2 + k] != NULL) dsSrv[2 + k]->AddRef();
+    }
+    ReleaseSRWLockShared(&g_groundLock);
+    dsSrv[6] = g_gReliefGpu.texS;
+    ctx->DSSetShaderResources(5, 7, dsSrv);
+    for (int k = 2; k < 6; ++k) ground_rel(dsSrv[k]);
+    ID3D11SamplerState* dsSmp[2] = { g_gSmp[0], g_gSmp[2] };   // linear wrap, point wrap
+    ctx->DSSetSamplers(0, 2, dsSmp);
+    ctx->HSSetConstantBuffers(11, 1, &g_gReliefCb);
+    ctx->DSSetConstantBuffers(11, 1, &g_gReliefCb);
+    ctx->DSSetConstantBuffers(3, 1, &g_gTerrPsCb);
     ctx->VSSetShader(g_gTessVs[v], NULL, 0);
     ctx->HSSetShader(g_gTessHs[v], NULL, 0);
     ctx->DSSetShader(g_gTessDs[v], NULL, 0);
@@ -818,12 +1067,16 @@ static int ground_terrain_draw(ID3D11DeviceContext* ctx, void* fn, int instanced
         ground_rel(oDsCb[k]);
     }
     ctx->HSSetShaderResources(6, 1, &oHsSrv);
-    ctx->DSSetShaderResources(5, 2, oDsSrv);
-    ctx->DSSetSamplers(0, 1, &oDsSmp);
+    ctx->DSSetShaderResources(5, 7, oDsSrv);
+    ctx->DSSetSamplers(0, 2, oDsSmp);
+    ctx->HSSetConstantBuffers(11, 1, &oRl[0]);
+    ctx->DSSetConstantBuffers(11, 1, &oRl[1]);
+    ctx->DSSetConstantBuffers(3, 1, &oRl[2]);
     ground_rel(oHsSrv);
-    ground_rel(oDsSrv[0]);
-    ground_rel(oDsSrv[1]);
-    ground_rel(oDsSmp);
+    for (int k = 0; k < 7; ++k) ground_rel(oDsSrv[k]);
+    ground_rel(oDsSmp[0]);
+    ground_rel(oDsSmp[1]);
+    for (int k = 0; k < 3; ++k) ground_rel(oRl[k]);
     for (int k = 0; k < 3; ++k) ground_rel(vcb[k]);
     ground_rel(foxVs);
     c1->Release();
@@ -1356,6 +1609,7 @@ static void ground_release_fox_refs(void)
     for (int i = 0; i < 3; ++i) ground_rel(g_gRtv[i]);
     for (int i = 0; i < 4; ++i) ground_rel(g_gTerrSrv[i]);
     ReleaseSRWLockExclusive(&g_groundLock);
+    ground_relief_forget_atlas();
     InterlockedExchange(&g_gTerrSeen, 0);
     ground_rel(g_gDepthS);
     ground_rel(g_gStencilS);
@@ -1387,15 +1641,25 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
     }
     // idle: switched off in the menu, or the camera is up in the ACC (amendment 3). Eye = cPSScene r[80..82], the
     // same source the DLAA camera-cut check uses; unknown eye = not idle.
-    int idle = !g_groundOn;
+    // Relief (ADR-0054) keeps the frame running with footprints switched off (prints off, relief only).
+    int idle = !g_groundOn && !g_gRelief;
     float eyeY = 0.0f;
-    if (!idle && g_gIdleAbove > 0.0f && scene != NULL && sFirst == 0)
+    float eye[3] = { 0.0f, 0.0f, 0.0f };
+    int eyeOk = 0;
+    if (scene != NULL && sFirst == 0)
     {
         float r[kSceneCbBytes / 4];
         if (load_scene_upload(ctx, scene, r) || load_scene_upload_any(scene, r))
         {
+            eye[0] = r[80];
+            eye[1] = r[81];
+            eye[2] = r[82];
+            eyeOk = 1;
             eyeY = r[81];
-            idle = eyeY > g_gIdleAbove;
+            if (!idle && g_gIdleAbove > 0.0f)
+            {
+                idle = eyeY > g_gIdleAbove;
+            }
         }
     }
     if (idle != g_gIdle)
@@ -1407,7 +1671,7 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
         g_gIdle = idle;
         char line[160];
         sprintf_s(line, sizeof(line), idle ? "mgsvcs_core: ground idle (%s, eye y %.0f m): Fox's targets released"
-            : "mgsvcs_core: ground active again (%s, eye y %.0f m)", g_groundOn ? "camera height" : "switched off", eyeY);
+            : "mgsvcs_core: ground active again (%s, eye y %.0f m)", (g_groundOn || g_gRelief) ? "camera height" : "switched off", eyeY);
         log_core(line);
     }
     if (idle)
@@ -1520,6 +1784,7 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
         GroundSaved saved;
         ground_save(ctx, saved);
         ctx->OMSetRenderTargets(0, NULL, NULL);   // the depth is read below
+        const int prints = g_groundOn;             // footprints on; else this frame only serves the relief (ADR-0054)
 
         GroundParams p = {};
         p.g0[0] = g_gCell; p.g0[1] = g_gRange; p.g0[2] = dt; p.g0[3] = (float)frame;
@@ -1530,13 +1795,45 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
         p.g5[0] = g_gSoftRoad;
         p.g5[1] = (roads > 0 && g_gRoadSrv != NULL) ? 1.0f : 0.0f;   // the road mask was drawn this frame
         // real depth (amendment 4): stages ready + the switch on -> the next frame's terrain goes through them
-        if (g_gTess && ground_tess_prepare(dev) && g_gPrintF.s != NULL && g_gTiles.s != NULL)
+        if (prints && g_gTess && ground_tess_prepare(dev) && g_gPrintF.s != NULL && g_gTiles.s != NULL)
         {
             nextLive = 1;
             p.g2[3] = 0.0f;   // the geometry has the depth now: no parallax march in the decal
         }
-        p.g5[2] = nextLive ? 1.0f : 0.0f;
+        p.g5[2] = nextLive ? 1.0f : 0.0f;   // prints in the domain shader
         p.g5[3] = g_gTessEdge;
+        // ground relief (ADR-0054): one build step per frame, then live on the same stages (also without prints)
+        int reliefLive = 0;
+        if (g_gRelief && eyeOk && ground_tess_prepare(dev) && ground_relief_prepare(dev) && g_gPrintF.s != NULL &&
+            g_gTiles.s != NULL)
+        {
+            ground_relief_step(ctx, dev);
+            AcquireSRWLockShared(&g_groundLock);
+            int tables = g_gTerrSeen && g_gTerrSrv[0] != NULL && g_gTerrSrv[1] != NULL && g_gTerrSrv[2] != NULL &&
+                g_gTerrSrv[3] != NULL;
+            ReleaseSRWLockShared(&g_groundLock);
+            reliefLive = tables && ground_relief_built();
+        }
+        if (g_gReliefCb != NULL)
+        {
+            GroundReliefParams rp = {};
+            rp.rl0[0] = eye[0]; rp.rl0[1] = eye[1]; rp.rl0[2] = eye[2]; rp.rl0[3] = reliefLive ? 1.0f : 0.0f;
+            rp.rl1[0] = g_gReliefNear; rp.rl1[1] = g_gReliefFar > g_gReliefNear ? g_gReliefFar : g_gReliefNear + 0.01f;
+            rp.rl1[2] = g_gReliefEdge > 0.005f ? g_gReliefEdge : 0.005f; rp.rl1[3] = g_gReliefEdgePerM;
+            rp.rl2[0] = g_gReliefStrength; rp.rl2[1] = (float)g_gReliefGpu.n; rp.rl2[2] = g_gReliefMax;
+            rp.rl2[3] = (float)g_gReliefDebug;
+            memcpy(rp.afgh, g_gReliefAfgh, sizeof(rp.afgh));
+            memcpy(rp.mafr, g_gReliefMafr, sizeof(rp.mafr));
+            ctx->UpdateSubresource(g_gReliefCb, 0, NULL, &rp, 0, 0);
+        }
+        if (reliefLive != (int)g_gReliefLive)
+        {
+            char line[120];
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ground relief %s", reliefLive ? "live" : "not live");
+            log_core(line);
+        }
+        InterlockedExchange(&g_gReliefLive, reliefLive);
+        nextLive = nextLive || reliefLive;
         // grass bend (ADR-0051): our grass VS compiled once the switch is on; latched for the next frame
         if (g_gGrass && g_gGrassVs == NULL && !g_gGrassFailed)
         {
@@ -1594,87 +1891,90 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
         ctx->UpdateSubresource(g_gCb, 0, NULL, &p, 0, 0);
         D3D11_BOX box = { sFirst * 16, 0, 0, sFirst * 16 + 480, 1, 1 };
         ctx->CopySubresourceRegion(g_gScene, 0, 0, 0, 0, scene, 0, &box);
-
-        // G-buffer copies first: the contact pass reads the normals (low bodies), the decal both
-        ID3D11Resource* r0 = NULL;
-        ID3D11Resource* r1 = NULL;
-        gb[0]->GetResource(&r0);
-        gb[1]->GetResource(&r1);
-        ctx->CopyResource(g_gAlbCopy, r0);
-        ctx->CopyResource(g_gNrmCopy, r1);
-        ground_rel(r0);
-        ground_rel(r1);
-
-        // compute: reset -> contact -> cell
-        ID3D11Buffer* cbs[1] = { g_gScene };
-        ctx->CSSetConstantBuffers(2, 1, cbs);
-        ctx->CSSetConstantBuffers(12, 1, &g_gCb);
-        ctx->CSSetConstantBuffers(3, 1, &g_gTerrPsCb);
-        ctx->CSSetConstantBuffers(5, 1, &g_gTerrVsCb);
-        ctx->CSSetSamplers(0, 3, g_gSmp);
-        ID3D11ShaderResourceView* terr[4] = {};
-        AcquireSRWLockShared(&g_groundLock);
-        for (int k = 0; k < 4; ++k)
+        if (prints)
         {
-            terr[k] = p.g7[3] > 0.0f ? g_gTerrSrv[k] : NULL;
-            if (terr[k] != NULL) terr[k]->AddRef();
-        }
-        ReleaseSRWLockShared(&g_groundLock);
-        ID3D11ShaderResourceView* in[10] = { g_gDepthS, p.g5[1] > 0.0f ? g_gRoadSrv : NULL, objVel, g_gNrmCopyS, terr[0], terr[1],
-            terr[2], terr[3], g_gMatS, p.g8[0] > 0.0f ? g_gUnderSrv : NULL };
-        ID3D11ShaderResourceView* none[10] = {};
-        ID3D11UnorderedAccessView* uav[7] = { g_gGround.u, g_gPrint.u, g_gMeta.u, g_gPrintF.u, g_gTiles.u, g_gTrample.u,
-            g_gTrampleF.u };
-        ID3D11UnorderedAccessView* nu[7] = {};
-        ctx->CSSetShaderResources(0, 10, in);
-        ctx->CSSetUnorderedAccessViews(0, 7, uav, NULL);
-        ctx->CSSetShader(g_gCs[0], NULL, 0);
-        ctx->Dispatch(GROUND_GN / 8, GROUND_GN / 8, 1);
-        ctx->CSSetShader(g_gCs[1], NULL, 0);
-        ctx->Dispatch((dd.Width + 7) / 8, (dd.Height + 7) / 8, 1);
-        if (p.g8[0] > 0.0f)
-        {
-            ctx->CSSetShader(g_gCs[3], NULL, 0);
-            ctx->Dispatch(GROUND_UNDER_N / 8, GROUND_UNDER_N / 8, 1);
-        }
-        const UINT zero4[4] = { 0, 0, 0, 0 };
-        ctx->ClearUnorderedAccessViewUint(g_gTiles.u, zero4);
-        ctx->CSSetShader(g_gCs[2], NULL, 0);
-        ctx->Dispatch(GROUND_GN / 8, GROUND_GN / 8, 1);
-        ctx->CSSetUnorderedAccessViews(0, 7, nu, NULL);
-        ctx->CSSetShaderResources(0, 10, none);
-        for (int k = 0; k < 4; ++k) ground_rel(terr[k]);
 
-        // decal into Fox's G-buffer RT0 / RT1, from the copies taken above
-        ID3D11RenderTargetView* outs[2] = { gb[0], gb[1] };
-        ctx->OMSetRenderTargets(2, outs, NULL);
-        ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
-        ctx->OMSetDepthStencilState(NULL, 0);
-        ctx->RSSetState(g_gRs);
-        D3D11_VIEWPORT vp = { 0.0f, 0.0f, (float)dd.Width, (float)dd.Height, 0.0f, 1.0f };
-        ctx->RSSetViewports(1, &vp);
-        ctx->IASetInputLayout(NULL);
-        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        ctx->VSSetShader(g_gVs, NULL, 0);
-        ctx->GSSetShader(NULL, NULL, 0);
-        ctx->HSSetShader(NULL, NULL, 0);
-        ctx->DSSetShader(NULL, NULL, 0);
-        ctx->PSSetShader(g_gPs, NULL, 0);
-        ctx->PSSetConstantBuffers(2, 1, cbs);
-        ctx->PSSetConstantBuffers(12, 1, &g_gCb);
-        ID3D11ShaderResourceView* ps[9] = { g_gDepthS, p.g5[1] > 0.0f ? g_gRoadSrv : NULL, objVel, g_gAlbCopyS, g_gNrmCopyS, g_gPrintF.s, g_gTiles.s,
-            g_gMeta.s, g_gMatS };
-        ctx->PSSetShaderResources(0, 9, ps);
-        ctx->PSSetSamplers(0, 2, g_gSmp);
-        orig(ctx, 3, 0);
-        ctx->PSSetShaderResources(0, 9, none);
+            // G-buffer copies first: the contact pass reads the normals (low bodies), the decal both
+            ID3D11Resource* r0 = NULL;
+            ID3D11Resource* r1 = NULL;
+            gb[0]->GetResource(&r0);
+            gb[1]->GetResource(&r1);
+            ctx->CopyResource(g_gAlbCopy, r0);
+            ctx->CopyResource(g_gNrmCopy, r1);
+            ground_rel(r0);
+            ground_rel(r1);
 
-        if (g_gRoadRtv != NULL)
-        {
-            const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-            ctx->ClearRenderTargetView(g_gRoadRtv, zero);   // next frame's decals start from an empty mask
-            InterlockedExchange(&g_gRoadNeedClear, 0);
-        }
+            // compute: reset -> contact -> cell
+            ID3D11Buffer* cbs[1] = { g_gScene };
+            ctx->CSSetConstantBuffers(2, 1, cbs);
+            ctx->CSSetConstantBuffers(12, 1, &g_gCb);
+            ctx->CSSetConstantBuffers(3, 1, &g_gTerrPsCb);
+            ctx->CSSetConstantBuffers(5, 1, &g_gTerrVsCb);
+            ctx->CSSetSamplers(0, 3, g_gSmp);
+            ID3D11ShaderResourceView* terr[4] = {};
+            AcquireSRWLockShared(&g_groundLock);
+            for (int k = 0; k < 4; ++k)
+            {
+                terr[k] = p.g7[3] > 0.0f ? g_gTerrSrv[k] : NULL;
+                if (terr[k] != NULL) terr[k]->AddRef();
+            }
+            ReleaseSRWLockShared(&g_groundLock);
+            ID3D11ShaderResourceView* in[10] = { g_gDepthS, p.g5[1] > 0.0f ? g_gRoadSrv : NULL, objVel, g_gNrmCopyS, terr[0], terr[1],
+                terr[2], terr[3], g_gMatS, p.g8[0] > 0.0f ? g_gUnderSrv : NULL };
+            ID3D11ShaderResourceView* none[10] = {};
+            ID3D11UnorderedAccessView* uav[7] = { g_gGround.u, g_gPrint.u, g_gMeta.u, g_gPrintF.u, g_gTiles.u, g_gTrample.u,
+                g_gTrampleF.u };
+            ID3D11UnorderedAccessView* nu[7] = {};
+            ctx->CSSetShaderResources(0, 10, in);
+            ctx->CSSetUnorderedAccessViews(0, 7, uav, NULL);
+            ctx->CSSetShader(g_gCs[0], NULL, 0);
+            ctx->Dispatch(GROUND_GN / 8, GROUND_GN / 8, 1);
+            ctx->CSSetShader(g_gCs[1], NULL, 0);
+            ctx->Dispatch((dd.Width + 7) / 8, (dd.Height + 7) / 8, 1);
+            if (p.g8[0] > 0.0f)
+            {
+                ctx->CSSetShader(g_gCs[3], NULL, 0);
+                ctx->Dispatch(GROUND_UNDER_N / 8, GROUND_UNDER_N / 8, 1);
+            }
+            const UINT zero4[4] = { 0, 0, 0, 0 };
+            ctx->ClearUnorderedAccessViewUint(g_gTiles.u, zero4);
+            ctx->CSSetShader(g_gCs[2], NULL, 0);
+            ctx->Dispatch(GROUND_GN / 8, GROUND_GN / 8, 1);
+            ctx->CSSetUnorderedAccessViews(0, 7, nu, NULL);
+            ctx->CSSetShaderResources(0, 10, none);
+            for (int k = 0; k < 4; ++k) ground_rel(terr[k]);
+
+            // decal into Fox's G-buffer RT0 / RT1, from the copies taken above
+            ID3D11RenderTargetView* outs[2] = { gb[0], gb[1] };
+            ctx->OMSetRenderTargets(2, outs, NULL);
+            ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
+            ctx->OMSetDepthStencilState(NULL, 0);
+            ctx->RSSetState(g_gRs);
+            D3D11_VIEWPORT vp = { 0.0f, 0.0f, (float)dd.Width, (float)dd.Height, 0.0f, 1.0f };
+            ctx->RSSetViewports(1, &vp);
+            ctx->IASetInputLayout(NULL);
+            ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx->VSSetShader(g_gVs, NULL, 0);
+            ctx->GSSetShader(NULL, NULL, 0);
+            ctx->HSSetShader(NULL, NULL, 0);
+            ctx->DSSetShader(NULL, NULL, 0);
+            ctx->PSSetShader(g_gPs, NULL, 0);
+            ctx->PSSetConstantBuffers(2, 1, cbs);
+            ctx->PSSetConstantBuffers(12, 1, &g_gCb);
+            ID3D11ShaderResourceView* ps[9] = { g_gDepthS, p.g5[1] > 0.0f ? g_gRoadSrv : NULL, objVel, g_gAlbCopyS, g_gNrmCopyS, g_gPrintF.s, g_gTiles.s,
+                g_gMeta.s, g_gMatS };
+            ctx->PSSetShaderResources(0, 9, ps);
+            ctx->PSSetSamplers(0, 2, g_gSmp);
+            orig(ctx, 3, 0);
+            ctx->PSSetShaderResources(0, 9, none);
+
+            if (g_gRoadRtv != NULL)
+            {
+                const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+                ctx->ClearRenderTargetView(g_gRoadRtv, zero);   // next frame's decals start from an empty mask
+                InterlockedExchange(&g_gRoadNeedClear, 0);
+            }
+        }   // prints
         ground_restore(ctx, saved);
 
         if (!g_gLoggedFirst)
@@ -1708,7 +2008,7 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
     dev->Release();
     InterlockedExchange(&g_gTessLive, nextLive);   // the next frame's terrain draws: all ours or all Fox's
     InterlockedExchange(&g_gGrassLive, nextGrass);
-    InterlockedExchange(&g_gUnderLive, (g_gUnder && g_gReady && g_gUnderDsv != NULL && !g_gIdle) ? 1 : 0);
+    InterlockedExchange(&g_gUnderLive, (g_gUnder && g_groundOn && g_gReady && g_gUnderDsv != NULL && !g_gIdle) ? 1 : 0);
 }
 
 static void ground_menu_section(void)
@@ -1788,6 +2088,55 @@ static void ground_menu_section(void)
         else
         {
             ImGui::TextDisabled("%ld terrain draws through it so far", (long)g_gTessDraws);
+        }
+    }
+    // Ground relief (ADR-0054): new layer, off by default; also in the player menu (WORLD > Ground relief)
+    ImGui::SeparatorText("NOW TESTING: ground relief (ADR-0054)");
+    bool relief = g_gRelief != 0;
+    if (ImGui::Checkbox("Ground relief: real bumps from the ground's own textures##ground", &relief))
+    {
+        g_gRelief = relief ? 1 : 0;
+    }
+    menu_help("The terrain near you gets real shape: sand ripples, ruts, stones and rock plates, rebuilt from the bumps "
+        "Fox's own ground textures already describe (no texture changed). The ground is only pressed down, never raised, "
+        "so roads and everything standing on the ground stay as they are. Works with footprints off. Built once per map "
+        "in the first quarter second, then live.");
+    if (g_gRelief)
+    {
+        ImGui::SliderFloat("Strength##relief", &g_gReliefStrength, 0.0f, 3.0f, "%.2f");
+        menu_help("1 = the depth the textures describe (sand ripples about 2 cm, rock plates up to about 10 cm).");
+        ImGui::SliderFloat("Deepest (m)##relief", &g_gReliefMax, 0.01f, 0.25f, "%.2f");
+        ImGui::SliderFloat("Full depth up to (m)##relief", &g_gReliefNear, 2.0f, 40.0f, "%.0f");
+        ImGui::SliderFloat("Gone at (m)##relief", &g_gReliefFar, 4.0f, 60.0f, "%.0f");
+        ImGui::SliderFloat("Finest triangle (m)##relief", &g_gReliefEdge, 0.01f, 0.10f, "%.3f");
+        ImGui::SliderFloat("Triangle growth per m##relief", &g_gReliefEdgePerM, 0.001f, 0.03f, "%.4f");
+        menu_help("Smaller = finer shapes and more triangles. Farther than 'gone at' the ground is Fox's own.");
+        if (ImGui::TreeNode("Height build##relief"))
+        {
+            ImGui::SliderFloat("Steepest slope kept##relief", &g_gReliefSlope, 0.5f, 5.0f, "%.2f");
+            ImGui::SliderFloat("Longest wave kept (x 4 m)##relief", &g_gReliefCutoff, 0.05f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Flat top above (sigma)##relief", &g_gReliefTop, 0.5f, 4.0f, "%.2f");
+            ImGui::SliderFloat("Top rounding (sigma)##relief", &g_gReliefSoft, 0.1f, 2.0f, "%.2f");
+            menu_help("Changing these rebuilds the heights (a quarter second).");
+            bool nocull = g_gReliefDebug != 0;
+            if (ImGui::Checkbox("Debug: no view culling##relief", &nocull))
+            {
+                g_gReliefDebug = nocull ? 1 : 0;
+            }
+            ImGui::TreePop();
+        }
+        if (g_gReliefFailed)
+        {
+            ImGui::TextDisabled("Relief shaders failed to load: see mgsvcs_core.log.");
+        }
+        else if (g_gReliefLive)
+        {
+            ImGui::TextDisabled("Live (%u layers of %u texels).", (unsigned)RELIEF_BUILT_LAYERS, g_gReliefGpu.n);
+        }
+        else
+        {
+            ImGui::TextDisabled("Not live yet: building (layer %u of %d) or waiting for Fox's terrain (needs Motion Blur on).",
+                g_gReliefLayer < (UINT)RELIEF_BUILT_LAYERS ? g_gReliefLayer : (UINT)RELIEF_BUILT_LAYERS, RELIEF_BUILT_LAYERS);
         }
     }
     ImGui::SeparatorText("How soft each ground is (0 = no prints)");

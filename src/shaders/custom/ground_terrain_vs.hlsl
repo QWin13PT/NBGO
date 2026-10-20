@@ -155,12 +155,17 @@ DepthOut vs_depth(float2 grid : POSITION)
 //   vs_cp   our port, outputs the control point (object position + Fox's VS outputs, no clip position)
 //   hs_main pass-through control points; edge factors only from the edge itself (shared edges agree: no cracks):
 //           1 unless the edge lies within range of the camera and touches a tile with a print, else edge length /
-//           target length (max 64, integer steps); inside = max(edges, interior activity)
+//           target length (max 63, fractional_odd); inside = max(edges, interior activity)
 //   ds_main Fox's flat triangle at the domain point, moved along world up by the print height field (the same
 //           smoothed print + rim the decal pass uses), then Fox's outputs. With factor 1 the corners are Fox's
 //           vertices exactly, so untouched ground is drawn as Fox draws it.
 // The depth and colour variants compute positions with the same code: Fox's colour pass tests depth
 // EQUAL against the depth pre-pass, so any difference would punch holes (tests/emu/terrain_tess_emu.cpp checks).
+//
+// Ground relief (ADR-0054) on the same path: ds_main also carves the ground by the height rebuilt from Fox's normal atlas
+// (ground_relief_cs.hlsl), only down (Fox's road decals sit on the flat heightmap and must stay in front), faded out with
+// distance; hs_main splits edges by distance from the camera inside the relief range and culls patches outside the
+// pass's view. Partitioning is fractional_odd so the split points slide instead of jumping as the camera moves.
 #ifdef TERRAIN_TESS
 
 #define GN 2048
@@ -254,6 +259,112 @@ float4 GClipOf(float3 local)
     return ClipOf(local);
 }
 
+// ---------------------------------------------------------------- ground relief (ADR-0054)
+// Same layout as GroundReliefParams in mgsvcs_ground.h: keep in step.
+cbuffer cRelief : register(b11)
+{
+    float4 rl0;          // xyz camera eye (world, latched with the switch), w live
+    float4 rl1;          // x full depth up to (m), y gone at (m), z finest edge (m), w edge length per metre of distance
+    float4 rl2;          // x strength, y relief texels per period, z deepest carve (m), w debug: 1 = no view culling
+    float4 rl_afgh[4];   // gain per atlas layer, Afghanistan atlas (layer 0's class 20)
+    float4 rl_mafr[4];   // Africa (layer 0's class 21)
+};
+cbuffer cTerrainPs : register(b3)   // copy of Fox's terrain cPSMaterial rows 0..3 (mgsvcs_ground.h g_gTerrPsCb)
+{
+    float4 g_tm[4];      // [0] tiles per map / weight-map tile size, [1].xy offset, [2].xy texture repeats per map, [3].xy tile map size
+};
+Texture2D<float4> t_rTileMap : register(t7);    // Fox's terrain PS t4..t8 (copies of the references, amendment 5)
+Texture2D<float4> t_rWeight : register(t8);
+Texture2D<float4> t_rSelect : register(t9);
+Texture2D<float4> t_rLayerIdx : register(t10);  // 16 x 1: layer -> G-buffer class (R)
+Texture2DArray<float> t_relief : register(t11);  // carve per layer, texels of the period (<= 0), with mips
+SamplerState s_rPointWrap : register(s1);
+
+float RDist(float3 local)
+{
+    return length(local - rl0.xyz);
+}
+
+float RSpacing(float d)
+{
+    return max(rl1.z, d * rl1.w);
+}
+
+float RGain(float layer, bool africa)
+{
+    uint l = (uint)layer;
+    return africa ? rl_mafr[l >> 2][l & 3] : rl_afgh[l >> 2][l & 3];
+}
+
+// Carve (m, <= 0) at a terrain point: Fox's two strongest layers at that point (NSelectMaterials: select map ids, weight
+// map through the tile map, the same sorting network, the same weights), their heights blended as Fox blends albedo.
+float ReliefAt(float3 local)
+{
+    float d = RDist(local);
+    float fade = saturate((rl1.y - d) / max(rl1.y - rl1.x, 0.01));
+    if (rl0.w < 0.5 || fade <= 0.0)
+    {
+        return 0.0;
+    }
+    float2 p = (local.xz - m_localParam[2].xz) / m_localParam[1].xz;   // map uv (Fox's VS: local = (p.x, h, p.y) * [1] + [2])
+    float2 snap = floor(p * g_tm[3].xy) / g_tm[3].xy;
+    float3 tile = floor(t_rTileMap.SampleLevel(s_rPointWrap, snap, 0).xyz * 255.4);
+    float2 a = (tile.xy + frac(p * g_tm[0].xy * exp2(-tile.z))) * g_tm[0].zw + g_tm[1].xy;
+    float4 ids = floor(t_rSelect.SampleLevel(s_rPointWrap, p, 0) * 255.4);
+    float4 key = ids / 256.0 + floor(t_rWeight.SampleLevel(s_gLinearWrap, a, 0) * 256.0);
+    key.xy = key.x > key.y ? key.xy : key.yx;
+    key.zw = key.z > key.w ? key.zw : key.wz;
+    key.xz = key.x > key.z ? key.xz : key.zx;
+    key.yw = key.y > key.w ? key.yw : key.wy;
+    key.yz = key.y > key.z ? key.yz : key.zy;
+    float2 layer = min(round(frac(key.xy) * 256.0), 15.0);
+    float2 w = floor(key.xy) / 256.0;
+    w.x += 0.001;
+    w /= w.x + w.y;
+    bool africa = round(t_rLayerIdx.Load(int3(0, 0, 0)).r * 255.0) == 21.0;
+    float texel = m_localParam[1].x / max(g_tm[2].x, 1.0) / max(rl2.y, 1.0);   // metres per relief texel
+    float lod = clamp(log2(RSpacing(d) / texel), 0.0, 4.0);
+    float2 uv = p * g_tm[2].xy;                                                   // Fox's material uv: one period per unit
+    float h0 = t_relief.SampleLevel(s_gLinearWrap, float3(uv, layer.x), lod);
+    float h1 = t_relief.SampleLevel(s_gLinearWrap, float3(uv, layer.y), lod);
+    float h = (w.x * h0 * RGain(layer.x, africa) + w.y * h1 * RGain(layer.y, africa)) * texel * rl2.x;
+    return min(max(h, -rl2.z) * fade, 0.0);
+}
+
+// Split by distance inside the relief range (the edge's nearest point to the eye), 1 beyond it: depends on the edge
+// alone, so the two patches sharing it agree (no cracks).
+float REdgeFactor(float3 a, float3 b)
+{
+    if (rl0.w < 0.5)
+    {
+        return 1.0;
+    }
+    float len = length(b - a);
+    float d = max(RDist(0.5 * (a + b)) - 0.5 * len, 0.0);
+    return d >= rl1.y ? 1.0 : clamp(len / RSpacing(d), 1.0, 63.0);
+}
+
+// True when the patch, carved by up to rl2.z and lifted by up to 5 cm (print rims), lies outside one side of this
+// pass's view volume (homogeneous plane tests, exact for any w): such a patch gives no triangles at all.
+bool ROutside(float3 p0, float3 p1, float3 p2)
+{
+    float4 c[6];
+    float3 up = float3(0.0, 0.05, 0.0);
+    float3 dn = float3(0.0, -(rl2.z + 0.05), 0.0);
+    c[0] = GClipOf(p0 + up); c[1] = GClipOf(p1 + up); c[2] = GClipOf(p2 + up);
+    c[3] = GClipOf(p0 + dn); c[4] = GClipOf(p1 + dn); c[5] = GClipOf(p2 + dn);
+    bool l = true, r = true, b = true, t = true;
+    [unroll]
+    for (int k = 0; k < 6; ++k)
+    {
+        l = l && c[k].x < -c[k].w;
+        r = r && c[k].x > c[k].w;
+        b = b && c[k].y < -c[k].w;
+        t = t && c[k].y > c[k].w;
+    }
+    return l || r || b || t;
+}
+
 struct ControlPoint
 {
     float3 local : LOCALPOS;
@@ -293,9 +404,15 @@ struct PatchFactors
 PatchFactors hs_const(InputPatch<ControlPoint, 3> p)
 {
     PatchFactors f;
-    f.edge[0] = GEdgeFactor(p[1].local, p[2].local);
-    f.edge[1] = GEdgeFactor(p[2].local, p[0].local);
-    f.edge[2] = GEdgeFactor(p[0].local, p[1].local);
+    if (rl0.w > 0.5 && rl2.w < 0.5 && ROutside(p[0].local, p[1].local, p[2].local))
+    {
+        f.edge[0] = f.edge[1] = f.edge[2] = 0.0;   // culled (Fox draws the whole 64 m near patch)
+        f.inside = 0.0;
+        return f;
+    }
+    f.edge[0] = max(GEdgeFactor(p[1].local, p[2].local), REdgeFactor(p[1].local, p[2].local));
+    f.edge[1] = max(GEdgeFactor(p[2].local, p[0].local), REdgeFactor(p[2].local, p[0].local));
+    f.edge[2] = max(GEdgeFactor(p[0].local, p[1].local), REdgeFactor(p[0].local, p[1].local));
     float inside = max(f.edge[0], max(f.edge[1], f.edge[2]));
     float3 centre = (p[0].local + p[1].local + p[2].local) / 3.0;
     if (g5.z > 0.5 && GInRange(centre.xz) && GTileActive(centre.xz))
@@ -308,7 +425,7 @@ PatchFactors hs_const(InputPatch<ControlPoint, 3> p)
 }
 
 [domain("tri")]
-[partitioning("integer")]
+[partitioning("fractional_odd")]
 [outputtopology("triangle_cw")]
 [outputcontrolpoints(3)]
 [patchconstantfunc("hs_const")]
@@ -330,6 +447,7 @@ BaseOut ds_main(PatchFactors f, float3 bc : SV_DomainLocation, const OutputPatch
     {
         local.y += GHeightAt(local.xz);
     }
+    local.y += ReliefAt(local);
 #ifdef TERRAIN_DEPTH
     DepthOut o;
     o.pos = GClipOf(local);
