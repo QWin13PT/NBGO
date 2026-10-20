@@ -724,3 +724,11 @@ A way of splitting triangles where the number of pieces can be 3.4 instead of on
 ## View culling (of patches)
 
 Skipping geometry that cannot be on screen. Fox draws whole 64 m terrain patches, including the parts behind the camera; our hull shader checks each triangle against the edges of the view and gives the ones fully outside zero pieces, so the extra relief triangles are only made where they can be seen.
+
+## Front-face-culled shadow map
+
+A way to draw the sun's shadow map using only the surfaces facing away from the sun (the "back" faces). It avoids the speckled self-shadowing ("acne") that flat ground would otherwise give, without a depth bias. Fox's terrain uses it; it breaks when the ground gets small bumps, because every little wall facing away from the sun then counts as a shadow caster.
+
+## Clip planes (decal segments)
+
+Invisible flat cuts a shader uses to trim a drawing: whatever lies on the wrong side of a plane is thrown away. Fox cuts each road decal into a segment with four of them (two ends, two sides), written for the camera's view; drawing the decal from above needs the planes moved into the new view first.

@@ -84,6 +84,7 @@ static const char* const kUiBeams[] = { "OFF", "SUNBEAMS" };
 static const char* const kUiWaterDetail[] = { "PERFORMANCE", "QUALITY" };
 static const char* const kUiGameFilmic[] = { "GAME", "FILMIC" };
 static const char* const kUiAa[] = { "GAME", "SMAA", "DLAA" };
+static const char* const kUiRelief[] = { "OFF", "3D GEOMETRY", "PARALLAX" };   // ADR-0054 amendment 1
 static const char* const kUiGi[] = { "OFF", "SCREEN-SPACE", "RAY TRACED" };
 static const char* const kUiAction[] = { "PRESS" };
 static const char* const kUiPreset[] = { "GAME", "ENHANCED" };
@@ -553,17 +554,19 @@ static UiRow g_uiWorldRows[] = {
         [](void) -> int { return g_groundOn ? 1 : 0; }, 24.0f },
     // ADR-0054 (2026-10-20, NOW TESTING): off by default, the ENHANCED preset leaves it alone (one new layer at a time)
     { NULL, "Ground relief",
-        "Real bumps in the ground near you: sand ripples, ruts, stones and rock plates, rebuilt from the shapes the "
-        "ground's own textures already describe. The ground is only pressed down, so roads and everything standing on it "
-        "stay as they are. Works with footprints off.", "medium",
-        kUiOffOn, 2, -1,
+        "Sand ripples, ruts, stones and rock plates near you, rebuilt from the shapes the ground's own textures already "
+        "describe. 3D GEOMETRY: the ground itself is reshaped (real outlines and contact shadows; roads stay flat). "
+        "PARALLAX: the ground's picture is shifted to look carved, the shape stays flat (lighter, no floating or sinking, "
+        "flat outlines). Works with footprints off.", "medium",
+        kUiRelief, 3, -1,
         [](void) -> int { return ground_armed() && !g_gTessFailed && !g_gReliefFailed; },
-        [](void) -> int { return g_gRelief ? 1 : 0; },
+        [](void) -> int { return g_gRelief; },
         [](int v) {
-            g_gRelief = v ? 1 : 0;
+            g_gRelief = v < 0 ? 0 : (v > 2 ? 2 : v);
             ini_set_int("ground", "relief", g_gRelief);
         },
-        NULL, NULL, NULL, 0, NULL, NULL, 0.0f },
+        [](void) -> const char* { return g_gPomFailed && g_gRelief == 2 ? "The parallax shaders failed to load (see mgsvcs_core.log)." : nullptr; },
+        NULL, NULL, 0, NULL, NULL, 0.0f },
 };
 
 static UiPage g_uiPages[] = {

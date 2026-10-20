@@ -242,3 +242,89 @@ static void relief_finish(ID3D11DeviceContext* ctx, ReliefGpu& r)
 {
     ctx->GenerateMips(r.texS);
 }
+
+// Fox's road decals drawn from above (ADR-0054 amendment 1). NewTerrain_Decal_vs computes clip = rows 4..7 of cVSScene
+// (m_projection) x m_viewWorld x position, and clips the decal by four planes given in the camera's clip space
+// (VsUserWork g_clipPlaneList, VS b7: each road segment is cut out by its two ends and two sides; read from its debug
+// source). Rows 4..7 := T = O x inverse view, O orthographic over the world window [x0, x0 + size] x [z0, z0 + size]
+// (texel u along +x, v along +z; depth from the world height, so T can be inverted), make the same draw land from above.
+// A plane p in camera clip space then becomes (P T^-1)^T p in ours (P = the camera's rows 4..7): planeXf holds that
+// matrix (row-major: plane_out = planeXf x plane_in). sc = the scene constants as floats (rows 4..7 projection, 8..11
+// view, 20 eye); rows47 / planeXf: 16 floats each. Returns 0 when a matrix cannot be inverted.
+static int relief_invert4(const double m[4][4], double out[4][4])
+{
+    double a[4][8];
+    for (int r = 0; r < 4; ++r)
+    {
+        for (int c = 0; c < 4; ++c)
+        {
+            a[r][c] = m[r][c];
+            a[r][c + 4] = r == c ? 1.0 : 0.0;
+        }
+    }
+    for (int c = 0; c < 4; ++c)
+    {
+        int piv = c;
+        for (int r = c + 1; r < 4; ++r)
+        {
+            if ((a[r][c] < 0 ? -a[r][c] : a[r][c]) > (a[piv][c] < 0 ? -a[piv][c] : a[piv][c])) piv = r;
+        }
+        if ((a[piv][c] < 0 ? -a[piv][c] : a[piv][c]) < 1e-20) return 0;
+        for (int k = 0; k < 8; ++k) { double t = a[c][k]; a[c][k] = a[piv][k]; a[piv][k] = t; }
+        double d = a[c][c];
+        for (int k = 0; k < 8; ++k) a[c][k] /= d;
+        for (int r = 0; r < 4; ++r)
+        {
+            if (r == c) continue;
+            double f = a[r][c];
+            for (int k = 0; k < 8; ++k) a[r][k] -= f * a[c][k];
+        }
+    }
+    for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) out[r][c] = a[r][c + 4];
+    return 1;
+}
+
+static int relief_roadtop_matrices(const float* sc, float x0, float z0, float size, float* rows47, float* planeXf)
+{
+    double V[4][4], P[4][4];
+    for (int r = 0; r < 4; ++r)
+    {
+        for (int c = 0; c < 4; ++c)
+        {
+            P[r][c] = sc[(4 + r) * 4 + c];
+            V[r][c] = sc[(8 + r) * 4 + c];
+        }
+    }
+    double S = size;
+    double O[4][4] = {
+        { 2.0 / S, 0.0, 0.0, -2.0 * x0 / S - 1.0 },
+        { 0.0, 0.0, -2.0 / S, 2.0 * z0 / S + 1.0 },
+        { 0.0, 1.0 / 4000.0, 0.0, 0.5 - sc[81] / 4000.0 },   // depth 0.5 at eye height, +-2 km stays inside 0..1
+        { 0.0, 0.0, 0.0, 1.0 } };
+    double Vi[4][4], T[4][4], Ti[4][4], M[4][4];
+    if (!relief_invert4(V, Vi)) return 0;
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c)
+        {
+            double v = 0.0;
+            for (int k = 0; k < 4; ++k) v += O[r][k] * Vi[k][c];
+            T[r][c] = v;
+        }
+    if (!relief_invert4(T, Ti)) return 0;
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c)
+        {
+            double v = 0.0;
+            for (int k = 0; k < 4; ++k) v += P[r][k] * Ti[k][c];
+            M[r][c] = v;
+        }
+    for (int r = 0; r < 4; ++r)
+    {
+        for (int c = 0; c < 4; ++c)
+        {
+            rows47[r * 4 + c] = (float)T[r][c];
+            planeXf[r * 4 + c] = (float)M[c][r];   // transpose
+        }
+    }
+    return 1;
+}

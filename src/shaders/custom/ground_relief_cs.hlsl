@@ -192,3 +192,21 @@ void cs_final(uint3 id : SV_DispatchThreadID, uint t : SV_GroupIndex, uint3 gid 
     float softplus = max(x, 0.0) + log(1.0 + exp(-abs(x)));
     u_relief[uint3(id.xy, r_layer)] = -k * softplus;   // smooth-min(h - top sigma, 0) <= 0
 }
+
+// ------------------------------------------------------------------------------------------------ road decal planes
+// ADR-0054 amendment 1: Fox clips each road decal by four planes in the camera's clip space (VS b7). Drawn from above,
+// they must be moved into the top-down clip space: plane_out = xf x plane_in (xf from relief_roadtop_matrices).
+cbuffer cPlanes : register(b1)
+{
+    float4 g_planeXf[4];
+};
+ByteAddressBuffer t_planesIn : register(t2);       // copy of Fox's g_clipPlaneList (64 bytes)
+RWByteAddressBuffer u_planesOut : register(u3);
+
+[numthreads(4, 1, 1)]
+void cs_planes(uint i : SV_GroupThreadID)
+{
+    float4 p = asfloat(t_planesIn.Load4(i * 16));
+    float4 o = float4(dot(g_planeXf[0], p), dot(g_planeXf[1], p), dot(g_planeXf[2], p), dot(g_planeXf[3], p));
+    u_planesOut.Store4(i * 16, asuint(o));
+}

@@ -265,9 +265,13 @@ cbuffer cRelief : register(b11)
 {
     float4 rl0;          // xyz camera eye (world, latched with the switch), w live
     float4 rl1;          // x full depth up to (m), y gone at (m), z finest edge (m), w edge length per metre of distance
-    float4 rl2;          // x strength, y relief texels per period, z deepest carve (m), w debug: 1 = no view culling
+    float4 rl2;          // x strength, y relief texels per period, z deepest carve / highest bump (m), w debug: 1 = no view culling
     float4 rl_afgh[4];   // gain per atlas layer, Afghanistan atlas (layer 0's class 20)
     float4 rl_mafr[4];   // Africa (layer 0's class 21)
+    float4 rl3;          // parallax mode (ground_terrain_ps.hlsl)
+    float4 rl4;          // parallax mode; w up / down balance: 0 = only down, 1 = centred (half up, half down)
+    float4 rl5;          // road mask: xy window origin (m), z window size (m), w live (last frame's mask is complete)
+    float4 rl_lift[4];   // per layer: balance x top x sigma (texels), the lift that centres the carve
 };
 cbuffer cTerrainPs : register(b3)   // copy of Fox's terrain cPSMaterial rows 0..3 (mgsvcs_ground.h g_gTerrPsCb)
 {
@@ -278,6 +282,8 @@ Texture2D<float4> t_rWeight : register(t8);
 Texture2D<float4> t_rSelect : register(t9);
 Texture2D<float4> t_rLayerIdx : register(t10);  // 16 x 1: layer -> G-buffer class (R)
 Texture2DArray<float> t_relief : register(t11);  // carve per layer, texels of the period (<= 0), with mips
+Texture2D<float4> t_rRoad : register(t12);      // Fox's road decals seen from above (a = opacity), rl5's window
+#define RELIEF_ROAD_MARGIN 0.15   // m round a road where bumps stay flat
 SamplerState s_rPointWrap : register(s1);
 
 float RDist(float3 local)
@@ -296,8 +302,16 @@ float RGain(float layer, bool africa)
     return africa ? rl_mafr[l >> 2][l & 3] : rl_afgh[l >> 2][l & 3];
 }
 
-// Carve (m, <= 0) at a terrain point: Fox's two strongest layers at that point (NSelectMaterials: select map ids, weight
+float RLift(float layer)
+{
+    uint l = (uint)layer;
+    return rl_lift[l >> 2][l & 3];
+}
+
+// Relief (m) at a terrain point: Fox's two strongest layers at that point (NSelectMaterials: select map ids, weight
 // map through the tile map, the same sorting network, the same weights), their heights blended as Fox blends albedo.
+// Carved down (<= 0), or lifted toward centred by the balance; flat where Fox paints a road (its decals sit on the flat
+// heightmap and must stay in front of the ground: amendment 1).
 float ReliefAt(float3 local)
 {
     float d = RDist(local);
@@ -325,10 +339,28 @@ float ReliefAt(float3 local)
     float texel = m_localParam[1].x / max(g_tm[2].x, 1.0) / max(rl2.y, 1.0);   // metres per relief texel
     float lod = clamp(log2(RSpacing(d) / texel), 0.0, 4.0);
     float2 uv = p * g_tm[2].xy;                                                   // Fox's material uv: one period per unit
-    float h0 = t_relief.SampleLevel(s_gLinearWrap, float3(uv, layer.x), lod);
-    float h1 = t_relief.SampleLevel(s_gLinearWrap, float3(uv, layer.y), lod);
+    float h0 = t_relief.SampleLevel(s_gLinearWrap, float3(uv, layer.x), lod) + RLift(layer.x);
+    float h1 = t_relief.SampleLevel(s_gLinearWrap, float3(uv, layer.y), lod) + RLift(layer.y);
     float h = (w.x * h0 * RGain(layer.x, africa) + w.y * h1 * RGain(layer.y, africa)) * texel * rl2.x;
-    return min(max(h, -rl2.z) * fade, 0.0);
+    if (rl5.w > 0.5)
+    {
+        // flat on the road and a margin round it (its soft edge and the bumps right beside it would hide the decal):
+        // the most opaque of five taps 15 cm apart, full flattening from 5 % opacity
+        float2 r = (local.xz - rl5.xy) / rl5.z;
+        float road = 0.0;
+        if (all(r > 0.01) && all(r < 0.99))
+        {
+            float m = RELIEF_ROAD_MARGIN / rl5.z;
+            road = t_rRoad.SampleLevel(s_gLinearWrap, r, 0).a;
+            road = max(road, t_rRoad.SampleLevel(s_gLinearWrap, r + float2(m, 0.0), 0).a);
+            road = max(road, t_rRoad.SampleLevel(s_gLinearWrap, r - float2(m, 0.0), 0).a);
+            road = max(road, t_rRoad.SampleLevel(s_gLinearWrap, r + float2(0.0, m), 0).a);
+            road = max(road, t_rRoad.SampleLevel(s_gLinearWrap, r - float2(0.0, m), 0).a);
+        }
+        h *= 1.0 - saturate(road * 20.0);
+    }
+    float top = rl4.w > 0.0 ? rl2.z : 0.0;   // carve only: never above Fox's ground
+    return clamp(h, -rl2.z, top) * fade;
 }
 
 // Split by distance inside the relief range (the edge's nearest point to the eye), 1 beyond it: depends on the edge
@@ -344,12 +376,12 @@ float REdgeFactor(float3 a, float3 b)
     return d >= rl1.y ? 1.0 : clamp(len / RSpacing(d), 1.0, 63.0);
 }
 
-// True when the patch, carved by up to rl2.z and lifted by up to 5 cm (print rims), lies outside one side of this
-// pass's view volume (homogeneous plane tests, exact for any w): such a patch gives no triangles at all.
+// True when the patch, carved by up to rl2.z and lifted by up to 5 cm (print rims) + rl2.z when the balance lifts,
+// lies outside one side of this pass's view volume (homogeneous plane tests, exact for any w): no triangles at all.
 bool ROutside(float3 p0, float3 p1, float3 p2)
 {
     float4 c[6];
-    float3 up = float3(0.0, 0.05, 0.0);
+    float3 up = float3(0.0, 0.05 + (rl4.w > 0.0 ? rl2.z : 0.0), 0.0);
     float3 dn = float3(0.0, -(rl2.z + 0.05), 0.0);
     c[0] = GClipOf(p0 + up); c[1] = GClipOf(p1 + up); c[2] = GClipOf(p2 + up);
     c[3] = GClipOf(p0 + dn); c[4] = GClipOf(p1 + dn); c[5] = GClipOf(p2 + dn);

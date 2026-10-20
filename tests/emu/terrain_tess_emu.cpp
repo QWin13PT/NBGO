@@ -13,6 +13,9 @@
 //      dimple wall then faces the ray): reported, not failed; D decides
 //   D  (argument "full", on an export of every terrain draw of the frame) the whole frame as the game draws it: all
 //      pre-pass patches, then all colour patches with EQUAL; relief must never be nearer than Fox's ground, and no holes
+//   E  (full, when the export also has Fox's road decals, NewTerrain_Decal) centred relief (amendment 1): the decals
+//      drawn from above into the road mask as the plugin does, then Fox's decals drawn over Fox's frame and over ours:
+//      with the mask no road pixel may be lost; without it some are (the reason for the mask)
 // Usage: terrain_tess_emu.exe <capture> [full]
 // Usage: terrain_tess_emu.exe <capture>    (repo root). RESULT PASS / FAIL.
 
@@ -179,9 +182,22 @@ struct Relief
     ID3D11Buffer* cb = nullptr;
     ID3D11Buffer* psCb = nullptr;
     ID3D11ShaderResourceView* srv[5] = {};
+    ID3D11ShaderResourceView* road = nullptr;   // t12: road mask from above (test E)
     ID3D11SamplerState* point = nullptr;
     ReliefGpu gpu = {};
+    std::vector<float> rows;                    // cRelief as uploaded (GroundReliefParams layout, 72 floats)
+    float sigma[16] = {};
 };
+
+// cRelief rows with the amendment-1 fields: balance (rl4.w), road window (rl5), lift per layer = balance x top x sigma
+static ID3D11Buffer* ReliefCbWith(const Relief& rl, float balance, bool road, float x0, float z0, float size)
+{
+    std::vector<float> c = rl.rows;
+    c[51] = balance;
+    c[52] = x0; c[53] = z0; c[54] = size; c[55] = road ? 1.0f : 0.0f;
+    for (int k = 0; k < 16; ++k) c[56 + k] = balance * 2.0f * rl.sigma[k];
+    return MakeBuffer(c.data(), c.size() * 4, D3D11_BIND_CONSTANT_BUFFER);
+}
 
 static ID3D11ShaderResourceView* SrvOf(int id)
 {
@@ -240,7 +256,7 @@ static bool MakeRelief(Relief& rl, float near_, float far_, float edge, float ed
     rl.psCb = MakeBuffer(pc.data(), pc.size(), D3D11_BIND_CONSTANT_BUFFER);
     std::vector<char> c2 = ReadFile("cb_" + std::to_string(colour->eid) + "_VS_2.bin");
     const float* eye = (const float*)c2.data() + 20 * 4;   // cVSScene m_eyepos
-    std::vector<float> c(12 + 32, 0.0f);
+    std::vector<float> c(72, 0.0f);
     c[0] = eye[0]; c[1] = eye[1]; c[2] = eye[2]; c[3] = 1.0f;
     c[4] = near_; c[5] = far_; c[6] = edge; c[7] = edgePerM;
     c[8] = strength; c[9] = (float)rl.gpu.n; c[10] = deepest;
@@ -249,6 +265,24 @@ static bool MakeRelief(Relief& rl, float near_, float far_, float edge, float ed
     if (getenv("MGSVCS_RELIEF_DEEPEST")) c[10] = (float)atof(getenv("MGSVCS_RELIEF_DEEPEST"));
     for (int i = 12; i < 44; ++i) c[i] = 1.0f;   // gain 1 on every layer, both maps
     rl.cb = MakeBuffer(c.data(), c.size() * 4, D3D11_BIND_CONSTANT_BUFFER);
+    rl.rows = c;
+    {
+        // sigma per layer (texels), as the plugin reads it back for the lift
+        D3D11_BUFFER_DESC bd = {};
+        rl.gpu.part->GetDesc(&bd);
+        bd.BindFlags = 0;
+        bd.MiscFlags = 0;
+        bd.Usage = D3D11_USAGE_STAGING;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ID3D11Buffer* sb = nullptr;
+        g_dev->CreateBuffer(&bd, nullptr, &sb);
+        g_ctx->CopyResource(sb, rl.gpu.part);
+        D3D11_MAPPED_SUBRESOURCE m = {};
+        g_ctx->Map(sb, 0, D3D11_MAP_READ, 0, &m);
+        for (int k = 0; k < RELIEF_BUILT_LAYERS; ++k) rl.sigma[k] = ((const float*)m.pData)[RELIEF_MAXN + k];
+        g_ctx->Unmap(sb, 0);
+        sb->Release();
+    }
     D3D11_SAMPLER_DESC sd = {};
     sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
     sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
@@ -257,6 +291,234 @@ static bool MakeRelief(Relief& rl, float near_, float far_, float edge, float ed
     printf("C: relief built from atlas %d (%dx%d): period %u, eye (%.1f, %.1f, %.1f)\n", ids[4], at.w, at.h, rl.gpu.n, eye[0],
         eye[1], eye[2]);
     return true;
+}
+
+// ---- test E: Fox's road decals (NewTerrain_Decal) from above and over a depth buffer
+static std::map<int, std::string> g_psHash;   // PS hash per draw (terrain_vs_emu's Parse keeps only the VS)
+
+static void ParsePs()
+{
+    std::ifstream f(g_dir + "\\scene.txt");
+    std::string line;
+    int cur = -1;
+    while (std::getline(f, line))
+    {
+        std::istringstream ss(line);
+        std::string k;
+        ss >> k;
+        if (k == "DRAW") ss >> cur;
+        else if (k == "SHADER") { std::string st, h; ss >> st >> h; if (st == "PS") g_psHash[cur] = h; }
+    }
+}
+
+static void BindAll(const Draw& d, const char* stage, ID3D11Buffer* vsCb2, ID3D11Buffer* vsCb7 = nullptr)
+{
+    bool vs = strcmp(stage, "VS") == 0;
+    for (auto& c : d.cbs)
+    {
+        if (c.stage != stage) continue;
+        ID3D11Buffer* cb = nullptr;
+        if (vs && c.slot == 2 && vsCb2) { cb = vsCb2; cb->AddRef(); }
+        else if (vs && c.slot == 7 && vsCb7) { cb = vsCb7; cb->AddRef(); }
+        else { std::vector<char> b = ReadFile(c.file); cb = MakeBuffer(b.data(), b.size(), D3D11_BIND_CONSTANT_BUFFER); }
+        if (vs) g_ctx->VSSetConstantBuffers(c.slot, 1, &cb);
+        else g_ctx->PSSetConstantBuffers(c.slot, 1, &cb);
+        cb->Release();
+    }
+    for (auto& v : d.srvs)
+    {
+        if (v.stage != stage) continue;
+        auto it = g_tex.find(v.id);
+        if (it == g_tex.end() || it->second.tex == nullptr) continue;
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+        sd.Format = (DXGI_FORMAT)v.fmt;
+        sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        sd.Texture2D.MostDetailedMip = v.firstMip;
+        sd.Texture2D.MipLevels = v.numMips;
+        ID3D11ShaderResourceView* sv = nullptr;
+        g_dev->CreateShaderResourceView(it->second.tex, &sd, &sv);
+        if (vs) g_ctx->VSSetShaderResources(v.slot, 1, &sv);
+        else g_ctx->PSSetShaderResources(v.slot, 1, &sv);
+        if (sv) sv->Release();
+    }
+    for (auto& v : d.smps)
+    {
+        if (v.stage != stage) continue;
+        D3D11_SAMPLER_DESC sd = {};
+        sd.Filter = v.aniso ? D3D11_FILTER_ANISOTROPIC : (D3D11_FILTER)((v.minL << 4) | (v.magL << 2) | v.mipL);
+        sd.AddressU = (D3D11_TEXTURE_ADDRESS_MODE)v.au;
+        sd.AddressV = (D3D11_TEXTURE_ADDRESS_MODE)v.av;
+        sd.AddressW = (D3D11_TEXTURE_ADDRESS_MODE)v.aw;
+        sd.MaxAnisotropy = v.aniso ? (UINT)v.maxAniso : 1;
+        sd.MinLOD = v.minLod;
+        sd.MaxLOD = v.maxLod;
+        ID3D11SamplerState* sm = nullptr;
+        g_dev->CreateSamplerState(&sd, &sm);
+        if (vs) g_ctx->VSSetSamplers(v.slot, 1, &sm);
+        else g_ctx->PSSetSamplers(v.slot, 1, &sm);
+        if (sm) sm->Release();
+    }
+}
+
+// One decal draw: from above (no depth, cull none, our scene constants) or over a depth buffer (Fox's state:
+// GreaterEqual, depth write). Alpha written as max into rtv.
+static bool g_debugPlainPs = false;
+
+static void DrawDecal(const Draw& d, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, int w, int h, ID3D11Buffer* vsCb2,
+    ID3D11Buffer* vsCb7 = nullptr)
+{
+    g_ctx->ClearState();
+    BindAll(d, "VS", vsCb2, vsCb7);
+    BindAll(d, "PS", nullptr);
+    std::vector<char> vb = ReadFile("sh_" + d.vs + ".dxbc");
+    std::vector<char> pb = ReadFile("sh_" + g_psHash[d.eid] + ".dxbc");
+    ID3D11VertexShader* vs = nullptr;
+    ID3D11PixelShader* ps = nullptr;
+    g_dev->CreateVertexShader(vb.data(), vb.size(), nullptr, &vs);
+    g_dev->CreatePixelShader(pb.data(), pb.size(), nullptr, &ps);
+    if (g_debugPlainPs)
+    {
+        const char* src = "float4 main() : SV_Target { return 1.0; }";
+        ID3DBlob* b = nullptr;
+        D3DCompile(src, strlen(src), "one", nullptr, nullptr, "main", "ps_5_0", 0, 0, &b, nullptr);
+        ps->Release();
+        g_dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &ps);
+        b->Release();
+    }
+    D3D11_INPUT_ELEMENT_DESC ie = { "POSITION", 0, DXGI_FORMAT_R16G16_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 };
+    ID3D11InputLayout* il = nullptr;
+    g_dev->CreateInputLayout(&ie, 1, vb.data(), vb.size(), &il);
+    std::vector<char> ib = ReadFile("buf_" + std::to_string(d.ib) + ".bin");
+    std::vector<char> vbuf = ReadFile("buf_" + std::to_string(d.vbId) + ".bin");
+    ID3D11Buffer* ibb = MakeBuffer(ib.data(), ib.size(), D3D11_BIND_INDEX_BUFFER);
+    ID3D11Buffer* vbb = MakeBuffer(vbuf.data(), vbuf.size(), D3D11_BIND_VERTEX_BUFFER);
+    UINT stride = d.vbStride, off = d.vbOff;
+    g_ctx->IASetVertexBuffers(0, 1, &vbb, &stride, &off);
+    g_ctx->IASetIndexBuffer(ibb, DXGI_FORMAT_R16_UINT, d.ibOff);
+    g_ctx->IASetInputLayout(il);
+    g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    g_ctx->VSSetShader(vs, nullptr, 0);
+    g_ctx->PSSetShader(ps, nullptr, 0);
+    D3D11_RASTERIZER_DESC rd = {};
+    rd.FillMode = D3D11_FILL_SOLID;
+    rd.CullMode = dsv ? D3D11_CULL_BACK : D3D11_CULL_NONE;
+    rd.DepthClipEnable = dsv ? TRUE : FALSE;
+    ID3D11RasterizerState* rs = nullptr;
+    g_dev->CreateRasterizerState(&rd, &rs);
+    g_ctx->RSSetState(rs);
+    D3D11_VIEWPORT vp = { 0, 0, (float)w, (float)h, 0, 1 };
+    g_ctx->RSSetViewports(1, &vp);
+    D3D11_DEPTH_STENCIL_DESC dd = {};
+    dd.DepthEnable = dsv ? TRUE : FALSE;
+    dd.DepthWriteMask = dsv ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
+    dd.DepthFunc = D3D11_COMPARISON_GREATER_EQUAL;
+    ID3D11DepthStencilState* dss = nullptr;
+    g_dev->CreateDepthStencilState(&dd, &dss);
+    g_ctx->OMSetDepthStencilState(dss, 0);
+    D3D11_BLEND_DESC bdsc = {};
+    bdsc.RenderTarget[0].BlendEnable = TRUE;
+    bdsc.RenderTarget[0].SrcBlend = bdsc.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
+    bdsc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_MAX;
+    bdsc.RenderTarget[0].SrcBlendAlpha = bdsc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+    bdsc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_MAX;
+    bdsc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALPHA;
+    ID3D11BlendState* bs = nullptr;
+    g_dev->CreateBlendState(&bdsc, &bs);
+    g_ctx->OMSetBlendState(bs, nullptr, 0xffffffff);
+    g_ctx->OMSetRenderTargets(1, &rtv, dsv);
+    g_ctx->DrawIndexed(d.count, d.start, d.base);
+    g_ctx->ClearState();
+    bs->Release();
+    dss->Release();
+    rs->Release();
+    ibb->Release();
+    vbb->Release();
+    il->Release();
+    vs->Release();
+    ps->Release();
+}
+
+// The plugin's from-above constants for one decal draw: b2 with rows 4..7 = T, b7 = its clip planes moved into T's
+// clip space (mgsvcs_ground_relief.h relief_roadtop_matrices; the plugin applies planeXf on the GPU, the same product).
+static bool TopDownCbs(const Draw& d, float x0, float z0, float S, ID3D11Buffer** b2, ID3D11Buffer** b7)
+{
+    std::vector<char> c2v = ReadFile("cb_" + std::to_string(d.eid) + "_VS_2.bin");
+    std::vector<char> c7v = ReadFile("cb_" + std::to_string(d.eid) + "_VS_7.bin");
+    std::vector<float> sc(c2v.size() / 4);
+    memcpy(sc.data(), c2v.data(), sc.size() * 4);
+    float rows[16], xf[16];
+    if (!relief_roadtop_matrices(sc.data(), x0, z0, S, rows, xf)) return false;
+    memcpy(sc.data() + 16, rows, sizeof(rows));
+    *b2 = MakeBuffer(sc.data(), sc.size() * 4, D3D11_BIND_CONSTANT_BUFFER);
+    *b7 = nullptr;
+    if (c7v.size() >= 64)
+    {
+        std::vector<float> pl(c7v.size() / 4);
+        memcpy(pl.data(), c7v.data(), pl.size() * 4);
+        float out[16];
+        for (int i = 0; i < 4; ++i)
+            for (int r = 0; r < 4; ++r)
+                out[i * 4 + r] = xf[r * 4 + 0] * pl[i * 4 + 0] + xf[r * 4 + 1] * pl[i * 4 + 1] + xf[r * 4 + 2] * pl[i * 4 + 2] +
+                    xf[r * 4 + 3] * pl[i * 4 + 3];
+        memcpy(pl.data(), out, sizeof(out));
+        *b7 = MakeBuffer(pl.data(), pl.size() * 4, D3D11_BIND_CONSTANT_BUFFER);
+    }
+    return true;
+}
+
+struct Rgba
+{
+    ID3D11Texture2D* t = nullptr;
+    ID3D11RenderTargetView* rtv = nullptr;
+    ID3D11ShaderResourceView* srv = nullptr;
+};
+
+static Rgba MakeRgba(int w, int h)
+{
+    Rgba r;
+    D3D11_TEXTURE2D_DESC d = {};
+    d.Width = w;
+    d.Height = h;
+    d.MipLevels = 1;
+    d.ArraySize = 1;
+    d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    d.SampleDesc.Count = 1;
+    d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    g_dev->CreateTexture2D(&d, nullptr, &r.t);
+    g_dev->CreateRenderTargetView(r.t, nullptr, &r.rtv);
+    g_dev->CreateShaderResourceView(r.t, nullptr, &r.srv);
+    const float zero[4] = { 0, 0, 0, 0 };
+    g_ctx->ClearRenderTargetView(r.rtv, zero);
+    return r;
+}
+
+static size_t CountAlpha(ID3D11Texture2D* t, int w, int h, std::vector<unsigned char>* keep = nullptr)
+{
+    D3D11_TEXTURE2D_DESC d = {};
+    t->GetDesc(&d);
+    d.BindFlags = 0;
+    d.Usage = D3D11_USAGE_STAGING;
+    d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ID3D11Texture2D* st = nullptr;
+    g_dev->CreateTexture2D(&d, nullptr, &st);
+    g_ctx->CopyResource(st, t);
+    D3D11_MAPPED_SUBRESOURCE m = {};
+    g_ctx->Map(st, 0, D3D11_MAP_READ, 0, &m);
+    size_t n = 0;
+    if (keep) keep->assign((size_t)w * h, 0);
+    for (int y = 0; y < h; ++y)
+    {
+        const unsigned char* row = (const unsigned char*)m.pData + (size_t)y * m.RowPitch;
+        for (int x = 0; x < w; ++x)
+        {
+            unsigned char a = row[x * 4 + 3];
+            n += a > 8;
+            if (keep) (*keep)[(size_t)y * w + x] = a;
+        }
+    }
+    g_ctx->Unmap(st, 0);
+    st->Release();
+    return n;
 }
 
 static ID3D11Query* g_stats = nullptr;   // pipeline statistics of the next DrawTerrain, when set
@@ -344,6 +606,7 @@ static void DrawTerrain(const Draw& d, const Raster& r, Target& t, ID3DBlob* fox
             g_ctx->DSSetConstantBuffers(11, 1, &rl->cb);
             g_ctx->DSSetConstantBuffers(3, 1, &rl->psCb);
             g_ctx->DSSetShaderResources(7, 5, rl->srv);
+            g_ctx->DSSetShaderResources(12, 1, &rl->road);
             g_ctx->DSSetSamplers(1, 1, &rl->point);
         }
     }
@@ -466,15 +729,23 @@ int main(int argc, char** argv)
             return b;
         };
         auto isDepth = [](const Draw& d) { return d.vs == "d5c49820e663fd0e" || d.vs == "0ea35b0afe76650b"; };
+        ParsePs();
+        auto isDecal = [](const Draw& d) { return g_psHash[d.eid] == "c0083949156c6f00" || g_psHash[d.eid] == "375663097f33f17b"; };
+        auto isTerrain = [&](const Draw& d) { return !isDecal(d); };
         size_t nDepth = 0, nColour = 0;
-        for (auto& d : g_draws) (isDepth(d) ? nDepth : nColour)++;
-        printf("D full frame: %zu pre-pass draws, %zu colour draws\n", nDepth, nColour);
+        size_t nDecal = 0;
+        for (auto& d : g_draws)
+        {
+            if (isDecal(d)) ++nDecal;
+            else (isDepth(d) ? nDepth : nColour)++;
+        }
+        printf("D full frame: %zu pre-pass draws, %zu colour draws, %zu road decals\n", nDepth, nColour, nDecal);
         D3D11_QUERY_DATA_PIPELINE_STATISTICS sF = {}, sO = {}, sN = {};
         auto pass = [&](Target& t, bool ours, const Relief* rr, D3D11_QUERY_DATA_PIPELINE_STATISTICS& st) {
             g_ctx->Begin(stats);
             for (auto& d : g_draws)
             {
-                if (!isDepth(d)) continue;
+                if (!isDepth(d) || !isTerrain(d)) continue;
                 if (ours) DrawTerrain(d, r, t, nullptr, dVs, dHs, dDs, &g0, 0, rr);
                 else DrawTerrain(d, r, t, foxOf(d.vs), nullptr, nullptr, nullptr, nullptr, 0);
             }
@@ -483,7 +754,7 @@ int main(int argc, char** argv)
             if (!ours) return;
             for (auto& d : g_draws)
             {
-                if (!isDepth(d)) DrawTerrain(d, r, t, nullptr, bVs, bHs, bDs, &g0, 1, rr);
+                if (!isDepth(d) && isTerrain(d)) DrawTerrain(d, r, t, nullptr, bVs, bHs, bDs, &g0, 1, rr);
             }
         };
         pass(tF, false, nullptr, sF);
@@ -521,6 +792,148 @@ int main(int argc, char** argv)
         // edge pixels of the tessellated flat ground may differ by < 1e-4 of the distance (test A); a handful of
         // grazing pixels may land on a neighbouring surface: allow 0.01 % of the covered pixels
         bool ok = holes == 0 && holesN == 0 && nearer * 10000 <= cov && lost * 10000 <= cov;
+        if (nDecal > 0)
+        {
+            // E: the road mask from above, as mgsvcs_ground.h ground_decal_top draws it
+            const int N = 1024;
+            const float cell = 0.05f, S = N * cell;
+            Rgba mask = MakeRgba(N, N);
+            float x0 = 0.0f, z0 = 0.0f;
+            for (auto& d : g_draws)
+            {
+                if (!isDecal(d)) continue;
+                std::vector<char> c2v = ReadFile("cb_" + std::to_string(d.eid) + "_VS_2.bin");
+                const float* sc = (const float*)c2v.data();
+                x0 = (floorf(sc[80] / cell) - N / 2) * cell;
+                z0 = (floorf(sc[82] / cell) - N / 2) * cell;
+                ID3D11Buffer* b2 = nullptr;
+                ID3D11Buffer* b7 = nullptr;
+                if (!TopDownCbs(d, x0, z0, S, &b2, &b7)) continue;
+                DrawDecal(d, mask.rtv, nullptr, N, N, b2, b7);
+                b2->Release();
+                if (b7) b7->Release();
+            }
+            if (getenv("MGSVCS_DECAL_DEBUG"))
+            {
+                // one decal in the camera view without depth: Fox's PS, then a plain PS (geometry only)
+                for (auto& d : g_draws)
+                {
+                    if (!isDecal(d)) continue;
+                    Rgba a = MakeRgba(r.w, r.h);
+                    DrawDecal(d, a.rtv, nullptr, r.w, r.h, nullptr);
+                    size_t nFox = CountAlpha(a.t, r.w, r.h);
+                    g_debugPlainPs = true;
+                    Rgba b = MakeRgba(r.w, r.h);
+                    DrawDecal(d, b.rtv, nullptr, r.w, r.h, nullptr);
+                    g_debugPlainPs = false;
+                    size_t nPlain = CountAlpha(b.t, r.w, r.h);
+                    printf("  decal EID %d: Fox PS %zu px, plain PS %zu px\n", d.eid, nFox, nPlain);
+                    if (nPlain > 0) break;
+                }
+            }
+            if (getenv("MGSVCS_ROAD_PERDECAL"))
+            {
+                for (auto& d : g_draws)
+                {
+                    if (!isDecal(d)) continue;
+                    ID3D11Buffer* b2 = nullptr;
+                    ID3D11Buffer* b7 = nullptr;
+                    if (!TopDownCbs(d, x0, z0, S, &b2, &b7)) continue;
+                    Rgba a = MakeRgba(N, N), b = MakeRgba(r.w, r.h);
+                    DrawDecal(d, a.rtv, nullptr, N, N, b2, b7);
+                    g_debugPlainPs = true;
+                    Rgba a2 = MakeRgba(N, N);
+                    DrawDecal(d, a2.rtv, nullptr, N, N, b2, b7);
+                    g_debugPlainPs = false;
+                    b2->Release();
+                    if (b7) b7->Release();
+                    DrawDecal(d, b.rtv, nullptr, r.w, r.h, nullptr);
+                    printf("  decal %d (%d idx): from above %zu texels (geometry %zu), camera view %zu px\n", d.eid, d.count,
+                        CountAlpha(a.t, N, N), CountAlpha(a2.t, N, N), CountAlpha(b.t, r.w, r.h));
+                }
+            }
+            std::vector<unsigned char> mk;
+            size_t roadTexels = CountAlpha(mask.t, N, N, &mk);
+            printf("E road mask from above: %zu of %d texels are road (window %.1f m at %.1f, %.1f)\n", roadTexels, N * N, S, x0, z0);
+            {
+                FILE* f = nullptr;
+                std::string mp = std::string(getenv("TEMP")) + "\\mgsvcs_road_mask.pgm";
+                fopen_s(&f, mp.c_str(), "wb");
+                if (f) { fprintf(f, "P5\n%d %d\n255\n", N, N); fwrite(mk.data(), 1, mk.size(), f); fclose(f); }
+            }
+            Relief rCarve = rl, rMask = rl, rNoMask = rl;
+            rCarve.cb = ReliefCbWith(rl, 0.0f, false, x0, z0, S);
+            rMask.cb = ReliefCbWith(rl, 1.0f, true, x0, z0, S);
+            rNoMask.cb = ReliefCbWith(rl, 1.0f, false, x0, z0, S);
+            rMask.road = mask.srv;
+            D3D11_QUERY_DATA_PIPELINE_STATISTICS st = {};
+            auto roads = [&](const Relief* rr, const char* name, std::vector<float>* depthOut) {
+                Target t = MakeTarget(r.w, r.h);
+                if (rr) pass(t, true, rr, st);
+                else pass(t, false, nullptr, st);
+                Rgba cov = MakeRgba(r.w, r.h);
+                for (auto& d : g_draws) if (isDecal(d)) DrawDecal(d, cov.rtv, t.dsv, r.w, r.h, nullptr);
+                std::vector<unsigned char> a;
+                size_t n = CountAlpha(cov.t, r.w, r.h, &a);
+                std::vector<float> z = ReadFloats(t.depth, r.w, r.h);
+                if (depthOut) *depthOut = z;
+                if (getenv("MGSVCS_ROAD_DUMP"))
+                {
+                    // test E diagnosis: road alpha + depth per frame, into TEMP (game data: temp only)
+                    std::string base = std::string(getenv("TEMP")) + "\\mgsvcs_road_" + name;
+                    FILE* f = nullptr;
+                    fopen_s(&f, (base + "_alpha.bin").c_str(), "wb");
+                    if (f) { fwrite(a.data(), 1, a.size(), f); fclose(f); }
+                    fopen_s(&f, (base + "_depth.bin").c_str(), "wb");
+                    if (f) { fwrite(z.data(), 4, z.size(), f); fclose(f); }
+                }
+                return n;
+            };
+            std::vector<float> zFox, zMask;
+            size_t covF = roads(nullptr, "fox", &zFox);
+            if (getenv("MGSVCS_DECAL_DEBUG"))
+            {
+                // decal depth alone vs Fox's terrain depth at the same pixels
+                Target td = MakeTarget(r.w, r.h);
+                Rgba a = MakeRgba(r.w, r.h);
+                for (auto& d : g_draws) if (isDecal(d)) DrawDecal(d, a.rtv, td.dsv, r.w, r.h, nullptr);
+                std::vector<float> zd = ReadFloats(td.depth, r.w, r.h);
+                size_t both = 0, pass = 0;
+                double minD = 1e9, maxD = -1e9, sum = 0.0;
+                for (size_t i = 0; i < zd.size(); ++i)
+                {
+                    if (zd[i] <= 0.0f || zFox[i] <= 0.0f) continue;
+                    ++both;
+                    pass += zd[i] >= zFox[i];
+                    double dd = fabs(pp[2] / (zd[i] - pp[3])) - fabs(pp[2] / (zFox[i] - pp[3]));
+                    minD = dd < minD ? dd : minD;
+                    maxD = dd > maxD ? dd : maxD;
+                    sum += dd;
+                }
+                printf("  decal depth vs terrain: %zu px, %zu pass GreaterEqual; decal farther by %.4f .. %.4f m (mean %.4f)\n", both,
+                    pass, minD, maxD, both ? sum / both : 0.0);
+            }
+            size_t covC = roads(&rCarve, "carve", nullptr);
+            size_t covM = roads(&rMask, "mask", &zMask);
+            size_t covN = roads(&rNoMask, "nomask", nullptr);
+            size_t raisedPx = 0;
+            for (size_t i = 0; i < zFox.size(); ++i)
+            {
+                if (zFox[i] > 0.0f && zMask[i] > 0.0f)
+                {
+                    double va = fabs(pp[2] / (zFox[i] - pp[3])), vm = fabs(pp[2] / (zMask[i] - pp[3]));
+                    raisedPx += vm < va - 0.005;
+                }
+            }
+            printf("E road pixels drawn: Fox's ground %zu, carve only %zu, centred + road mask %zu, centred without mask %zu\n",
+                covF, covC, covM, covN);
+            printf("  centred + mask: %zu px of ground raised by more than 5 mm along the view ray\n", raisedPx);
+            // roads must survive (within 0.5 %: the decals' own dither / clip edges), and the mask must matter
+            bool okE = covF == 0 || (covC * 1000 >= covF * 995 && covM * 1000 >= covF * 995 && raisedPx > 0);   // no road in view: nothing to check
+            printf("  %s (roads kept with the mask: %.2f %% of Fox's; without it: %.2f %%)\n", okE ? "ok" : "FAIL",
+                covF ? 100.0 * covM / covF : 0.0, covF ? 100.0 * covN / covF : 0.0);
+            ok = ok && okE;
+        }
         printf("RESULT %s (full frame)\n", ok ? "PASS" : "FAIL");
         return ok ? 0 : 1;
     }

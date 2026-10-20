@@ -89,7 +89,7 @@ static int g_gUnder = 0;              // [ground] contact_from_below
 // Ground relief (ADR-0054): real bumps carved into the terrain near the camera, from a height rebuilt from Fox's own
 // normal atlas (mgsvcs_ground_relief.h, one layer per frame when an atlas is first seen), on the tessellation path of
 // amendment 4. Works with footprints switched off. Off by default (one new layer at a time).
-static int g_gRelief = 0;                 // [ground] relief
+static int g_gRelief = 0;                 // [ground] relief: 0 off, 1 real geometry (tessellation), 2 parallax (amendment 1)
 static float g_gReliefStrength = 1.0f;    // relief_strength: 1 = the amplitude Fox's normals describe
 static float g_gReliefNear = 10.0f;       // relief_near (m): full depth up to here
 static float g_gReliefFar = 25.0f;        // relief_far (m): gone (Fox's flat triangles) from here
@@ -103,6 +103,11 @@ static float g_gReliefSoft = 0.5f;        // relief_soft: rounding of that top (
 static float g_gReliefAfgh[16] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0 };   // gain per atlas layer
 static float g_gReliefMafr[16] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0 };   // (labels: g_gLayerAfgh / Mafr)
 static int g_gReliefDebug = 0;            // relief_debug: 1 = no view culling of patches (diagnosis)
+// Amendment 1 (2026-10-20, human: "pushes stuff down: won't that make things float?" / "add a POM option"):
+static float g_gReliefBalance = 1.0f;     // relief_balance: 0 = only down, 1 = centred (half up, half down); roads stay
+                                          // flat either way (Fox's road decals drawn from above into a mask)
+static float g_gReliefPomSteps = 16.0f;   // relief_pom_steps: parallax march steps (more at grazing angles, up to 1.5 x)
+static float g_gReliefPomTravel = 4.0f;   // relief_pom_travel: largest sideways shift per metre of depth (grazing rays)
 
 // ---- Fox shaders we key on
 static const uint64_t kGroundCamVelPs = 0x6c3754e98c3381c0ull;               // MotionBlurCameraVelocity_ps
@@ -112,6 +117,7 @@ static ID3D11PixelShader* g_gCamVelPs = NULL;
 static const uint64_t kGroundDecalPs[3] = { 0xc0083949156c6f00ull, 0x375663097f33f17bull, 0xf35dbee02ba20683ull };
 #define GROUND_DECAL_SLOTS 12
 static ID3D11PixelShader* g_gDecalPs[GROUND_DECAL_SLOTS] = {};
+static int g_gDecalRoad[GROUND_DECAL_SLOTS] = {};   // NewTerrain_Decal / _DecalOrthogonal (roads), not the model decals
 #define GROUND_TERRAIN_SLOTS 8
 #define GROUND_TVS_SLOTS_EARLY 8
 static ID3D11PixelShader* g_gTerrainPs[GROUND_TERRAIN_SLOTS] = {};   // every instance Fox creates of the two terrain PS
@@ -186,6 +192,7 @@ static const uint64_t kGroundTerrainVsDepth[2] = { 0xd5c49820e663fd0eull, 0x0ea3
 #define GROUND_TVS_SLOTS 8
 static ID3D11VertexShader* g_gTerrainVsBase[GROUND_TVS_SLOTS] = {};
 static ID3D11VertexShader* g_gTerrainVsDepth[GROUND_TVS_SLOTS] = {};
+static int g_gTerrainVsShadow[GROUND_TVS_SLOTS] = {};   // the depth-variant slot is NewTerrain_Shadow_vs (sun shadow)
 // our stages (ground_terrain_vs.hlsl with TERRAIN_TESS): [0] colour variant, [1] depth variant
 static ID3D11VertexShader* g_gTessVs[2] = { NULL, NULL };
 static ID3D11HullShader* g_gTessHs[2] = { NULL, NULL };
@@ -196,18 +203,23 @@ static volatile LONG g_gTessLive = 0;      // latched once a frame at the camera
                                           // pre-pass and colour pass must both take our path or both Fox's (EQUAL test)
 static volatile LONG g_gTessDraws = 0;     // terrain draws routed through our stages (log)
 // ground relief (ADR-0054)
-struct GroundReliefParams   // cRelief (b11) in ground_terrain_vs.hlsl: keep in step
+struct GroundReliefParams   // cRelief (b11) in ground_terrain_vs.hlsl and ground_terrain_ps.hlsl: keep in step
 {
-    float rl0[4];        // eye xyz, live
+    float rl0[4];        // eye xyz, geometry live
     float rl1[4];        // near, far, finest edge, edge per metre
-    float rl2[4];        // strength, relief texels per period, deepest carve, debug
+    float rl2[4];        // strength, relief texels per period, deepest carve / highest bump, debug
     float afgh[16], mafr[16];
+    float rl3[4];        // parallax: Fox's projectionParam.xy, 1 / viewport size
+    float rl4[4];        // parallax live, steps, sideways travel cap; balance
+    float rl5[4];        // road mask: window origin x, z (m), window size (m), live
+    float lift[16];      // per layer: balance x top x sigma (texels)
 };
 static ID3D11ShaderResourceView* g_gReliefAtlas = NULL;   // Fox's terrain normal atlas (PS t1), refreshed at terrain draws
 static ID3D11ShaderResourceView* g_gReliefFrom = NULL;    // the atlas the relief array holds (compare only: the reference
                                                          // above keeps it alive while it is the current one)
 static ReliefGpu g_gReliefGpu = {};
 static ID3D11Buffer* g_gReliefCb = NULL;
+static ID3D11Buffer* g_gReliefCbOff = NULL;   // all zero: relief off (the sun-shadow pass)
 static UINT g_gReliefLayer = 0;            // next layer to build; RELIEF_BUILT_LAYERS + 1 = built
 static float g_gReliefBuiltWith[4] = {};   // slope max, cutoff, top, soft of the array (a change rebuilds it)
 static int g_gReliefReady = 0;             // shaders + constant buffer
@@ -215,7 +227,37 @@ static int g_gReliefFailed = 0;
 static double g_gReliefT0 = 0.0;
 static ID3D11Buffer* g_gReliefStats = NULL;   // staging copy of the sigmas for the log, read a few frames later
 static int g_gReliefStatsWait = 0;
-static volatile LONG g_gReliefLive = 0;      // the relief was live in the last latched frame (log / menu)
+static volatile LONG g_gReliefLive = 0;      // the relief was live in the last latched frame (log / menu): 1 geometry, 2 parallax
+static float g_gReliefSigma[16] = {};        // per layer (texels), read back after a build (0 until then: carve only)
+static int g_gReliefSigmaOk = 0;
+// parallax (amendment 1): our port of Fox's two terrain pixel shaders with the march (ground_terrain_ps.hlsl)
+static ID3D11PixelShader* g_gPomPs[2] = { NULL, NULL };   // [0] Near (b712...), [1] far (4ee9...)
+static int g_gPomReady = 0;
+static int g_gPomFailed = 0;
+static volatile LONG g_gPomLive = 0;          // latched once a frame with the tessellation switch
+static volatile LONG g_gPomDraws = 0;
+static int g_gTerrainPsFar[GROUND_TERRAIN_SLOTS] = {};   // which captured terrain PS is the far one
+// road mask from above (amendment 1): Fox's road decals drawn again with an orthographic camera over a world window
+#define GROUND_ROADTOP_N 1024
+#define GROUND_ROADTOP_CELL 0.05f             // m per texel: 51.2 m window round the camera
+static ID3D11Texture2D* g_gRoadTopTex = NULL;
+static ID3D11RenderTargetView* g_gRoadTopRtv = NULL;
+static ID3D11ShaderResourceView* g_gRoadTopSrv = NULL;
+static ID3D11Buffer* g_gRoadTopCb = NULL;     // Fox's cVSScene with rows 4..7 = from above x inverse view
+static ID3D11RasterizerState* g_gRoadTopRs = NULL;
+static ID3D11DepthStencilState* g_gRoadTopDss = NULL;
+static ID3D11BlendState* g_gRoadTopBlend = NULL;
+// each decal's clip planes (VS b7, camera clip space) moved into the top-down view on the GPU (cs_planes)
+static ID3D11ComputeShader* g_gRoadPlanesCs = NULL;
+static ID3D11Buffer* g_gRoadXfCb = NULL;          // the plane matrix of this frame (64 B)
+static ID3D11Buffer* g_gRoadPlanesIn = NULL;      // copy of Fox's planes (raw, SRV)
+static ID3D11ShaderResourceView* g_gRoadPlanesInS = NULL;
+static ID3D11Buffer* g_gRoadPlanesOut = NULL;     // moved planes (raw, UAV)
+static ID3D11UnorderedAccessView* g_gRoadPlanesOutU = NULL;
+static ID3D11Buffer* g_gRoadPlanesCb = NULL;      // bound as VS b7 for the replay
+static volatile LONG g_gRoadTopPrep = -1;     // footprint frame the mask was cleared for
+static volatile LONG g_gRoadTopDraws = 0;     // decal replays since the last footprint frame
+static float g_gRoadTopOrigin[2] = { 0.0f, 0.0f };
 static const uint64_t kGroundGrassVs = 0x1bd79dceb3e4db32ull;   // fox3ddf_fast_wave2_clone_vs (instanced grass)
 static ID3D11VertexShader* g_gFoxGrassVs[GROUND_TVS_SLOTS] = {};
 static ID3D11VertexShader* g_gGrassVs = NULL;   // ground_grass_vs.hlsl with GRASS_BEND
@@ -259,6 +301,9 @@ static void ground_ini_line(const char* line, const char* val)
         else if (strstr(line, "relief_top")) g_gReliefTop = f;
         else if (strstr(line, "relief_soft")) g_gReliefSoft = f;
         else if (strstr(line, "relief_debug")) g_gReliefDebug = i;
+        else if (strstr(line, "relief_balance")) g_gReliefBalance = f;
+        else if (strstr(line, "relief_pom_steps")) g_gReliefPomSteps = f;
+        else if (strstr(line, "relief_pom_travel")) g_gReliefPomTravel = f;
         else if (strstr(line, "relief_afgh") || strstr(line, "relief_mafr"))
         {
             float* dst = strstr(line, "relief_afgh") ? g_gReliefAfgh : g_gReliefMafr;
@@ -271,7 +316,7 @@ static void ground_ini_line(const char* line, const char* val)
                 while (*q && *q != ',') ++q;
             }
         }
-        else g_gRelief = i != 0;
+        else g_gRelief = i < 0 ? 0 : (i > 2 ? 2 : i);
         return;
     }
     if (strstr(line, "enable")) g_groundEnable = i != 0;
@@ -381,6 +426,14 @@ static void ground_on_create_ps(ID3D11PixelShader* ps, uint64_t h)
     }
     ps->AddRef();
     *slot = ps;
+    if (slot >= g_gDecalPs && slot < g_gDecalPs + GROUND_DECAL_SLOTS)
+    {
+        g_gDecalRoad[slot - g_gDecalPs] = h != kGroundDecalPs[2];
+    }
+    if (slot >= g_gTerrainPs && slot < g_gTerrainPs + GROUND_TERRAIN_SLOTS)
+    {
+        g_gTerrainPsFar[slot - g_gTerrainPs] = h == kGroundTerrainPs[0];
+    }
     char line[96];
     sprintf_s(line, sizeof(line), "mgsvcs_core: ground captured PS %016llx", (unsigned long long)h);
     log_core(line);
@@ -591,12 +644,162 @@ static int ground_road_mask(ID3D11Device* dev, ID3D11RenderTargetView* rt0)
     return ok;
 }
 
+// Relief road mask (ADR-0054 amendment 1): after Fox's road decal draw, the same draw from above into the mask (Fox's
+// VS and PS; our scene constants, target, viewport, rasterizer, no depth; alpha = max opacity). The first one of a
+// frame clears the mask and builds the constants from the CPU copy of Fox's scene upload (load_scene_upload).
+static void ground_decal_top(ID3D11DeviceContext* ctx, void* fn, int instanced, UINT count, UINT instances, UINT start,
+    INT base, UINT startInstance)
+{
+    if (g_gRelief != 1 || g_gReliefBalance <= 0.0f || g_gRoadTopRtv == NULL || g_gIdle || fn == NULL)
+    {
+        return;
+    }
+    int road = 0;
+    for (int i = 0; i < GROUND_DECAL_SLOTS && g_gDecalPs[i] != NULL; ++i)
+    {
+        road |= g_gDecalPs[i] == t_lastPs && g_gDecalRoad[i];
+    }
+    if (!road)
+    {
+        return;
+    }
+    ID3D11DeviceContext1* c1 = NULL;
+    if (FAILED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), (void**)&c1)) || c1 == NULL)
+    {
+        return;
+    }
+    ID3D11Buffer* scene = NULL;
+    UINT sF = 0, sN = 0;
+    c1->VSGetConstantBuffers1(2, 1, &scene, &sF, &sN);
+    LONG frame = g_gFrames;   // footprint frames are counted at the camera-velocity draw, after the decals
+    if (g_gRoadTopPrep != frame)
+    {
+        float r[kSceneCbBytes / 4];
+        int got = scene != NULL && sF == 0 && (load_scene_upload(ctx, scene, r) || load_scene_upload_any(scene, r));
+        if (!got)
+        {
+            ground_rel(scene);
+            c1->Release();
+            return;
+        }
+        float x0 = (floorf(r[80] / GROUND_ROADTOP_CELL) - GROUND_ROADTOP_N / 2) * GROUND_ROADTOP_CELL;
+        float z0 = (floorf(r[82] / GROUND_ROADTOP_CELL) - GROUND_ROADTOP_N / 2) * GROUND_ROADTOP_CELL;
+        float rows[16], xf[16];
+        if (!relief_roadtop_matrices(r, x0, z0, GROUND_ROADTOP_N * GROUND_ROADTOP_CELL, rows, xf))
+        {
+            ground_rel(scene);
+            c1->Release();
+            return;
+        }
+        memcpy(r + 16, rows, sizeof(rows));   // rows 4..7
+        ctx->UpdateSubresource(g_gRoadTopCb, 0, NULL, r, 0, 0);
+        ctx->UpdateSubresource(g_gRoadXfCb, 0, NULL, xf, 0, 0);
+        const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        ctx->ClearRenderTargetView(g_gRoadTopRtv, zero);
+        g_gRoadTopOrigin[0] = x0;
+        g_gRoadTopOrigin[1] = z0;
+        InterlockedExchange(&g_gRoadTopDraws, 0);
+        InterlockedExchange(&g_gRoadTopPrep, frame);
+    }
+    ID3D11RenderTargetView* rtv[8] = {};
+    ID3D11DepthStencilView* dsv = NULL;
+    ctx->OMGetRenderTargets(8, rtv, &dsv);
+    D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
+    UINT nvp = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+    ctx->RSGetViewports(&nvp, vp);
+    ID3D11RasterizerState* rs = NULL;
+    ctx->RSGetState(&rs);
+    ID3D11DepthStencilState* dss = NULL;
+    UINT sref = 0;
+    ctx->OMGetDepthStencilState(&dss, &sref);
+    ID3D11BlendState* bs = NULL;
+    float bf[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    UINT sm = 0;
+    ctx->OMGetBlendState(&bs, bf, &sm);
+
+    // Fox's clip planes of this decal (VS b7, a range of a larger buffer) -> our top-down clip space (cs_planes)
+    ID3D11Buffer* b7 = NULL;
+    UINT b7F = 0, b7N = 0;
+    c1->VSGetConstantBuffers1(7, 1, &b7, &b7F, &b7N);
+    if (b7 != NULL)
+    {
+        D3D11_BOX box = { b7F * 16, 0, 0, b7F * 16 + 64, 1, 1 };
+        ctx->CopySubresourceRegion(g_gRoadPlanesIn, 0, 0, 0, 0, b7, 0, &box);
+        ID3D11ComputeShader* oCs = NULL;
+        ID3D11Buffer* oCb = NULL;
+        ID3D11ShaderResourceView* oSrv = NULL;
+        ID3D11UnorderedAccessView* oUav = NULL;
+        ctx->CSGetShader(&oCs, NULL, NULL);
+        ctx->CSGetConstantBuffers(1, 1, &oCb);
+        ctx->CSGetShaderResources(2, 1, &oSrv);
+        ctx->CSGetUnorderedAccessViews(3, 1, &oUav);
+        ctx->CSSetShader(g_gRoadPlanesCs, NULL, 0);
+        ctx->CSSetConstantBuffers(1, 1, &g_gRoadXfCb);
+        ctx->CSSetShaderResources(2, 1, &g_gRoadPlanesInS);
+        ctx->CSSetUnorderedAccessViews(3, 1, &g_gRoadPlanesOutU, NULL);
+        ctx->Dispatch(1, 1, 1);
+        ID3D11UnorderedAccessView* noU = NULL;
+        ctx->CSSetUnorderedAccessViews(3, 1, &noU, NULL);
+        ctx->CSSetShader(oCs, NULL, 0);
+        ctx->CSSetConstantBuffers(1, 1, &oCb);
+        ctx->CSSetShaderResources(2, 1, &oSrv);
+        UINT keep = (UINT)-1;
+        ctx->CSSetUnorderedAccessViews(3, 1, &oUav, &keep);
+        ground_rel(oCs);
+        ground_rel(oCb);
+        ground_rel(oSrv);
+        ground_rel(oUav);
+        ctx->CopyResource(g_gRoadPlanesCb, g_gRoadPlanesOut);
+        ctx->VSSetConstantBuffers(7, 1, &g_gRoadPlanesCb);
+    }
+    ctx->OMSetRenderTargets(1, &g_gRoadTopRtv, NULL);
+    D3D11_VIEWPORT tv = { 0.0f, 0.0f, (float)GROUND_ROADTOP_N, (float)GROUND_ROADTOP_N, 0.0f, 1.0f };
+    ctx->RSSetViewports(1, &tv);
+    ctx->RSSetState(g_gRoadTopRs);
+    ctx->OMSetDepthStencilState(g_gRoadTopDss, 0);
+    ctx->OMSetBlendState(g_gRoadTopBlend, NULL, 0xffffffff);
+    ctx->VSSetConstantBuffers(2, 1, &g_gRoadTopCb);
+    if (instanced)
+    {
+        reinterpret_cast<DrawIndexedInstancedFn>(fn)(ctx, count, instances, start, base, startInstance);
+    }
+    else
+    {
+        reinterpret_cast<DrawIndexedFn>(fn)(ctx, count, start, base);
+    }
+    InterlockedIncrement(&g_gRoadTopDraws);
+
+    if (scene != NULL) c1->VSSetConstantBuffers1(2, 1, &scene, &sF, &sN);
+    else ctx->VSSetConstantBuffers(2, 1, &scene);
+    if (b7 != NULL)
+    {
+        c1->VSSetConstantBuffers1(7, 1, &b7, &b7F, &b7N);
+        ground_rel(b7);
+    }
+    ctx->OMSetRenderTargets(8, rtv, dsv);
+    ctx->RSSetViewports(nvp, vp);
+    ctx->RSSetState(rs);
+    ctx->OMSetDepthStencilState(dss, sref);
+    ctx->OMSetBlendState(bs, bf, sm);
+    for (int i = 0; i < 8; ++i) ground_rel(rtv[i]);
+    ground_rel(dsv);
+    ground_rel(rs);
+    ground_rel(dss);
+    ground_rel(bs);
+    ground_rel(scene);
+    c1->Release();
+}
+
 // After Fox's own decal draw (DrawIndexed or DrawIndexedInstanced): the same draw into the road mask.
 static void ground_decal_replay(ID3D11DeviceContext* ctx, void* fn, int instanced, UINT count, UINT instances, UINT start,
     INT base, UINT startInstance)
 {
-    if (!ground_armed() || !g_groundOn || g_gIdle || fn == NULL || t_lastPsCtx != ctx || t_lastPs == NULL ||
-        !ground_is_decal(t_lastPs))
+    if (!ground_armed() || g_gIdle || fn == NULL || t_lastPsCtx != ctx || t_lastPs == NULL || !ground_is_decal(t_lastPs))
+    {
+        return;
+    }
+    ground_decal_top(ctx, fn, instanced, count, instances, start, base, startInstance);   // relief (amendment 1)
+    if (!g_groundOn)
     {
         return;
     }
@@ -672,6 +875,7 @@ static void ground_on_create_vs(const void* bytecode, SIZE_T length, ID3D11Verte
             vs->AddRef();
             set[i] = vs;
             if (set == g_gVelVs) g_gVelVsMasked[i] = h == kGroundVelVs[1];
+            if (set == g_gTerrainVsDepth) g_gTerrainVsShadow[i] = h == kGroundTerrainVsDepth[1];
             break;
         }
     }
@@ -681,7 +885,7 @@ static void ground_on_create_vs(const void* bytecode, SIZE_T length, ID3D11Verte
     log_core(line);
 }
 
-// 0 = not a terrain VS, 1 = colour variant, 2 = depth / shadow variant
+// 0 = not a terrain VS, 1 = colour variant, 2 = depth pre-pass, 3 = sun shadow (both use the depth variant)
 static int ground_terrain_kind(ID3D11VertexShader* vs)
 {
     if (vs == NULL)
@@ -694,7 +898,7 @@ static int ground_terrain_kind(ID3D11VertexShader* vs)
     }
     for (int i = 0; i < GROUND_TVS_SLOTS && g_gTerrainVsDepth[i] != NULL; ++i)
     {
-        if (g_gTerrainVsDepth[i] == vs) return 2;
+        if (g_gTerrainVsDepth[i] == vs) return g_gTerrainVsShadow[i] ? 3 : 2;
     }
     return 0;
 }
@@ -760,6 +964,80 @@ static int ground_relief_prepare(ID3D11Device* dev)
         bd.Usage = D3D11_USAGE_DEFAULT;
         bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         ok = SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_gReliefCb));
+        static GroundReliefParams zero = {};
+        D3D11_SUBRESOURCE_DATA z = { &zero, 0, 0 };
+        ok = ok && SUCCEEDED(dev->CreateBuffer(&bd, &z, &g_gReliefCbOff));
+    }
+    if (ok)   // road mask from above (amendment 1); without it the balance stays at carve only
+    {
+        D3D11_TEXTURE2D_DESC d = {};
+        d.Width = GROUND_ROADTOP_N;
+        d.Height = GROUND_ROADTOP_N;
+        d.MipLevels = 1;
+        d.ArraySize = 1;
+        d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        d.SampleDesc.Count = 1;
+        d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = kSceneCbBytes;
+        bd.Usage = D3D11_USAGE_DEFAULT;
+        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        D3D11_RASTERIZER_DESC rd = {};
+        rd.FillMode = D3D11_FILL_SOLID;
+        rd.CullMode = D3D11_CULL_NONE;   // seen from above the winding may flip; decals are one-sided sheets
+        rd.DepthClipEnable = FALSE;
+        D3D11_DEPTH_STENCIL_DESC dd = {};
+        dd.DepthEnable = FALSE;
+        dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+        dd.DepthFunc = D3D11_COMPARISON_ALWAYS;
+        D3D11_BLEND_DESC b = {};
+        b.RenderTarget[0].BlendEnable = TRUE;
+        b.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+        b.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
+        b.RenderTarget[0].BlendOp = D3D11_BLEND_OP_MAX;
+        b.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+        b.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+        b.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_MAX;
+        b.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALPHA;
+        ID3DBlob* pb = water_compile_entry("ground_relief_cs.hlsl", "cs_5_0", NULL, "cs_planes");
+        g_inCreateMagenta = 1;
+        if (pb != NULL) dev->CreateComputeShader(pb->GetBufferPointer(), pb->GetBufferSize(), NULL, &g_gRoadPlanesCs);
+        g_inCreateMagenta = 0;
+        if (pb != NULL) pb->Release();
+        D3D11_BUFFER_DESC c64 = {};
+        c64.ByteWidth = 64;
+        c64.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        D3D11_BUFFER_DESC raw = {};
+        raw.ByteWidth = 64;
+        raw.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        raw.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+        D3D11_SHADER_RESOURCE_VIEW_DESC rs = {};
+        rs.Format = DXGI_FORMAT_R32_TYPELESS;
+        rs.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
+        rs.BufferEx.NumElements = 16;
+        rs.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
+        D3D11_UNORDERED_ACCESS_VIEW_DESC ru = {};
+        ru.Format = DXGI_FORMAT_R32_TYPELESS;
+        ru.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+        ru.Buffer.NumElements = 16;
+        ru.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+        int planes = g_gRoadPlanesCs != NULL && SUCCEEDED(dev->CreateBuffer(&c64, NULL, &g_gRoadXfCb)) &&
+            SUCCEEDED(dev->CreateBuffer(&c64, NULL, &g_gRoadPlanesCb)) && SUCCEEDED(dev->CreateBuffer(&raw, NULL, &g_gRoadPlanesIn)) &&
+            SUCCEEDED(dev->CreateBuffer(&raw, NULL, &g_gRoadPlanesOut)) &&
+            SUCCEEDED(dev->CreateShaderResourceView(g_gRoadPlanesIn, &rs, &g_gRoadPlanesInS)) &&
+            SUCCEEDED(dev->CreateUnorderedAccessView(g_gRoadPlanesOut, &ru, &g_gRoadPlanesOutU));
+        int road = planes && SUCCEEDED(dev->CreateTexture2D(&d, NULL, &g_gRoadTopTex)) &&
+            SUCCEEDED(dev->CreateRenderTargetView(g_gRoadTopTex, NULL, &g_gRoadTopRtv)) &&
+            SUCCEEDED(dev->CreateShaderResourceView(g_gRoadTopTex, NULL, &g_gRoadTopSrv)) &&
+            SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_gRoadTopCb)) && SUCCEEDED(dev->CreateRasterizerState(&rd, &g_gRoadTopRs)) &&
+            SUCCEEDED(dev->CreateDepthStencilState(&dd, &g_gRoadTopDss)) && SUCCEEDED(dev->CreateBlendState(&b, &g_gRoadTopBlend));
+        if (!road)
+        {
+            log_core("mgsvcs_core: ground relief road mask FAILED: bumps stay carve only (roads safe)");
+            ground_rel(g_gRoadTopRtv);
+            ground_rel(g_gRoadTopSrv);
+            ground_rel(g_gRoadTopTex);
+        }
     }
     char line[160];
     _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ground relief shaders %s in %.0f ms", ok ? "ready" : "FAILED (relief stays off)",
@@ -769,6 +1047,35 @@ static int ground_relief_prepare(ID3D11Device* dev)
     if (ok) g_gReliefReady = 1;
     else g_gReliefFailed = 1;
     return g_gReliefReady;
+}
+
+// Parallax mode: our two terrain pixel shaders with the march, at the first frame the mode is chosen.
+static int ground_pom_prepare(ID3D11Device* dev)
+{
+    if (g_gPomReady || g_gPomFailed)
+    {
+        return g_gPomReady;
+    }
+    double t0 = water_now();
+    static const D3D_SHADER_MACRO mNear[] = { { "RELIEF_POM", "1" }, { NULL, NULL } };
+    static const D3D_SHADER_MACRO mFar[] = { { "RELIEF_POM", "1" }, { "TERRAIN_FAR", "1" }, { NULL, NULL } };
+    for (int v = 0; v < 2; ++v)
+    {
+        ID3DBlob* b = water_compile_entry("ground_terrain_ps.hlsl", "ps_5_0", v ? mFar : mNear, "ps_main");
+        g_inCreateMagenta = 1;
+        if (b != NULL) dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), NULL, &g_gPomPs[v]);
+        g_inCreateMagenta = 0;
+        if (b != NULL) b->Release();
+    }
+    int ok = g_gPomPs[0] != NULL && g_gPomPs[1] != NULL;
+    char line[160];
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ground relief parallax shaders %s in %.0f ms",
+        ok ? "ready" : "FAILED (parallax stays off)", (water_now() - t0) * 1000.0);
+    log_core(line);
+    water_log_compiles("ground relief parallax");
+    if (ok) g_gPomReady = 1;
+    else g_gPomFailed = 1;
+    return g_gPomReady;
 }
 
 static int ground_relief_built(void)
@@ -817,6 +1124,7 @@ static void ground_relief_step(ID3D11DeviceContext* ctx, ID3D11Device* dev)
         log_core(line);
         g_gReliefFrom = atlas;
         memcpy(g_gReliefBuiltWith, with, sizeof(with));
+        g_gReliefSigmaOk = 0;   // carve only until this build's sigmas are read back
         g_gReliefLayer = ok ? 0 : RELIEF_BUILT_LAYERS + 1000;   // a bad atlas: never built (live stays off)
         g_gReliefT0 = water_now();
     }
@@ -854,6 +1162,8 @@ static void ground_relief_step(ID3D11DeviceContext* ctx, ID3D11Device* dev)
         if (SUCCEEDED(ctx->Map(g_gReliefStats, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)))
         {
             const float* s = (const float*)m.pData + RELIEF_MAXN;
+            for (int k = 0; k < RELIEF_LAYERS; ++k) g_gReliefSigma[k] = k < RELIEF_BUILT_LAYERS ? s[k] : 0.0f;
+            g_gReliefSigmaOk = 1;
             char line[400];
             int n = _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ground relief sigma per layer (texels of %u per repeat):",
                 g_gReliefGpu.n);
@@ -938,13 +1248,82 @@ static int ground_grass_draw(ID3D11DeviceContext* ctx, void* fn, int instanced, 
     return 1;
 }
 
+// Parallax mode (amendment 1): at a terrain colour draw, Fox's terrain pixel shader -> our port with the march (same
+// signature and Fox's own bindings), plus b11 cRelief, b13 the terrain VS object constants copy, t12 the relief array.
+struct GroundPomSaved
+{
+    ID3D11PixelShader* ps;
+    ID3D11Buffer* cb[2];
+    UINT first[2], num[2];
+    ID3D11ShaderResourceView* srv;
+    int on;
+};
+
+static void ground_pom_bind(ID3D11DeviceContext* ctx, ID3D11DeviceContext1* c1, int v, GroundPomSaved& s)
+{
+    memset(&s, 0, sizeof(s));
+    if (v < 0)
+    {
+        return;
+    }
+    s.on = 1;
+    ctx->PSGetShader(&s.ps, NULL, NULL);
+    static const UINT kSlots[2] = { 11, 13 };
+    for (int k = 0; k < 2; ++k)
+    {
+        if (c1 != NULL) c1->PSGetConstantBuffers1(kSlots[k], 1, &s.cb[k], &s.first[k], &s.num[k]);
+        else ctx->PSGetConstantBuffers(kSlots[k], 1, &s.cb[k]);
+    }
+    ctx->PSGetShaderResources(12, 1, &s.srv);
+    ctx->PSSetShader(g_gPomPs[v], NULL, 0);
+    ctx->PSSetConstantBuffers(11, 1, &g_gReliefCb);
+    ctx->PSSetConstantBuffers(13, 1, &g_gTerrVsCb);
+    ctx->PSSetShaderResources(12, 1, &g_gReliefGpu.texS);
+}
+
+static void ground_pom_restore(ID3D11DeviceContext* ctx, ID3D11DeviceContext1* c1, GroundPomSaved& s)
+{
+    if (!s.on)
+    {
+        return;
+    }
+    ctx->PSSetShader(s.ps, NULL, 0);
+    static const UINT kSlots[2] = { 11, 13 };
+    for (int k = 0; k < 2; ++k)
+    {
+        // a NULL buffer comes back with count 0, which SetConstantBuffers1 rejects: plain NULL then
+        if (s.cb[k] != NULL && c1 != NULL) c1->PSSetConstantBuffers1(kSlots[k], 1, &s.cb[k], &s.first[k], &s.num[k]);
+        else ctx->PSSetConstantBuffers(kSlots[k], 1, &s.cb[k]);
+        ground_rel(s.cb[k]);
+    }
+    ctx->PSSetShaderResources(12, 1, &s.srv);
+    ground_rel(s.srv);
+    ground_rel(s.ps);
+    InterlockedIncrement(&g_gPomDraws);
+}
+
+// Which of our parallax shaders replaces the bound Fox terrain PS (0 Near, 1 far), or -1.
+static int ground_pom_variant(ID3D11DeviceContext* ctx)
+{
+    if (!g_gPomLive || !g_gPomReady || g_gReliefGpu.texS == NULL || g_gReliefCb == NULL || g_gTerrVsCb == NULL ||
+        t_lastPsCtx != ctx || t_lastPs == NULL)
+    {
+        return -1;
+    }
+    for (int i = 0; i < GROUND_TERRAIN_SLOTS && g_gTerrainPs[i] != NULL; ++i)
+    {
+        if (g_gTerrainPs[i] == t_lastPs) return g_gTerrainPsFar[i] ? 1 : 0;
+    }
+    return -1;
+}
+
 // Inside the draw hook's JitterScope, in place of Fox's own call: a terrain draw (depth pre-pass, colour pass or sun
 // shadow) goes through our VS + HS + DS with Fox's constants (the jittered ones when DLAA is on) and Fox's pixel
-// shader. Returns 1 when it drew. Everything it touches is put back, Fox's VS first.
+// shader (ours in parallax mode). Returns 1 when it drew. Everything it touches is put back, Fox's VS first.
 static int ground_terrain_draw(ID3D11DeviceContext* ctx, void* fn, int instanced, UINT count, UINT instances, UINT start,
     INT base, UINT startInstance)
 {
-    if ((!g_gTessLive && !g_gGrassLive) || fn == NULL || t_lastVsCtx != ctx || t_lastVs == NULL)
+    if ((!g_gTessLive && !g_gGrassLive && !g_gPomLive) || fn == NULL || t_lastVsCtx != ctx || t_lastVs == NULL)
     {
         return 0;
     }
@@ -952,7 +1331,7 @@ static int ground_terrain_draw(ID3D11DeviceContext* ctx, void* fn, int instanced
     {
         return ground_grass_draw(ctx, fn, instanced, count, instances, start, base, startInstance);
     }
-    if (!g_gTessLive)
+    if (!g_gTessLive && !g_gPomLive)
     {
         return 0;
     }
@@ -960,6 +1339,30 @@ static int ground_terrain_draw(ID3D11DeviceContext* ctx, void* fn, int instanced
     if (kind == 0)
     {
         return 0;
+    }
+    const int pomV = kind == 1 ? ground_pom_variant(ctx) : -1;
+    if (!g_gTessLive)
+    {
+        // parallax without our stages: Fox's VS, our pixel shader
+        if (pomV < 0)
+        {
+            return 0;
+        }
+        ID3D11DeviceContext1* p1 = NULL;
+        if (FAILED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), (void**)&p1))) p1 = NULL;
+        GroundPomSaved ps;
+        ground_pom_bind(ctx, p1, pomV, ps);
+        if (instanced)
+        {
+            reinterpret_cast<DrawIndexedInstancedFn>(fn)(ctx, count, instances, start, base, startInstance);
+        }
+        else
+        {
+            reinterpret_cast<DrawIndexedFn>(fn)(ctx, count, start, base);
+        }
+        ground_pom_restore(ctx, p1, ps);
+        if (p1 != NULL) p1->Release();
+        return 1;
     }
     D3D11_PRIMITIVE_TOPOLOGY topo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
     ctx->IAGetPrimitiveTopology(&topo);
@@ -978,7 +1381,7 @@ static int ground_terrain_draw(ID3D11DeviceContext* ctx, void* fn, int instanced
     {
         return 0;
     }
-    const int v = kind == 2 ? 1 : 0;
+    const int v = kind >= 2 ? 1 : 0;
     ID3D11VertexShader* foxVs = t_lastVs;
     foxVs->AddRef();
     // Fox's VS constants (b2 scene, b4 material, b5 object; bound as ranges) go to HS and DS as they are
@@ -997,10 +1400,10 @@ static int ground_terrain_draw(ID3D11DeviceContext* ctx, void* fn, int instanced
     c1->HSGetConstantBuffers1(12, 1, &oHsCb[3], &hF[3], &hN[3]);
     c1->DSGetConstantBuffers1(12, 1, &oDsCb[3], &dF[3], &dN[3]);
     ID3D11ShaderResourceView* oHsSrv = NULL;
-    ID3D11ShaderResourceView* oDsSrv[7] = {};
+    ID3D11ShaderResourceView* oDsSrv[8] = {};
     ID3D11SamplerState* oDsSmp[2] = {};
     ctx->HSGetShaderResources(6, 1, &oHsSrv);
-    ctx->DSGetShaderResources(5, 7, oDsSrv);   // t5 t6 prints, t7..t11 relief (ADR-0054)
+    ctx->DSGetShaderResources(5, 8, oDsSrv);   // t5 t6 prints, t7..t11 relief, t12 road mask (ADR-0054)
     ctx->DSGetSamplers(0, 2, oDsSmp);
     // relief: cRelief b11 on HS + DS, the terrain PS constants copy b3 on DS (plain buffers of ours: no ranges)
     ID3D11Buffer* oRl[3] = {};
@@ -1020,7 +1423,7 @@ static int ground_terrain_draw(ID3D11DeviceContext* ctx, void* fn, int instanced
     ctx->DSSetConstantBuffers(12, 1, &g_gCb);
     ctx->HSSetShaderResources(6, 1, &g_gTiles.s);
     // relief (ADR-0054): its constants carry the live flag (0 = the stages ignore everything below)
-    ID3D11ShaderResourceView* dsSrv[7] = { g_gPrintF.s, g_gTiles.s, NULL, NULL, NULL, NULL, NULL };
+    ID3D11ShaderResourceView* dsSrv[8] = { g_gPrintF.s, g_gTiles.s, NULL, NULL, NULL, NULL, NULL, NULL };
     AcquireSRWLockShared(&g_groundLock);
     for (int k = 0; k < 4; ++k)
     {
@@ -1029,17 +1432,25 @@ static int ground_terrain_draw(ID3D11DeviceContext* ctx, void* fn, int instanced
     }
     ReleaseSRWLockShared(&g_groundLock);
     dsSrv[6] = g_gReliefGpu.texS;
-    ctx->DSSetShaderResources(5, 7, dsSrv);
+    dsSrv[7] = g_gRoadTopSrv;
+    ctx->DSSetShaderResources(5, 8, dsSrv);
     for (int k = 2; k < 6; ++k) ground_rel(dsSrv[k]);
     ID3D11SamplerState* dsSmp[2] = { g_gSmp[0], g_gSmp[2] };   // linear wrap, point wrap
     ctx->DSSetSamplers(0, 2, dsSmp);
-    ctx->HSSetConstantBuffers(11, 1, &g_gReliefCb);
-    ctx->DSSetConstantBuffers(11, 1, &g_gReliefCb);
+    // relief stays out of the sun-shadow pass (amendment 1, human 2026-10-20: dark squares): Fox draws the terrain
+    // there with front faces culled and no bias, which only works for ground that is smooth at shadow-texel size;
+    // carved dimples put their sun-facing-away walls into the map and the ground round them tests as shadowed (the
+    // finest cascade went dark, its border the straight edge). A zero cRelief = relief off for that draw.
+    ID3D11Buffer* rcb = kind == 3 ? g_gReliefCbOff : g_gReliefCb;
+    ctx->HSSetConstantBuffers(11, 1, &rcb);
+    ctx->DSSetConstantBuffers(11, 1, &rcb);
     ctx->DSSetConstantBuffers(3, 1, &g_gTerrPsCb);
     ctx->VSSetShader(g_gTessVs[v], NULL, 0);
     ctx->HSSetShader(g_gTessHs[v], NULL, 0);
     ctx->DSSetShader(g_gTessDs[v], NULL, 0);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST);
+    GroundPomSaved pomSaved;
+    ground_pom_bind(ctx, c1, pomV, pomSaved);
     if (instanced)
     {
         reinterpret_cast<DrawIndexedInstancedFn>(fn)(ctx, count, instances, start, base, startInstance);
@@ -1048,6 +1459,7 @@ static int ground_terrain_draw(ID3D11DeviceContext* ctx, void* fn, int instanced
     {
         reinterpret_cast<DrawIndexedFn>(fn)(ctx, count, start, base);
     }
+    ground_pom_restore(ctx, c1, pomSaved);
     InterlockedIncrement(&g_gTessDraws);
 
     ctx->IASetPrimitiveTopology(topo);
@@ -1067,13 +1479,13 @@ static int ground_terrain_draw(ID3D11DeviceContext* ctx, void* fn, int instanced
         ground_rel(oDsCb[k]);
     }
     ctx->HSSetShaderResources(6, 1, &oHsSrv);
-    ctx->DSSetShaderResources(5, 7, oDsSrv);
+    ctx->DSSetShaderResources(5, 8, oDsSrv);
     ctx->DSSetSamplers(0, 2, oDsSmp);
     ctx->HSSetConstantBuffers(11, 1, &oRl[0]);
     ctx->DSSetConstantBuffers(11, 1, &oRl[1]);
     ctx->DSSetConstantBuffers(3, 1, &oRl[2]);
     ground_rel(oHsSrv);
-    for (int k = 0; k < 7; ++k) ground_rel(oDsSrv[k]);
+    for (int k = 0; k < 8; ++k) ground_rel(oDsSrv[k]);
     ground_rel(oDsSmp[0]);
     ground_rel(oDsSmp[1]);
     for (int k = 0; k < 3; ++k) ground_rel(oRl[k]);
@@ -1645,6 +2057,7 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
     int idle = !g_groundOn && !g_gRelief;
     float eyeY = 0.0f;
     float eye[3] = { 0.0f, 0.0f, 0.0f };
+    float proj[4] = { 0.0f, 0.0f, 0.0f, 0.0f };   // projectionParam.xy, viewport size (parallax view rays)
     int eyeOk = 0;
     if (scene != NULL && sFirst == 0)
     {
@@ -1654,6 +2067,10 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
             eye[0] = r[80];
             eye[1] = r[81];
             eye[2] = r[82];
+            proj[0] = r[84];
+            proj[1] = r[85];
+            proj[2] = r[88];
+            proj[3] = r[89];
             eyeOk = 1;
             eyeY = r[81];
             if (!idle && g_gIdleAbove > 0.0f)
@@ -1678,6 +2095,7 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
     {
         ground_rel(scene);
         InterlockedExchange(&g_gTessLive, 0);
+        InterlockedExchange(&g_gPomLive, 0);
         InterlockedExchange(&g_gGrassLive, 0);
         InterlockedExchange(&g_gUnderLive, 0);
         return;
@@ -1688,6 +2106,7 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
     {
         ground_rel(scene);
         InterlockedExchange(&g_gTessLive, 0);
+        InterlockedExchange(&g_gPomLive, 0);
         InterlockedExchange(&g_gGrassLive, 0);
         InterlockedExchange(&g_gUnderLive, 0);
         return;
@@ -1697,12 +2116,14 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
         ground_rel(scene);
         dev->Release();
         InterlockedExchange(&g_gTessLive, 0);
+        InterlockedExchange(&g_gPomLive, 0);
         InterlockedExchange(&g_gGrassLive, 0);
         InterlockedExchange(&g_gUnderLive, 0);
         return;
     }
     LONG nextLive = 0;
     LONG nextGrass = 0;
+    LONG nextPom = 0;
     // Fox's other inputs at this draw: DSV = main depth, PS t3 = object velocity
     ID3D11RenderTargetView* curRtv = NULL;
     ID3D11DepthStencilView* dsv = NULL;
@@ -1802,7 +2223,8 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
         }
         p.g5[2] = nextLive ? 1.0f : 0.0f;   // prints in the domain shader
         p.g5[3] = g_gTessEdge;
-        // ground relief (ADR-0054): one build step per frame, then live on the same stages (also without prints)
+        // ground relief (ADR-0054): one build step per frame, then live: 1 = geometry on the same stages (also without
+        // prints), 2 = parallax (our terrain pixel shader, amendment 1)
         int reliefLive = 0;
         if (g_gRelief && eyeOk && ground_tess_prepare(dev) && ground_relief_prepare(dev) && g_gPrintF.s != NULL &&
             g_gTiles.s != NULL)
@@ -1812,28 +2234,47 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
             int tables = g_gTerrSeen && g_gTerrSrv[0] != NULL && g_gTerrSrv[1] != NULL && g_gTerrSrv[2] != NULL &&
                 g_gTerrSrv[3] != NULL;
             ReleaseSRWLockShared(&g_groundLock);
-            reliefLive = tables && ground_relief_built();
+            if (tables && ground_relief_built())
+            {
+                reliefLive = g_gRelief == 2 ? (ground_pom_prepare(dev) ? 2 : 0) : 1;
+            }
         }
+        // the road mask drawn from above during this frame's G-buffer pass (frame - 1: counted before this draw)
+        int roadsNow = g_gRoadTopRtv != NULL && g_gRoadTopPrep == frame - 1 && g_gRoadTopDraws > 0;
+        float balance = (g_gRoadTopRtv != NULL && reliefLive == 1) ? (g_gReliefBalance < 0.0f ? 0.0f :
+            (g_gReliefBalance > 1.0f ? 1.0f : g_gReliefBalance)) : 0.0f;
         if (g_gReliefCb != NULL)
         {
             GroundReliefParams rp = {};
-            rp.rl0[0] = eye[0]; rp.rl0[1] = eye[1]; rp.rl0[2] = eye[2]; rp.rl0[3] = reliefLive ? 1.0f : 0.0f;
+            rp.rl0[0] = eye[0]; rp.rl0[1] = eye[1]; rp.rl0[2] = eye[2]; rp.rl0[3] = reliefLive == 1 ? 1.0f : 0.0f;
             rp.rl1[0] = g_gReliefNear; rp.rl1[1] = g_gReliefFar > g_gReliefNear ? g_gReliefFar : g_gReliefNear + 0.01f;
             rp.rl1[2] = g_gReliefEdge > 0.005f ? g_gReliefEdge : 0.005f; rp.rl1[3] = g_gReliefEdgePerM;
             rp.rl2[0] = g_gReliefStrength; rp.rl2[1] = (float)g_gReliefGpu.n; rp.rl2[2] = g_gReliefMax;
             rp.rl2[3] = (float)g_gReliefDebug;
             memcpy(rp.afgh, g_gReliefAfgh, sizeof(rp.afgh));
             memcpy(rp.mafr, g_gReliefMafr, sizeof(rp.mafr));
+            rp.rl3[0] = proj[0]; rp.rl3[1] = proj[1];
+            rp.rl3[2] = proj[2] > 0.0f ? 1.0f / proj[2] : 0.0f; rp.rl3[3] = proj[3] > 0.0f ? 1.0f / proj[3] : 0.0f;
+            rp.rl4[0] = reliefLive == 2 ? 1.0f : 0.0f; rp.rl4[1] = g_gReliefPomSteps; rp.rl4[2] = g_gReliefPomTravel;
+            rp.rl4[3] = balance;
+            rp.rl5[0] = g_gRoadTopOrigin[0]; rp.rl5[1] = g_gRoadTopOrigin[1];
+            rp.rl5[2] = GROUND_ROADTOP_N * GROUND_ROADTOP_CELL; rp.rl5[3] = roadsNow ? 1.0f : 0.0f;
+            for (int k = 0; k < 16; ++k)
+            {
+                rp.lift[k] = g_gReliefSigmaOk ? balance * g_gReliefTop * g_gReliefSigma[k] : 0.0f;
+            }
             ctx->UpdateSubresource(g_gReliefCb, 0, NULL, &rp, 0, 0);
         }
         if (reliefLive != (int)g_gReliefLive)
         {
             char line[120];
-            _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ground relief %s", reliefLive ? "live" : "not live");
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ground relief %s", reliefLive == 2 ? "live (parallax)" :
+                (reliefLive ? "live (geometry)" : "not live"));
             log_core(line);
         }
         InterlockedExchange(&g_gReliefLive, reliefLive);
-        nextLive = nextLive || reliefLive;
+        nextPom = reliefLive == 2;
+        nextLive = nextLive || reliefLive == 1;
         // grass bend (ADR-0051): our grass VS compiled once the switch is on; latched for the next frame
         if (g_gGrass && g_gGrassVs == NULL && !g_gGrassFailed)
         {
@@ -2007,6 +2448,7 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
     for (int i = 0; i < 3; ++i) ground_rel(gb[i]);
     dev->Release();
     InterlockedExchange(&g_gTessLive, nextLive);   // the next frame's terrain draws: all ours or all Fox's
+    InterlockedExchange(&g_gPomLive, nextPom);
     InterlockedExchange(&g_gGrassLive, nextGrass);
     InterlockedExchange(&g_gUnderLive, (g_gUnder && g_groundOn && g_gReady && g_gUnderDsv != NULL && !g_gIdle) ? 1 : 0);
 }
@@ -2092,19 +2534,30 @@ static void ground_menu_section(void)
     }
     // Ground relief (ADR-0054): new layer, off by default; also in the player menu (WORLD > Ground relief)
     ImGui::SeparatorText("NOW TESTING: ground relief (ADR-0054)");
-    bool relief = g_gRelief != 0;
-    if (ImGui::Checkbox("Ground relief: real bumps from the ground's own textures##ground", &relief))
-    {
-        g_gRelief = relief ? 1 : 0;
-    }
-    menu_help("The terrain near you gets real shape: sand ripples, ruts, stones and rock plates, rebuilt from the bumps "
-        "Fox's own ground textures already describe (no texture changed). The ground is only pressed down, never raised, "
-        "so roads and everything standing on the ground stay as they are. Works with footprints off. Built once per map "
-        "in the first quarter second, then live.");
+    const char* modes[] = { "Off", "Real geometry (tessellation)", "Parallax (picture only)" };
+    ImGui::Combo("Ground relief##ground", &g_gRelief, modes, 3);
+    menu_help("The terrain near you gets shape: sand ripples, ruts, stones and rock plates, rebuilt from the bumps Fox's "
+        "own ground textures already describe (no texture changed). Real geometry reshapes the ground (outlines, contact "
+        "shadows; roads stay flat); parallax shifts the ground's picture so it looks carved while the shape stays flat. "
+        "Works with footprints off. Built once per map in the first quarter second, then live.");
     if (g_gRelief)
     {
         ImGui::SliderFloat("Strength##relief", &g_gReliefStrength, 0.0f, 3.0f, "%.2f");
         menu_help("1 = the depth the textures describe (sand ripples about 2 cm, rock plates up to about 10 cm).");
+        if (g_gRelief == 1)
+        {
+            ImGui::SliderFloat("Up / down balance##relief", &g_gReliefBalance, 0.0f, 1.0f, "%.2f");
+            menu_help("0 = only pressed down (things standing on the ground float over the dips). 1 = centred: half up, "
+                "half down, so things float half as much and sink a little into the bumps instead. Roads stay flat "
+                "either way (Fox's road decals are drawn from above into a mask).");
+        }
+        else
+        {
+            ImGui::SliderFloat("Parallax steps##relief", &g_gReliefPomSteps, 4.0f, 48.0f, "%.0f");
+            ImGui::SliderFloat("Parallax sideways limit##relief", &g_gReliefPomTravel, 1.0f, 10.0f, "%.1f");
+            menu_help("More steps = cleaner carved edges, more work. The limit stops a very low view from smearing the "
+                "ground into long streaks.");
+        }
         ImGui::SliderFloat("Deepest (m)##relief", &g_gReliefMax, 0.01f, 0.25f, "%.2f");
         ImGui::SliderFloat("Full depth up to (m)##relief", &g_gReliefNear, 2.0f, 40.0f, "%.0f");
         ImGui::SliderFloat("Gone at (m)##relief", &g_gReliefFar, 4.0f, 60.0f, "%.0f");
@@ -2131,7 +2584,8 @@ static void ground_menu_section(void)
         }
         else if (g_gReliefLive)
         {
-            ImGui::TextDisabled("Live (%u layers of %u texels).", (unsigned)RELIEF_BUILT_LAYERS, g_gReliefGpu.n);
+            ImGui::TextDisabled("Live, %s (%u layers of %u texels; %ld parallax draws).", g_gReliefLive == 2 ? "parallax" :
+                "geometry", (unsigned)RELIEF_BUILT_LAYERS, g_gReliefGpu.n, (long)g_gPomDraws);
         }
         else
         {
