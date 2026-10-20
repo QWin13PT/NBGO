@@ -305,7 +305,11 @@ static void ground_ini_line(const char* line, const char* val)
         else if (strstr(line, "relief_balance")) g_gReliefBalance = f;
         else if (strstr(line, "relief_pom_steps")) g_gReliefPomSteps = f;
         else if (strstr(line, "relief_pom_travel")) g_gReliefPomTravel = f;
-        else if (strstr(line, "relief_tech")) g_gReliefTech = i == 2 ? 2 : 1;
+        else if (strstr(line, "relief_tech"))
+        {
+            g_gReliefTech = i == 2 ? 2 : 1;
+            if (g_gRelief) g_gReliefTech = g_gRelief;   // the mode that is on wins, whichever line comes first
+        }
         else if (strstr(line, "relief_afgh") || strstr(line, "relief_mafr"))
         {
             float* dst = strstr(line, "relief_afgh") ? g_gReliefAfgh : g_gReliefMafr;

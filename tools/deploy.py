@@ -461,7 +461,8 @@ MENU_SAVED_KEYS = {
     ("water", "sky_reflection"),
     ("water", "preset"),
 }
-    ("ground", "relief"),   # ADR-0054: the WORLD menu's Ground relief switch
+    ("ground", "relief"),   # ADR-0054: the WORLD menu's Ground detail switch
+    ("ground", "relief_tech"),   # ADR-0054 amendment 2: its Technique (kept while Ground detail is off)
 
 
 def _ini_key(line: str) -> str | None:
