@@ -90,6 +90,7 @@ static int g_gUnder = 0;              // [ground] contact_from_below
 // normal atlas (mgsvcs_ground_relief.h, one layer per frame when an atlas is first seen), on the tessellation path of
 // amendment 4. Works with footprints switched off. Off by default (one new layer at a time).
 static int g_gRelief = 0;                 // [ground] relief: 0 off, 1 real geometry (tessellation), 2 parallax (amendment 1)
+static int g_gReliefTech = 1;             // [ground] relief_tech: the technique Ground detail ON uses (1 / 2; kept while off)
 static float g_gReliefStrength = 1.0f;    // relief_strength: 1 = the amplitude Fox's normals describe
 static float g_gReliefNear = 10.0f;       // relief_near (m): full depth up to here
 static float g_gReliefFar = 25.0f;        // relief_far (m): gone (Fox's flat triangles) from here
@@ -304,6 +305,7 @@ static void ground_ini_line(const char* line, const char* val)
         else if (strstr(line, "relief_balance")) g_gReliefBalance = f;
         else if (strstr(line, "relief_pom_steps")) g_gReliefPomSteps = f;
         else if (strstr(line, "relief_pom_travel")) g_gReliefPomTravel = f;
+        else if (strstr(line, "relief_tech")) g_gReliefTech = i == 2 ? 2 : 1;
         else if (strstr(line, "relief_afgh") || strstr(line, "relief_mafr"))
         {
             float* dst = strstr(line, "relief_afgh") ? g_gReliefAfgh : g_gReliefMafr;
@@ -316,7 +318,11 @@ static void ground_ini_line(const char* line, const char* val)
                 while (*q && *q != ',') ++q;
             }
         }
-        else g_gRelief = i < 0 ? 0 : (i > 2 ? 2 : i);
+        else
+        {
+            g_gRelief = i < 0 ? 0 : (i > 2 ? 2 : i);
+            if (g_gRelief) g_gReliefTech = g_gRelief;
+        }
         return;
     }
     if (strstr(line, "enable")) g_groundEnable = i != 0;
@@ -2535,7 +2541,10 @@ static void ground_menu_section(void)
     // Ground relief (ADR-0054): new layer, off by default; also in the player menu (WORLD > Ground relief)
     ImGui::SeparatorText("NOW TESTING: ground relief (ADR-0054)");
     const char* modes[] = { "Off", "Real geometry (tessellation)", "Parallax (picture only)" };
-    ImGui::Combo("Ground relief##ground", &g_gRelief, modes, 3);
+    if (ImGui::Combo("Ground relief##ground", &g_gRelief, modes, 3) && g_gRelief)
+    {
+        g_gReliefTech = g_gRelief;   // the player menu's Technique row follows
+    }
     menu_help("The terrain near you gets shape: sand ripples, ruts, stones and rock plates, rebuilt from the bumps Fox's "
         "own ground textures already describe (no texture changed). Real geometry reshapes the ground (outlines, contact "
         "shadows; roads stay flat); parallax shifts the ground's picture so it looks carved while the shape stays flat. "

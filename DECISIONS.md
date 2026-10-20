@@ -39,6 +39,11 @@ Parallax occlusion mapping now (needs our own copy of Fox's terrain pixel shader
 4. Menu: WORLD > Ground relief = OFF / 3D GEOMETRY / PARALLAX (saved as `[ground] relief` 0 / 1 / 2, kept across deploys); developer tools: balance (geometry), steps and sideways limit (parallax).
 5. Rocks (human: "could we do the same to some rocks?"): answered, not built. Rocks are models drawn by about a dozen Fox model shaders (mainly `fox3ddf_blin_clone`, 19 instanced draws, ~1 M indices in the field capture), each with its own textures and UV seams (displacement opens cracks along seams); a separate thread, starting with recon and parallax on the rock pixel shader.
 
+### Amendment 2 (2026-10-20, human A/B: "it's only fixed when I press the rtgi"; "Ground Detail an on/off switch; when on, below it the technique (pom or tessellation) and intensity")
+
+1. The 3D-only grey ground with dark blobs comes from Global illumination RAY TRACED: contact shadows off and AO off change nothing; SCREEN-SPACE clears it (screenshots 20261020160313 / 160315). The ray pass keeps Fox's flat terrain, and points the relief puts below it are darkened. Fix on the lighting side: rt_lift (rays start above Fox's flat ground), built by the lighting session, deployed with its next round.
+2. Player menu, WORLD: **Ground detail** OFF / ON; when on, **Technique** POM / TESSELLATION and **Intensity** LOW / MEDIUM / HIGH (relief_strength 0.5 / 1.0 / 1.6). Saved as [ui] ground_detail / ground_detail_tech / ground_detail_intensity; [ground] relief and relief_tech (new: the technique kept while off) follow.
+
 ---
 
 ## ADR-0052 — Strand hair in game: lit strands written into Fox's light buffers right before its lighting combine

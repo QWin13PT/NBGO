@@ -84,7 +84,8 @@ static const char* const kUiBeams[] = { "OFF", "SUNBEAMS" };
 static const char* const kUiWaterDetail[] = { "PERFORMANCE", "QUALITY" };
 static const char* const kUiGameFilmic[] = { "GAME", "FILMIC" };
 static const char* const kUiAa[] = { "GAME", "SMAA", "DLAA" };
-static const char* const kUiRelief[] = { "OFF", "3D GEOMETRY", "PARALLAX" };   // ADR-0054 amendment 1
+static const char* const kUiReliefTech[] = { "POM", "TESSELLATION" };   // ADR-0054 amendment 2 (Ground detail)
+static const float kUiReliefIntensity[3] = { 0.5f, 1.0f, 1.6f };       // LOW / MEDIUM / HIGH x the depth the textures describe
 static const char* const kUiGi[] = { "OFF", "SCREEN-SPACE", "RAY TRACED" };
 static const char* const kUiAction[] = { "PRESS" };
 static const char* const kUiPreset[] = { "GAME", "ENHANCED" };
@@ -552,21 +553,54 @@ static UiRow g_uiWorldRows[] = {
         },
         NULL, NULL, NULL, 1, NULL,
         [](void) -> int { return g_groundOn ? 1 : 0; }, 24.0f },
-    // ADR-0054 (2026-10-20, NOW TESTING): off by default, the ENHANCED preset leaves it alone (one new layer at a time)
-    { NULL, "Ground relief",
-        "Sand ripples, ruts, stones and rock plates near you, rebuilt from the shapes the ground's own textures already "
-        "describe. 3D GEOMETRY: the ground itself is reshaped (real outlines and contact shadows; roads stay flat). "
-        "PARALLAX: the ground's picture is shifted to look carved, the shape stays flat (lighter, no floating or sinking, "
-        "flat outlines). Works with footprints off.", "medium",
-        kUiRelief, 3, -1,
-        [](void) -> int { return ground_armed() && !g_gTessFailed && !g_gReliefFailed; },
-        [](void) -> int { return g_gRelief; },
+    // ADR-0054 amendment 2 (2026-10-20, human: "Ground Detail an on/off switch; when on, below it the technique (pom or
+    // tessellation) and intensity"). Off by default, the ENHANCED preset leaves all three alone (one new layer at a time).
+    // Saved as [ui] keys; [ground] relief / relief_tech / relief_strength are kept in step for the developer tools.
+    { "ground_detail", "Ground detail",
+        "Sand ripples, ruts, stones and rock plates in the ground near you, rebuilt from the shapes the ground's own textures "
+        "already describe (no texture is changed). Works with footprints off.", "medium",
+        kUiOffOn, 2, -1,
+        [](void) -> int { return ground_armed() && !g_gReliefFailed; },
+        [](void) -> int { return g_gRelief ? 1 : 0; },
         [](int v) {
-            g_gRelief = v < 0 ? 0 : (v > 2 ? 2 : v);
+            g_gRelief = v ? g_gReliefTech : 0;
             ini_set_int("ground", "relief", g_gRelief);
         },
-        [](void) -> const char* { return g_gPomFailed && g_gRelief == 2 ? "The parallax shaders failed to load (see mgsvcs_core.log)." : nullptr; },
-        NULL, NULL, 0, NULL, NULL, 0.0f },
+        [](void) -> const char* {
+            return g_gRelief == 2 && g_gPomFailed ? "The POM shaders failed to load (see mgsvcs_core.log)." :
+                (g_gRelief == 1 && g_gTessFailed ? "The tessellation shaders failed to load (see mgsvcs_core.log)." : nullptr);
+        },
+        NULL, NULL, 0, "GROUND DETAIL" },
+    { "ground_detail_tech", "Technique",
+        "POM (parallax occlusion): the ground's picture is shifted so it looks carved; its shape stays flat, so nothing floats "
+        "or sinks, and it is lighter on the graphics card. TESSELLATION: the ground itself is reshaped into small triangles, "
+        "with real outlines and contact shading; roads stay flat.", "medium",
+        kUiReliefTech, 2, -1,
+        [](void) -> int { return ground_armed() && !g_gReliefFailed; },
+        [](void) -> int { return g_gReliefTech == 2 ? 0 : 1; },
+        [](int v) {
+            g_gReliefTech = v ? 1 : 2;
+            if (g_gRelief) g_gRelief = g_gReliefTech;
+            ini_set_int("ground", "relief_tech", g_gReliefTech);
+            ini_set_int("ground", "relief", g_gRelief);
+        },
+        NULL,
+        [](int v) -> int { return v ? !g_gTessFailed : !g_gPomFailed; },
+        NULL, 1, NULL, [](void) -> int { return g_gRelief ? 1 : 0; }, 24.0f },
+    { "ground_detail_intensity", "Intensity",
+        "How deep the shapes are. Medium is the depth the ground's textures describe (sand ripples about 2 cm, rock plates "
+        "up to about 10 cm); Low is half of that, High about one and a half times.", "none",
+        kUiIntensity, 3, -1,
+        [](void) -> int { return ground_armed() && !g_gReliefFailed; },
+        [](void) -> int {
+            for (int k = 0; k < 3; ++k)
+            {
+                if (fabsf(g_gReliefStrength - kUiReliefIntensity[k]) < 0.05f) return k;
+            }
+            return -1;   // set in the developer tools: CUSTOM
+        },
+        [](int v) { g_gReliefStrength = kUiReliefIntensity[v < 0 ? 1 : (v > 2 ? 2 : v)]; },
+        NULL, NULL, NULL, 1, NULL, [](void) -> int { return g_gRelief ? 1 : 0; }, 24.0f },
 };
 
 static UiPage g_uiPages[] = {
