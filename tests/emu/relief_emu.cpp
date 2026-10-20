@@ -261,5 +261,72 @@ int main(int argc, char** argv)
     g_ctx->Unmap(os, 0);
     printf("wrote decoded.bin (period %u) and relief_gpu.bin (n %u) to %s\n", per, n, out.c_str());
     printf("DECIM %u PERIOD %u\n", r.decim, per);
-    return positive == 0 && nans == 0 ? 0 : 1;
+
+    // Amendment 3: Fox rewriting a layer in place. A copy of the atlas gets layer 3's tile (every mip) over layer 14's;
+    // the probe must flag layer 14 alone, and rebuilding that one layer must give layer 3's heights exactly.
+    bool probeOk = true;
+    {
+        auto readProbe = [&](float* out16) {
+            D3D11_BUFFER_DESC pd = {};
+            r.probe->GetDesc(&pd);
+            pd.BindFlags = 0;
+            pd.MiscFlags = 0;
+            pd.Usage = D3D11_USAGE_STAGING;
+            pd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ID3D11Buffer* ps = nullptr;
+            g_dev->CreateBuffer(&pd, nullptr, &ps);
+            g_ctx->CopyResource(ps, r.probe);
+            D3D11_MAPPED_SUBRESOURCE pm = {};
+            g_ctx->Map(ps, 0, D3D11_MAP_READ, 0, &pm);
+            memcpy(out16, pm.pData, RELIEF_LAYERS * 4);
+            g_ctx->Unmap(ps, 0);
+            ps->Release();
+        };
+        float before[RELIEF_LAYERS], after[RELIEF_LAYERS];
+        relief_probe(g_ctx, r, atlas);
+        readProbe(before);
+        D3D11_TEXTURE2D_DESC ad = {};
+        at.tex->GetDesc(&ad);
+        ID3D11Texture2D* copy = nullptr;
+        g_dev->CreateTexture2D(&ad, nullptr, &copy);
+        g_ctx->CopyResource(copy, at.tex);
+        const UINT src = 3, dst = 14;
+        for (UINT m = 0; m < ad.MipLevels; ++m)
+        {
+            UINT t = (r.tile >> m) & ~3u;   // tile size at this mip, whole BC blocks
+            if (t < 4) break;
+            D3D11_BOX b = { (src & 3) * t, (src >> 2) * t, 0, (src & 3) * t + t, (src >> 2) * t + t, 1 };
+            g_ctx->CopySubresourceRegion(copy, m, (dst & 3) * t, (dst >> 2) * t, 0, at.tex, m, &b);
+        }
+        ID3D11ShaderResourceView* copyS = nullptr;
+        g_dev->CreateShaderResourceView(copy, nullptr, &copyS);
+        relief_probe(g_ctx, r, copyS);
+        readProbe(after);
+        int flagged = 0, wrong = 0;
+        for (int L = 0; L < RELIEF_BUILT_LAYERS; ++L)
+        {
+            bool changed = fabsf(after[L] - before[L]) > 1e-3f * (std::max)(1.0f, fabsf(before[L]));
+            if (changed) ++flagged;
+            if (changed != (L == (int)dst)) ++wrong;
+        }
+        // rebuild layer 14 only from the rewritten atlas: its slice must now be layer 3's
+        relief_build_layer(g_ctx, r, copyS, dst, p);
+        std::vector<unsigned short> s3(n * n), s14(n * n);
+        for (UINT L : { src, dst })
+        {
+            g_ctx->CopySubresourceRegion(st, D3D11CalcSubresource(0, L, 1), 0, 0, 0, r.tex, D3D11CalcSubresource(0, L, full.MipLevels), nullptr);
+            D3D11_MAPPED_SUBRESOURCE m2 = {};
+            g_ctx->Map(st, D3D11CalcSubresource(0, L, 1), D3D11_MAP_READ, 0, &m2);
+            for (UINT y = 0; y < n; ++y) memcpy(&(L == src ? s3 : s14)[(size_t)y * n], (const char*)m2.pData + (size_t)y * m2.RowPitch, n * 2);
+            g_ctx->Unmap(st, D3D11CalcSubresource(0, L, 1));
+        }
+        size_t diff = 0;
+        for (size_t i = 0; i < s3.size(); ++i) diff += s3[i] != s14[i];
+        probeOk = flagged == 1 && wrong == 0 && diff == 0;
+        printf("probe: %d layer(s) flagged after rewriting layer %u (wrong flags %d); rebuilt layer %u differs from layer %u on "
+            "%zu texels  %s\n", flagged, dst, wrong, dst, src, diff, probeOk ? "ok" : "FAIL");
+        copyS->Release();
+        copy->Release();
+    }
+    return positive == 0 && nans == 0 && probeOk ? 0 : 1;
 }

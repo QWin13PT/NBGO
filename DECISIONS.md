@@ -44,6 +44,10 @@ Parallax occlusion mapping now (needs our own copy of Fox's terrain pixel shader
 1. The 3D-only grey ground with dark blobs comes from Global illumination RAY TRACED: contact shadows off and AO off change nothing; SCREEN-SPACE clears it (screenshots 20261020160313 / 160315). The ray pass keeps Fox's flat terrain, and points the relief puts below it are darkened. Fix on the lighting side: rt_lift (rays start above Fox's flat ground), built by the lighting session, deployed with its next round.
 2. Player menu, WORLD: **Ground detail** OFF / ON; when on, **Technique** POM / TESSELLATION and **Intensity** LOW / MEDIUM / HIGH (relief_strength 0.5 / 1.0 / 1.6). Saved as [ui] ground_detail / ground_detail_tech / ground_detail_intensity; [ground] relief and relief_tech (new: the technique kept while off) follow.
 
+### Amendment 3 (2026-10-20, human at an Afghanistan river: "it shows the textures I mentioned")
+
+The river cobbles (under the water and on the bank) are terrain: class 21 in plugin snapshot 20261020_225327, which in Afghanistan is layer 14 alone, but layer 14 in the field capture's atlas is dark soil. So the atlas layers hold other ground at the river, and the log shows no rebuild between the field and the river: LIKELY Fox rewrites the atlas in place. The relief would keep the old area's shapes. Each layer now gets a fingerprint (`cs_probe`: 64 mip-0 texels) when it is built; every 120 footprint frames all layers are probed again, and a layer that changed is rebuilt (one per frame, ~2 ms), then the mips and sigmas are refreshed. This also covers higher mips streaming in after the first build. Log: `ground relief: Fox rewrote atlas layer(s) ... rebuilding` / `rewritten layers rebuilt`. Offline: `run_relief_emu.bat` copies layer 3's tile over layer 14 in a copy of the atlas: only layer 14 is flagged, and its rebuild equals layer 3's slice exactly.
+
 ---
 
 ## ADR-0052 — Strand hair in game: lit strands written into Fox's light buffers right before its lighting combine

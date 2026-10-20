@@ -230,6 +230,21 @@ static ID3D11Buffer* g_gReliefStats = NULL;   // staging copy of the sigmas for 
 static int g_gReliefStatsWait = 0;
 static volatile LONG g_gReliefLive = 0;      // the relief was live in the last latched frame (log / menu): 1 geometry, 2 parallax
 static float g_gReliefSigma[16] = {};        // per layer (texels), read back after a build (0 until then: carve only)
+// Amendment 3 (2026-10-20, human at an Afghanistan river: its cobbles are terrain layer 14, which in the field capture's
+// atlas is dark soil): Fox can rewrite atlas layers in place, so each layer's fingerprint (cs_probe) is kept from its
+// build and compared every 120 footprint frames; a layer that changed is rebuilt (one per frame).
+static float g_gReliefRef[RELIEF_LAYERS] = {};
+static UINT g_gReliefRefOk = 0;      // bit per layer: fingerprint known
+static UINT g_gReliefDirty = 0;      // bit per layer: changed since its build
+static UINT g_gReliefRebuilt = 0;    // layers rebuilt in the current round (mips + sigmas once it ends)
+struct GroundProbeSlot
+{
+    ID3D11Buffer* st;   // staging copy of the fingerprints
+    int kind;           // 0 free, 1 = reference for `layer`, 2 = check against the references
+    int layer;
+    int wait;           // frames until the read is tried
+};
+static GroundProbeSlot g_gReliefProbe[4] = {};
 static int g_gReliefSigmaOk = 0;
 // parallax (amendment 1): our port of Fox's two terrain pixel shaders with the march (ground_terrain_ps.hlsl)
 static ID3D11PixelShader* g_gPomPs[2] = { NULL, NULL };   // [0] Near (b712...), [1] far (4ee9...)
@@ -1135,19 +1150,124 @@ static void ground_relief_step(ID3D11DeviceContext* ctx, ID3D11Device* dev)
         g_gReliefFrom = atlas;
         memcpy(g_gReliefBuiltWith, with, sizeof(with));
         g_gReliefSigmaOk = 0;   // carve only until this build's sigmas are read back
+        g_gReliefRefOk = 0;
+        g_gReliefDirty = 0;
+        g_gReliefRebuilt = 0;
+        for (int k = 0; k < 4; ++k) g_gReliefProbe[k].kind = 0;
         g_gReliefLayer = ok ? 0 : RELIEF_BUILT_LAYERS + 1000;   // a bad atlas: never built (live stays off)
         g_gReliefT0 = water_now();
     }
+    // fingerprints read back (a few frames after their probe)
+    for (int k = 0; k < 4; ++k)
+    {
+        GroundProbeSlot& sl = g_gReliefProbe[k];
+        if (sl.kind == 0 || --sl.wait > 0)
+        {
+            continue;
+        }
+        D3D11_MAPPED_SUBRESOURCE m = {};
+        if (FAILED(ctx->Map(sl.st, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)))
+        {
+            sl.wait = 1;   // not ready yet
+            continue;
+        }
+        const float* v = (const float*)m.pData;
+        if (sl.kind == 1)
+        {
+            g_gReliefRef[sl.layer] = v[sl.layer];
+            g_gReliefRefOk |= 1u << sl.layer;
+        }
+        else
+        {
+            UINT changed = 0;
+            for (int L = 0; L < RELIEF_BUILT_LAYERS; ++L)
+            {
+                const float ref = g_gReliefRef[L];
+                if ((g_gReliefRefOk >> L & 1u) && fabsf(v[L] - ref) > 1e-3f * (fabsf(ref) > 1.0f ? fabsf(ref) : 1.0f))
+                {
+                    changed |= 1u << L;
+                }
+            }
+            changed &= ~g_gReliefDirty;
+            if (changed)
+            {
+                g_gReliefDirty |= changed;
+                g_gReliefRefOk &= ~changed;
+                char line[200];
+                int n = _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ground relief: Fox rewrote atlas layer(s)");
+                for (int L = 0; L < RELIEF_BUILT_LAYERS && n > 0 && n < (int)sizeof(line) - 6; ++L)
+                {
+                    if (changed >> L & 1u) n += _snprintf_s(line + n, sizeof(line) - n, _TRUNCATE, " %d", L);
+                }
+                if (n > 0 && n < (int)sizeof(line) - 16) _snprintf_s(line + n, sizeof(line) - n, _TRUNCATE, ", rebuilding");
+                log_core(line);
+            }
+        }
+        ctx->Unmap(sl.st, 0);
+        sl.kind = 0;
+    }
+    // a probe now, its fingerprints read a few frames later (kind 1 = the reference of a layer just built, 2 = a check)
+    auto probe = [&](int kind, int layer) {
+        int k = 0;
+        while (k < 4 && g_gReliefProbe[k].kind != 0) ++k;
+        if (k == 4 || g_gReliefGpu.probe == NULL) return;
+        GroundProbeSlot& sl = g_gReliefProbe[k];
+        if (sl.st == NULL)
+        {
+            D3D11_BUFFER_DESC bd = {};
+            bd.ByteWidth = RELIEF_LAYERS * 4;
+            bd.Usage = D3D11_USAGE_STAGING;
+            bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            if (FAILED(dev->CreateBuffer(&bd, NULL, &sl.st))) return;
+        }
+        relief_probe(ctx, g_gReliefGpu, atlas);
+        ctx->CopyResource(sl.st, g_gReliefGpu.probe);
+        sl.kind = kind;
+        sl.layer = layer;
+        sl.wait = 3;
+    };
+    ReliefParams rp = { g_gReliefSlope, g_gReliefCutoff, g_gReliefTop, g_gReliefSoft };
+    int finishNow = 0;
     if (g_gReliefLayer < RELIEF_BUILT_LAYERS)
     {
-        ReliefParams rp = { g_gReliefSlope, g_gReliefCutoff, g_gReliefTop, g_gReliefSoft };
         relief_build_layer(ctx, g_gReliefGpu, atlas, g_gReliefLayer, rp);
+        probe(1, (int)g_gReliefLayer);
         ++g_gReliefLayer;
     }
     else if (g_gReliefLayer == RELIEF_BUILT_LAYERS)
     {
-        relief_finish(ctx, g_gReliefGpu);
+        finishNow = 1;
         ++g_gReliefLayer;
+        g_gReliefDirty = 0;
+        char line[160];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ground relief built (%d layers over %.2f s)", RELIEF_BUILT_LAYERS,
+            water_now() - g_gReliefT0);
+        log_core(line);
+    }
+    else if (g_gReliefLayer == RELIEF_BUILT_LAYERS + 1 && g_gReliefDirty != 0)
+    {
+        int L = 0;
+        while (!(g_gReliefDirty >> L & 1u)) ++L;
+        relief_build_layer(ctx, g_gReliefGpu, atlas, (UINT)L, rp);
+        probe(1, L);
+        g_gReliefDirty &= ~(1u << L);
+        g_gReliefRebuilt |= 1u << L;
+        if (g_gReliefDirty == 0)
+        {
+            finishNow = 1;
+            char line[160];
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ground relief: rewritten layers rebuilt (mask 0x%04x)", g_gReliefRebuilt);
+            log_core(line);
+            g_gReliefRebuilt = 0;
+        }
+    }
+    else if (g_gReliefLayer == RELIEF_BUILT_LAYERS + 1 && (g_gFrames % 120) == 0)
+    {
+        probe(2, 0);
+    }
+    if (finishNow)
+    {
+        relief_finish(ctx, g_gReliefGpu);
         if (g_gReliefStats == NULL)
         {
             D3D11_BUFFER_DESC bd = {};
@@ -1161,12 +1281,8 @@ static void ground_relief_step(ID3D11DeviceContext* ctx, ID3D11Device* dev)
             ctx->CopyResource(g_gReliefStats, g_gReliefGpu.part);
             g_gReliefStatsWait = 4;
         }
-        char line[160];
-        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ground relief built (%d layers over %.2f s)", RELIEF_BUILT_LAYERS,
-            water_now() - g_gReliefT0);
-        log_core(line);
     }
-    else if (g_gReliefStatsWait > 0 && --g_gReliefStatsWait == 0 && g_gReliefStats != NULL)
+    if (g_gReliefStatsWait > 0 && --g_gReliefStatsWait == 0 && g_gReliefStats != NULL)
     {
         D3D11_MAPPED_SUBRESOURCE m = {};
         if (SUCCEEDED(ctx->Map(g_gReliefStats, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)))

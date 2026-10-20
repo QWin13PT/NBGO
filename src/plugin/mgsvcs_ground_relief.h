@@ -14,8 +14,8 @@
 #define RELIEF_BUILT_LAYERS 15
 #define RELIEF_MAXN 512        // ground_relief_cs.hlsl RELIEF_MAXN
 
-enum { RELIEF_CS_SLOPES, RELIEF_CS_DFT, RELIEF_CS_SOLVE, RELIEF_CS_ROWSQ, RELIEF_CS_FINAL, RELIEF_CS_COUNT };
-static const char* const kReliefEntries[RELIEF_CS_COUNT] = { "cs_slopes", "cs_dft", "cs_solve", "cs_rowsq", "cs_final" };
+enum { RELIEF_CS_SLOPES, RELIEF_CS_DFT, RELIEF_CS_SOLVE, RELIEF_CS_ROWSQ, RELIEF_CS_FINAL, RELIEF_CS_PROBE, RELIEF_CS_COUNT };
+static const char* const kReliefEntries[RELIEF_CS_COUNT] = { "cs_slopes", "cs_dft", "cs_solve", "cs_rowsq", "cs_final", "cs_probe" };
 
 struct ReliefParams
 {
@@ -47,6 +47,8 @@ struct ReliefGpu
     ID3D11Texture2D* tex;                       // the relief array
     ID3D11ShaderResourceView* texS;
     ID3D11UnorderedAccessView* texU;
+    ID3D11Buffer* probe;                        // one fingerprint per atlas layer (amendment 3), RELIEF_LAYERS floats
+    ID3D11UnorderedAccessView* probeU;
 };
 
 template <class T>
@@ -92,6 +94,8 @@ static void relief_release(ReliefGpu& r)
     relief_rel(r.texS);
     relief_rel(r.texU);
     relief_rel(r.tex);
+    relief_rel(r.probeU);
+    relief_rel(r.probe);
     r.atlasW = r.n = 0;
 }
 
@@ -124,6 +128,15 @@ static int relief_create(ID3D11Device* dev, ReliefGpu& r, UINT atlasW, UINT atla
         bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
         bd.StructureByteStride = 4;
         ok = SUCCEEDED(dev->CreateBuffer(&bd, NULL, &r.part)) && SUCCEEDED(dev->CreateUnorderedAccessView(r.part, NULL, &r.partU));
+    }
+    if (ok)
+    {
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = RELIEF_LAYERS * 4;
+        bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        bd.StructureByteStride = 4;
+        ok = SUCCEEDED(dev->CreateBuffer(&bd, NULL, &r.probe)) && SUCCEEDED(dev->CreateUnorderedAccessView(r.probe, NULL, &r.probeU));
     }
     if (ok)
     {
@@ -233,6 +246,31 @@ static void relief_build_layer(ID3D11DeviceContext* ctx, ReliefGpu& r, ID3D11Sha
     }
     ctx->CSSetShaderResources(0, 2, noS);
     ctx->CSSetUnorderedAccessViews(0, 3, noU, NULL);
+    ctx->CSSetConstantBuffers(0, 1, &oCb);
+    relief_rel(oCb);
+}
+
+// Fingerprints of every atlas layer into r.probe (one dispatch; CS b0, t0, u4 used and cleared, b0 put back). Copy
+// r.probe to a staging buffer to read them (amendment 3: layers rewritten in place are rebuilt).
+static void relief_probe(ID3D11DeviceContext* ctx, ReliefGpu& r, ID3D11ShaderResourceView* atlas)
+{
+    ID3D11Buffer* oCb = NULL;
+    ctx->CSGetConstantBuffers(0, 1, &oCb);
+    ReliefCb c = {};
+    c.n = r.n;
+    c.tile = r.tile;
+    c.border = r.border;
+    c.decim = r.decim;
+    ctx->UpdateSubresource(r.cb, 0, NULL, &c, 0, 0);
+    ctx->CSSetConstantBuffers(0, 1, &r.cb);
+    ctx->CSSetShaderResources(0, 1, &atlas);
+    ctx->CSSetUnorderedAccessViews(4, 1, &r.probeU, NULL);
+    ctx->CSSetShader(r.cs[RELIEF_CS_PROBE], NULL, 0);
+    ctx->Dispatch(RELIEF_LAYERS, 1, 1);
+    ID3D11ShaderResourceView* noS = NULL;
+    ID3D11UnorderedAccessView* noU = NULL;
+    ctx->CSSetShaderResources(0, 1, &noS);
+    ctx->CSSetUnorderedAccessViews(4, 1, &noU, NULL);
     ctx->CSSetConstantBuffers(0, 1, &oCb);
     relief_rel(oCb);
 }

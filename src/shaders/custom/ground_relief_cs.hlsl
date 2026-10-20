@@ -210,3 +210,36 @@ void cs_planes(uint i : SV_GroupThreadID)
     float4 o = float4(dot(g_planeXf[0], p), dot(g_planeXf[1], p), dot(g_planeXf[2], p), dot(g_planeXf[3], p));
     u_planesOut.Store4(i * 16, asuint(o));
 }
+
+// ------------------------------------------------------------------------------------------------ atlas probe
+// ADR-0054 amendment 3: Fox can rewrite the atlas layers in place (another area's ground, or higher mips streaming in)
+// without a new texture object, so the relief would keep the old shapes. One fingerprint per layer from 64 texels of
+// mip 0 spread over its period; the plugin compares it with the one taken when the layer was built.
+RWStructuredBuffer<float> u_probe : register(u4);   // [16]
+groupshared float s_probe[64];
+
+[numthreads(64, 1, 1)]
+void cs_probe(uint3 gid : SV_GroupID, uint t : SV_GroupIndex)
+{
+    uint layer = gid.x;
+    uint2 origin = uint2((layer & 3u) * r_tile + r_border, (layer >> 2) * r_tile + r_border);
+    uint period = r_tile - 2u * r_border;
+    uint step = period / 8u;
+    uint2 q = uint2((t & 7u) * step + (t * 37u) % max(step, 1u), (t >> 3) * step + (t * 53u) % max(step, 1u));
+    float4 c = t_nrm.Load(int3(origin + min(q, period - 1u), 0));
+    s_probe[t] = dot(c, float4(1.0, 2.17, 3.31, 5.03)) * (1.0 + 0.013 * (float)t);
+    GroupMemoryBarrierWithGroupSync();
+    [unroll]
+    for (uint w = 32; w > 0; w >>= 1)
+    {
+        if (t < w)
+        {
+            s_probe[t] += s_probe[t + w];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (t == 0)
+    {
+        u_probe[layer] = s_probe[0];
+    }
+}
