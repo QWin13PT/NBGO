@@ -119,6 +119,7 @@ static const uint64_t kGroundDecalPs[3] = { 0xc0083949156c6f00ull, 0x375663097f3
 #define GROUND_DECAL_SLOTS 12
 static ID3D11PixelShader* g_gDecalPs[GROUND_DECAL_SLOTS] = {};
 static int g_gDecalRoad[GROUND_DECAL_SLOTS] = {};   // NewTerrain_Decal / _DecalOrthogonal (roads), not the model decals
+static int g_gDecalFam[GROUND_DECAL_SLOTS] = {};    // index into kGroundDecalPs (road mask log)
 #define GROUND_TERRAIN_SLOTS 8
 #define GROUND_TVS_SLOTS_EARLY 8
 static ID3D11PixelShader* g_gTerrainPs[GROUND_TERRAIN_SLOTS] = {};   // every instance Fox creates of the two terrain PS
@@ -275,6 +276,14 @@ static ID3D11Buffer* g_gRoadPlanesCb = NULL;      // bound as VS b7 for the repl
 static volatile LONG g_gRoadTopPrep = -1;     // footprint frame the mask was cleared for
 static volatile LONG g_gRoadTopDraws = 0;     // decal replays since the last footprint frame
 static float g_gRoadTopOrigin[2] = { 0.0f, 0.0f };
+// road mask log (2026-10-21: the Afghanistan river pebbles get no relief, the rest of the ground does): every 5 s the
+// mask round the camera is read back; which share of the near ground it flattens, and the decal draws by family
+#define GROUND_ROADDIAG_R 120                   // texels: 6 m round the camera
+static ID3D11Texture2D* g_gRoadDiagSt = NULL;
+static int g_gRoadDiagWait = 0;
+static double g_gRoadDiagT = 0.0;
+static volatile LONG g_gRoadTopFam[2] = {};     // replays since the mask was cleared: NewTerrain_Decal, _DecalOrthogonal
+static LONG g_gRoadDiagFam[2] = {};
 static const uint64_t kGroundGrassVs = 0x1bd79dceb3e4db32ull;   // fox3ddf_fast_wave2_clone_vs (instanced grass)
 static ID3D11VertexShader* g_gFoxGrassVs[GROUND_TVS_SLOTS] = {};
 static ID3D11VertexShader* g_gGrassVs = NULL;   // ground_grass_vs.hlsl with GRASS_BEND
@@ -455,6 +464,7 @@ static void ground_on_create_ps(ID3D11PixelShader* ps, uint64_t h)
     if (slot >= g_gDecalPs && slot < g_gDecalPs + GROUND_DECAL_SLOTS)
     {
         g_gDecalRoad[slot - g_gDecalPs] = h != kGroundDecalPs[2];
+        g_gDecalFam[slot - g_gDecalPs] = h == kGroundDecalPs[0] ? 0 : (h == kGroundDecalPs[1] ? 1 : 2);
     }
     if (slot >= g_gTerrainPs && slot < g_gTerrainPs + GROUND_TERRAIN_SLOTS)
     {
@@ -680,10 +690,14 @@ static void ground_decal_top(ID3D11DeviceContext* ctx, void* fn, int instanced, 
     {
         return;
     }
-    int road = 0;
+    int road = 0, fam = 0;
     for (int i = 0; i < GROUND_DECAL_SLOTS && g_gDecalPs[i] != NULL; ++i)
     {
-        road |= g_gDecalPs[i] == t_lastPs && g_gDecalRoad[i];
+        if (g_gDecalPs[i] == t_lastPs && g_gDecalRoad[i])
+        {
+            road = 1;
+            fam = g_gDecalFam[i] == 1 ? 1 : 0;
+        }
     }
     if (!road)
     {
@@ -725,6 +739,8 @@ static void ground_decal_top(ID3D11DeviceContext* ctx, void* fn, int instanced, 
         g_gRoadTopOrigin[0] = x0;
         g_gRoadTopOrigin[1] = z0;
         InterlockedExchange(&g_gRoadTopDraws, 0);
+        InterlockedExchange(&g_gRoadTopFam[0], 0);
+        InterlockedExchange(&g_gRoadTopFam[1], 0);
         InterlockedExchange(&g_gRoadTopPrep, frame);
     }
     ID3D11RenderTargetView* rtv[8] = {};
@@ -794,6 +810,7 @@ static void ground_decal_top(ID3D11DeviceContext* ctx, void* fn, int instanced, 
         reinterpret_cast<DrawIndexedFn>(fn)(ctx, count, start, base);
     }
     InterlockedIncrement(&g_gRoadTopDraws);
+    InterlockedIncrement(&g_gRoadTopFam[fam]);
 
     if (scene != NULL) c1->VSSetConstantBuffers1(2, 1, &scene, &sF, &sN);
     else ctx->VSSetConstantBuffers(2, 1, &scene);
@@ -2400,6 +2417,68 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
                 rp.lift[k] = g_gReliefSigmaOk ? balance * g_gReliefTop * g_gReliefSigma[k] : 0.0f;
             }
             ctx->UpdateSubresource(g_gReliefCb, 0, NULL, &rp, 0, 0);
+        }
+        // road mask log: a copy of the mask round the camera every 5 s, counted a few frames later
+        if (reliefLive == 1 && g_gRoadTopTex != NULL && g_gRoadDiagWait == 0 && now - g_gRoadDiagT > 5.0 && !roadsNow)
+        {
+            g_gRoadDiagT = now;
+            log_core("mgsvcs_core: ground relief road mask: no Fox road decal drawn this frame, nothing flattened");
+        }
+        else if (roadsNow && reliefLive == 1 && g_gRoadDiagWait == 0 && now - g_gRoadDiagT > 5.0)
+        {
+            if (g_gRoadDiagSt == NULL)
+            {
+                D3D11_TEXTURE2D_DESC sd = {};
+                sd.Width = sd.Height = 2 * GROUND_ROADDIAG_R;
+                sd.MipLevels = sd.ArraySize = 1;
+                sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                sd.SampleDesc.Count = 1;
+                sd.Usage = D3D11_USAGE_STAGING;
+                sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                dev->CreateTexture2D(&sd, NULL, &g_gRoadDiagSt);
+            }
+            if (g_gRoadDiagSt != NULL)
+            {
+                const UINT c = GROUND_ROADTOP_N / 2;
+                D3D11_BOX box = { c - GROUND_ROADDIAG_R, c - GROUND_ROADDIAG_R, 0, c + GROUND_ROADDIAG_R, c + GROUND_ROADDIAG_R, 1 };
+                ctx->CopySubresourceRegion(g_gRoadDiagSt, 0, 0, 0, 0, g_gRoadTopTex, 0, &box);
+                g_gRoadDiagFam[0] = g_gRoadTopFam[0];
+                g_gRoadDiagFam[1] = g_gRoadTopFam[1];
+                g_gRoadDiagWait = 3;
+                g_gRoadDiagT = now;
+            }
+        }
+        else if (g_gRoadDiagWait > 0 && --g_gRoadDiagWait == 0)
+        {
+            D3D11_MAPPED_SUBRESOURCE m = {};
+            if (FAILED(ctx->Map(g_gRoadDiagSt, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)))
+            {
+                g_gRoadDiagWait = 1;   // not ready yet
+            }
+            else
+            {
+                long disc = 0, flat = 0, touched = 0;
+                for (int y = 0; y < 2 * GROUND_ROADDIAG_R; ++y)
+                {
+                    const unsigned char* row = (const unsigned char*)m.pData + (size_t)y * m.RowPitch;
+                    for (int x = 0; x < 2 * GROUND_ROADDIAG_R; ++x)
+                    {
+                        const int dx = x - GROUND_ROADDIAG_R, dy = y - GROUND_ROADDIAG_R;
+                        if (dx * dx + dy * dy > GROUND_ROADDIAG_R * GROUND_ROADDIAG_R) continue;
+                        const unsigned char a = row[x * 4 + 3];
+                        ++disc;
+                        flat += a >= 13;      // the shader flattens fully from 5 % opacity
+                        touched += a > 0;
+                    }
+                }
+                ctx->Unmap(g_gRoadDiagSt, 0);
+                char line[240];
+                _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ground relief road mask: %ld + %ld decal draws "
+                    "(NewTerrain_Decal + _DecalOrthogonal); ground within 6 m of the camera: %.0f %% flattened (decal >= 5 %%), "
+                    "%.0f %% under any decal", g_gRoadDiagFam[0], g_gRoadDiagFam[1], disc ? 100.0 * flat / disc : 0.0,
+                    disc ? 100.0 * touched / disc : 0.0);
+                log_core(line);
+            }
         }
         if (reliefLive != (int)g_gReliefLive)
         {
