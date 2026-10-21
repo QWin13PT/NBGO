@@ -55,7 +55,7 @@ cbuffer Params : register(b0)
     uint g_lampRays;   // shadow rays per lamp (0 = lamp shadows off)
     float g_leaf;      // leaf / grass cards (flag 2) block this share of the rays that cross them (no texture cut-outs yet)
     uint g_charCast;   // 1: characters (flag 3) also block sun / lamp rays (same-frame tracing: no trail behind them)
-    uint g_reflOn;          // RT stage R1: bit 0 = one reflection ray per reflective pixel (lamp output zw); bit 1 reserved
+    uint g_reflOn;          // RT stage R1: bit 0 = one reflection ray per reflective pixel (lamp output zw); bit 1 = water rays (water session, amendment 35)
     float g_reflMaxRough;   // ... up to this roughness
 };
 
@@ -358,6 +358,9 @@ float3 HitRadiance(float3 h, float3 rows0, float3 rows1, float3 rows2, float4 pr
     return g_rad[j].rgb;
 }
 
+// water session hook (ADR-0037 amendment 35): rays from the sea / river surface (g_water t7, RtWaterRefl)
+#include "rt_water_refl.hlsli"
+
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
@@ -367,10 +370,14 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     uint i = id.y * g_pitch + id.x;
     float4 P = g_pos[i];
+    // water session hook (amendment 35): where water was drawn, the reflection ray starts from its surface (also over sky pixels:
+    // the far sea); the result goes into R1's lamp zw with a < 0, which the R1 resolve ignores
+    float4 wRefl = 0.0;
+    const bool wOn = RtWaterRefl(i, id.xy, wRefl);
     if (P.w <= 0.0)
     {
         g_out[i] = uint4(0, Pack2(-1.0, -1.0), 0, 0);
-        g_outLamp[i] = uint4(0xffffffffu, 0xffffffffu, 0u, 0u);
+        g_outLamp[i] = uint4(0xffffffffu, 0xffffffffu, wOn ? Pack2(wRefl.r, wRefl.g) : 0u, wOn ? Pack2(wRefl.b, wRefl.a) : 0u);
         return;
     }
     // extra row: 0 sun, 1..3 camera rows (camera -> world), 4 projection params, 5 (centre offset, full-res size), 6 camera - E
@@ -623,7 +630,7 @@ void main(uint3 id : SV_DispatchThreadID)
     // a surface this frame sees (or the light memory holds) brings its light; a miss or an unknown surface leaves the game's own
     // sky reflection (a = 0). The resolve (rt_refl_cs.hlsl) turns it into the change to the game's reflection.
     float4 refl = 0.0;
-    if ((g_reflOn & 1u) != 0u && camE.w > 0.5)   // bit 0: the G-buffer's rays
+    if ((g_reflOn & 1u) != 0u && camE.w > 0.5)   // bit 0: the G-buffer's rays (bit 1 = water rays only: water session, amendment 35)
     {
         float rough = g_rad[i].w;
         if (rough >= 0.0 && rough <= g_reflMaxRough)
@@ -657,6 +664,10 @@ void main(uint3 id : SV_DispatchThreadID)
                 }
             }
         }
+    }
+    if (wOn)
+    {
+        refl = wRefl;   // water session hook (amendment 35): the bed under the water gives up its own R1 ray
     }
     g_outLamp[i] = uint4(ids, lv, Pack2(refl.r, refl.g), Pack2(refl.b, refl.a));
     float2 oct = OctEncode(bl > 1e-4 ? bent / bl : n);

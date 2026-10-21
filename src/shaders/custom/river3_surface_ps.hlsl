@@ -744,6 +744,7 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
         float3 Nr = normalize(lerp(Ng, N, r17.y));
         float3 Rr = E - 2.0 * dot(E, Nr) * Nr;
         Rr = normalize(float3(Rr.x, max(Rr.y, 0.02), Rr.z));   // a ripple facing away must not mirror the water itself
+        WRtWaterWrite(pixel, i.world, Rr, E);   // this water surface for the next ray pass (amendment 35; only with water rays on)
         float seen;
         float3 skyPic = WSkyPanoOver(g_r3SkyPano, g_r3SkyRows, Rr, cube, W_REFL_DISPLAY, 0.0, seen);
         WReflIn ri;
@@ -757,6 +758,7 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
         ri.ssrSteps = 24;
         ri.ssrMax = 80.0;
         ri.ssrBlur = 0.0;
+        ri.rtOn = true;               // the water's own rays where they have answered (amendment 35; cRtWater says)
         ri.voxCone = 0.05;
         ri.voxMax = 60.0;
         ri.sky = skyPic;
@@ -817,6 +819,7 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
         float wRef = saturate(Fp - reflectionRate * fresnel) * saturate(1.0 - mr * 2.5) * r9.w * saturate((150.0 - viewZ) / 50.0) * saturate((Ng.y - 0.85) * 10.0);
         float3 Rr = E - 2.0 * dot(E, Nr) * Nr;
 #if MGSVCS_R3_CHAIN
+        WRtWaterWrite(pixel, i.world, normalize(float3(Rr.x, max(Rr.y, 0.02), Rr.z)), E);   // for the next ray pass (amendment 35)
         if (wRef > 0.01)
         {
             // The reflection chain shared with the sea (water_reflect.hlsli; water review item R, ADR-0037 amendment 24): the same
@@ -837,6 +840,7 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
             ri.ssrSteps = 24;
             ri.ssrMax = 80.0;
             ri.ssrBlur = 0.0;
+            ri.rtOn = true;   // the water's own rays (amendment 35)
             ri.voxCone = 0.05;
             ri.voxMax = 60.0;
             ri.sky = skyPic;

@@ -361,6 +361,10 @@ OceanOut OceanMain(OceanIn i)
     ri.ssrSteps = 40;
     ri.ssrMax = clamp(viewZ * 2.0, 40.0, 600.0);
     ri.ssrBlur = saturate(sqrt(slopeVar) * 0.08);
+    // the sea's own rays in RT stage R1's ray pass where they have answered (ADR-0037 amendment 35; cRtWater says), and this water
+    // surface left for the next ray pass
+    ri.rtOn = true;
+    WRtWaterWrite(pixel, wp, R, -V);
     // voxel world (lighting session, ADR-0039): cliffs, platforms and legs off screen or behind the camera
     ri.voxCone = 0.02 + sqrt(slopeVar) * 0.5;
     ri.voxMax = 120.0;

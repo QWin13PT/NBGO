@@ -418,6 +418,7 @@ static void* rt_compile11(ID3D11Device* dev, const char* file, const char* targe
 
 // Everything, once, on the immediate context's thread (a single hitch when the test is switched on). Sizes come from the
 // first rt_prep call (Fox's full-res depth).
+#include "mgsvcs_rt_water.h"   // water session hook (ADR-0037 amendment 35): rays from the sea / river surface (t7 of the ray pass)
 #include "mgsvcs_rtgi2.h"      // RTGI v2 hook (ADR-0042 RT stage, 2026-10-20): screen probes + light memory v2 + contact rays
 #include "mgsvcs_rt_lift.h"    // relief lift hook (2026-10-20): ray origins above Fox's flat ground under 3D ground relief
 
@@ -562,6 +563,11 @@ static int rt_init(ID3D11DeviceContext* ctx)
             rt_fail("shared textures (D3D12 -> D3D11)");
             break;
         }
+        if (!rt_water_init(d5))   // water session hook (ADR-0037 amendment 35): the water origins (t7)
+        {
+            rt_fail("water ray inputs (D3D12 buffer)");
+            break;
+        }
         // D3D12 working buffers
         const UINT64 pxBytes = (UINT64)g_rtPitch * g_rtHh * 16;
         g_rtVb = rt_buf12((UINT64)kRtSoBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_NONE);
@@ -688,7 +694,7 @@ static int rt_init(ID3D11DeviceContext* ctx)
             rt_fail("mgsvcs_shaders\\rt_vis_cs.cso missing (built by tools\\build_plugin.bat with dxc)");
             break;
         }
-        D3D12_ROOT_PARAMETER rp[11] = {};
+        D3D12_ROOT_PARAMETER rp[12] = {};   // [11]: water session hook (ADR-0037 amendment 35), t7 water origins
         for (int i = 0; i < 7; ++i)
         {
             rp[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -701,8 +707,10 @@ static int rt_init(ID3D11DeviceContext* ctx)
         rp[9].Constants.Num32BitValues = 16;
         rp[10].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
         rp[10].Descriptor.ShaderRegister = 2;
+        rp[11].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;   // water session hook (ADR-0037 amendment 35): t7 water origins
+        rp[11].Descriptor.ShaderRegister = 7;
         D3D12_ROOT_SIGNATURE_DESC rsd = {};
-        rsd.NumParameters = 11;
+        rsd.NumParameters = 12;
         rsd.pParameters = rp;
         ID3DBlob* rsBlob = NULL;
         ID3DBlob* rsErr = NULL;
@@ -1137,6 +1145,7 @@ static void rt_prep(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth, I
     gi_release((IUnknown**)&oldU1);
     gi_release((IUnknown**)&oldU2);
     gi_release((IUnknown**)&oldB3);
+    rt_water_prep(ctx, s);   // water session hook (ADR-0037 amendment 35): no water origins left in the reused slot
     // the slot recorded two frames ago is complete and submitted: hand it to the immediate context; its storage is reused
     // from the next frame on (the kick runs before any of that frame's command lists)
     LONG next = (s + 1) % kRtSlots;
@@ -1397,6 +1406,7 @@ static void rt_kick(ID3D11DeviceContext* ctx, LONG k, UINT bytes, int same)
     ctx->CopyResource(g_rtNrm11, g_rtIn[k][1]);
     // radiance (bounce): written at the combine; in same-frame mode this frame's is not there yet, so last frame's slot
     ctx->CopyResource(g_rtRad11, g_rtIn[same ? (k + kRtSlots - 1) % kRtSlots : k][2]);
+    rt_water_kick(ctx, same ? (k + kRtSlots - 1) % kRtSlots : k);   // water session hook (ADR-0037 amendment 35): the slot's water origins, same rule
     rtgi2_kick11(ctx, same ? (k + kRtSlots - 1) % kRtSlots : k);   // RTGI v2 hook: the slot's albedo / direct light, same rule
     g_rtLampsOk = 0;
     // RT lamps hook (2026-10-20): RTGI v2's light memory uses the lamp memory too (rtgi2_lamps); without the voxel GI the core
@@ -1482,6 +1492,7 @@ static void rt_kick(ID3D11DeviceContext* ctx, LONG k, UINT bytes, int same)
     rt_copy_tex_to_buf(g_rtNrmBuf, g_rtNrm12, g_rtPitch, g_rtHh);
     rt_copy_tex_to_buf(g_rtRadBuf, g_rtRad12, g_rtPitch, g_rtHh);
     rt_copy_tex_to_buf(g_rtLampsBuf, g_rtLamps12, 768, 1);
+    rt_water_copy12();   // water session hook (ADR-0037 amendment 35): water origins -> t7 (own barrier)
     rtgi2_copy12();      // RTGI v2 hook: albedo / direct light -> its buffer (own barrier)
     {
         D3D12_RESOURCE_BARRIER b[5] = {
@@ -1639,10 +1650,10 @@ static void rt_kick(ID3D11DeviceContext* ctx, LONG k, UINT bytes, int same)
         float leaf = g_rtLeaf;
         UINT leafBits = 0;
         memcpy(&leafBits, &leaf, 4);
-        // RTGI v2 hook: while v2 gathers the GI, rt_vis_cs traces no sky rays (shadows and R1 stay)
+        // RTGI v2 hook: while v2 gathers the GI, rt_vis_cs traces no sky rays (shadows, R1 and the water rays stay)
         UINT consts[16] = { g_rtPitch, g_rtHw, g_rtHh, rtgi2_live() ? 0u : (UINT)g_rtRays, g_rtKickN, rt_sun_rays_const(), coneBits,
             bounceBits, eBits[0], eBits[1], eBits[2], (g_rtLamp && g_rtLampsOk) ? (UINT)g_rtLampRays : 0u, leafBits,
-            (same && g_rtCharCast) ? 1u : 0u, g_rtRefl ? 1u : 0u, 0u };   // [14] RT stage R1: bit 0 = reflection rays
+            (same && g_rtCharCast) ? 1u : 0u, (g_rtRefl ? 1u : 0u) | (water_rt_on() ? 2u : 0u), 0u };   // [14] bit 1: water rays (water session, amendment 35)
         memcpy(&consts[15], &g_rtReflMaxRough, 4);   // RT stage R1: the highest roughness reflected (rt_vis_cs g_reflMaxRough)
         g_rtCl->SetComputeRootSignature(g_rtRs);
         g_rtCl->SetComputeRootShaderResourceView(0, g_rtTlas->GetGPUVirtualAddress());
@@ -1656,6 +1667,7 @@ static void rt_kick(ID3D11DeviceContext* ctx, LONG k, UINT bytes, int same)
         g_rtCl->SetComputeRootUnorderedAccessView(8, g_rtOutLBuf->GetGPUVirtualAddress());
         g_rtCl->SetComputeRoot32BitConstants(9, 16, consts, 0);
         g_rtCl->SetComputeRootUnorderedAccessView(10, g_rtCache->GetGPUVirtualAddress());
+        g_rtCl->SetComputeRootShaderResourceView(11, rt_water_buf_va());   // water session hook (ADR-0037 amendment 35): t7 water origins
         g_rtCl->Dispatch((g_rtHw + 7) / 8, (g_rtHh + 7) / 8, 1);
         // RTGI v2 hook: the GI half of the output from the v2 passes (already smooth: the denoiser keeps to the shadows)
         const int v2 = rtgi2_live();

@@ -534,6 +534,7 @@ static MenuIntSetting g_menuInts[] = {
     { "water", "river3_reflect_chain", &g_river3Chain, 0 },
     { "water", "river3_look", &g_river3Look, 0 },
     { "water", "underwater_photo", &g_waterUnderwater, 0 },
+    { "water", "rt_reflections", &g_waterRtRefl, 0 },
     { "water", "river3_flow_jump", &g_river3FlowJump, 0 },
     { "water", "river3_reflect_occlusion", &g_river3ReflOcclusion, 0 },
     { "water", "caustics_light", &g_waterCausticLight, 0 },
@@ -804,12 +805,12 @@ static void menu_restart_tag(void)
 
 // Water > Rivers > New layers: every water change not yet confirmed in game back to off (the 9 October river and the caustics as
 // they were before 12 October: their old pattern and boost). Keep it up to date when a layer is added (feedback: one layer at a time).
+// Confirmed in game and so left out: the V of small waves (0.5) and wet banks (1.0), the human's values of 2026-10-20.
 static void water_new_layers_off(void)
 {
     g_river3SoftShadow = 0;
     g_waterRiverModels = 0;
     g_river3SoftPlants = 0;
-    g_river3VWake = 0.0f;
     g_river3BulletHits = 0;
     g_river3RainRipples = 0.0f;
     g_river3RegionLook = 0;
@@ -818,9 +819,9 @@ static void water_new_layers_off(void)
     g_river3Swirl = 0.0f;
     g_river3Rafts = 0.0f;
     g_river3Mud = 0.0f;
-    g_river3Wet = 0.0f;
     g_river3Look = 0;
     g_waterUnderwater = 0;
+    g_waterRtRefl = 0;
     g_waterCaRiverSync = 0;
     g_waterCaRiverWaves = 0;
     g_waterCaReflSync = 0;
@@ -2439,6 +2440,23 @@ static void menu_draw_ui(void)
                 menu_help("Snake can't dive, but the photo camera can go below a river's surface or the sea. With this on, the camera "
                     "under water sees the water's colour close in with distance (each map's water), and looking up the bright circle "
                     "of the world above (Snell's window) with the surface mirroring the water around it. Photo mode only (new, off).");
+            }
+
+            // ---------------------------------------------------------------- ray-traced reflections from the water (NOW TESTING)
+            {
+                bool rr = g_waterRtRefl != 0;
+                if (ImGui::Checkbox("NOW TESTING: the water takes part in RT stage R1 (ray-traced reflections)##water", &rr))
+                {
+                    g_waterRtRefl = rr ? 1 : 0;
+                }
+                menu_help("The sea and the rivers send their own reflection rays through the ray pass: what the screen cannot show - "
+                    "the far bank behind the camera, a cliff off screen, the open sky - comes from the rays, after the screen-space "
+                    "reflection. On by itself whenever Lighting > RT STAGE R1 'Ray-traced reflections' is on (it needs Global "
+                    "illumination: RAY TRACED); untick to keep the water on screen space only. Limits: what is reflected shows its "
+                    "diffuse light only (no highlights in it), surfaces never seen give no answer (the old reflection stays there), "
+                    "the answer is about 2 frames old.");
+                ImGui::Text("Water rays: %s", water_rt_on() ? (g_rtLive ? "on (with R1)" : "waiting (needs Global illumination: RAY "
+                    "TRACED)") : (g_waterRtRefl ? "off (R1 is off)" : "off (unticked)"));
             }
 
             // ---------------------------------------------------------------- debug views

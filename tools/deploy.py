@@ -423,6 +423,7 @@ MENU_SAVED_KEYS = {
     ("water", "river3_wet"),
     ("water", "river3_look"),
     ("water", "underwater_photo"),
+    ("water", "rt_reflections"),
     ("water", "river3_flow_jump"),
     ("water", "river3_look_roughness"),
     ("water", "river3_look_ripple_reflect"),
@@ -460,9 +461,9 @@ MENU_SAVED_KEYS = {
     ("water", "river3_displacement"),
     ("water", "sky_reflection"),
     ("water", "preset"),
-}
     ("ground", "relief"),   # ADR-0054: the WORLD menu's Ground detail switch
     ("ground", "relief_tech"),   # ADR-0054 amendment 2: its Technique (kept while Ground detail is off)
+}
 
 
 def _ini_key(line: str) -> str | None:

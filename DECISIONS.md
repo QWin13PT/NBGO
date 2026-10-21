@@ -1181,6 +1181,55 @@ Human 2026-10-16: "region looks". The river shows its bed as it is at any depth;
 
 Human 2026-10-16: "fix/improve the menu". Developer tools, Water > Rivers: the core the human approved (flow follow, deformation, ripples, fine ripples, reflections, Fox's whitewater) first; then "New layers: try them one at a time" with every change not yet confirmed in game (shadows like the ground, river models, soft plants, wakes, bullets / rain, region look, the caustics' four sync switches, moved from Water > Caustics) and a button "Turn all new layers off (the last look you approved)" (`water_new_layers_off`: the 9 October river, the caustics' old pattern with the boost; feedback "one layer at a time"); then Tuning and the Archived experiments (standing waves, the flow look), collapsed. Every control kept (120 labels before and after). End-user WATER page: a Rivers row (GAME / IMPROVED = river v3 off / on, saved to `[water] river3_enable`), the part of the river work the human approved; the rest stays in the developer tools until confirmed. Preview: `tests/emu/run_ui_emu.bat` (it currently needs stand-ins for other sessions' hair / depth-of-field names).
 
+### Amendment 2026-10-19 (35) — ray-traced reflections from the water (RT stage R1 for the sea and the rivers; NOW TESTING)
+
+Human 2026-10-19, relayed by the lighting session: "Apply r1 to the water". The user saw only screen-space reflections on the Mother Base sea with R1 on.
+
+Why the water got nothing: R1's rays (lighting session, ADR-0044 / ADR-0042) start from the depth buffer right after Fox's ambient upsample (`rt_prep_cs.hlsl`), and only G-buffer pixels are marked reflective (`rt_rad_cs.hlsl`). The sea and the rivers are drawn later, so no water pixel was ever a ray origin, and link 2 of `water_reflect.hlsli` ("hardware rays: reserved") stayed empty.
+
+**Decision** (`[water] rt_reflections`, 0 = off; developer tools > Water > "NOW TESTING: ray-traced reflections from the water"; works only while the RT test runs):
+1. **Water origins.**
+   - The river (chain and look variants) and the sea leave their surface for the NEXT ray pass, from the main view only.
+   - The writer is `water_reflect.hlsli WRtWaterWrite`, into UAV u6. Only the half-res cell's sample pixel (2q + 1, as `rt_prep_cs` samples) writes: absolute world position, the octahedral normal that mirrors the view into the reflected ray (12 + 12 bits), roughness 0.12 (7 bits), a water bit.
+   - Storage: a private R32G32B32A32_UINT texture per ray slot (`mgsvcs_rt_water.h`). The frame whose prep filled the slot writes it; it is cleared when the slot is reused (`rt_water_prep` from `rt_prep`) and copied into one shared texture at the hand-over (`rt_water_kick` from `rt_kick`, the radiance's frame rule).
+   - D3D12 copies it into a buffer (`rt_water_copy12`); the ray pass reads it at t7.
+2. **Rays** (`rt_water_refl.hlsli`, included by `rt_vis_cs.hlsl` before main).
+   - Where a cell has water, its R1 reflection ray starts from the water point instead of the bed: `ReflRayDir` about the water's normal, the plane y-up as geometric normal. Also over sky pixels (the far sea), before the sky early-out.
+   - The answer goes into R1's lamp zw with a negative a: -2 hit (rgb = the light of the surface, on screen or in the light memory), -3 open sky, -1 unknown surface. R1's resolve takes only a > 0.5, so it ignores water rays; the denoiser copies zw through.
+   - The bed under the water gives up its own R1 ray.
+3. **Reading** (`WRtWaterRead`, link 2 of the chain, after screen space, for both looks and the sea).
+   - The water point is projected with the traced frame's camera (the extra row of `g_rtShowPosSrv`, E = `g_rtShowE`). The 3 x 3 half-res cells round it that carry a WATER ray are weighted by distance, so a rock or a leg in front then cannot lend its own reflection.
+   - Hits give their light (HDR; the river's soft shoulder, as the voxel link). Open sky gives the caller's sky in full, unblocked. Unanswered rays fall through to voxel world and sky as before.
+   - Ray hits count as geometry for the sun-glint test (links.y); their open sky raises the sky visibility.
+   - The answer is 2-3 frames old.
+4. **Bindings:** t29 lamp output, t30 positions, b10 cRtWater (E, valid, grid size, write flag, roughness). b10 is always bound in the chain variants, zeros when off.
+5. **Hooks in the lighting session's files**, announced to it before writing and marked "water session hook":
+   - `rt_vis_cs.hlsl`: the include; `RtWaterRefl` before the sky early-out (its zw in that branch); `refl = wRefl` before the lamp write.
+   - `mgsvcs_rt.h`: the include; `rt_water_init` in `rt_init`; root parameter 11 = SRV t7; `rt_water_kick`; `rt_water_copy12`; `SetComputeRootShaderResourceView(11)`; `rt_water_prep`.
+   - These sit on the lighting session's uncommitted R1 code (the `refl` variable), so they are committed after R1 lands.
+6. **Gating** (the lighting session's review, 2026-10-19: without it the water rays would mostly answer "unknown" whenever the G-buffer R1 is off):
+   - `rt_radiance` also runs for the water rays (the on-screen hit light, g_rad).
+   - Root constant [14] is a bit mask: bit 0 the G-buffer's R1 rays (`g_rtRefl`), bit 1 the water rays. The light-memory write keeps "nonzero"; the G-buffer ray block takes bit 0, `RtWaterRefl` bit 1, so stale water origins are never traced with the switch off.
+   - The ray pass runs only while `g_rtLive` (Global illumination: RAY TRACED, or the RT test); the switch's note says so, with the limits: reflected surfaces show their diffuse light only, never-seen surfaces give no answer, the answer is about 2 frames old.
+
+**Verified offline:**
+- `tests/rt/run_rt_water_read.bat` (synthetic traced frame built the way `rt_prep_cs` writes one):
+  - Water points read their own cell's colour (mean error 0.0001, max 0.0002, 1400 points).
+  - The G-buffer's own R1 cells are never read as water (0 of 36).
+  - The sky share mixes next to sky columns (140 of 140).
+  - The write side round-trips: positions exact, normals within 0.05 degrees, roughness and the water bit right.
+- dxc cs_6_5 compiles `rt_vis_cs.hlsl`. fxc /WX compiles all river variants (look up to 6.5 s) and the sea (near 5.5 s, far 2.9 s: +1.3 / +0.8 s from the chain's new link). The plugin builds /W3 /WX.
+- `tests/emu/run_river_look.bat`: unchanged with no ray results bound (rings 13.6 %, brightness 113.1, reflection spread 27.7), 0 pixels outside the water.
+
+Not tested offline: the ray pass itself with water origins (no DXR harness of `rt_vis_cs`). Cost: one ray per half-res cell under water while the switch is on (HYPOTHESIS: ~10-20 % of R1's ray time where water fills the view). In game: UNVERIFIED.
+
+**Follow-up 2026-10-20: the water follows R1.** Human, after the deploy: "the reflections still are screenspaced". Cause (the session's log, the deployed INI): the water's own switch was never on. `[water] rt_reflections` was 0, while `[lighting] ray_reflections` (R1) was 1 and the ray pass ran at Mother Base (87k triangles); no `RT water rays (10 s)` line was logged.
+- Decision: the water takes part whenever R1 is on. `water_rt_on()` = `rt_reflections && g_rtRefl`, and it gates the origins, the reading, bit 1 of root constant [14] and the log line.
+- `rt_reflections` default 1, now an opt-out (untick it to keep the water on screen space only). The menu line shows the state.
+- Since the water now needs R1, the extra `rt_radiance` condition (point 6) was redundant and was taken back out of the lighting session's file.
+- Water > New layers off still turns it off.
+- Plugin /W3 /WX builds. No shader change. Deployed 2026-10-20, and the deployed INI was set by hand to rt_reflections 1, river3_wet 1.0 and river3_v_wakes 0.5. In game: UNVERIFIED.
+
 ### Amendment 2026-10-19 (34) — mud stirred up from the bed (a new layer)
 
 Human 2026-10-19: "Also add the mud effect you suggested on calmer water" (item 4 of the list toward RDR2 / Crimson Desert rivers: "walking, a horse or D-Walker crossing shallow water stirs up a brown cloud that drifts downstream and settles").

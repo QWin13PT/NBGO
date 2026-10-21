@@ -35,7 +35,8 @@ static void river3_caustic_inputs(ID3D11ShaderResourceView* out[4]);
 // mgsvcs_atmo.h). NULL getter or NULL result = no atmosphere: the reflected caustics keep Fox's sun colour.
 static ID3D11ShaderResourceView* (*g_waterAtmoTransFn)(void) = NULL;
 static ID3D11ShaderResourceView* g_waterRiverWetSrv = NULL;   // this frame's river wet map (NULL: the sea's wet line, if any)
-static float g_river3Wet = 0.0f;                              // [water] river3_wet: how high and how dark river banks get wet (0 = off)
+static float g_river3Wet = 1.0f;                              // [water] river3_wet: how high and how dark river banks get wet (0 = off;
+                                                              // 1 = the human's value, 2026-10-20)
 static int g_waterPreset = 2;            // 0 Performance, 1 Quality, 2 Custom (water_apply_preset, mgsvcs_river.h)
 // the water's GPU timestamp profiler (mgsvcs_river.h): smoothed ms and last-sample tick per slot, read by the ocean log and the menu
 #define R3_PROF_SLOTS 8
@@ -263,6 +264,74 @@ static ID3D11Buffer* g_uwSceneCb = NULL;             // copy of Fox's scene cons
 static ID3D11ShaderResourceView* g_uwDepthSrv = NULL;   // its depth (PS t13)
 static double g_uwNoteT = -10.0;                     // when they were taken
 static void underwater_at_grade(ID3D11DeviceContext* ctx);
+// Water rays (ADR-0037 amendment 35; mgsvcs_rt_water.h, rt_water_refl.hlsli, water_reflect.hlsli link 2): RT stage R1's ray pass also
+// traces one reflection ray from the sea / river surface, and the water's reflection chain reads it after screen space. The water
+// takes part whenever R1's ray-traced reflections are on ([lighting] ray_reflections) and the ray pass runs; [water] rt_reflections = 0
+// leaves it out. (Until 2026-10-20 it was a separate switch, off: the human turned R1 on and saw only screen space on the water.)
+static int g_waterRtRefl = 1;                        // [water] rt_reflections: 1 = the water follows R1, 0 = left out
+static int water_rt_on(void)
+{
+    return g_waterRtRefl && g_rtRefl;
+}
+static ID3D11UnorderedAccessView* rt_water_origin_uav(void);
+static int rt_water_result(ID3D11ShaderResourceView** lamp, ID3D11ShaderResourceView** pos, float cb[8], int writing);
+static ID3D11Buffer* g_waterRtCb = NULL;             // b10 cRtWater of the water draws
+static __declspec(thread) int t_waterRtMain = 0;     // the sea draw on this thread is the main view (its surface goes to the rays)
+struct WaterRtBind
+{
+    ID3D11ShaderResourceView* oldSrv[2];
+    ID3D11Buffer* oldCb;
+    int bound;
+};
+
+// b10 cRtWater and t29 / t30 (the ray results) for a water draw whose shader reads the reflection chain. b10 is always bound (zeros:
+// nothing to read, nothing to write), so the shader never reads another pass's b10.
+static void water_rt_bind(ID3D11DeviceContext* ctx, WaterRtBind* b, int writing)
+{
+    b->oldSrv[0] = b->oldSrv[1] = NULL;
+    b->oldCb = NULL;
+    b->bound = 0;
+    if (g_waterRtCb == NULL)
+    {
+        ID3D11Device* dev = NULL;
+        ctx->GetDevice(&dev);
+        if (dev != NULL)
+        {
+            D3D11_BUFFER_DESC bd = {};
+            bd.ByteWidth = 32;
+            bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            dev->CreateBuffer(&bd, NULL, &g_waterRtCb);
+            dev->Release();
+        }
+        if (g_waterRtCb == NULL)
+        {
+            return;
+        }
+    }
+    ID3D11ShaderResourceView* res[2] = { NULL, NULL };
+    float cb[8];
+    rt_water_result(&res[0], &res[1], cb, writing);
+    ctx->UpdateSubresource(g_waterRtCb, 0, NULL, cb, 0, 0);
+    ctx->PSGetConstantBuffers(10, 1, &b->oldCb);
+    ctx->PSSetConstantBuffers(10, 1, &g_waterRtCb);
+    ctx->PSGetShaderResources(29, 2, b->oldSrv);
+    ctx->PSSetShaderResources(29, 2, res);
+    b->bound = 1;
+}
+
+static void water_rt_unbind(ID3D11DeviceContext* ctx, WaterRtBind* b)
+{
+    if (!b->bound)
+    {
+        return;
+    }
+    ctx->PSSetConstantBuffers(10, 1, &b->oldCb);
+    ctx->PSSetShaderResources(29, 2, b->oldSrv);
+    gi_release((IUnknown**)&b->oldCb);
+    gi_release((IUnknown**)&b->oldSrv[0]);
+    gi_release((IUnknown**)&b->oldSrv[1]);
+    b->bound = 0;
+}
 static int g_waterSeaCopied = 0;
 static int g_waterSurfRan = 0;
 static int g_waterSeaRecent = 0;
@@ -2007,14 +2076,18 @@ static void water_draw_with_ps(ID3D11DeviceContext* ctx, ID3D11PixelShader* ps, 
     srv[4] = (g_waterFieldReady && g_waterInteract) ? g_waterFieldSrv[2] : NULL;
     srv[5] = (g_waterSweReady && g_waterSwe) ? g_waterSweSrv[4] : NULL;
     srv[6] = g_waterFftValid ? g_waterSrv[kWDeriv] : NULL;   // t26: FFT derivatives (ocean normals)
-    ID3D11UnorderedAccessView* oldOmUav[5] = { NULL, NULL, NULL, NULL, NULL };
+    ID3D11UnorderedAccessView* oldOmUav[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
     ID3D11RenderTargetView* rtv2[2] = { NULL, NULL };
     int marks = 0;
     ctx->PSGetShaderResources(kWaterSlot, 7, oldSrv);
     ctx->PSGetConstantBuffers(12, 1, &oldCb);
     ctx->PSSetShaderResources(kWaterSlot, 7, srv);
     ctx->PSSetConstantBuffers(12, 1, &g_waterCb);
-    if (srv[4] != NULL || srv[5] != NULL)
+    // the sea's surface for the next ray pass (amendment 35; main view only): UAV u6 next to the marks
+    ID3D11UnorderedAccessView* rtU = t_waterRtMain ? rt_water_origin_uav() : NULL;
+    WaterRtBind rtb;
+    water_rt_bind(ctx, &rtb, rtU != NULL);
+    if (srv[4] != NULL || srv[5] != NULL || rtU != NULL)
     {
         // Marks UAV in output slot 1 (our shaders write SV_Target0 only). Only with one colour target.
         ctx->OMGetRenderTargets(2, rtv2, NULL);
@@ -2022,11 +2095,11 @@ static void water_draw_with_ps(ID3D11DeviceContext* ctx, ID3D11PixelShader* ps, 
         {
             int f = srv[4] != NULL;
             int sw = srv[5] != NULL;
-            ID3D11UnorderedAccessView* u[5] = { f ? g_waterFieldUav[3] : NULL, g_waterFlowStateUav, f ? g_waterFlowVelUav : NULL,
-                sw ? g_waterSweUav[6] : NULL, sw ? g_waterSweUav[7] : NULL };
-            ctx->OMGetRenderTargetsAndUnorderedAccessViews(0, NULL, NULL, 1, 5, oldOmUav);
+            ID3D11UnorderedAccessView* u[6] = { f ? g_waterFieldUav[3] : NULL, (f || sw) ? g_waterFlowStateUav : NULL,
+                f ? g_waterFlowVelUav : NULL, sw ? g_waterSweUav[6] : NULL, sw ? g_waterSweUav[7] : NULL, rtU };
+            ctx->OMGetRenderTargetsAndUnorderedAccessViews(0, NULL, NULL, 1, 6, oldOmUav);
             ctx->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, NULL, NULL,
-                1, 5, u, NULL);
+                1, 6, u, NULL);
             marks = 1;
         }
         gi_release((IUnknown**)&rtv2[0]);
@@ -2046,12 +2119,13 @@ static void water_draw_with_ps(ID3D11DeviceContext* ctx, ID3D11PixelShader* ps, 
     if (marks)
     {
         ctx->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, NULL, NULL,
-            1, 5, oldOmUav, NULL);
-        for (int i = 0; i < 5; ++i)
+            1, 6, oldOmUav, NULL);
+        for (int i = 0; i < 6; ++i)
         {
             gi_release((IUnknown**)&oldOmUav[i]);
         }
     }
+    water_rt_unbind(ctx, &rtb);
     ctx->PSSetShaderResources(kWaterSlot, 7, oldSrv);
     ctx->PSSetConstantBuffers(12, 1, &oldCb);
     for (int i = 0; i < 7; ++i)
@@ -3671,6 +3745,7 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
         int oceanObs = slot < 2 && g_waterFieldReady && g_waterInteract && g_waterCsRiverObs != NULL &&
             water_river3d_prepare_locked(dev);
         int oceanMain = slot < 2 ? water_is_main_pass(ctx, 0) : 0;
+        t_waterRtMain = oceanMain;   // the main view's sea leaves its surface for the ray pass (amendment 35)
         if (oceanMain && (now - g_uwNoteT) > 0.004)
         {
             water_uw_note(ctx, dev);   // the underwater view's scene constants and depth (amendment 31), once a frame
@@ -3897,6 +3972,7 @@ static void water_ini_line(const char* line, const char* val)
     }
     if (strstr(line, "shader_cache")) g_waterShaderCache = atoi(val) != 0;
     else if (strstr(line, "underwater_photo")) g_waterUnderwater = atoi(val) != 0;
+    else if (strstr(line, "rt_reflections")) g_waterRtRefl = atoi(val) != 0;
     else if (strstr(line, "sky_reflection")) g_waterSkyRefl = atoi(val) != 0;
     else if (strstr(line, "preset")) { int n = atoi(val); g_waterPreset = n < 0 ? 0 : (n > 2 ? 2 : n); water_apply_preset(g_waterPreset); }
     else if (strstr(line, "river_3d")) g_waterRiver3d = atoi(val) != 0;

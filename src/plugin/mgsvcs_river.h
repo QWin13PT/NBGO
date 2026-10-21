@@ -46,8 +46,9 @@ static float g_river3Splash = 0.0f;        // splash droplets round moving legs 
 static float g_river3Standing = 0.0f;       // standing waves at rocks: V of crests + hump behind the rock (river_stand_cs.hlsl, ADR-0037
                                             // amendment 15); gain of their tilt, 0 = off (the passes do not run)
 static float g_river3FlowStretch = 0.0f;    // flow look (amendment 16): ripples stretched into streaks along fast water, 0 = round (Fox)
-static float g_river3VWake = 6.0f;           // wakes: the V behind rocks and legs from the wake simulation (river_wake_cs.hlsl, ADR-0037
-                                            // amendment 18); slope gain, 0 = off (the pass does not run)
+static float g_river3VWake = 0.5f;           // wakes: the V behind rocks and legs from the wake simulation (river_wake_cs.hlsl, ADR-0037
+                                            // amendment 18); slope gain, 0 = off (the pass does not run); 0.5 = the human's value of
+                                            // 2026-10-20 (was 6)
 static float g_river3VWakeSpeed = 0.35f;     // wakes: speed of the short waves that draw the V (m/s): the V's half angle = asin(this / current)
 static int g_river3SoftPlants = 1;          // plants (G-buffer material 43) are soft: no waves / ripples / wakes / rock foam (amendment 20)
 static float g_river3PlantFoam = 0.3f;      // foam where the current runs through plants (0 = none; a rock face is ~0.9 x the speed term)
@@ -1872,6 +1873,21 @@ static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* 
     g_origPSSet(ctx, look ? g_river3LookPs[model ? 1 : 0] :
         (chain ? g_river3ChainPs[model ? 1 : 0] : (model ? g_river3ModelPs : g_river3SurfacePs)), NULL, 0);
     ctx->PSSetShaderResources(16, 7, srv);
+    // water rays (amendment 35): the chain variants read the ray results (t29, t30, b10) and leave their surface for the next ray
+    // pass (u6; this draw is the main view)
+    WaterRtBind rtb = {};
+    ID3D11UnorderedAccessView* rtU = chain ? rt_water_origin_uav() : NULL;
+    ID3D11UnorderedAccessView* oRtU = NULL;
+    const UINT keepCount = (UINT)-1;
+    if (chain)
+    {
+        water_rt_bind(ctx, &rtb, rtU != NULL);
+        if (rtU != NULL)
+        {
+            ctx->OMGetRenderTargetsAndUnorderedAccessViews(0, NULL, NULL, 6, 1, &oRtU);
+            ctx->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, NULL, NULL, 6, 1, &rtU, &keepCount);
+        }
+    }
     ID3D11ShaderResourceView* oRaft[3] = { NULL, NULL, NULL };
     ID3D11ShaderResourceView* oMud = NULL;
     const int mudDraw = river3_mud_on();
@@ -1920,6 +1936,15 @@ static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* 
     {
         ctx->PSSetShaderResources(26, 1, &oMud);
         gi_release((IUnknown**)&oMud);
+    }
+    if (chain)
+    {
+        if (rtU != NULL)
+        {
+            ctx->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, NULL, NULL, 6, 1, &oRtU, &keepCount);
+            gi_release((IUnknown**)&oRtU);
+        }
+        water_rt_unbind(ctx, &rtb);
     }
     ctx->PSSetConstantBuffers(8, 1, &oCb8);
     if (chain)
