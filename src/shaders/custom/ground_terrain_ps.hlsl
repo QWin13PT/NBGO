@@ -6,7 +6,9 @@
 // gradient path); tests/emu/terrain_ps_emu.cpp draws the exported terrain patches with Fox's shader and with this one
 // and compares the three targets. With RELIEF_POM the material is read where a parallax march through the relief
 // heights (ground_relief_cs.hlsl, the same array the geometry mode carves with) meets the view ray: the ground looks
-// carved, the triangles stay Fox's (the depth pre-pass and the EQUAL test are untouched).
+// carved, the triangles stay Fox's (the depth pre-pass and the EQUAL test are untouched). With RELIEF_POM_DETAIL as well
+// (amendment 4, the geometry mode's pixel shader): the triangles already carry the heights blurred to their size, the
+// march adds only the finer detail the blur dropped.
 //
 // Fox's bindings, all left as Fox set them: b4 cPSMaterial ([0] tiles per map / weight-map tile, [1].xy offset,
 // [2].xy texture repeats per map, [3].xy tile-map size), b5 cPSObject (far: world texture uv), s8 point wrap, s10 linear
@@ -143,6 +145,8 @@ cbuffer cRelief : register(b11)
     float4 rl3;          // parallax: xy Fox's projectionParam.xy (clip xy -> view xy / z), zw 1 / viewport size
     float4 rl4;          // parallax: x live, y steps, z largest sideways travel (x the depth), w up/down balance (geometry)
     float4 rl5;          // road mask (geometry): xy window origin (m), z window size (m), w live
+    float4 rl_lift[4];   // geometry: lift per layer (unused here)
+    float4 rl6;          // geometry + parallax detail: x live
 };
 cbuffer cTerrainVsCopy : register(b13)
 {
@@ -223,13 +227,100 @@ float2 ParallaxShift(PsIn i, float4 index, float4 weight)
 }
 #endif
 
+#ifdef RELIEF_POM_DETAIL
+// Geometry + parallax detail (amendment 4; human 2026-10-21: the tessellated pebbles looked random next to parallax).
+// The domain shader samples the relief at lod = log2(spacing / texel), clamped 0..4, with spacing = max(finest edge,
+// distance x edge per metre): the triangles stand at the heights blurred to their own size. Here the march follows
+// only what that blur dropped, the depth at the pixel's own lod minus the depth at the geometry's lod. Stored heights
+// are <= 0 (CarveDepth >= 0), so the detail rises above the triangles by at most the blurred depth: the ray starts that
+// far above them; the crossing is then refined by halving.
+#define DETAIL_REFINE 4          // halvings of the crossing step
+#define DETAIL_MARGIN 1.25       // the start above the triangles, x the blurred depth (it varies along the ray)
+#define DETAIL_LOD_GAP 0.25      // no march when the triangles are within this many mips of the pixel's own detail
+
+float ResidualDepth(float2 uv, float2 layer, float2 w, float2 gain, float lodPix, float lodGeo, float scale)
+{
+    return CarveDepth(uv, layer, w, gain, lodPix, scale) - CarveDepth(uv, layer, w, gain, lodGeo, scale);
+}
+
+float2 DetailShift(PsIn i, float4 index, float4 weight)
+{
+    if (rl6.x < 0.5)
+    {
+        return 0.0;
+    }
+    float2 ndc = float2(i.pos.x * rl3.z * 2.0 - 1.0, 1.0 - i.pos.y * rl3.w * 2.0);
+    float3 ray = normalize(float3(ndc * rl3.xy, 1.0));
+    float dist = i.pos.w / max(ray.z, 1e-3);
+    float fade = saturate((rl1.y - dist) / max(rl1.y - rl1.x, 0.01));
+    float3 n = normalize(i.normal);
+    float down = -dot(ray, n);
+    if (fade <= 0.0 || down <= 0.02)
+    {
+        return 0.0;
+    }
+    float3 tu = normalize(i.tangentX);
+    float3 tv = -normalize(i.tangentZ);
+    float repeat = g_tvo[10].x / max(m_materials[2].x, 1.0);
+    float texel = repeat / max(rl2.y, 1.0);
+    float2 uv0 = i.uv.xy * m_materials[2].xy;
+    float2 du = ddx(uv0) * rl2.y, dv = ddy(uv0) * rl2.y;
+    float lodPix = max(0.0, 0.5 * log2(max(dot(du, du), dot(dv, dv))));
+    float lodGeo = clamp(log2(max(rl1.z, dist * rl1.w) / texel), 0.0, 4.0);
+    if (lodGeo - lodPix < DETAIL_LOD_GAP)
+    {
+        return 0.0;
+    }
+    float2 side = float2(dot(ray, tu), dot(ray, tv)) / down;
+    float sl = length(side);
+    side *= min(sl, rl4.z) / max(sl, 1e-4) / repeat;
+    float scale = texel * rl2.x * fade * saturate(down * 4.0);
+    bool africa = round(t_indices.Load(int3(0, 0, 0)).r * 255.0) == 21.0;
+    float2 layer = min(round(index.xy), 15.0);
+    float2 gain = float2(RGain(layer.x, africa), RGain(layer.y, africa));
+    float blurred = CarveDepth(uv0, layer, weight.xy, gain, lodGeo, scale);
+    float top = min(blurred * DETAIL_MARGIN, rl2.z);                         // above the triangles (m)
+    float bottom = min(rl2.z * fade, 2.0 * blurred + 2.0 * scale);          // below them (m)
+    if (top + bottom < 1e-4)
+    {
+        return 0.0;
+    }
+    int steps = (int)clamp(rl4.y * (1.0 - 0.5 * down), 4.0, 64.0);
+    float t0 = -top, dt = (top + bottom) / steps;
+    float prevT = t0;
+    float hitT = bottom;
+    [loop]
+    for (int k = 1; k <= steps; ++k)
+    {
+        float t = t0 + k * dt;
+        if (t >= ResidualDepth(uv0 + side * t, layer, weight.xy, gain, lodPix, lodGeo, scale))
+        {
+            float lo = prevT, hi = t;
+            [unroll]
+            for (int j = 0; j < DETAIL_REFINE; ++j)
+            {
+                float mid = 0.5 * (lo + hi);
+                if (mid >= ResidualDepth(uv0 + side * mid, layer, weight.xy, gain, lodPix, lodGeo, scale)) hi = mid;
+                else lo = mid;
+            }
+            hitT = 0.5 * (lo + hi);
+            break;
+        }
+        prevT = t;
+    }
+    return side * hitT;
+}
+#endif
+
 PsOut ps_main(PsIn i)
 {
     float4 index, weight;
     float topClass;
     SelectMaterials(i.uv.xy, i.uv.zw, index, weight, topClass);
     float2 shift = 0.0;
-#ifdef RELIEF_POM
+#if defined(RELIEF_POM_DETAIL)
+    shift = DetailShift(i, index, weight);
+#elif defined(RELIEF_POM)
     shift = ParallaxShift(i, index, weight);
 #endif
     float4 albedo;

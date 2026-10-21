@@ -185,7 +185,7 @@ struct Relief
     ID3D11ShaderResourceView* road = nullptr;   // t12: road mask from above (test E)
     ID3D11SamplerState* point = nullptr;
     ReliefGpu gpu = {};
-    std::vector<float> rows;                    // cRelief as uploaded (GroundReliefParams layout, 72 floats)
+    std::vector<float> rows;                    // cRelief as uploaded (GroundReliefParams layout, 76 floats)
     float sigma[16] = {};
 };
 
@@ -256,7 +256,7 @@ static bool MakeRelief(Relief& rl, float near_, float far_, float edge, float ed
     rl.psCb = MakeBuffer(pc.data(), pc.size(), D3D11_BIND_CONSTANT_BUFFER);
     std::vector<char> c2 = ReadFile("cb_" + std::to_string(colour->eid) + "_VS_2.bin");
     const float* eye = (const float*)c2.data() + 20 * 4;   // cVSScene m_eyepos
-    std::vector<float> c(72, 0.0f);
+    std::vector<float> c(76, 0.0f);   // ... lift[16], rl6 (the pixel shader's detail switch: 0 here)
     c[0] = eye[0]; c[1] = eye[1]; c[2] = eye[2]; c[3] = 1.0f;
     c[4] = near_; c[5] = far_; c[6] = edge; c[7] = edgePerM;
     c[8] = strength; c[9] = (float)rl.gpu.n; c[10] = deepest;

@@ -272,6 +272,7 @@ cbuffer cRelief : register(b11)
     float4 rl4;          // parallax mode; w up / down balance: 0 = only down, 1 = centred (half up, half down)
     float4 rl5;          // road mask: xy window origin (m), z window size (m), w live (last frame's mask is complete)
     float4 rl_lift[4];   // per layer: balance x top x sigma (texels), the lift that centres the carve
+    float4 rl6;          // geometry + parallax detail (pixel shader only): x live
 };
 cbuffer cTerrainPs : register(b3)   // copy of Fox's terrain cPSMaterial rows 0..3 (mgsvcs_ground.h g_gTerrPsCb)
 {

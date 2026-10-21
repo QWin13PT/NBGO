@@ -4,7 +4,10 @@
 //   P  our port (src/shaders/custom/ground_terrain_ps.hlsl, TERRAIN_FAR for the far one): must match F
 //   M  our port with RELIEF_POM and the relief array built by the plugin's chain (mgsvcs_ground_relief.h)
 //   G  the geometry mode as ground truth: our tessellation stages carving the same heights, Fox's pixel shader
+//   T  the geometry at the finest triangles the tessellator allows (5 mm asked, heights at full detail), Fox's PS
+//   H  amendment 4: G's triangles + our pixel shader with RELIEF_POM_DETAIL (the march over the finer detail only)
 // Parallax is right when M is closer to G than F is, where G differs from F (the sign and scale of the march).
+// The detail march is right when H is closer to T than G is, where G differs from T.
 // Writes F / M / G albedo (RT0) as PPM images into the output folder for a look (game data: temp only, never commit).
 // Usage: terrain_ps_emu.exe <capture under captures\emu> <out folder> [steps]   (repo root). RESULT PASS / FAIL (P vs F).
 
@@ -321,12 +324,16 @@ int main(int argc, char** argv)
     static const D3D_SHADER_MACRO kFar[] = { { "TERRAIN_FAR", "1" }, { nullptr, nullptr } };
     static const D3D_SHADER_MACRO kNearPom[] = { { "RELIEF_POM", "1" }, { nullptr, nullptr } };
     static const D3D_SHADER_MACRO kFarPom[] = { { "TERRAIN_FAR", "1" }, { "RELIEF_POM", "1" }, { nullptr, nullptr } };
+    static const D3D_SHADER_MACRO kNearDet[] = { { "RELIEF_POM", "1" }, { "RELIEF_POM_DETAIL", "1" }, { nullptr, nullptr } };
+    static const D3D_SHADER_MACRO kFarDet[] = { { "TERRAIN_FAR", "1" }, { "RELIEF_POM", "1" }, { "RELIEF_POM_DETAIL", "1" },
+        { nullptr, nullptr } };
     const wchar_t* src = L"src\\shaders\\custom\\ground_terrain_ps.hlsl";
-    ID3DBlob* ours[4] = { Compile(src, "ps_main", "ps_5_0", kNear), Compile(src, "ps_main", "ps_5_0", kFar),
-        Compile(src, "ps_main", "ps_5_0", kNearPom), Compile(src, "ps_main", "ps_5_0", kFarPom) };
+    ID3DBlob* ours[6] = { Compile(src, "ps_main", "ps_5_0", kNear), Compile(src, "ps_main", "ps_5_0", kFar),
+        Compile(src, "ps_main", "ps_5_0", kNearPom), Compile(src, "ps_main", "ps_5_0", kFarPom),
+        Compile(src, "ps_main", "ps_5_0", kNearDet), Compile(src, "ps_main", "ps_5_0", kFarDet) };
     for (auto* b : ours) if (!b) return 1;
-    ID3D11PixelShader* ourPs[4] = {};
-    for (int i = 0; i < 4; ++i) g_dev->CreatePixelShader(ours[i]->GetBufferPointer(), ours[i]->GetBufferSize(), nullptr, &ourPs[i]);
+    ID3D11PixelShader* ourPs[6] = {};
+    for (int i = 0; i < 6; ++i) g_dev->CreatePixelShader(ours[i]->GetBufferPointer(), ours[i]->GetBufferSize(), nullptr, &ourPs[i]);
 
     // colour draws: those with a terrain colour PS
     std::vector<const Draw*> colour;
@@ -357,8 +364,8 @@ int main(int argc, char** argv)
     }
     printf("%zu terrain colour draws\n", colour.size());
 
-    // relief for M (plugin build chain, default parameters)
-    Pom pom;
+    // relief for M (plugin build chain, default parameters); pomT = the same with the finest triangles (T)
+    Pom pom, pomT;
     {
         int atlasId = -1;
         for (auto& v : colour.front()->srvs) if (v.stage == "PS" && v.slot == 1) atlasId = v.id;
@@ -379,15 +386,19 @@ int main(int argc, char** argv)
         pom.relief = r.texS;
         std::vector<char> c2 = ReadFile("cb_" + std::to_string(colour.front()->eid) + "_VS_2.bin");
         const float* sc = (const float*)c2.data();
-        std::vector<float> c(4 * 14, 0.0f);   // rl0 rl1 rl2 afgh[4] mafr[4] rl3 rl4 rl5
+        std::vector<float> c(4 * 19, 0.0f);   // rl0 rl1 rl2 afgh[4] mafr[4] rl3 rl4 rl5 lift[4] rl6
         c[0] = sc[80]; c[1] = sc[81]; c[2] = sc[82]; c[3] = 0.0f;
         c[4] = 10.0f; c[5] = 25.0f; c[6] = 0.03f; c[7] = 0.006f;
         c[8] = 1.0f; c[9] = (float)r.n; c[10] = 0.10f;
         for (int i = 12; i < 44; ++i) c[i] = 1.0f;
         c[44] = sc[84]; c[45] = sc[85]; c[46] = 1.0f / w; c[47] = 1.0f / h;   // projectionParam.xy, 1 / viewport
         c[48] = 1.0f; c[49] = steps; c[50] = 4.0f; c[51] = 0.0f;
-        c[3] = 1.0f;   // geometry live too (G); the parallax shader reads only its own rows
+        c[3] = 1.0f;   // geometry live too (G, H); the parallax shader reads only its own rows
+        c[72] = 1.0f;  // rl6.x: the detail march on (H); M's shader and the stages ignore it
         pom.cb = MakeBuffer(c.data(), c.size() * 4, D3D11_BIND_CONSTANT_BUFFER);
+        c[6] = 0.005f; c[7] = 0.0005f;   // T: 5 mm asked everywhere, so the heights are read at full detail (lod 0)
+        pomT.cb = MakeBuffer(c.data(), c.size() * 4, D3D11_BIND_CONSTANT_BUFFER);
+        pomT.relief = r.texS;
         printf("relief built: period %u; parallax %g steps, eye (%.1f, %.1f, %.1f)\n", r.n, steps, sc[80], sc[81], sc[82]);
     }
 
@@ -415,6 +426,7 @@ int main(int argc, char** argv)
         g_dev->CreateSamplerState(&sd, &geo.smp[1]);
     }
     Frame fF = MakeFrame(w, h), fP = MakeFrame(w, h), fM = MakeFrame(w, h), fG = MakeFrame(w, h);
+    Frame fT = MakeFrame(w, h), fH = MakeFrame(w, h);
     for (auto* d : colour)
     {
         bool isFar = psOf[d->eid] == "4ee9adc038d68116";
@@ -422,8 +434,11 @@ int main(int argc, char** argv)
         DrawColour(*d, fP, vsBlobs[d->vs], ourPs[isFar ? 1 : 0], nullptr, w, h);
         DrawColour(*d, fM, vsBlobs[d->vs], ourPs[isFar ? 3 : 2], &pom, w, h);
         DrawColour(*d, fG, vsBlobs[d->vs], foxPs[psOf[d->eid]], &pom, w, h, &geo);
+        DrawColour(*d, fT, vsBlobs[d->vs], foxPs[psOf[d->eid]], &pomT, w, h, &geo);
+        DrawColour(*d, fH, vsBlobs[d->vs], ourPs[isFar ? 5 : 4], &pom, w, h, &geo);
     }
     bool ok = true;
+    bool hybridOk = true;
     for (int t = 0; t < 3; ++t)
     {
         std::vector<unsigned char> a = ReadRt(fF.rt[t], w, h), b = ReadRt(fP.rt[t], w, h), m = ReadRt(fM.rt[t], w, h);
@@ -478,8 +493,39 @@ int main(int argc, char** argv)
             printf("parallax vs geometry: %zu px where the geometry changed the albedo; mean difference to the geometry: Fox %.1f, "
                 "parallax %.1f; parallax closer on %.1f %% of them\n", n, n ? sumFG / n : 0.0, n ? sumMG / n : 0.0,
                 n ? 100.0 * closer / n : 0.0);
+            // amendment 4: where today's triangles (G) miss the finest geometry (T), does the detail march (H) get closer?
+            std::vector<unsigned char> tt = ReadRt(fT.rt[0], w, h), hh = ReadRt(fH.rt[0], w, h);
+            WritePpm(out + "\\albedo_fine.ppm", tt, w, h);
+            WritePpm(out + "\\albedo_hybrid.ppm", hh, w, h);
+            double sumGT = 0.0, sumHT = 0.0, sumMT = 0.0;
+            size_t nt = 0, closerH = 0, worseH = 0;
+            for (size_t i = 0; i < (size_t)w * h; ++i)
+            {
+                int gt = 0, ht = 0, mt = 0;
+                for (int k = 0; k < 3; ++k)
+                {
+                    gt += abs((int)g[i * 4 + k] - (int)tt[i * 4 + k]);
+                    ht += abs((int)hh[i * 4 + k] - (int)tt[i * 4 + k]);
+                    mt += abs((int)m[i * 4 + k] - (int)tt[i * 4 + k]);
+                }
+                if (gt > 12 && tt[i * 4 + 3] && g[i * 4 + 3])
+                {
+                    ++nt;
+                    sumGT += gt;
+                    sumHT += ht;
+                    sumMT += mt;
+                    closerH += ht < gt;
+                    worseH += ht > gt + 12;
+                }
+            }
+            hybridOk = nt == 0 || sumHT < sumGT;
+            printf("detail march vs finest geometry: %zu px where today's triangles miss it; mean difference to the finest: "
+                "triangles %.1f, triangles + detail %.1f, parallax alone %.1f; detail closer on %.1f %%, clearly worse on "
+                "%.1f %%  %s\n", nt, nt ? sumGT / nt : 0.0, nt ? sumHT / nt : 0.0, nt ? sumMT / nt : 0.0,
+                nt ? 100.0 * closerH / nt : 0.0, nt ? 100.0 * worseH / nt : 0.0, hybridOk ? "ok" : "FAIL");
         }
     }
-    printf("RESULT %s (port vs Fox)\n", ok ? "PASS" : "FAIL");
-    return ok ? 0 : 1;
+    printf("RESULT %s (port vs Fox; detail march vs finest geometry %s)\n", ok && hybridOk ? "PASS" : "FAIL",
+        hybridOk ? "closer" : "NOT closer");
+    return ok && hybridOk ? 0 : 1;
 }

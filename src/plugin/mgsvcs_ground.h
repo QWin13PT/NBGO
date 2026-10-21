@@ -109,6 +109,8 @@ static float g_gReliefBalance = 1.0f;     // relief_balance: 0 = only down, 1 = 
                                           // flat either way (Fox's road decals drawn from above into a mask)
 static float g_gReliefPomSteps = 16.0f;   // relief_pom_steps: parallax march steps (more at grazing angles, up to 1.5 x)
 static float g_gReliefPomTravel = 4.0f;   // relief_pom_travel: largest sideways shift per metre of depth (grazing rays)
+static int g_gReliefTessDetail = 1;       // relief_tess_detail: the geometry mode adds parallax for the detail finer than
+                                          // its triangles (amendment 4); 0 = triangles only (A/B, developer tools)
 
 // ---- Fox shaders we key on
 static const uint64_t kGroundCamVelPs = 0x6c3754e98c3381c0ull;               // MotionBlurCameraVelocity_ps
@@ -215,6 +217,7 @@ struct GroundReliefParams   // cRelief (b11) in ground_terrain_vs.hlsl and groun
     float rl4[4];        // parallax live, steps, sideways travel cap; balance
     float rl5[4];        // road mask: window origin x, z (m), window size (m), live
     float lift[16];      // per layer: balance x top x sigma (texels)
+    float rl6[4];        // geometry + parallax detail (amendment 4): live
 };
 static ID3D11ShaderResourceView* g_gReliefAtlas = NULL;   // Fox's terrain normal atlas (PS t1), refreshed at terrain draws
 static ID3D11ShaderResourceView* g_gReliefFrom = NULL;    // the atlas the relief array holds (compare only: the reference
@@ -263,10 +266,14 @@ struct GroundProbeSlot
 static GroundProbeSlot g_gReliefProbe[4] = {};
 static int g_gReliefSigmaOk = 0;
 // parallax (amendment 1): our port of Fox's two terrain pixel shaders with the march (ground_terrain_ps.hlsl)
-static ID3D11PixelShader* g_gPomPs[2] = { NULL, NULL };   // [0] Near (b712...), [1] far (4ee9...)
+// [0] Near (b712...), [1] far (4ee9...); [2] [3] the same with RELIEF_POM_DETAIL (amendment 4: the geometry mode's PS)
+static ID3D11PixelShader* g_gPomPs[4] = { NULL, NULL, NULL, NULL };
 static int g_gPomReady = 0;
 static int g_gPomFailed = 0;
+static int g_gPomDetailReady = 0;
+static int g_gPomDetailFailed = 0;
 static volatile LONG g_gPomLive = 0;          // latched once a frame with the tessellation switch
+static volatile LONG g_gPomDetailLive = 0;    // the same for the detail shaders on the tessellated ground
 static volatile LONG g_gPomDraws = 0;
 static int g_gTerrainPsFar[GROUND_TERRAIN_SLOTS] = {};   // which captured terrain PS is the far one
 // road mask from above (amendment 1): Fox's road decals drawn again with an orthographic camera over a world window
@@ -343,6 +350,7 @@ static void ground_ini_line(const char* line, const char* val)
         else if (strstr(line, "relief_balance")) g_gReliefBalance = f;
         else if (strstr(line, "relief_pom_steps")) g_gReliefPomSteps = f;
         else if (strstr(line, "relief_pom_travel")) g_gReliefPomTravel = f;
+        else if (strstr(line, "relief_tess_detail")) g_gReliefTessDetail = i != 0;
         else if (strstr(line, "relief_tech"))
         {
             g_gReliefTech = i == 2 ? 2 : 1;
@@ -1105,33 +1113,41 @@ static int ground_relief_prepare(ID3D11Device* dev)
     return g_gReliefReady;
 }
 
-// Parallax mode: our two terrain pixel shaders with the march, at the first frame the mode is chosen.
-static int ground_pom_prepare(ID3D11Device* dev)
+// Our two terrain pixel shaders with the march, at the first frame they are needed: detail 0 = the parallax mode,
+// 1 = the geometry mode's detail march (amendment 4).
+static int ground_pom_prepare(ID3D11Device* dev, int detail)
 {
-    if (g_gPomReady || g_gPomFailed)
+    int& ready = detail ? g_gPomDetailReady : g_gPomReady;
+    int& failed = detail ? g_gPomDetailFailed : g_gPomFailed;
+    if (ready || failed)
     {
-        return g_gPomReady;
+        return ready;
     }
     double t0 = water_now();
     static const D3D_SHADER_MACRO mNear[] = { { "RELIEF_POM", "1" }, { NULL, NULL } };
     static const D3D_SHADER_MACRO mFar[] = { { "RELIEF_POM", "1" }, { "TERRAIN_FAR", "1" }, { NULL, NULL } };
+    static const D3D_SHADER_MACRO mNearD[] = { { "RELIEF_POM", "1" }, { "RELIEF_POM_DETAIL", "1" }, { NULL, NULL } };
+    static const D3D_SHADER_MACRO mFarD[] = { { "RELIEF_POM", "1" }, { "RELIEF_POM_DETAIL", "1" }, { "TERRAIN_FAR", "1" },
+        { NULL, NULL } };
     for (int v = 0; v < 2; ++v)
     {
-        ID3DBlob* b = water_compile_entry("ground_terrain_ps.hlsl", "ps_5_0", v ? mFar : mNear, "ps_main");
+        const D3D_SHADER_MACRO* m = detail ? (v ? mFarD : mNearD) : (v ? mFar : mNear);
+        ID3DBlob* b = water_compile_entry("ground_terrain_ps.hlsl", "ps_5_0", m, "ps_main");
         g_inCreateMagenta = 1;
-        if (b != NULL) dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), NULL, &g_gPomPs[v]);
+        if (b != NULL) dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), NULL, &g_gPomPs[2 * detail + v]);
         g_inCreateMagenta = 0;
         if (b != NULL) b->Release();
     }
-    int ok = g_gPomPs[0] != NULL && g_gPomPs[1] != NULL;
+    int ok = g_gPomPs[2 * detail] != NULL && g_gPomPs[2 * detail + 1] != NULL;
     char line[160];
-    _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ground relief parallax shaders %s in %.0f ms",
-        ok ? "ready" : "FAILED (parallax stays off)", (water_now() - t0) * 1000.0);
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ground relief %s shaders %s in %.0f ms", detail ? "detail" : "parallax",
+        ok ? "ready" : (detail ? "FAILED (the geometry stays without detail)" : "FAILED (parallax stays off)"),
+        (water_now() - t0) * 1000.0);
     log_core(line);
-    water_log_compiles("ground relief parallax");
-    if (ok) g_gPomReady = 1;
-    else g_gPomFailed = 1;
-    return g_gPomReady;
+    water_log_compiles(detail ? "ground relief detail" : "ground relief parallax");
+    if (ok) ready = 1;
+    else failed = 1;
+    return ready;
 }
 
 // Snapshot hold (mgsvcs_snapshot.h): the Fox frame switches the relief off, the ground goes idle and the build restarts
@@ -1545,17 +1561,20 @@ static void ground_pom_restore(ID3D11DeviceContext* ctx, ID3D11DeviceContext1* c
     InterlockedIncrement(&g_gPomDraws);
 }
 
-// Which of our parallax shaders replaces the bound Fox terrain PS (0 Near, 1 far), or -1.
+// Which of our parallax shaders replaces the bound Fox terrain PS (0 Near, 1 far; 2 / 3 the detail march on the
+// tessellated ground), or -1.
 static int ground_pom_variant(ID3D11DeviceContext* ctx)
 {
-    if (!g_gPomLive || !g_gPomReady || g_gReliefGpu.texS == NULL || g_gReliefCb == NULL || g_gTerrVsCb == NULL ||
+    const int pom = g_gPomLive && g_gPomReady;
+    const int detail = !pom && g_gPomDetailLive && g_gPomDetailReady && g_gTessLive;
+    if ((!pom && !detail) || g_gReliefGpu.texS == NULL || g_gReliefCb == NULL || g_gTerrVsCb == NULL ||
         t_lastPsCtx != ctx || t_lastPs == NULL)
     {
         return -1;
     }
     for (int i = 0; i < GROUND_TERRAIN_SLOTS && g_gTerrainPs[i] != NULL; ++i)
     {
-        if (g_gTerrainPs[i] == t_lastPs) return g_gTerrainPsFar[i] ? 1 : 0;
+        if (g_gTerrainPs[i] == t_lastPs) return (detail ? 2 : 0) + (g_gTerrainPsFar[i] ? 1 : 0);
     }
     return -1;
 }
@@ -2340,6 +2359,7 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
         InterlockedExchange(&g_gReliefLiveFrames, 0);
         InterlockedExchange(&g_gTessLive, 0);
         InterlockedExchange(&g_gPomLive, 0);
+        InterlockedExchange(&g_gPomDetailLive, 0);
         InterlockedExchange(&g_gGrassLive, 0);
         InterlockedExchange(&g_gUnderLive, 0);
         return;
@@ -2351,6 +2371,7 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
         ground_rel(scene);
         InterlockedExchange(&g_gTessLive, 0);
         InterlockedExchange(&g_gPomLive, 0);
+        InterlockedExchange(&g_gPomDetailLive, 0);
         InterlockedExchange(&g_gGrassLive, 0);
         InterlockedExchange(&g_gUnderLive, 0);
         return;
@@ -2361,6 +2382,7 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
         dev->Release();
         InterlockedExchange(&g_gTessLive, 0);
         InterlockedExchange(&g_gPomLive, 0);
+        InterlockedExchange(&g_gPomDetailLive, 0);
         InterlockedExchange(&g_gGrassLive, 0);
         InterlockedExchange(&g_gUnderLive, 0);
         return;
@@ -2368,6 +2390,7 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
     LONG nextLive = 0;
     LONG nextGrass = 0;
     LONG nextPom = 0;
+    LONG nextDetail = 0;
     // Fox's other inputs at this draw: DSV = main depth, PS t3 = object velocity
     ID3D11RenderTargetView* curRtv = NULL;
     ID3D11DepthStencilView* dsv = NULL;
@@ -2480,9 +2503,11 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
             ReleaseSRWLockShared(&g_groundLock);
             if (tables && ground_relief_built())
             {
-                reliefLive = g_gRelief == 2 ? (ground_pom_prepare(dev) ? 2 : 0) : 1;
+                reliefLive = g_gRelief == 2 ? (ground_pom_prepare(dev, 0) ? 2 : 0) : 1;
             }
         }
+        // amendment 4: on the tessellated ground our pixel shader marches the detail finer than the triangles
+        const int detailLive = reliefLive == 1 && g_gReliefTessDetail && ground_pom_prepare(dev, 1);
         // the road mask drawn from above during this frame's G-buffer pass (frame - 1: counted before this draw)
         int roadsNow = g_gRoadTopRtv != NULL && g_gRoadTopPrep == frame - 1 && g_gRoadTopDraws > 0;
         float balance = (g_gRoadTopRtv != NULL && reliefLive == 1) ? (g_gReliefBalance < 0.0f ? 0.0f :
@@ -2503,6 +2528,7 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
             rp.rl4[3] = balance;
             rp.rl5[0] = g_gRoadTopOrigin[0]; rp.rl5[1] = g_gRoadTopOrigin[1];
             rp.rl5[2] = GROUND_ROADTOP_N * GROUND_ROADTOP_CELL; rp.rl5[3] = roadsNow ? 1.0f : 0.0f;
+            rp.rl6[0] = detailLive ? 1.0f : 0.0f;
             for (int k = 0; k < 16; ++k)
             {
                 rp.lift[k] = g_gReliefSigmaOk ? balance * g_gReliefTop * g_gReliefSigma[k] : 0.0f;
@@ -2563,6 +2589,7 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
         if (reliefLive) InterlockedIncrement(&g_gReliefLiveFrames);
         else InterlockedExchange(&g_gReliefLiveFrames, 0);
         nextPom = reliefLive == 2;
+        nextDetail = detailLive;
         nextLive = nextLive || reliefLive == 1;
         // grass bend (ADR-0051): our grass VS compiled once the switch is on; latched for the next frame
         if (g_gGrass && g_gGrassVs == NULL && !g_gGrassFailed)
@@ -2738,6 +2765,7 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
     dev->Release();
     InterlockedExchange(&g_gTessLive, nextLive);   // the next frame's terrain draws: all ours or all Fox's
     InterlockedExchange(&g_gPomLive, nextPom);
+    InterlockedExchange(&g_gPomDetailLive, nextDetail);
     InterlockedExchange(&g_gGrassLive, nextGrass);
     InterlockedExchange(&g_gUnderLive, (g_gUnder && g_groundOn && g_gReady && g_gUnderDsv != NULL && !g_gIdle) ? 1 : 0);
 }
@@ -2842,6 +2870,15 @@ static void ground_menu_section(void)
             menu_help("0 = only pressed down (things standing on the ground float over the dips). 1 = centred: half up, "
                 "half down, so things float half as much and sink a little into the bumps instead. Roads stay flat "
                 "either way (Fox's road decals are drawn from above into a mask).");
+            bool detail = g_gReliefTessDetail != 0;
+            if (ImGui::Checkbox("Parallax detail on the geometry##relief", &detail))
+            {
+                g_gReliefTessDetail = detail ? 1 : 0;
+            }
+            menu_help("Amendment 4: the triangles cannot be finer than about 3 cm, so pebbles smaller than that come out as "
+                "random lumps. With this on, the ground's pixel shader adds the detail the triangles miss (a parallax march "
+                "over the difference only). Off = triangles alone, for comparing.");
+            if (g_gPomDetailFailed) ImGui::TextDisabled("The detail shaders failed to load (see mgsvcs_core.log).");
         }
         else
         {
