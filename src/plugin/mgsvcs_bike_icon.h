@@ -1,4 +1,4 @@
-// Motorcycle side project: the bike's own HUD icon (included at the end of mgsvcs_bike.h).
+﻿// Motorcycle side project: the bike's own HUD icon (included at the end of mgsvcs_bike.h).
 //
 // The game shows the 4WD icon at the bike's "get in" prompt: the bike is a 4WD to the game. car_icon.rdc: the prompt
 // draws a 6-index quad sampling the 4WD cell (UV 0.5-1.0 x 0.5-1.0) of a 128 x 128 BC3 atlas of four vehicle icons
@@ -37,7 +37,7 @@ static int g_biSeenN = 0;
 
 static bool bike_icon_is_candidate(const D3D11_TEXTURE2D_DESC& d)
 {
-    return d.Width == 128 && d.Height == 128 && d.ArraySize == 1 &&
+    return (d.Width == 128 || d.Width == 256) && d.Height == d.Width && d.ArraySize == 1 &&
            (d.Format == DXGI_FORMAT_BC3_UNORM || d.Format == DXGI_FORMAT_BC3_TYPELESS || d.Format == DXGI_FORMAT_BC3_UNORM_SRGB);
 }
 
@@ -114,7 +114,7 @@ static void bike_icon_on_create(ID3D11Device* dev, const D3D11_TEXTURE2D_DESC* d
     ID3D11Texture2D* tex)
 {
     if (!g_bikeIcon || g_biAtlas != NULL || dev == NULL || d == NULL || init == NULL || init->pSysMem == NULL ||
-        tex == NULL || !bike_icon_is_candidate(*d))
+        tex == NULL || !bike_icon_is_candidate(*d) || d->Width != 128)
     {
         return;
     }
@@ -244,22 +244,23 @@ static void bike_icon_after_blit(ID3D11DeviceContext* ctx)
         if (SUCCEEDED(ctx->Map(st, 0, D3D11_MAP_READ, 0, &m)) && m.pData != NULL)
         {
             AcquireSRWLockExclusive(&g_biLock);
-            worst = bike_icon_atlas_match((const unsigned char*)m.pData, m.RowPitch, g_biRgba);
+            worst = d.Width == 256 ? bike_icon_atlas_match256((const unsigned char*)m.pData, m.RowPitch, g_biRgba)
+                                   : bike_icon_atlas_match((const unsigned char*)m.pData, m.RowPitch, g_biRgba);
             {
                 // 3rd test: two candidates checked, both "not it" (worst 252 / 255): keep the read-back bytes (mip 0, 32 rows
                 // of blocks, tightly packed) for an offline look - mgsvcs_bike_icon_<n>.bc3 next to the exe
                 static LONG dumps = 0;
                 LONG k = InterlockedIncrement(&dumps);
-                if (k <= 8)
+                if (k <= 24)
                 {
                     char name[64];
                     _snprintf_s(name, sizeof(name), _TRUNCATE, "mgsvcs_bike_icon_%ld.bc3", (long)k);
                     FILE* f = NULL;
                     if (fopen_s(&f, name, "wb") == 0 && f != NULL)
                     {
-                        for (int row = 0; row < 32; ++row)
+                        for (int row = 0; row < (int)d.Width / 4; ++row)
                         {
-                            fwrite((const unsigned char*)m.pData + row * m.RowPitch, 1, 32 * 16, f);
+                            fwrite((const unsigned char*)m.pData + row * m.RowPitch, 1, d.Width / 4 * 16, f);
                         }
                         fclose(f);
                     }
@@ -283,8 +284,8 @@ static void bike_icon_after_blit(ID3D11DeviceContext* ctx)
     {
         char line[200];
         _snprintf_s(line, sizeof(line), _TRUNCATE,
-            "mgsvcs_core: bike icon: checked a 128 x 128 BC3 texture from a HUD quad (format %d, %u mips): %s (worst %d)",
-            (int)d.Format, d.MipLevels, worst < 0 ? "could not read it" : (worst <= 6 ? "the vehicle icon atlas" : "not it"), worst);
+            "mgsvcs_core: bike icon: checked a %u x %u BC3 texture from a HUD quad (format %d, %u mips): %s (worst %d)",
+            d.Width, d.Width, (int)d.Format, d.MipLevels, worst < 0 ? "could not read it" : (worst <= 6 ? "the vehicle icon atlas" : "not it"), worst);
         log_core(line);
     }
     if (dev != NULL)

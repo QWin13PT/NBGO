@@ -262,7 +262,7 @@ MENU_SAVED_KEYS = {
     ("core", "status_hud"),
     # motorcycle side project: the bike menu saves to [bike] as it changes (src/plugin/mgsvcs_bike.h bike_check / bike_slider)
     *{("bike", k) for k in (
-        "lean", "lean_gain", "lean_max", "lean_smooth", "legs", "rev_pose", "spin", "grip", "grip_side", "slip_time",
+        "lean", "lean_gain", "lean_max", "lean_smooth", "lean_passengers", "legs", "rev_pose", "spin", "grip", "grip_side", "slip_time",
         "turn_lat_g", "turn_low", "brake", "assist", "assist_low", "assist_g", "rev_max", "rev_plugin", "accel", "slide",
         "dev_tests", "engine_sound", "engine_volume", "icon",
     )},

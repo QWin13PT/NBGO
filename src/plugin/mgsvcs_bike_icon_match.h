@@ -95,3 +95,53 @@ static int bike_icon_atlas_match(const unsigned char* src, unsigned pitch, unsig
     }
     return worst;
 }
+
+// the same check for a 256 x 256 BC3 mip 0 (5th test: at 2560 x 1440 no 128 x 128 sheet ever showed; the capture was at
+// 1920 x 1080 and the HUD near the bike also used 256 x 256 textures): decoded, box-downsampled to 128 x 128 into rgba
+static int bike_icon_atlas_match256(const unsigned char* src, unsigned pitch, unsigned char* rgba)
+{
+    static unsigned char big[256 * 256 * 4];
+    for (int by = 0; by < 64; ++by)
+    {
+        for (int bx = 0; bx < 64; ++bx)
+        {
+            unsigned char blk[16][4];
+            bike_bc3_block(src + by * pitch + bx * 16, blk);
+            for (int t = 0; t < 16; ++t)
+            {
+                int x = bx * 4 + (t & 3), y = by * 4 + (t >> 2);
+                memcpy(big + (y * 256 + x) * 4, blk[t], 4);
+            }
+        }
+    }
+    for (int y = 0; y < 128; ++y)
+    {
+        for (int x = 0; x < 128; ++x)
+        {
+            for (int ch = 0; ch < 4; ++ch)
+            {
+                int v = big[((2 * y) * 256 + 2 * x) * 4 + ch] + big[((2 * y) * 256 + 2 * x + 1) * 4 + ch] +
+                        big[((2 * y + 1) * 256 + 2 * x) * 4 + ch] + big[((2 * y + 1) * 256 + 2 * x + 1) * 4 + ch];
+                rgba[(y * 128 + x) * 4 + ch] = (unsigned char)((v + 2) / 4);
+            }
+        }
+    }
+    int worst = 0;
+    for (int cy = 0; cy < 16; ++cy)
+    {
+        for (int cx = 0; cx < 16; ++cx)
+        {
+            int sum = 0;
+            for (int y = 0; y < 8; ++y)
+            {
+                for (int x = 0; x < 8; ++x)
+                {
+                    sum += rgba[((cy * 8 + y) * 128 + cx * 8 + x) * 4 + 3];
+                }
+            }
+            int diff = abs((sum + 32) / 64 - (int)kBikeAtlasSig[cy * 16 + cx]);
+            worst = diff > worst ? diff : worst;
+        }
+    }
+    return worst;
+}

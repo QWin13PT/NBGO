@@ -19,6 +19,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "mgsvcs_bike_engine_eq.h"   // the real Triumph's tonal balance (tools/bike_engine_match.py)
+
 struct BikeBiquad
 {
     float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
@@ -39,6 +41,16 @@ struct BikeBiquad
         b2 = -al / a0;
         a1 = -2.0f * c / a0;
         a2 = (1.0f - al) / a0;
+    }
+    void peaking(float fc, float q, float gainDb, float fs)   // RBJ peaking EQ
+    {
+        float A = powf(10.0f, gainDb / 40.0f), w = 6.2831853f * fc / fs, c = cosf(w), al = sinf(w) / (2.0f * q);
+        float a0 = 1.0f + al / A;
+        b0 = (1.0f + al * A) / a0;
+        b1 = -2.0f * c / a0;
+        b2 = (1.0f - al * A) / a0;
+        a1 = -2.0f * c / a0;
+        a2 = (1.0f - al / A) / a0;
     }
     void highpass(float fc, float q, float fs)
     {
@@ -64,6 +76,8 @@ struct BikeEngineParams
     float redline = 7000.0f;
     float pipeDelayMs = 6.4f;      // 2 x 1.1 m of pipe / 343 m/s
     float pipeFeedback = -0.55f;   // open end: inverted reflection
+    float pipeDampHz = 0.0f;       // optional low-pass in the echo loop (Hz, 0 = off). Tried 1000 for the "digital noise"
+                                   // (2026-10-17): not the cause (those peaks are the engine's own firing harmonics), off
     float mufflerBase = 420.0f;    // Hz, closed throttle at idle
     float mufflerOpen = 1500.0f;   // Hz added at full throttle
     float mufflerQ = 0.85f;
@@ -72,13 +86,17 @@ struct BikeEngineParams
     float thumpMix = 0.55f;
     float intakeMix = 0.10f;
     float tappetMix = 0.05f;
-    float whineMix = 0.010f;
+    float whineMix = 0.0f;         // primary-chain whine: OFF (2026-10-17: a pure sine 10-30 dB over its neighbours at
+                                   // 1.1-2.2 kHz = the "digital noise that shows up as you rev more"; was 0.010)
     float cylImbalance = 0.12f;    // cylinder B's pulse is this much weaker
     float cylLate = 0.025f;        // ... and fires this fraction of a revolution late
     float jitter = 0.035f;         // random timing per firing (fraction of a revolution)
     float popChance = 0.08f;       // per firing on the overrun
     float brightMix = 0.12f;       // raw pulse (unmuffled) added back: the bark
     float gain = 0.55f;
+    int eqOn = 0;                  // the real Triumph's tone: ARCHIVED (2026-10-17: tried for "should sound more like the
+                                   // original", human: "too synth" - the plain synth stays; set 1 to hear it again)
+    float eqMakeup = 1.53f;        // level after the EQ: same loudness as without (preview rms 0.159 vs 0.104 at 1.0)
 };
 
 class BikeEngineSynth
@@ -94,6 +112,8 @@ public:
         pipeLen_ = (int)(p.pipeDelayMs * 0.001f * fs_);
         pipeLen_ = pipeLen_ < 1 ? 1 : (pipeLen_ > kPipeMax - 1 ? kPipeMax - 1 : pipeLen_);
         pipePos_ = 0;
+        pipeLp_ = 0.0f;
+        pipeLpK_ = p.pipeDampHz > 0.0f ? 1.0f - expf(-6.2831853f * p.pipeDampHz / fs_) : 1.0f;
         phase_ = 0.0f;
         next_ = 1.0f;
         cyl_ = 0;
@@ -109,11 +129,18 @@ public:
         thump_.bandpass(p.thumpHz, p.thumpQ, fs_);
         intake_.bandpass(450.0f, 0.7f, fs_);
         tick_.highpass(2500.0f, 0.7f, fs_);
+        for (int k = 0; k < kBikeEqBands && k < kEqMax; ++k)
+        {
+            eq_[k].peaking(kBikeEqHz[k], kBikeEqQ, kBikeEqDb[k], fs_);
+        }
         ctl_ = 0;
         updateFilters();
     }
 
     // revs and throttle (0..1) for the next samples; changes glide over ~20 ms
+    // starter 0..1: the starter motor turning the engine (a whine, hardly any combustion) - BikeEngineStarter
+    void setStarter(float starter) { starterT_ = starter < 0.0f ? 0.0f : (starter > 1.0f ? 1.0f : starter); }
+
     void set(float rpm, float throttle)
     {
         rpmT_ = rpm < 300.0f ? 300.0f : (rpm > p.redline * 1.05f ? p.redline * 1.05f : rpm);
@@ -130,6 +157,7 @@ public:
         {
             rpm_ += (rpmT_ - rpm_) * glide;
             thr_ += (thrT_ - thr_) * glide;
+            starter_ += (starterT_ - starter_) * glide;
             if (++ctl_ >= 32)
             {
                 ctl_ = 0;
@@ -166,7 +194,8 @@ public:
             }
             // exhaust: pipe comb, muffler, chest band
             float pd = pipe_[(pipePos_ + kPipeMax - pipeLen_) % kPipeMax];
-            float pipeOut = ex + p.pipeFeedback * pd;
+            pipeLp_ += (pd - pipeLp_) * pipeLpK_;   // the reflection, its highs damped
+            float pipeOut = ex + p.pipeFeedback * pipeLp_;
             pipe_[pipePos_] = pipeOut;
             pipePos_ = (pipePos_ + 1) % kPipeMax;
             float muff = muffler_.run(muffler2_.run(pipeOut));
@@ -179,11 +208,24 @@ public:
             wphase_ += rpm_ / 60.0f * 23.0f / fs_;   // primary chain: 23-tooth engine sprocket
             wphase_ -= floorf(wphase_);
             float whine = sinf(6.2831853f * wphase_) * p.whineMix * (rpm_ / p.redline);
-            float y = (muff + chest + p.brightMix * pipeOut) * (0.55f + 0.45f * rpm_ / p.redline) + intake + tick + whine;
+            // the starter motor: a geared whine following the cranking speed, a little rough
+            sphase_ += (170.0f + rpm_ * 0.35f) / fs_;
+            sphase_ -= floorf(sphase_);
+            float starterWhine = starter_ * 0.09f * (sinf(6.2831853f * sphase_) + 0.45f * sinf(12.566371f * sphase_) +
+                                               0.25f * sinf(18.849556f * sphase_)) * (0.8f + 0.2f * sinf(6.2831853f * phase_));
+            float y = (muff + chest + p.brightMix * pipeOut) * (0.55f + 0.45f * rpm_ / p.redline) + intake + tick + whine + starterWhine;
             // DC blocker, soft clip
             float d = y - dc_x_ + 0.995f * dc_y_;
             dc_x_ = y;
             dc_y_ = d;
+            if (p.eqOn)
+            {
+                for (int k = 0; k < kBikeEqBands && k < kEqMax; ++k)
+                {
+                    d = eq_[k].run(d);
+                }
+                d *= p.eqMakeup;
+            }
             out[i] = tanhf(1.6f * d * p.gain) * 0.9f;
         }
     }
@@ -200,11 +242,15 @@ private:
     int pipePos_ = 0, pipeLen_ = 1, cyl_ = 0, ctl_ = 0;
     float fs_ = 48000.0f, phase_ = 0.0f, next_ = 1.0f, wphase_ = 0.0f;
     float rpm_ = 1000.0f, rpmT_ = 1000.0f, thr_ = 0.0f, thrT_ = 0.0f;
+    float starter_ = 0.0f, starterT_ = 0.0f, sphase_ = 0.0f;
+    float pipeLp_ = 0.0f, pipeLpK_ = 0.12f;
     float tap_[2] = { 1e9f, 1e9f };
     float tapAge_[2] = { 1e9f, 1e9f };
     float dc_x_ = 0.0f, dc_y_ = 0.0f;
     uint32_t seed_ = 1u;
     BikeBiquad muffler_, muffler2_, thump_, intake_, tick_;
+    static const int kEqMax = 16;
+    BikeBiquad eq_[kEqMax];
 
     float rnd()   // 0..1
     {
@@ -235,7 +281,7 @@ private:
         }
         else
         {
-            amp = 0.30f + 0.70f * thr_;
+            amp = (0.30f + 0.70f * thr_) * (1.0f - 0.85f * starter_);   // cranking: compression puffs, no firing
         }
         if (cyl_)
         {
@@ -281,6 +327,51 @@ private:
             }
         }
         return e;
+    }
+};
+
+// engine start (human 2026-10-17: "the motor sound plays too soon, it should start as Snake inserts the key"): off until
+// asked, then the starter cranks (~0.55 s at ~250 rpm), the engine catches and flares to ~1900 rpm (0.3 s), then hands
+// over to the drivetrain, which settles to idle. update() returns 1 while it sets the revs itself
+struct BikeEngineStarter
+{
+    int state = 0;   // 0 off, 1 starting, 2 running
+    float t = 0.0f;
+
+    int update(float dt, bool wantOn, float* rpm, float* starter)
+    {
+        *starter = 0.0f;
+        if (!wantOn)
+        {
+            state = 0;
+            t = 0.0f;
+            return 0;
+        }
+        if (state == 0)
+        {
+            state = 1;
+            t = 0.0f;
+        }
+        if (state == 1)
+        {
+            t += dt;
+            if (t < 0.55f)
+            {
+                *rpm = 240.0f + 45.0f * sinf(t * 38.0f);   // compression strokes make the cranking speed wobble
+                *starter = 1.0f;
+                return 1;
+            }
+            if (t < 0.85f)
+            {
+                float k = (t - 0.55f) / 0.30f;
+                *rpm = 240.0f + k * (1900.0f - 240.0f);
+                return 1;
+            }
+            state = 2;
+            *rpm = 1900.0f;
+            return 1;
+        }
+        return 0;
     }
 };
 

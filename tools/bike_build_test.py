@@ -30,7 +30,7 @@ from fcnp_tool import Fcnp  # noqa: E402
 from fmdl_tool import Fmdl, apply_edits, render  # noqa: E402
 from fox2_edit import Fox2  # noqa: E402
 
-TAG = "T9"
+TAG = "T10"   # T10 (2026-10-18): headlamp glow always on + beam on the steering head
 GZS = os.path.join(ROOT, "game_dumps", "tools", "GzsTool", "GzsTool.exe")
 STOCK = os.path.join(ROOT, "game_dumps", "vehicles", "Assets", "tpp", "pack", "vehicle")
 BIKE = os.path.join(ROOT, "game_dumps", "bike", "s10010_s06_fpk", "Assets", "tpp", "mecha", "bik", "Scenes")
@@ -248,7 +248,12 @@ def add_light_pieces(model_path: str) -> None:
         c = [sum(p[k] for p in side) / len(side) for k in range(3)]
         return [tuple(p[k] - c[k] + TAILLAMP_AT[k] for k in range(3)) for p in side]
 
+    head_group = len(dst.blocks[1])
     copy_mesh_group(dst, src, LIGHT_HEAD_GROUP, 1, to_head, cache)
+    # T10 (human 2026-10-18 night tests: "the lamp ... it's dark"): the copied lights-on quad never showed - the game
+    # does not switch it on for the bike (it names the 4WD's groups some other way). It is now always visible: the lamp
+    # is lit day and night, like a modern bike's (the Bonneville's headlight is always on). mesh group: +2 u16 invisible
+    struct.pack_into("<H", dst.blocks[1][head_group], 2, 0)
     for g in LIGHT_REAR_GROUPS:
         copy_mesh_group(dst, src, g, 0, to_tail, cache)
     open(model_path, "wb").write(dst.pack())
@@ -316,6 +321,11 @@ def main() -> None:
         c.set_parent(cnp, HAND_PARENT)
         c.patch(cnp, pos=[w[k] - hw[k] for k in range(3)], rot=list(HAND_ROT[cnp]))
     c.set_parent("CNP_CHAND", HAND_PARENT)
+    # T10 (human 2026-10-18: "the beam light doesn't follow when curving"): the headlight effects (beam) hang on the
+    # steering head like the hands, so the beam swings with the bars (the drawn lean is the plugin's: not on the beam)
+    for cnp in ("CNP_light_l0", "CNP_light_r0"):
+        c.set_parent(cnp, HAND_PARENT)
+        c.patch(cnp, pos=[CNP_WORLD[cnp][k] - hw[k] for k in range(3)])
     c.patch("CNP_CHAND", pos=[0.0, GRIP_WORLD["CNP_LHAND"][1] + 0.05 - hw[1], GRIP_WORLD["CNP_LHAND"][2] - hw[2]])
     half = np.radians(SEAT_PITCH) / 2
     pw = bone_world[c.get("CNP_ppos_b")["parent"]]

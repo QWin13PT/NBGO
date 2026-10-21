@@ -31,8 +31,10 @@ sys.path.insert(0, TOOLS)
 from bike_build_test import GZS, legacy_hash, run  # noqa: E402
 from fox2_edit import Fox2  # noqa: E402
 
-TAG = "X3"   # X1: first verified extra pack (2026-10-16); X2: silent 4WD engine bank; X3: Africa proxy 2 (sound test)
-SRC_TAG = "T9"
+TAG = "X5"   # X1: first verified extra pack (2026-10-16); X2: silent 4WD engine bank; X3: Africa proxy 2 (sound test,
+             # never installed); X4: X2 + the cutscene's headlamp flare (tested 2026-10-18: a lens-flare ghost by the rear
+             # wheel, lamp still dark - off); X5: from T10 (lamp glow always on, beam on the steering head), no flare
+SRC_TAG = "T10"
 SRC = os.path.join(ROOT, "game_dumps", "bike_build", SRC_TAG, "Assets", "tpp", "pack", "vehicle")
 OUT = os.path.join(ROOT, "game_dumps", "bike_build", TAG)
 MOD = os.path.join(ROOT, "game_dumps", "bike_build", TAG + "_mod")
@@ -40,7 +42,20 @@ PACK_DIR = "Assets/tpp/pack/vehicle"
 # (map, vehicleTypeIndex, proxyVehicleTypeIndex). X2 in Africa still played the 4WD engine although the bike's pack loads
 # no bank: Africa's own 4WDs load vehicle_100_plv_media, and the engine sound is probably chosen by the proxy type (1 =
 # western 4WD). X3 test: Africa's bike gets proxy 2 (Soviet 4WD, whose bank Africa never loads); Afghanistan unchanged.
-VARIANTS = (("afgh", 1, 1), ("mafr", 2, 2))
+VARIANTS_X3 = (("afgh", 1, 1), ("mafr", 2, 2))   # kept: the on-hold Africa sound test
+VARIANTS = (("afgh", 1, 1), ("mafr", 2, 1))      # X2 / X4 (installed X2)
+
+# X4 headlamp (human 2026-10-18: "at night ... the lamp model doesn't transmit light, it's dark, even though in the
+# cutscene it shows"): the 4WD's two headlights both sit on the bike's one lamp (bike_build_test CNP_WORLD), each
+# playing the beam fx_tpp_lgthedamb01. HeadLightL keeps the beam; HeadLightR plays the cutscene's own bike headlight
+# effect instead (p61_000030 "The Truth" / s10280_d11: fx_tpp_lgthedbik01 = a lens flare on the lamp, no light of its
+# own; its two textures are resident, not in the demo pack). Loaded from our fpkd by file pointer, like the 4WD's
+# LightProbe effect.
+HEAD_FLARE = False   # X4 only: lens-flare ghosts along the screen axis (fine head-on in the cutscene, wrong in play)
+HEAD_FLARE_PART = "HeadLightR"
+HEAD_FLARE_VFX = "/Assets/tpp/effect/vfx_data/light/fx_tpp_lgthedbik01_m1MG.vfx"
+HEAD_FLARE_SRC = os.path.join(ROOT, "game_dumps", "bike_cutscene", "Assets", "tpp", "pack", "mission2", "story", "s10280",
+                              "s10280_d11_fpkd", *HEAD_FLARE_VFX.strip("/").split("/"))
 
 RENAME = {
     "/Assets/tpp/mecha/plv/Scenes/plv0_main0_def.fmdl": "/Assets/tpp/mecha/mgsvcs_bike/Scenes/mgb0_main0_def.fmdl",
@@ -96,6 +111,23 @@ def set_u8(f: Fox2, cls: str, prop: str, value: int) -> None:
     p.values = bytes([value]) + p.values[1:]
 
 
+def head_flare(f: Fox2) -> bool:
+    """HEAD_FLARE_PART's effect: from the vfx loader by name -> the file HEAD_FLARE_VFX by pointer (as LightProbe)"""
+    try:
+        e = f.find_by("EffectDescription", "partName", HEAD_FLARE_PART)
+    except KeyError:
+        return False   # not the vehicle's parts file
+    probe = f.find_by("EffectDescription", "partName", "LightProbe")
+    loader_empty = f.prop(probe, "effectFileFromVfxFileLoader").values[:8]   # the empty-string hash
+    h = legacy_hash(HEAD_FLARE_VFX)[HEAD_FLARE_VFX]
+    f.add_string(HEAD_FLARE_VFX, h)
+    pl = f.prop(e, "effectFileFromVfxFileLoader")
+    pl.values = loader_empty + pl.values[8:]
+    pp = f.prop(e, "effectFileFromFilePtr")
+    pp.values = struct.pack("<Q", h) + pp.values[8:]
+    return True
+
+
 def local(base: str, path: str) -> str:
     return os.path.join(base, *path.strip("/").split("/"))
 
@@ -138,8 +170,10 @@ def build(v: str, vtype: int, proxy: int) -> list[str]:
             if e.endswith(".parts"):
                 f = Fox2(dst)
                 n = rename_strings(f, RENAME)
+                flare = HEAD_FLARE and head_flare(f)
                 f.save(dst)
-                print("  %s: %d path references renamed" % (os.path.basename(ne), n))
+                print("  %s: %d path references renamed%s" % (os.path.basename(ne), n,
+                      ", %s plays the cutscene headlamp flare" % HEAD_FLARE_PART if flare else ""))
             elif e == SOUND_SRC:
                 f = Fox2(dst)
                 f.set_array(f.find("SoundDataFileInfo"), "loadBanks", [])
@@ -152,6 +186,11 @@ def build(v: str, vtype: int, proxy: int) -> list[str]:
                 set_u8(f, "TppVehicle2BodyData", "proxyVehicleTypeIndex", proxy)
                 f.save(dst)
                 print("  %s: %d references renamed, vehicleTypeIndex %d, proxy %d" % (os.path.basename(ne), n, vtype, proxy))
+        if ext == "fpkd" and HEAD_FLARE:
+            dst = local(dst_dir, HEAD_FLARE_VFX)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copy(HEAD_FLARE_SRC, dst)
+            out_entries.append(HEAD_FLARE_VFX)
         xml = os.path.join(pack, "%s.%s.xml" % (name, ext))
         write_xml(xml, "%s.%s" % (name, ext), kind, out_entries)
         run([GZS, xml])
@@ -217,7 +256,8 @@ def main() -> None:
     open(os.path.join(MOD, "readme.txt"), "w").write(
         "Motorcycle extra vehicle %s (local test build, not for distribution - contains modified game assets).\n"
         "Adds two NEW packs (nothing replaced): mgsvcs_bike_afgh / mgsvcs_bike_mafr. The MGSV CS plugin loads the map's\n"
-        "pack in free roam and spawns the bike from its menu. X2: the 4WD engine sound is off (the plugin plays its own).\n" % TAG)
+        "pack in free roam and spawns the bike from its menu. X2: the 4WD engine sound is off (the plugin plays its own).\n"
+        "X5: the headlamp glows day and night; the beam turns with the handlebars.\n" % TAG)
     print("MakeBite folder:", os.path.relpath(MOD, ROOT))
 
 

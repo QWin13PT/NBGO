@@ -22,6 +22,10 @@ static volatile float g_baRpm = 1050.0f, g_baThrottle = 0.0f, g_baGain = 0.0f;
 static volatile LONG g_baFrameTick = 0;  // GetTickCount of the last game-thread update
 static BikeDrivetrain g_baDrive;
 static double g_baLastT = -1.0, g_baSeatedT = -100.0, g_baLogT = -100.0;
+static double g_baSeatSince = -100.0;    // when Snake got onto the seat (the get-in animation starts about then)
+static BikeEngineStarter g_baStarter;
+static volatile float g_baStarterLevel = 0.0f;
+static const double kBikeKeyDelay = 1.1;   // s from seated to "the key": the 4WD's get-in animation
 static volatile LONG g_baUnderruns = 0;  // the audio thread found its queue empty while playing
 static LONG g_baFrames = 0, g_baBodyFrames = 0;
 
@@ -93,6 +97,7 @@ static DWORD WINAPI bike_audio_thread(LPVOID)
         else
         {
             synth.set(g_baRpm, g_baThrottle);
+            synth.setStarter(g_baStarterLevel);
             synth.render(mono, frames);
             for (int i = 0; i < frames; ++i)
             {
@@ -126,9 +131,18 @@ static void bike_audio_frame(double now, float v, float eyeDist)
     int seated = bike_rider_seated();
     if (seated)
     {
+        if (now - g_baSeatedT > 0.3)
+        {
+            g_baSeatSince = now;   // a new time on the seat
+        }
         g_baSeatedT = now;
     }
-    int running = now - g_baSeatedT < 2.0;   // keeps idling a moment after Snake gets off
+    // the engine: off while Snake gets on; on ~1.1 s after he is seated ("the key", human 2026-10-17) or at once when he
+    // opens the throttle; it keeps idling a moment after he gets off
+    float thrNow = seated ? bike_throttle_input() : 0.0f;
+    bool wantOn = g_baStarter.state != 0 ? now - g_baSeatedT < 2.0
+                                         : (seated && (now - g_baSeatSince >= kBikeKeyDelay || thrNow > 0.1f));
+    int running = wantOn ? 1 : 0;
     if (running && g_baState == 0 && InterlockedCompareExchange(&g_baState, 1, 0) == 0)
     {
         HANDLE th = CreateThread(NULL, 0, bike_audio_thread, NULL, 0, NULL);
@@ -151,7 +165,21 @@ static void bike_audio_frame(double now, float v, float eyeDist)
     ++g_baFrames;
     float thr = seated ? bike_throttle_input() : 0.0f;
     float brk = seated ? bike_brake_input() : 0.0f;
-    g_baDrive.update(dt, v, thr, brk);
+    float startRpm = 0.0f, starter = 0.0f;
+    if (!g_bikeEngineCrank)
+    {
+        g_baStarter.state = wantOn ? 2 : 0;   // no crank: the engine just comes in at idle when the key delay is over
+    }
+    if (g_bikeEngineCrank && g_baStarter.update(dt, wantOn, &startRpm, &starter))
+    {
+        g_baDrive.rpm = startRpm;   // the starter sets the revs; the drivetrain carries on from them
+        g_baDrive.engineThrottle = 0.0f;
+    }
+    else
+    {
+        g_baDrive.update(dt, v, thr, brk);
+    }
+    g_baStarterLevel = starter;
     g_baRpm = g_baDrive.rpm;
     g_baThrottle = g_baDrive.engineThrottle;
     g_baGain = running ? g_bikeEngineVol : 0.0f;

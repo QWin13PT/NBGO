@@ -40,6 +40,8 @@ static void (*g_bikeSpawnMenuFn)(void) = NULL;       // developer tests: the spa
 static void (*g_bikeSpawnMainMenuFn)(void) = NULL;   // main section: "Spawn the motorcycle"
 static int g_bikeEngineSound = 1;     // [bike] engine_sound: the synthesized engine (mgsvcs_bike_audio.h), menu, saved
 static float g_bikeEngineVol = 0.7f;  // [bike] engine_volume
+static int g_bikeEngineCrank = 0;     // [bike] engine_crank: starter-motor crank before the engine catches (off: human
+                                      // 2026-10-17 "the previous sound was better"; the key delay stays)
 static void bike_audio_frame(double now, float v, float eyeDist);
 static void bike_audio_menu(void);
 static void bike_icon_menu(void);
@@ -51,7 +53,12 @@ static float g_bikeBrake = 8.0f;      // m/s^2 while S / left trigger is held an
 static int g_bikeRecon = 0;           // run the memory / input recon by itself once per session (no menu steps)
 static int g_bikeReconStarted = 0;
 static float g_bikeAccel = 3.0f;      // m/s^2 extra pull at full throttle (W / right trigger), fading to 0 at accel_vmax
-static float g_bikeAccelVmax = 35.0f; // m/s (126 km/h)
+static float g_bikeAccelVmax = 25.0f; // m/s (90 km/h; 35 = 126 km/h before 2026-10-17: at ~100 km/h the game froze the bike)
+static int g_bikeFrozen = 0;          // the game stopped simulating the body (position not following its velocity)
+static double g_bikeFrozenT0 = -100.0;
+static float g_bikeFrozenPos[3] = { 0, 0, 0 };
+static float g_bikeFrozenSpeed = 0.0f;
+static int g_bikeFrozenN = 0;
 static float g_bikeSlide = 0.5f;      // 0..1: throttle + steering lets the rear step out (Days Gone-style power slide)
 // lean limits and falls (design B, tools/bike_lean_sim.py, human chose B 2026-10-15): the surface's grip sets the lean
 // a turn may use (atan(mu) minus ground falling away from the turn); full stick asks for grip_safe of it, so steering
@@ -93,6 +100,28 @@ static float g_bikePaddleV = 0.0f;    // the plugin reverse's current paddle spe
 static float g_bikeEngineBrake = 0.8f;   // m/s^2 off the throttle (+ air drag), the pack's engine braking is weak
 static int g_bikeLegs = 1;            // (on since 2026-10-15, tested) P2: feet on the pegs, left foot down when stopped, both when reversing (menu)
 static int g_bikeSpin = 1;            // roll the front wheel (the game spins only driven wheels; the bike is rear-drive)
+// passengers (human 2026-10-17: "D-Dog jumps on the bike ... but when it leans it doesn't sync"; asked for one rule for
+// every buddy and outfit): anything that RIDES WITH the bike - inside its outline and not drifting through it for
+// kBikePaxAge s while it moves - leans with it, like the rider. Speed is the filter: at kBikeMinPaxSpeed a passer-by
+// drifts kBikePaxDrift m in well under kBikePaxAge. On by default since 2026-10-21 (tested by the human 10-17 / 10-18:
+// "a lot better"); menu toggle
+static int g_bikeLeanPax = 1;
+static const float kBikePaxLat = 0.8f, kBikePaxAlongLo = -2.0f, kBikePaxAlongHi = 0.9f;   // m, bike frame (origin
+static const float kBikePaxUpLo = -0.6f, kBikePaxUpHi = 1.8f;                              // centre or front axle: both fit)
+static const float kBikePaxAge = 0.2f, kBikePaxDrift = 0.3f, kBikePaxMatch = 0.25f, kBikeMinPaxSpeed = 1.5f;
+struct BikePax
+{
+    float first[3], pos[3];   // bike frame: where it was first seen, where it was last seen
+    double firstT, lastT;
+    int ok;                   // accepted: kept with a looser match until it leaves (no dropping out in hard turns)
+};
+static BikePax g_bikePax[24];
+static SRWLOCK g_bikePaxLock = SRWLOCK_INIT;
+static volatile LONG g_bikePaxHits = 0;
+// why objects near the bike were not passengers (the 2 s log line): outside the outline / bike too slow / not settled
+// yet; and the last object within 3 m outside the outline, in the bike frame (where a buddy really sits)
+static volatile LONG g_bikePaxOut = 0, g_bikePaxSlow = 0, g_bikePaxYoung = 0;
+static float g_bikePaxLastOut[4];   // lat, along, up, side-axis cos
 
 static const UINT kBikeBodyIndices = 19305;
 static const UINT kBikeObjBytes = 208;
@@ -123,6 +152,9 @@ static double g_bikeRiderT = -100.0;
 static double g_bikeFrameDt = 1.0 / 60.0;   // measured time between the bike's frames (any frame rate: 30, 60, 144 ...)
 static float g_bikeRel[12];
 static int g_bikeRelValid = 0;
+static volatile LONG g_bikeRelRejects = 0;   // rider / bike pairings refused as a frame mix-up (see the latch)
+static int g_bikeRelRejectRun = 0;
+static float g_bikeRelJumpMax = 0.0f;       // largest accepted change of the pairing in the last log second (m)
 // seated = the rider's root sits where Snake sits on this bike (capture: (0.01, 0.11, -0.84) in the bike frame), not
 // just someone standing next to it; the plugin reverse only hides S from the game while he is seated
 static int g_bikeRiderSeated = 0;
@@ -144,6 +176,7 @@ struct BikeState
     float yawRate;           // rad/s, smoothed
     float lean;              // rad, current (+ = leaning left, the bike's +X)
     float leanPrev;          // rad, last frame's (for g_vsPrevBone)
+    float leanPrev2;         // rad, the frame before (uploads after this frame's update use leanPrev / leanPrev2)
     float spin, spinPrev;    // rad, front wheel roll angle (distance / radius), this and last frame
     LONG frameLatches;       // latches since the last state update
     float bestEyeDist;       // nearest bike to the camera this frame
@@ -168,7 +201,7 @@ static __declspec(thread) int t_bikeMapCount = 0;
 static __declspec(thread) ID3D11DeviceContext* t_bikeObjCtx = NULL;
 static __declspec(thread) float t_bikeObj[12];
 static __declspec(thread) float t_bikeEye[3];
-static __declspec(thread) int t_bikeObjKind = 0;   // 0 other, 1 bike, 2 rider
+static __declspec(thread) int t_bikeObjKind = 0;   // 0 other, 1 bike, 2 rider, 3 passenger (g_bikeLeanPax)
 // P2 legs: the rider's last bone palette (as uploaded, lean included), re-written at the first draw of a leg mesh
 static __declspec(thread) float t_bikePal[kBikeBones * 12 * 2];
 static __declspec(thread) ID3D11Resource* t_bikePalRes = NULL;
@@ -187,7 +220,9 @@ static void bike_ini_line(const char* line, const char* val)
     else if (strstr(line, "icon")) g_bikeIcon = i != 0;
     else if (strstr(line, "engine_sound")) g_bikeEngineSound = i != 0;
     else if (strstr(line, "engine_volume")) g_bikeEngineVol = f;
+    else if (strstr(line, "engine_crank")) g_bikeEngineCrank = i != 0;
     else if (strstr(line, "extra")) g_bsExtra = i != 0;
+    else if (strstr(line, "lean_passengers")) g_bikeLeanPax = i != 0;
     else if (strstr(line, "lean_gain")) g_bikeGain = f;
     else if (strstr(line, "lean_max")) g_bikeMaxDeg = f;
     else if (strstr(line, "lean_smooth")) g_bikeSmooth = f;
@@ -297,6 +332,93 @@ static void bike_track_map(ID3D11DeviceContext* ctx, ID3D11Resource* res, D3D11_
     m.bytes = bd.ByteWidth;
 }
 
+// half a frame (any frame rate): an upload this soon after the bike's latch belongs to the frame that latched it
+static int bike_same_frame(double since)
+{
+    double same = g_bikeFrameDt * 0.5;
+    same = same > 0.02 ? 0.02 : (same < 0.002 ? 0.002 : same);
+    return since < same;
+}
+
+// the bike's world for a passenger upload (lock held: shared): this frame's latch, or the last one moved ahead by one
+// whole frame if the upload comes before this frame's latch. Whole frames, not the clock: a CPU-time guess was off by
+// up to ~15 cm at 100 km/h and shook the passenger test and lean
+static void bike_pax_bike_world(float* bw)
+{
+    if (bike_same_frame(water_now() - g_bike.t))
+    {
+        return;
+    }
+    float dt = (float)g_bikeFrameDt;
+    bw[3] += g_bike.vel[0] * dt;
+    bw[7] += g_bike.vel[1] * dt;
+    bw[11] += g_bike.vel[2] * dt;
+}
+
+// passenger test (bike-frame offset of an object round the moving bike): 1 once something has stayed near the same
+// spot for kBikePaxAge s; a passer-by or the ground drifts through the outline at the bike's speed and never ages
+static int bike_pax_track(float lat, float along, float up, int moving)
+{
+    double now = water_now();
+    int best = -1, oldest = 0;
+    float bestD = 1e9f;
+    AcquireSRWLockExclusive(&g_bikePaxLock);
+    for (int k = 0; k < (int)(sizeof(g_bikePax) / sizeof(g_bikePax[0])); ++k)
+    {
+        BikePax& e = g_bikePax[k];
+        if (e.lastT < g_bikePax[oldest].lastT)
+        {
+            oldest = k;
+        }
+        if (now - e.lastT > (e.ok ? 0.3 : 0.15))
+        {
+            continue;
+        }
+        float a = e.pos[0] - lat, b = e.pos[1] - along, c = e.pos[2] - up, d = a * a + b * b + c * c;
+        float r = e.ok ? 2.0f * kBikePaxMatch : kBikePaxMatch;
+        if (d < r * r && (best < 0 || d < bestD))
+        {
+            bestD = d;
+            best = k;
+        }
+    }
+    int ok = 0;
+    if (!moving && (best < 0 || !g_bikePax[best].ok))
+    {
+        ReleaseSRWLockExclusive(&g_bikePaxLock);
+        return 0;   // slow: no new passengers (anyone standing by would settle), accepted ones are kept below
+    }
+    if (best < 0)
+    {
+        BikePax& e = g_bikePax[oldest];
+        e.first[0] = e.pos[0] = lat;
+        e.first[1] = e.pos[1] = along;
+        e.first[2] = e.pos[2] = up;
+        e.firstT = e.lastT = now;
+        e.ok = 0;
+    }
+    else
+    {
+        BikePax& e = g_bikePax[best];
+        e.pos[0] = lat;
+        e.pos[1] = along;
+        e.pos[2] = up;
+        e.lastT = now;
+        float a = lat - e.first[0], b = along - e.first[1], c = up - e.first[2];
+        if (!e.ok && a * a + b * b + c * c > kBikePaxDrift * kBikePaxDrift)
+        {
+            e.first[0] = lat;   // drifting through: start again
+            e.first[1] = along;
+            e.first[2] = up;
+            e.firstT = now;
+        }
+        e.ok = e.ok || now - e.firstT >= kBikePaxAge;
+        ok = e.ok;
+    }
+    ReleaseSRWLockExclusive(&g_bikePaxLock);
+    return ok;
+}
+
 // classify the object upload against the latched bike (lock held by caller: shared)
 static int bike_classify(const float* w)
 {
@@ -323,19 +445,58 @@ static int bike_classify(const float* w)
     // the rider: his object frame is the bike's pitched ~26 deg forward about its side axis (bike_turn.rdc EID 1184 vs
     // 1712: column 0 identical, columns 1-2 rotated), so compare the side axes (model +X = column 0), which a pitch keeps
     float hx = g_bike.world[0] * w[0] + g_bike.world[4] * w[4] + g_bike.world[8] * w[8];
-    if (!(hx > kBikeRiderCosHeading && d2 < kBikeRiderRadius * kBikeRiderRadius))
-    {
-        return 0;
-    }
-    // ... and only on the driver's seat (capture: root at (0.01, 0.11, -0.84) in the bike frame); looser bounds once he
-    // has been seated in the last 0.3 s so animation sway does not flip him in and out (flashing lean / legs)
     float lat = dx * g_bike.world[0] + dy * g_bike.world[4] + dz * g_bike.world[8];
     float along = dx * g_bike.world[2] + dy * g_bike.world[6] + dz * g_bike.world[10];
     float up = dx * g_bike.world[1] + dy * g_bike.world[5] + dz * g_bike.world[9];
-    int recent = water_now() - g_bikeRiderT < 0.3;
-    float latMax = recent ? 0.45f : 0.30f, aLo = recent ? -1.35f : -1.10f, aHi = recent ? -0.35f : -0.55f;
-    float uLo = recent ? -0.5f : -0.3f, uHi = recent ? 0.7f : 0.5f;
-    return fabsf(lat) < latMax && along > aLo && along < aHi && up > uLo && up < uHi ? 2 : 0;
+    if (hx > kBikeRiderCosHeading && d2 < kBikeRiderRadius * kBikeRiderRadius)
+    {
+        // ... and only on the driver's seat (capture: root at (0.01, 0.11, -0.84) in the bike frame); looser bounds once
+        // he has been seated in the last 0.3 s so animation sway does not flip him in and out (flashing lean / legs)
+        int recent = water_now() - g_bikeRiderT < 0.3;
+        float latMax = recent ? 0.45f : 0.30f, aLo = recent ? -1.35f : -1.10f, aHi = recent ? -0.35f : -0.55f;
+        float uLo = recent ? -0.5f : -0.3f, uHi = recent ? 0.7f : 0.5f;
+        if (fabsf(lat) < latMax && along > aLo && along < aHi && up > uLo && up < uHi)
+        {
+            return 2;
+        }
+    }
+    // a passenger: any facing (a dog sits sideways), inside the bike's outline, riding along (bike_pax_track)
+    if (!g_bikeLeanPax || d2 > 9.0f)
+    {
+        return 0;
+    }
+    {
+        float bw[12];
+        memcpy(bw, g_bike.world, sizeof(bw));
+        bike_pax_bike_world(bw);
+        float qx = w[3] - bw[3], qy = w[7] - bw[7], qz = w[11] - bw[11];
+        lat = qx * bw[0] + qy * bw[4] + qz * bw[8];
+        along = qx * bw[2] + qy * bw[6] + qz * bw[10];
+        up = qx * bw[1] + qy * bw[5] + qz * bw[9];
+    }
+    if (!(fabsf(lat) < kBikePaxLat && along > kBikePaxAlongLo && along < kBikePaxAlongHi && up > kBikePaxUpLo && up < kBikePaxUpHi))
+    {
+        InterlockedIncrement(&g_bikePaxOut);
+        g_bikePaxLastOut[0] = lat;   // diagnostics only: a torn write is harmless
+        g_bikePaxLastOut[1] = along;
+        g_bikePaxLastOut[2] = up;
+        g_bikePaxLastOut[3] = hx;
+        return 0;
+    }
+    // stopped / reversing an accepted passenger stays one (human 2026-10-17: D-Dog twitched while reversing - he
+    // dropped out below 1.5 m/s while the bike kept its stop / steering lean)
+    int moving = g_bike.vel[0] * g_bike.vel[0] + g_bike.vel[2] * g_bike.vel[2] > kBikeMinPaxSpeed * kBikeMinPaxSpeed;
+    if (!bike_pax_track(lat, along, up, moving))
+    {
+        if (!moving)
+        {
+            InterlockedIncrement(&g_bikePaxSlow);
+            return 0;
+        }
+        InterlockedIncrement(&g_bikePaxYoung);
+        return 0;
+    }
+    return 3;
 }
 
 static void bike_lean_bones(float* bones, const float* L)
@@ -400,11 +561,21 @@ static void bike_on_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* res)
     }
     float lean, leanPrev, spin, spinPrev, bw[12];
     AcquireSRWLockShared(&g_bikeLock);
-    lean = g_bike.lean;
-    leanPrev = g_bike.leanPrev;
+    // ONE lean per frame for every piece (human 2026-10-17: "on bigger turns ... even Snake trembles a bit"): the lean
+    // steps at the bike's first draw, but Snake's ~40 pieces and a buddy's are recorded on other threads, some after
+    // that step - pieces of one frame were drawn up to a frame's lean change apart (~2 deg in a hard turn). An upload
+    // within half a frame after the step belongs to the frame that made it and gets the value from before the step,
+    // like everything drawn before it (the bike's own upload included)
+    int stepped = bike_same_frame(water_now() - g_bike.t);
+    lean = stepped ? g_bike.leanPrev : g_bike.lean;
+    leanPrev = stepped ? g_bike.leanPrev2 : g_bike.leanPrev;
     spin = g_bike.spin;
     spinPrev = g_bike.spinPrev;
     memcpy(bw, g_bike.world, sizeof(bw));
+    if (t_bikeObjKind == 3)
+    {
+        bike_pax_bike_world(bw);   // a passenger has no same-frame pairing like the rider
+    }
     ReleaseSRWLockShared(&g_bikeLock);
     if (t_bikeObjKind == 1 && g_bikeSpin)
     {
@@ -417,11 +588,24 @@ static void bike_on_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* res)
     float L[12], Lp[12];
     bike_rotz34(0.0f, L);
     bike_rotz34(0.0f, Lp);
-    if (g_bikeLean && (fabsf(lean) >= 1e-4f || fabsf(leanPrev) >= 1e-4f) && (t_bikeObjKind == 1 || bike_rider_seated()))
+    if (g_bikeLean && (fabsf(lean) >= 1e-4f || fabsf(leanPrev) >= 1e-4f) && (t_bikeObjKind != 2 || bike_rider_seated()))
     {
     bike_rotz34(-lean, L);       // + lean = top towards the bike's +X (left): rotation about +Z by -lean
     bike_rotz34(-leanPrev, Lp);
-    if (t_bikeObjKind == 2)
+    if (t_bikeObjKind == 3)
+    {
+        // passenger: the same tilt about the bike's ground line, moved into its own model space (rel = Ws^-1 * Wb)
+        float rel[12], relInv[12], wsInv[12], t[12];
+        bike_inv34(t_bikeObj, wsInv);
+        bike_mul34(wsInv, bw, rel);
+        bike_inv34(rel, relInv);
+        bike_mul34(L, relInv, t);
+        bike_mul34(rel, t, L);
+        bike_mul34(Lp, relInv, t);
+        bike_mul34(rel, t, Lp);
+        InterlockedIncrement(&g_bikePaxHits);
+    }
+    else if (t_bikeObjKind == 2)
     {
         // rider: rel * Rz * rel^-1 with rel = Ws^-1 * Wb paired in one frame (the bike's own world here is a frame old:
         // Snake is drawn before the bike; review 2026-10-15); fallback Ws^-1 * Wb * Rz * Wb^-1 * Ws
@@ -881,6 +1065,80 @@ static int bike_follow_list(const BikeLegMesh* e, const int* sideHas, int* seg, 
     return n;
 }
 
+// the planted foot's target (rider model space): the ground spot kBikeGround, pulled in towards the hip until the leg
+// reaches it (human 2026-10-17: "when stopped the left leg should stand on the ground, it looks a bit floating" - a
+// fixed spot 40 cm out could be past thigh + shin, 0.87 m, so the stretched leg stopped short in the air). Works out
+// from this palette's own hip, so any outfit / pose. Never nearer the bike than kBikeFootOut (test 2026-10-18: a foot
+// straight under the hip hung by the engine); too high there -> tiptoe; still short -> g_bikeFootShort counts it;
+// the left hip's height over the ground spot and the leg's reach are logged (g_bikeFootH / g_bikeFootReach) to size
+// the real fix (hip slide / more stop lean / toes down)
+static volatile LONG g_bikeFootShort = 0;
+static float g_bikeFootH = 0.0f, g_bikeFootReach = 0.0f;
+// tiptoe: when the flat foot cannot reach, the ankle rises up to kBikeTiptoe and the toes point down to the ground (a
+// short rider on a real bike; the 4WD drive pose sits the hips ~1 m up - recon gani: hips 0.938 over the root - vs a
+// 0.87 m leg); kBikeFootLen = ankle to toe tip
+static const float kBikeTiptoe = 0.08f, kBikeFootLen = 0.14f, kBikeFootOut = 0.30f;
+static void bike_foot_ground(const float* flat, const float* pal, const signed char* sl, int side, float* out, float* toeOut)
+{
+    float H[3], K[3], A[3], flatInv[12], hb[3];
+    bike_pt34(pal + sl[0] * 12, kBikeLegBind[side * 4 + 0], H);
+    bike_pt34(pal + sl[1] * 12, kBikeLegBind[side * 4 + 1], K);
+    bike_pt34(pal + sl[2] * 12, kBikeLegBind[side * 4 + 2], A);
+    float hk[3] = { K[0] - H[0], K[1] - H[1], K[2] - H[2] }, ka[3] = { A[0] - K[0], A[1] - K[1], A[2] - K[2] };
+    float reach = 0.97f * (bike_len3(hk) + bike_len3(ka));   // not quite straight: a locked knee looks wrong
+    bike_inv34(flat, flatInv);
+    bike_pt34(flatInv, H, hb);   // the hip in the (unleaned) bike frame
+    float g[3] = { kBikeGround[side][0], kBikeGround[side][1], kBikeGround[side][2] };
+    float toe[3] = { kBikeToeGround[side][0], kBikeToeGround[side][1], kBikeToeGround[side][2] };
+    float h = hb[1] - g[1];
+    if (side == 0)
+    {
+        g_bikeFootH = h;   // before any tiptoe; diagnostics only: a torn write is harmless
+        g_bikeFootReach = reach;
+    }
+    // B: on the ground beside the hip, just outside the bike (|x| = kBikeFootOut) - the nearest place the foot may go
+    // (straight under the hip is inside the engine: test 2026-10-18 screenshot)
+    float bx = g[0] < 0.0f ? -kBikeFootOut : kBikeFootOut, bz = hb[2];
+    float dB = fabsf(bx - hb[0]);
+    float needV = reach > dB ? sqrtf(reach * reach - dB * dB) : 0.0f;   // the deepest the ankle reaches at B
+    if (h > needV)
+    {
+        // too high for a flat foot even at B: tiptoe there (ankle up, toes down), up to kBikeTiptoe
+        float lift = h - needV > kBikeTiptoe ? kBikeTiptoe : h - needV;
+        g[0] = bx;
+        g[2] = bz;
+        g[1] += lift;
+        float sp = lift / kBikeFootLen;   // toes down: sin(pitch) = lift / foot length
+        toe[1] = -sp / sqrtf(1.0f - sp * sp) * sqrtf(toe[0] * toe[0] + toe[2] * toe[2]);
+        if (side == 0 && h - lift > needV + 0.005f)
+        {
+            InterlockedIncrement(&g_bikeFootShort);   // still short on tiptoe: floats by the rest
+        }
+    }
+    else
+    {
+        // flat foot: from B out towards the ground spot as far as the leg reaches
+        float r2 = reach * reach - h * h;
+        float px = bx, pz = bz;
+        for (int k = 10; k >= 0; --k)
+        {
+            float t = k * 0.1f;
+            float qx = bx + (g[0] - bx) * t, qz = bz + (g[2] - bz) * t;
+            float ex = qx - hb[0], ez = qz - hb[2];
+            if (ex * ex + ez * ez <= r2)
+            {
+                px = qx;
+                pz = qz;
+                break;
+            }
+        }
+        g[0] = px;
+        g[2] = pz;
+    }
+    bike_pt34(flat, g, out);
+    memcpy(toeOut, toe, sizeof(toe));
+}
+
 static void bike_legs_draw(ID3D11DeviceContext* ctx, UINT count, UINT start, INT base)
 {
     // every table row for this index count (a count two outfits use differently has one row per variant)
@@ -923,7 +1181,9 @@ static void bike_legs_draw(ID3D11DeviceContext* ctx, UINT count, UINT start, INT
         {
             bike_pose_store(count, start, base, rel);
         }
-        else if (vf < -0.3f && bike_pose_apply(count, start, base, rel))
+        // only while the GAME reverses: while the plugin paddles the game shows its stopped pose, and kept riding
+        // parts mixed with it flashed (human 2026-10-17 screenshots: Snake doubled while reversing)
+        else if (vf < -0.3f && !g_bikeSuppressRev && bike_pose_apply(count, start, base, rel))
         {
             changed = 1;
             InterlockedIncrement(&g_bikePoseUsed);
@@ -978,9 +1238,10 @@ static void bike_legs_draw(ID3D11DeviceContext* ctx, UINT count, UINT start, INT
                 anyChain = 1;
                 float tp[3], tg[3], t[3], dp[3], dg[3], dir[3];
                 bike_pt34(leaned, kBikePeg[side], tp);
-                bike_pt34(flat, kBikeGround[side], tg);
+                float toeB[3];
+                bike_foot_ground(flat, t_bikePal, sl, side, tg, toeB);
                 bike_dir34(leaned, kBikeToePeg[side], dp);
-                bike_dir34(flat, kBikeToeGround[side], dg);
+                bike_dir34(flat, toeB, dg);
                 for (int i = 0; i < 3; ++i)
                 {
                     t[i] = tp[i] + (tg[i] - tp[i]) * down[side];
@@ -1245,6 +1506,7 @@ static void bike_note_draw(ID3D11DeviceContext* ctx, UINT count, UINT start, INT
                     b = (float)(dt / (0.35 + dt));      // picked up again
                 }
             }
+            g_bike.leanPrev2 = g_bike.leanPrev;
             g_bike.leanPrev = g_bike.lean;
             g_bike.lean += (target - g_bike.lean) * b;
             // front wheel: the distance moved along the bike's forward axis this frame / radius (top rolls forward)
@@ -1285,7 +1547,26 @@ static void bike_note_draw(ID3D11DeviceContext* ctx, UINT count, UINT start, INT
     {
         float wsInv[12];
         bike_inv34(g_bikeRiderW, wsInv);
-        bike_mul34(wsInv, g_bike.world, g_bikeRel);
+        // seated, the bike sits still in the rider's frame: a pairing that jumps is a rider world from the other frame
+        // (2026-10-17, human: "skeleton issues when reaching high speeds", 150 km/h = 0.7 m per frame; the time window
+        // above can still mix two frames). Above 5 m/s a jump over 12 cm is refused and the last pairing kept; 30 in a row
+        // (getting on / off) are taken anyway
+        float relNew[12];
+        bike_mul34(wsInv, g_bike.world, relNew);
+        float jx = relNew[3] - g_bikeRel[3], jy = relNew[7] - g_bikeRel[7], jz = relNew[11] - g_bikeRel[11];
+        float jump = sqrtf(jx * jx + jy * jy + jz * jz);
+        float spd = sqrtf(g_bike.vel[0] * g_bike.vel[0] + g_bike.vel[1] * g_bike.vel[1] + g_bike.vel[2] * g_bike.vel[2]);
+        if (g_bikeRelValid && spd > 5.0f && jump > 0.12f && g_bikeRelRejectRun < 30)
+        {
+            ++g_bikeRelRejectRun;
+            InterlockedIncrement(&g_bikeRelRejects);
+        }
+        else
+        {
+            g_bikeRelJumpMax = g_bikeRelValid && jump > g_bikeRelJumpMax ? jump : g_bikeRelJumpMax;
+            memcpy(g_bikeRel, relNew, sizeof(relNew));
+            g_bikeRelRejectRun = 0;
+        }
         g_bikeRelValid = 1;
         float dlt[3] = { g_bikeRiderW[3] - g_bike.world[3], g_bikeRiderW[7] - g_bike.world[7], g_bikeRiderW[11] - g_bike.world[11] };
         float lat = dlt[0] * g_bike.world[0] + dlt[1] * g_bike.world[4] + dlt[2] * g_bike.world[8];
@@ -1304,13 +1585,16 @@ static void bike_note_draw(ID3D11DeviceContext* ctx, UINT count, UINT start, INT
     bike_scan_track(t_bikeObj, vel, yr);
     bike_body_frame(t_bikeObj);
     bike_audio_frame(now, vel[0] * t_bikeObj[2] + vel[1] * t_bikeObj[6] + vel[2] * t_bikeObj[10], eyeDist);
-    if (g_bikeDebug && now - g_bikeLogT > 2.0)
+    if ((g_bikeDebug || g_bikeLeanPax) && now - g_bikeLogT > 2.0)   // passengers: logged while that test is on
     {
         g_bikeLogT = now;
-        char line[220];
+        char line[400];
         _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: bike at (%.1f, %.1f, %.1f) speed %.1f m/s yaw rate %.2f rad/s lean %.1f deg; "
-            "uploads seen %ld, bike %ld, rider %ld", t_bikeObj[3], t_bikeObj[7], t_bikeObj[11], sp, yr, lean * 57.2958f,
-            (long)g_bikeObjSeen, (long)g_bikeBikeHits, (long)g_bikeRiderHits);
+            "uploads seen %ld, bike %ld, rider %ld, passenger %ld (not: outside %ld, slow %ld, settling %ld; last outside at lat %.2f "
+            "along %.2f up %.2f side cos %.2f)", t_bikeObj[3], t_bikeObj[7], t_bikeObj[11], sp, yr, lean * 57.2958f,
+            (long)g_bikeObjSeen, (long)g_bikeBikeHits, (long)g_bikeRiderHits, (long)g_bikePaxHits, (long)g_bikePaxOut,
+            (long)g_bikePaxSlow, (long)g_bikePaxYoung, g_bikePaxLastOut[0], g_bikePaxLastOut[1], g_bikePaxLastOut[2],
+            g_bikePaxLastOut[3]);
         log_core(line);
     }
 }
@@ -3111,6 +3395,55 @@ static void bike_body_frame(const float* w)
     g_bikeBodyBad = 0;
     const float fwd[3] = { w[2], w[6], w[10] }, side[3] = { w[0], w[4], w[8] }, up[3] = { w[1], w[5], w[9] };
 
+    // frozen vehicle (2026-10-17, human: at ~100 km/h "the bike and player stop completely, like frozen"; the log then
+    // showed the speed falling only by the plugin's own braking = nothing simulated the body any more). Every 0.5 s: did
+    // the body's position follow its velocity? If not, log it once and leave the body alone until it moves again
+    {
+        float pos[4], vel[4];
+        if (bike_read_block(g_bikeBody, pos, sizeof(pos)) && bike_read_block(g_bikeBody + 68, vel, sizeof(vel)))
+        {
+            float sp = sqrtf(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
+            if (g_bikeFrozenT0 < 0.0 || now - g_bikeFrozenT0 > 2.0)
+            {
+                g_bikeFrozenT0 = now;   // (re)start a window
+                memcpy(g_bikeFrozenPos, pos, sizeof(g_bikeFrozenPos));
+                g_bikeFrozenSpeed = 0.0f;
+                g_bikeFrozenN = 0;
+            }
+            g_bikeFrozenSpeed += sp;
+            ++g_bikeFrozenN;
+            double span = now - g_bikeFrozenT0;
+            if (span >= 0.5)
+            {
+                float dx = pos[0] - g_bikeFrozenPos[0], dy = pos[1] - g_bikeFrozenPos[1], dz = pos[2] - g_bikeFrozenPos[2];
+                float moved = sqrtf(dx * dx + dy * dy + dz * dz);
+                float vmean = g_bikeFrozenSpeed / (float)(g_bikeFrozenN > 0 ? g_bikeFrozenN : 1);
+                float expect = vmean * (float)span;
+                int frozen = vmean > 5.0f && moved < 0.1f * expect;
+                if (frozen != g_bikeFrozen)
+                {
+                    char line[240];
+                    _snprintf_s(line, sizeof(line), _TRUNCATE,
+                        frozen ? "mgsvcs_core: bike FROZEN by the game: body moved %.2f m in %.2f s at a recorded %.1f m/s (%.0f km/h), "
+                                 "at (%.1f, %.1f, %.1f) - the plugin leaves the body alone until it moves again"
+                               : "mgsvcs_core: bike moving again: %.2f m in %.2f s (recorded %.1f m/s, %.0f km/h) at (%.1f, %.1f, %.1f)",
+                        moved, span, vmean, vmean * 3.6f, pos[0], pos[1], pos[2]);
+                    log_core(line);
+                    g_bikeFrozen = frozen;
+                }
+                g_bikeFrozenT0 = now;
+                memcpy(g_bikeFrozenPos, pos, sizeof(g_bikeFrozenPos));
+                g_bikeFrozenSpeed = 0.0f;
+                g_bikeFrozenN = 0;
+            }
+        }
+        if (g_bikeFrozen)
+        {
+            InterlockedExchange(&g_bikeBodyBusy, 0);
+            return;
+        }
+    }
+
     // write test: a forward shove, the three copies logged for a few frames to see which one the solver keeps;
     // Shift + the key = tip-over test (does the game throw Snake off a vehicle lying on its side?): the body is rolled
     // about its forward axis for 0.35 s, then its tilt, speed and whether Snake is still seated are logged for 4 s
@@ -3474,12 +3807,13 @@ static void bike_body_frame(const float* w)
                 g_bikeHandLogT = now;
                 char line[512];
                 _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: bike handling: %.0f km/h, sideways %.1f m/s, turn %.0f deg/s (limit %.0f), steer %.2f "
-                    "(assist %s), brake %.2f, grip used %.0f%% (lean %.0f / %.0f deg, state %d), legs %ld re-posed / %ld skipped, riding pose reused %ld",
+                    "(assist %s), brake %.2f, grip used %.0f%% (lean %.0f / %.0f deg, state %d), legs %ld re-posed / %ld skipped, riding pose reused %ld, planted foot out of reach %ld (left hip %.2f m over the ground spot, leg reach %.2f m), rider pairing refused %ld (largest kept change %.2f m)",
                     vf * 3.6f, vs, om[1] * 57.2958f,
                     g_bikeOmegaMax * 57.2958f, g_bikeSteerIn, g_bikeAssist ? (g_bikeOmSign ? "on" : "arming") : "off", brk,
                     g_bikeGripUsed * 100.0f, g_bikeLeanNeed, g_bikeLeanAllow, g_bikeGripState, (long)g_bikeLegWrites,
-                    (long)g_bikeLegRejects, (long)g_bikePoseUsed);
+                    (long)g_bikeLegRejects, (long)g_bikePoseUsed, (long)g_bikeFootShort, g_bikeFootH, g_bikeFootReach, (long)g_bikeRelRejects, g_bikeRelJumpMax);
                 log_core(line);
+                g_bikeRelJumpMax = 0.0f;
             }
         }
     }
@@ -3665,12 +3999,18 @@ static void bike_menu_section(void)
     bike_slider("Lean amount (x physics)##bike", "lean_gain", &g_bikeGain, 0.0f, 2.0f, "%.2f");
     bike_slider("Max lean (deg)##bike", "lean_max", &g_bikeMaxDeg, 5.0f, 60.0f, "%.0f");
     bike_slider("Smoothing (s)##bike", "lean_smooth", &g_bikeSmooth, 0.02f, 0.6f, "%.2f");
+    bike_check("Passengers lean too (D-Dog, buddies)##bike", "lean_passengers", &g_bikeLeanPax);
+    if (g_bikeLeanPax)
+    {
+        ImGui::TextDisabled("passenger palettes leaned: %ld (anything riding inside the bike's outline)", (long)g_bikePaxHits);
+    }
     bike_check("Feet on the pegs, foot down when stopped##bike", "legs", &g_bikeLegs);
     if (g_bikeLegs)
     {
         bike_check("Keep the riding pose when reversing##bike", "rev_pose", &g_bikeRevPose);
-        ImGui::TextDisabled("legs: %ld palettes re-posed, %ld skipped (not legs); feet down L %.0f%% R %.0f%%; riding pose reused %ld",
-            (long)g_bikeLegWrites, (long)g_bikeLegRejects, g_bikeFootDown[0] * 100.0f, g_bikeFootDown[1] * 100.0f, (long)g_bikePoseUsed);
+        ImGui::TextDisabled("legs: %ld palettes re-posed, %ld skipped (not legs); feet down L %.0f%% R %.0f%%; riding pose reused %ld; "
+            "planted foot out of reach %ld", (long)g_bikeLegWrites, (long)g_bikeLegRejects, g_bikeFootDown[0] * 100.0f,
+            g_bikeFootDown[1] * 100.0f, (long)g_bikePoseUsed, (long)g_bikeFootShort);
         ImGui::TextDisabled("helper bones left alone (not on a leg): %ld, turned unlike the leg: %ld (dev tests: switch parts off)", (long)g_bikeHelperRejects,
             (long)g_bikeHelperTurned);
         if (g_bikeDevTests)

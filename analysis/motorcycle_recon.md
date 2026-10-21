@@ -798,3 +798,158 @@ spawn path with stock content only, before any pack is built.
   format), Wwise / Creating_a_Custom_Sound_Bank / How_to_add_custom_sounds (a real game sound bank for the engine
   later). V_FrameWork (an Infinite Heaven add-on) is NOT installed here (only IHHook), so its Lua UI calls are not
   available without installing it.
+- 5th icon test (2026-10-17): 5 candidates checked anywhere on the HUD, all effect textures (glows, smoke, coloured
+  lights; dumps decoded), so the 128 x 128 vehicle sheet is never drawn in the live game. Lead: the user plays at
+  2560 x 1440, the capture was 1920 x 1080; near the bike the HUD also uses 256 x 256 BC3 textures. Last attempt:
+  256 x 256 BC3 sheets accepted (decoded, box-downsampled to 128, same signature; our 128 copy keeps the UVs), dumps
+  up to 24. Per the focus order (memory project-focus-order) the icon parks after this test whatever the result.
+
+## Icon works; freeze at ~100 km/h (2026-10-17)
+- Icon: the 256 x 256 variant matched (2560 x 1440 loads the larger vehicle sheet; the capture was 1920 x 1080) - human:
+  "it now shows the correct icon".
+- Freeze (human: at a certain speed "the bike and player stop completely, like frozen"): log 99-101 km/h at full
+  throttle (gear 4 synth), then the speed fell smoothly 28 -> 8.6 m/s over ~17 s exactly as the plugin's own brake +
+  engine braking would, while legs / HUD kept drawing = the game stopped simulating the body (HYPOTHESIS: beyond the
+  speed the game's vehicle / streaming is built for; the extra pull reached 101 km/h, the 4WD's own engine does not).
+  Fixes: accel_vmax 35 -> 25 m/s (the extra pull fades out by 90 km/h); frozen detector (every 0.5 s the body position
+  must follow its velocity; else one "bike FROZEN" log line and no plugin writes until it moves again).
+- 2nd speed test: no freeze (cap + detector), but "skeleton issues when reaching high speeds". Log: up to 152 km/h
+  (the extra pull ends at 90: slope / the game's own engine), then 152 -> 14 km/h in a second and the leg counter
+  stops = a crash, Snake off the seat. Screenshots of that session were a hair test, none of the bike. Lead: the
+  rider / bike pairing for the legs; at 150 km/h one frame = 0.7 m, and the half-frame time window can still mix two
+  frames. Guard: seated, the bike sits still in the rider's frame, so above 5 m/s a pairing that jumps > 12 cm is
+  refused (the last one kept; 30 in a row accepted). The handling log line now gives refusals + the largest kept change.
+- Engine start (human: "plays too soon, it should start as Snake inserts the key"): BikeEngineStarter in
+  mgsvcs_bike_engine.h (off -> starter cranking ~0.55 s at ~250 rpm with a geared whine, combustion held back -> catch
+  and flare to ~1900 rpm in 0.3 s -> the drivetrain settles to idle). Plugin: on ~1.1 s after Snake is seated (the
+  get-in animation; kBikeKeyDelay) or at once on the throttle; off 2 s after he gets off. Preview re-rendered (key at
+  0.1 s). Built + deployed, untested.
+- Human: "the previous sound was better", then "a specific digital noise at the beginning": the steady sound is unchanged
+  (same RMS per section), the noise was the starter whine (pure sines at ~275 / 550 Hz in 0.12-0.62 s). The crank is now
+  OFF by default ([bike] engine_crank = 0, kept as an option): the engine comes in at idle when the key delay (1.1 s
+  after seated, or the throttle) is over. Preview re-rendered without the crank; deployed.
+
+## The Triumph's cutscene audio (2026-10-17, human asked; decoder download approved)
+- The bike model is loaded by the last Prologue cutscene packs: s10010_d10 (p21_020010) and s10010_d11 (p21_020030,
+  p21_020040; also M46 s10280_d11 replays p21_020040 with a bike headlight effect fx_tpp_lgthedbik01). The demo fox2
+  points its audio at /Assets/tpp/sound/external/demo/<demo>.mas, which no archive holds (path hashes checked);
+  the only cutscene bank shipped is /Assets/tpp/sound/asset/p21_020030.sbp (SBPL container: bnk + stp; the stp holds
+  one Wwise Vorbis .wem, stereo 48 kHz, 2:21). cutscene_common.sbp holds two more (6 ch 5 s, 8 ch 1:33).
+- Decoder: vgmstream-cli (official GitHub release vgmstream-win64.zip, 4.5 MB) in game_dumps/tools/vgmstream.
+  Decoded: game_dumps/bike_cutscene/wem/*.wav; p21_020030: silent 0-44 s (dialogue lives in vox banks), a dense mix
+  44-131 s. An engine cannot be told from fire / horses / music by spectrogram: human listens to
+  game_dumps/bike_cutscene/p21_020030_cutscene_audio_43-132s.wav.
+- Human: the Triumph is in "The Truth" ending (M46), not the Prologue. Cutscene p61_000030 (s10280_d11): parts include
+  bik0, ish0 (Ishmael), oce1, amb0 (ambulance). Its audio is INTERLEAVED in the demo stream
+  /Assets/tpp/demo/demo_stream/p61_000030.fsm (chunks SYS / DEMO (animation) / SND / END; 96 SND chunks of ~131 KB, first
+  with a 32-byte header, the rest 16): joined = one Wwise Vorbis .wem, 8 ch 48 kHz, 3:17.4 (vgmstream decodes it).
+  The 8 channels are a 7.1 mix (FL FR C LFE BL BR SL SR): centre = dialogue only, LFE empty, the rest music + effects.
+  Stereo without the dialogue: game_dumps/bike_cutscene/truth_ending_no_dialogue.wav; the human finds the engine.
+  (The other .fsm demo streams likely carry their audio the same way: p21_020010 / 020030 / 020040 / p61_000040.)
+- Music removal (human asked): the ending's music is not one of the 51 tp_bgm tapes (coarse fingerprint 0.62 vs ~0.5
+  for the rest, but only edge overlaps: tapes too short for the alignment = chance). Front-minus-surround (per-bin
+  adaptive gain, soft mask) removes only part of it (some music is front-only after ~118 s): truth_ending_front_only.wav.
+  Candidate engine moments before the music: ~33-40 s (broadband swell into a low burst at 39-40 s), ~68-70 s, ~88 s;
+  clips truth_candidate_A/B/C_*.wav for the human to judge.
+- FOUND (human pointed to a YouTube "Bike Scene" clip, 2:02 of 2:22 = ~173-180 s here): the Triumph's engine sits in
+  the CENTRE channel (ch 2) of p61_000030's 7.1 mix, 178.5-191.5 s, with no music there (music is in fronts /
+  surrounds only). ~176 s a click (the key), 178.5 s start, idle with harmonic spacing 18-20 Hz = 1100-1200 rpm for a
+  360-degree twin (our synth idles at 1050), ~183.5 s a rev dip, ~189 s rev to ~2800 rpm, then away. Music-free clip:
+  game_dumps/bike_cutscene/truth_bike_engine_centre_174-193s.wav (game audio: local only, never committed).
+- Hybrid engine preview (human asked): `tools/bike_engine_hybrid.py` - TD-PSOLA grains from the Truth centre channel:
+  idle bank 81 grains (179.5-182.6 + 184.1-185.6 s, ~1100 rpm, 92-117 ms), rev bank 33 (189.1-189.9 s, 2900-3400 rpm,
+  38-55 ms), each grain = 2 periods around a pitch-synchronous mark; one grain per firing of the same scripted ride as
+  the synth preview (its CSV), idle bank < 1600 rpm, rev > 2800, crossfade between; a grain longer than 2 output periods
+  keeps its centre (pitch up, tone kept). Checks: idle pitch 17.6 Hz for 17.5 expected; time-domain firing period = T
+  or 2T (twin pattern) everywhere but the bank crossfade (~2000 rpm). Output game_dumps/bike_build/
+  engine_hybrid_preview.wav + engine_hybrid_grains.npz (local, game-derived, never committed). Waiting for the human's ear.
+- Human on the pure-grain hybrid: "the low grunt is great, but when it revs it is awful". Blend: real grains below
+  1800 rpm, the approved synth above 3000 rpm, equal-power crossfade, real grains x4.3 to meet the synth's level in the
+  band; levels along the ride rise smoothly (idle -24.6 dB ... 5600 rpm -10.2 dB). engine_hybrid_preview.wav = the blend,
+  engine_grains_only.wav = grains alone.
+- Human on the synth blend: "doesn't match, let's use more of the original sound". Real-only rework: grains in their
+  RECORDED order (keeps the twin's A-B rhythm; random skipping broke it), stroke marks aligned to the mean stroke by
+  cross-correlation (envelope peaks wandered a few ms), idle -> rev bank crossfade 2000-3200 rpm. High revs were a
+  "fast idle" buzz (only ~20 ms of each 100 ms idle stroke kept), so two variants: A respacing only, B grains also
+  sped up by (rpm / source rpm)^0.5 (resonances rise; spectral centroid at 5600 rpm 688 Hz vs 473). Files
+  engine_hybrid_preview_A_fixed_tone.wav / _B_tone_rises.wav. (The 2.2 s "0.10 periodicity" was a standing rev sweep,
+  not a defect.)
+- Human on the grain variants A / B: "it should sound more like the original". New: `tools/bike_engine_loops.py`,
+  the racing-game method - the recording itself as two loops played faster / slower: idle loop 179.6-182.5 s cut at
+  stroke marks (2.84 s, 52 strokes, 40 ms seam crossfade), rev loop 189.1-189.9 s varispeeded to a steady 3100 rpm
+  (0.66 s, 34 strokes); equal-power crossfade 1400-2000 sound-rpm. The ride's revs are squeezed for the SOUND only
+  (sound rpm = 1100 + (rpm - 1050) x 0.55: 5900 -> 3750) because the recording tops out ~3400 and 1.9-2.4x playback
+  went chipmunk; now rev loop <= 1.21x. engine_loops_preview.wav + engine_loops.npz (local, game-derived).
+- Loop version: human "awful". Human chose: keep the synth, tune its TONE to the Triumph. `tools/bike_engine_match.py`:
+  1/6-octave long-term spectra, real (idle + rev) vs the synth without EQ (engine_preview_noeq.wav), each
+  level-normalised; target = mean difference, clamped +-12 dB; 11-band peaking EQ (63 Hz - 6.3 kHz, Q 1.4) by least
+  squares (fit error 0.7 dB rms) -> src/plugin/mgsvcs_bike_engine_eq.h. The real bike has far more 1-5 kHz (clatter,
+  rasp: +5..+8 dB) and less 250-630 Hz (the synth was boxy: -4..-9 dB). In the synth (BikeEngineParams eqOn / eqMakeup
+  1.53 for equal loudness). Tonal distance to the real recording: idle 10.9 -> 5.0 dB, rev 9.2 -> 5.0 dB. Preview only
+  (not deployed until the human approves).
+- EQ'd synth: human "too synth instead of the raw Triumph sound". More game material? tools/fsm_audio.py pulled the
+  audio of p21_020010 / p21_020030_000 / p21_020040 / p21_020040_001 / p61_000040 (7.1 each; p21_020030 has none):
+  no clear bike above ~1900 rpm anywhere (hits at the detector's 835 rpm floor = voices / ambience). The game holds
+  only the Truth ending's ~13 s.
+- Human chose a real recording: freesound pack 41640 "triumph bonneville speedmaster motorcycle" (fluctuating_frequency,
+  CC0): HQ preview MP3s downloaded with the human's OK (622418, 2:49 mono, 3.8 MB; 622419, 0:33 stereo, 0.76 MB) to
+  game_dumps/real_triumph/, decoded with vgmstream. 0:33: 0-10 s riding / pass (spacing 38-47 Hz), 14-19.5 + 22-31.5 s
+  a clean loud steady idle; 2:49: accelerating 0-18 s, pass-bys at ~33 / 52 / 80 / 97 / 122 s (Doppler V), idle from
+  ~145 s. No standing rev sweep. Sent to the human to judge the raw sound before building.
+
+### Passengers lean (2026-10-17)
+- Human: D-Dog jumps on the bike and rides it, but stays upright while the bike leans; asked for one rule for every buddy
+  and outfit. Cause: only objects on the driver's seat box (kind 2) got the lean.
+- Built `[bike] lean_passengers` (default 0, menu "Passengers lean too", saved): kind 3 = any skinned object inside the
+  bike's outline (|lat| < 0.8, along -2.0..0.9, up -0.6..1.8 m, any facing) while the bike moves > 1.5 m/s that stays
+  within 0.3 m of where it was first seen for 0.2 s (bike_pax_track; passers-by / ground drift through and never age).
+  Same tilt as the rider, moved into its model space via the bike's world advanced to now (no same-frame pairing).
+  Leg IK and the rider latch stay kind 2 only. Log: "passenger N" in the bike line every 2 s while it is on.
+- Limits: rigid (unskinned) objects are not leaned (bones only). Leg IK still uses the per-outfit mesh table (outfit-proof
+  legs = skeleton-slot recon, after Lighting v1). Deployed, UNTESTED.
+- Test 2 (2026-10-17, human: "a lot better - but on bigger turns or when going very fast, still happens a little; even
+  Snake trembles a bit"): log 59k passenger palettes leaned, but "settling" rose while riding fast = D-Dog dropped out
+  and re-qualified. Fixes (deployed, untested): (1) ONE lean per frame - uploads within half a frame after the bike's
+  lean step get the pre-step value (leanPrev / leanPrev2), so pieces recorded on other threads after the bike's draw
+  match the rest (hard turn ~2 deg per frame apart before); (2) passenger bike world = this frame's latch or the last
+  one + one whole frame (not CPU time: ~15 cm off at 100 km/h); (3) accepted passengers stay accepted (match 0.5 m,
+  0.3 s gaps).
+- Test 3 (2026-10-17, human: "better!"; reversing twitches Snake + D-Dog; stopped, the left foot floats). Settling stayed
+  flat while riding (passengers kept). Screenshots: reversing = Snake doubled, bike sharp. Causes + fixes (deployed,
+  untested): (1) the game INI had rev_pose = 1; with rev_plugin the game shows its STOPPED pose while the plugin paddles,
+  and the kept riding parts mixed with it -> the riding pose now only applies while the GAME reverses (!g_bikeSuppressRev);
+  (2) D-Dog dropped out below 1.5 m/s while the bike kept its stop / steering lean -> accepted passengers stay accepted
+  slow / stopped / reversing (only NEW ones need speed); (3) the planted foot: fixed spot 40 cm out could be past
+  thigh + shin (0.87 m) -> bike_foot_ground pulls the ground spot in towards this palette's hip until 0.97 x leg length
+  reaches it (any outfit); "planted foot out of reach N" in the handling log / menu if even straight down is too far.
+  Uneven ground (the spot is the bike's ground plane, not the terrain) is not handled.
+- Test 4 (2026-10-18, human: "done"): "planted foot out of reach" on every frame - the 4WD drive pose sits the hips
+  ~1 m up (gani: hips 0.938 over the root, root ~0.11 over the bike) vs a 0.84 m reach; the fallback (straight under
+  the hip) hung the foot by the engine (night screenshot). Now: the foot never nearer the bike than 0.30 m; too high
+  there -> tiptoe (ankle up to 8 cm, toes pointed down); flat-footed when it reaches, out towards the old spot as far
+  as the leg goes. The handling log shows "left hip X m over the ground spot, leg reach Y m" to size anything more
+  (hip slide / pelvis drop). Deployed, untested. Reverse: "riding pose reused 0" in that session (fix in place).
+
+### Headlamp glow (2026-10-18)
+- Human (night screenshot 20261018145047): the beam lights the road but the lamp glass is dark; in the cutscene it
+  glows. The T9 lights-on glow quad (4WD group 10 on the lamp) does not show (never verified; cause unknown).
+- 4WD parts (plv0_main0_def.parts): HeadLightL / HeadLightR = EffectDescription on CNP_light_l0 / r0 playing
+  fx_tpp_lgthedamb01_m1MG (LightArea = the beam + a lens flare), visibleModelWithEffect 1; TailLamp = fx_tpp_lgttil00
+  on l1 / r1; LightProbe = fx_tpp_mchlpbplv00 by file pointer (/Assets/... path hash = HashFileNameLegacy, checked).
+  The bike build puts both headlight CNPs on the one lamp (two beams in one spot).
+- The cutscene's bike headlight effect fx_tpp_lgthedbik01_m1MG (s10280_d11 fpkd, p61_000030): a lens flare only
+  (fx_tpp_flrlnshedlgt01: flare/fx_flrlgt01_iy_alp_clp + water/fx_wtrrin01_iy_alp textures, resident), no light.
+- X4 (tools/bike_build_extra.py; X2 variants, X3 kept as VARIANTS_X3): HeadLightR plays that file from our fpkd by
+  file pointer; HeadLightL keeps the beam. Diff vs X2: the parts file + the vfx only (fpk identical). UNTESTED.
+  If the lamp still looks dark from the side: flares fade off-axis -> next is a plugin emissive draw of the lens.
+- X4 test (2026-10-18, human: "doesn't look good; the beam doesn't follow when curving"): the cutscene effect drew a
+  lens-flare ghost (orange blob by the rear wheel, screenshot 20261018151034) - flare ghosts run along the screen axis,
+  right only head-on as in the cutscene; the lamp glass stayed dark from the front. Log: left hip 0.78-0.96 m (mostly
+  0.81) over the ground spot vs 0.84 m reach.
+- 4WD lights-on pieces (plv fmdl): g10 / g11 headlight quads (4 verts, shader #b2ce620c96ed, one texture, param
+  #e40a3a2518cf = 4000 = intensity), g7 / g13 rear (shader #a522b7a6de4e, red 1/0.1/0.1). In the bike model they are
+  groups 2-4 (hidden); the game never shows them on the bike (it must address the 4WD's groups some other way).
+- T10 / X5: the head glow group always visible (lamp lit day and night, like the real bike); CNP_light_l0 / r0 on
+  SKL_122_SPRRF (the steering head, like the hands) at the same world spot, so the beam turns with the bars; flare off
+  (HEAD_FLARE = False, code kept). Diff vs X2: model + connection points only. UNTESTED. The beam does not lean (the
+  lean is drawn by the plugin; a leaning beam = plugin edit of the light in the lighting pass, later if wanted).

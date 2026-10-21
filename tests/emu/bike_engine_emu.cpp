@@ -5,9 +5,14 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <algorithm>
 #include <vector>
 
 #include "../../src/plugin/mgsvcs_bike_engine.h"
+
+// the starter-motor crank before the engine catches: off, like the plugin's default ([bike] engine_crank = 0; human
+// 2026-10-17: "the previous sound was better")
+static const bool kCrank = false;
 
 struct Cue
 {
@@ -53,6 +58,7 @@ int main(int argc, char** argv)
     BikeEngineSynth synth;
     synth.init(fs);
     BikeDrivetrain drive;
+    BikeEngineStarter starter;
     std::vector<float> mono;
     FILE* csv = NULL;
     if (fopen_s(&csv, argv[2], "w") != 0 || csv == NULL)
@@ -80,9 +86,24 @@ int main(int argc, char** argv)
         }
         v += (pull - drag - brk * 8.0f) * dt;
         v = v < 0.0f ? 0.0f : v;
-        drive.update(dt, v, thr, brk);
+        float startRpm = 0.0f, crank = 0.0f;
+        bool on = t >= 0.1f;   // the key at 0.1 s (silence before)
+        if (kCrank && starter.update(dt, on, &startRpm, &crank))
+        {
+            drive.rpm = startRpm;
+            drive.engineThrottle = 0.0f;
+        }
+        else
+        {
+            drive.update(dt, v, thr, brk);
+        }
         synth.set(drive.rpm, drive.engineThrottle);
+        synth.setStarter(crank);
         synth.render(block.data(), perCtl);
+        if (!on)
+        {
+            std::fill(block.begin(), block.end(), 0.0f);   // engine off: silence
+        }
         mono.insert(mono.end(), block.begin(), block.end());
         if (step % 6 == 0)
         {
