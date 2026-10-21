@@ -690,10 +690,11 @@ static void menu_reset_button(const char* section)
 
 // Master switch: every effect off (the game as Fox renders it) and back to how it was.
 // ADR-0044 B3: also the newer layers (ray tracing, weather light, fog, clouds, eye adaptation, footprints), so "all off" and the
-// snapshots' Fox pass are the game alone (the physical sky dome follows its own blend slider)
+// snapshots' Fox pass are the game alone (the physical sky dome follows its own blend slider). ADR-0054: ground relief too
+// (its 0 / 1 / 2 mode is saved and put back as is; the build is kept unless the ground goes idle, then ~17 frames to rebuild)
 static volatile int* const g_menuLiveSwitches[] = { &g_aoLive, &g_csLive, &g_giLive, &g_waterLive, &g_toneLive,
     &g_gradeLive, &g_smaaLive, &g_dlaaLive, &g_bloomLive, &g_sunLive, &g_shaftLive, &g_llsLive, &g_rcLive, &g_svLive, &g_vxLive, &g_vxAoLive, &g_vxGiLive, &g_vxLightLive, &g_vxReflLive,
-    &g_rtLive, &g_atmoOn, &g_atmoFogOn, &g_cloudsOn, &g_expEnable, &g_groundOn, &g_filmOn, &g_e3On };
+    &g_rtLive, &g_atmoOn, &g_atmoFogOn, &g_cloudsOn, &g_expEnable, &g_groundOn, &g_gRelief, &g_filmOn, &g_e3On };
 static int g_menuAllOff = 0;
 static int g_menuSavedLive[sizeof(g_menuLiveSwitches) / sizeof(g_menuLiveSwitches[0])];
 
