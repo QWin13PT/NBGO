@@ -62,6 +62,8 @@ copy /Y "%ROOT%\src\shaders\replacements\c852433179703ced-ps_replace.hlsl" "%ROO
 copy /Y "%ROOT%\src\shaders\custom\bloom_separable_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\photo_focus.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\photo_filter.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\photo_dof.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\photo_cdof.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\ground_prints.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\ground_terrain_vs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\ground_grass_vs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul

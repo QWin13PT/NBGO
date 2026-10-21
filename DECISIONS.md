@@ -4,6 +4,42 @@ Architecture Decision Records. Newest first.
 
 ---
 
+## ADR-0055 — Photo mode lens blur: our own depth of field in place of Fox's DOF_0_ImageBlend
+
+Date: 2026-10-21. Status: built, off by default ("Lens blur: GAME'S"), untested in game. Human 2026-10-16: "we can build a specific one just for that, no need to be the same"; 2026-10-21: "yes, build the photo mode dof pass". Design and evidence: `analysis/dof_recon.md` sections 4, 7 and 10.
+
+**Why.** Fox's gameplay DOF is an 8-bit, 1/4 and 1/8-resolution, unweighted gather. In gameplay it has far radius 0 and an 18 % far blend. That gives clipped grey bokeh, haloes around in-focus edges, a grass smear, and almost no background blur whatever the aperture. Those flaws are structural, so tuning Fox's parameters cannot fix them.
+
+**Decision.**
+1. **Slot:** Fox's last DOF draw, `DOF_0_ImageBlend` (`223322ed5a0638a2`), recognised at CreatePixelShader. In HookDraw, while photo mode's DOF is on with Lens blur = PHOTO, our passes draw into Fox's target and Fox's draw is skipped. The bloom and grade still follow, so the result is graded like the frame. Fox's other 7 DOF draws still run, unused. Anything missing (depth, lens, compile) = Fox's draw runs.
+2. **Lens:** thin lens on a 35 mm frame. Focal length = the view's own 35 mm equivalent (12 mm x `m_projection[1][1]`), so the blur follows the framing. Focus and f-number come from the panel. The CoC is signed and monotonic in depth. The focus overlay's limits use the same model.
+3. **Passes** (`src/shaders/custom/photo_dof.hlsl`):
+   - prefilter at half res: linear colour, highlights expanded by an inverse Reinhard on luminance ("bokeh brightness"; Fox's image here is 8-bit, so this stands in for HDR);
+   - golden-angle scatter-as-gather at half res (after D. Gustafsson 2018): a sample counts where its own blur reaches the pixel; samples behind the centre are capped at twice the centre's blur, so there are no haloes; near blur spreads over sharp pixels; optional 5-9 blades;
+   - composite at full res: sharp where in focus, using the full-res CoC.
+   Our own slots (b6 / b7, s6 / s7, t0..t2) and every piece of state touched are saved and put back.
+4. **Menu** (photo mode > CAMERA SETTINGS, with DOF on): Lens blur GAME'S / PHOTO, Bokeh brightness, Aperture shape (round, 5-9 blades), Blade rotation, Max blur, Quality STANDARD / HIGH.
+5. **Gate 1** (which DOF chain runs in photo mode) is closed by the log, not by a capture. Every 5 s in photo mode the plugin logs the ImageBlend and scatter draw counts.
+
+**Amendment 1 (2026-10-21, human: "it changes, but it doesn't work properly"; asked for anamorphic vs spherical and for a proven algorithm).**
+- **What went wrong (screenshots + log):**
+  - Lamps stayed small, blocky squares instead of large discs. The 8-bit input had too little highlight energy, and the boost was folded back after the upsample, which made the stair steps.
+  - Fox's bloom and lens flare are built from the sharp image before the DOF and added after it, so they pasted sharp shapes back on top.
+- **Gate 1 is closed:** photo mode runs the gameplay chain (about 130 ImageBlend draws per 5 s, 0 scatter), and v1 ran every frame.
+- **v2:** a port of **Otis_Inf's CinematicDOF v1.2.10** (OtisFX, BSD-2, notice kept; scatter-as-gather after Jimenez 2014 / Nilsson 2012, for LDR screenshots), in `src/shaders/custom/photo_cdof.hlsl`: CoC, near tiles, near CoC blur, pre-blur, far and near ring blurs, tent filter, combiner, post smoothing.
+  - Adapted: real thin-lens CoC in pixels; procedural N-blade aperture; anamorphic factors from Squeeze / Cat's eye; "Real highlights" = Fox's scene-alpha HDR luminance (sqrt(L / 32)) above white.
+- **New slot:** before Fox's bloom extract (`c852433179703ced`, its first full-res draw). The scene is copied, blurred and written back, so the bloom and flare follow the blur and the alpha still has Fox's HDR. ImageBlend becomes a pass-through (`ps_copy`). If the bloom slot is missed, the whole blur runs at ImageBlend instead.
+- **Output alpha:** Fox's value where the image is sharp, the blurred luminance where it is blurred.
+- **v1** (single pass) is archived: `[photo] dof_v1 = 1`.
+- **Offline GPU test** (`tests\emu\run_photo_cdof_emu.bat`, the plugin's own `pd2_run` on the campfire capture), 1080p on an RTX 4060 Laptop:
+  - bright, clean round fire bokeh, no stair steps;
+  - Squeeze 1.8 gives tall ovals, 6 blades a hexagon;
+  - STANDARD about 12 ms, HIGH about 67 ms.
+
+**Checks:** fxc with warnings as errors (gather compiles in 0.12 s). `tests/emu/photo_dof_preview.py` is the same three passes in numpy on the campfire capture, with depth rebuilt from Fox's own DOF ratio. At 135 mm, f/1.4, focus 25 m: a bright fire bokeh, a clean foreground blur, no haloes. A faint dotted texture shows at STANDARD; HIGH uses more samples. **Open:** cost at 1440p (STANDARD / HIGH) and the in-game look.
+
+---
+
 ## ADR-0054 — Ground relief: real bumps on the terrain from Fox's own normal maps, carved down on the footprint tessellation path
 
 **Status:** accepted, built 2026-10-20 (human: "This won't impact lighting, we can work on it... let's try it"); off by default (`[ground] relief = 0`), UNVERIFIED in game. (ADR-0053 is reserved by the world-state proposal in `analysis/world_state_research.md`.)

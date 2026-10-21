@@ -71,7 +71,7 @@ Status: **DONE** (human verified, closed) · **PROVISIONAL** (works, may be repl
 | Film print + FILTERS (80s MOVIE, E3 2013) (ADR-0047) | DONE | 80s human 2026-10-14, E3 2013 human 2026-10-16. Optional: F4 damage overlay (needs a capture while hurt) |
 | Tonemap, grade v1, GTAO, SMAA, DLAA, Phase 4/5 gates | DONE | DLAA leftovers (dither rotation off) parked |
 | Cutscene lens (ADR-0050) | NEEDS TEST | A/B in a close-up cutscene |
-| Photo-mode DOF pass | PARKED | Decided 2026-10-16, not built |
+| Photo-mode DOF pass (ADR-0055) | NEEDS TEST | **v2 deployed 2026-10-21 (CinematicDOF port, before Fox's bloom; Lens type SPHERICAL / ANAMORPHIC, Real highlights; offline GPU test run_photo_cdof_emu: clean round / oval / hexagonal bokeh, ~12 ms STANDARD, ~67 ms HIGH at 1080p).** v1 (archived, `[photo] dof_v1 = 1`) built + deployed 2026-10-21: CAMERA SETTINGS > Depth of field > Lens blur PHOTO (off by default) replaces Fox's DOF_0_ImageBlend; bokeh brightness, blades, max blur, quality. Log `photo dof: lens blur compiled` and every 5 s the ImageBlend / scatter draw counts (gate 1). Offline: tests/emu/photo_dof_preview.py on the campfire capture |
 | Quality bloom (ADR-0021), screen-space sun shadows (ADR-0015) | PARKED | Shelved by ADR |
 
 ### Menu and side projects
@@ -85,7 +85,7 @@ Status: **DONE** (human verified, closed) · **PROVISIONAL** (works, may be repl
 | Ridgeback buddy | WIP | D-Dog swap WORKS. B2 ears + names: NEEDS TEST (swap B1 -> B2 in SnakeBite), pick the portrait. Then the BATTLE_GEAR slot spike for a true 2nd dog (after Lighting v1) |
 | Motorcycle | WIP | Rideable + extra bike spawn VERIFIED (Africa). Afghanistan check, HUD icon: NEEDS TEST. Engine sound on hold (no speakers, needs X2_mod) |
 | Snake's hair (ADR-0048/0049/0052) | ARCHIVED 2026-10-17 | Lit strands in game did not work well (blond / scalp outdoors, nothing in the helicopter). `[hair] enable = 0`, developer tools > Hair (archived) only. Plan: analysis/hair_strands_plan.md |
-| Photo mode (ADR-0045 P4) | NEEDS TEST | Lua pause, filters, crop, grid, roll |
+| Photo mode (ADR-0045 P4 + P5) | NEEDS TEST | Deployed 2026-10-21 with: accordion panel; game HUD hidden in photo mode (Lua TppUiStatusManager, UI_STATUS_TYPE_ALL except PauseMenu, UnsetStatus on leave; IMAGE > Hide game HUD, on; hitmarker hidden too; run_photolua_emu 20/20); animated aperture iris icon. Accordion: CAMERA / CAMERA SETTINGS / IMAGE / TIME AND WEATHER, one open at a time, game-style headers, fixed width. | P4: Lua pause, filters, crop, grid, roll. P5 (deployed 2026-10-20): left-click the picture = focus there (depth readback), DOF focal length follows the zoom (35 mm equiv. from m_projection, "Lens follows zoom"), log `photo: view = N mm lens`. Hi-res capture: options given to the human, not built. P5b (deployed 10:01 2026-10-21; human: Focal length did not zoom = my steering bug, fixed in P5c: Fox zoom = mm / 1.777 measured per session, DOF gets Fox units; P5c deployed 2026-10-21 with ADR-0055): wheel = move speed; CAMERA SETTINGS section = Focal length in mm (steers Fox's zoom to the measured lens; offline sim converges both ways), Exposure (EV on the combine factor), DOF (uses the view's focal length) |
 | ACC deploy stall | PARKED | LIKELY Konami's server. Worktree sessions hold the tools; never force or skip the sync |
 | Landing page (website/) | PARKED | Docs only |
 

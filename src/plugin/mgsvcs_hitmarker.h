@@ -118,7 +118,7 @@ static void hitmarker_after_blit(ID3D11DeviceContext* ctx)
     int n;
     int live = 0;
     double now;
-    if (!g_hmMarkerEnable || g_hmFailed)
+    if (!g_hmMarkerEnable || g_hmFailed || (g_photoActive && g_phHideHud))   // photo mode hides every HUD (ADR-0045)
     {
         return;
     }

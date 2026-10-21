@@ -26,7 +26,11 @@ static int ll_readable(const void*, size_t) { return 1; }
 static int g_photoEnable = 1;
 static int g_photoActive = 0;
 static volatile int g_phPauseWant = 0;
+static volatile int g_phHideHud = 0;         // photo mode: hide the game HUD (on only for its own checks)
+static volatile LONG g_skyRegion = 0;        // clouds: map region (mgsvcs_photolua.h MgsvCsPhotoWant)
+static int g_bikeSpawnProbe = 0;   // motorcycle spawn recon (mgsvcs_bike.h), off in this test
 #include "../../src/plugin/mgsvcs_hitlua.h"
+static void bike_spawn_after_load(lua_State*) {}   // motorcycle spawn recon (mgsvcs_bikespawn.h): not tested here
 #include "../../src/plugin/mgsvcs_photolua.h"
 
 static int g_fail = 0;
@@ -55,6 +59,10 @@ static const char kGame[] =
     "fob = false\n"
     "TppMission = { IsFOBMission = function() return fob end }\n"
     "vars = { missionCode = 10010 }\n"
+    "TppDefine = { UI_STATUS_TYPE_ALL = { EquipHud = 'INVALID', PauseMenu = 'INVALID', AnnounceLog = 'SUSPEND_LOG' } }\n"
+    "ui = {}\n"
+    "TppUiStatusManager = { SetStatus = function(k, v) ui[k] = v end,\n"
+    "                       UnsetStatus = function(k, v) if ui[k] == v then ui[k] = nil end end }\n"
     "local T, a = {}, 0\n"
     "TppMain = {}\n"
     "function TppMain.SetUpdateFunction(e)\n"
@@ -92,6 +100,16 @@ static std::string call_at(lua_State* L, int i)
     std::string s = lua_isstring(L, -1) ? lua_tostring(L, -1) : "";
     lua_pop(L, 2);
     return s;
+}
+
+static std::string lua_str(lua_State* L, const char* expr)
+{
+    std::string code = std::string("__v = tostring(") + expr + ")";
+    luaL_dostring(L, code.c_str());
+    lua_getglobal(L, "__v");
+    std::string v = lua_isstring(L, -1) ? lua_tostring(L, -1) : "";
+    lua_pop(L, 1);
+    return v;
 }
 
 static int lua_int(lua_State* L, const char* name)
@@ -172,6 +190,32 @@ int main()
     check(count_log("photo lua: error") == 1 && lua_int(L, "gameLibUpdates") > 0, "error caught and logged, loop survives");
     run(L, "TppPause = savedPause");
     g_phPauseWant = 0;
+    g_photoActive = 0;
+    run(L, "TppMain.OnUpdate()");
+
+    // the game's HUD: hidden while photo mode is open (pause menu never touched), back on leaving, nothing when off
+    g_phHideHud = 1;
+    g_photoActive = 1;
+    run(L, "TppMain.OnUpdate()");
+    check(lua_str(L, "ui.EquipHud") == "INVALID" && lua_str(L, "ui.AnnounceLog") == "SUSPEND_LOG" &&
+          lua_str(L, "ui.PauseMenu") == "nil" && photo_lua_hud_hidden() == 1, "HUD hidden, pause menu left alone");
+    run(L, "ui.EquipHud = 'MISSION' TppMain.OnUpdate()");
+    check(lua_str(L, "ui.EquipHud") == "MISSION", "hidden once, not re-applied every frame");
+    run(L, "ui.EquipHud = 'INVALID'");
+    g_photoActive = 0;
+    run(L, "TppMain.OnUpdate()");
+    check(lua_str(L, "ui.EquipHud") == "nil" && lua_str(L, "ui.AnnounceLog") == "nil" && photo_lua_hud_hidden() == 0,
+          "HUD back on leaving photo mode");
+    run(L, "ui.Notice = 'INVALID'");   // a status the mission set itself
+    g_photoActive = 1;
+    run(L, "TppMain.OnUpdate()");
+    g_photoActive = 0;
+    run(L, "TppMain.OnUpdate()");
+    check(lua_str(L, "ui.Notice") == "INVALID", "the mission's own HUD statuses are kept");
+    g_phHideHud = 0;
+    g_photoActive = 1;
+    run(L, "TppMain.OnUpdate()");
+    check(lua_str(L, "ui.EquipHud") == "nil", "Hide game HUD off: nothing hidden");
     g_photoActive = 0;
     run(L, "TppMain.OnUpdate()");
 

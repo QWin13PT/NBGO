@@ -24,8 +24,10 @@ static volatile LONG g_phLuaStates = 0;
 
 static const char kPhLuaChunk[] =
     "local want, state = MgsvCsPhotoWant, MgsvCsPhotoState\n"
+    "local hud, hudstate = MgsvCsPhotoHud, MgsvCsPhotoHudState\n"
     "local M = {}\n"
     "local paused = false\n"
+    "local hudHidden = false\n"
     // the map for the clouds (mgsvcs_clouds.h): asked once a second, the game's own TppLocation tests, all pcall-protected
     "local rgn, rgnN = 0, 0\n"
     "local function regionNow()\n"
@@ -71,9 +73,27 @@ static const char kPhLuaChunk[] =
     "    state(0)\n"
     "  end\n"
     "end\n"
+    // the game's HUD: every element of TppDefine.UI_STATUS_TYPE_ALL except the pause menu set to its "off" status
+    // (INVALID / SUSPEND_LOG), put back with UnsetStatus (removes only ours, never the mission's own statuses)
+    "local function hudStep()\n"
+    "  local h = hud() == 1\n"
+    "  if h == hudHidden then return end\n"
+    "  local U = TppDefine.UI_STATUS_TYPE_ALL\n"
+    "  for k, v in pairs(U) do\n"
+    "    if k ~= 'PauseMenu' then\n"
+    "      if h then TppUiStatusManager.SetStatus(k, v) else TppUiStatusManager.UnsetStatus(k, v) end\n"
+    "    end\n"
+    "  end\n"
+    "  hudHidden = h\n"
+    "  hudstate(h and 1 or 0)\n"
+    "end\n"
     "function M.OnUpdate()\n"
     "  local ok, err = pcall(step)\n"
     "  if not ok then pcall(state, -1, tostring(err)) end\n"
+    "  if hud then\n"
+    "    local okh, errh = pcall(hudStep)\n"
+    "    if not okh then pcall(state, -1, tostring(errh)) end\n"
+    "  end\n"
     "  local sp = rawget(_G, 'MgsvCsSyncProbe')\n"   // [hitmarker] sync_probe (mgsvcs_hitlua.h); nil when off
     "  if sp then pcall(sp) end\n"
     "end\n"
@@ -113,6 +133,28 @@ static int ph_lua_want_cf(lua_State* L)
     }
     g_hlPushnumber(L, g_photoActive && g_phPauseWant ? 1.0 : 0.0);
     return 1;
+}
+
+// MgsvCsPhotoHud() -> 1 while the game's HUD should be hidden (photo mode open, "Hide game HUD" on)
+static volatile int g_phLuaHudHidden = 0;
+static int ph_lua_hud_cf(lua_State* L)
+{
+    g_hlPushnumber(L, g_photoActive && g_phHideHud ? 1.0 : 0.0);
+    return 1;
+}
+
+// MgsvCsPhotoHudState(1 hidden / 0 shown)
+static int ph_lua_hud_state_cf(lua_State* L)
+{
+    g_phLuaHudHidden = (int)g_hlTonumber(L, 1) == 1;
+    log_core(g_phLuaHudHidden ? "mgsvcs_core: photo lua: game HUD hidden (TppUiStatusManager)"
+                              : "mgsvcs_core: photo lua: game HUD back");
+    return 0;
+}
+
+static int photo_lua_hud_hidden(void)
+{
+    return g_phLuaHudHidden;
 }
 
 // MgsvCsPhotoState(state [, error]): 1 paused, 0 running, -1 a Lua error (logged, at most 10)
@@ -179,6 +221,12 @@ static int ph_lua_inject_cf(lua_State* L)
         g_hlSettop(L, g);
         g_hlPushstring(L, "MgsvCsPhotoWant");
         g_hlPushcclosure(L, ph_lua_want_cf, 0);
+        g_hlRawset(L, g);
+        g_hlPushstring(L, "MgsvCsPhotoHud");
+        g_hlPushcclosure(L, ph_lua_hud_cf, 0);
+        g_hlRawset(L, g);
+        g_hlPushstring(L, "MgsvCsPhotoHudState");
+        g_hlPushcclosure(L, ph_lua_hud_state_cf, 0);
         g_hlRawset(L, g);
         g_hlPushstring(L, "MgsvCsPhotoState");
         g_hlPushcclosure(L, ph_lua_state_cf, 0);

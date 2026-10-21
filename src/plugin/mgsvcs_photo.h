@@ -469,9 +469,12 @@ static void ph_cam_update(PhCam* c, unsigned char* cam, float* fov)
         if (c->roll > 1.5708f) c->roll = 1.5708f;
         if (c->roll < -1.5708f) c->roll = -1.5708f;
     }
-    if (io.MouseWheel != 0.0f && !io.WantCaptureMouse && fov != NULL)
+    // wheel = move speed (human 2026-10-21; zoom is the Focal length row under CAMERA SETTINGS)
+    (void)fov;
+    if (io.MouseWheel != 0.0f && !io.WantCaptureMouse)
     {
-        *fov *= io.MouseWheel > 0 ? 1.1f : 1.0f / 1.1f;
+        c->speed *= powf(1.15f, io.MouseWheel);
+        c->speed = c->speed < 0.2f ? 0.2f : c->speed > 50.0f ? 50.0f : c->speed;
     }
     const PhQuat q = ph_cam_quat(c);
     float d[3];
@@ -511,9 +514,43 @@ struct PhPhoto
 };
 
 static PhPhoto g_ph = {};
+static int g_phLensLogged = 0;          // one calibration log line per photo session
+static char g_phPickNote[96] = "";       // last click-to-focus result, shown under CAMERA SETTINGS
+// Focal length (CAMERA SETTINGS): the wanted 35 mm-equivalent lens; photo_draw sets Fox's zoom value = wanted / g_phFovK.
+static float g_phFocalTarget = 0.0f;    // 0 = take the view the game has
+static float g_phFovK = 0.0f;           // view 35 mm-equivalent / Fox zoom value (measured per session; ~1.777)
+static int g_phFovChanged = 0;          // we changed Fox's zoom this session (the factor is measured before that)
+// Exposure (CAMERA SETTINGS): EV on top of the game's, applied by the combine's exposure factor (mgsvcs_core.cpp
+// exposure_update, after Fox's own exposure meter, so the game does not adapt back)
+static float g_phExposureEv = 0.0f;
+// Lens blur (ADR-0055, mgsvcs_photodof.h): 0 = the game's DOF with our lens values, 1 = PHOTO: our own lens blur in
+// place of Fox's ImageBlend. Off by default (one new layer at a time).
+static int g_phLensBlur = 0;
+static float g_phBokeh = 0.9f;          // bokeh brightness: CinematicDOF HighlightBoost 0..0.95 (its default 0.9)
+static int g_phBladesIdx = 0;           // index into kPhBladeCounts
+static int g_phBlades = 0;              // 0 = round, else aperture blades
+static float g_phBladeRot = 0.0f;       // degrees
+static int g_phDofQuality = 0;          // 0 STANDARD, 1 HIGH (more samples, slower)
+static float g_phMaxBlur = 32.0f;       // largest blur radius, half-res pixels at 1080p (scaled with the resolution)
+static int g_phLensType = 0;            // 0 SPHERICAL (round bokeh), 1 ANAMORPHIC (tall ovals)
+static float g_phSqueeze = 1.5f;        // anamorphic oval height / width
+static float g_phCatsEye = 0.0f;        // 0 = all ovals upright, 1 = turned around the centre of the frame
+static float g_phFoxHdr = 1.0f;         // real highlights: Fox's HDR luminance (scene alpha) into the bokeh (v2)
+static const char* const kPhBladeNames[] = { "ROUND", "5 BLADES", "6 BLADES", "7 BLADES", "8 BLADES", "9 BLADES" };
+static const int kPhBladeCounts[] = { 0, 5, 6, 7, 8, 9 };
+
+static float photo_exposure_scale(void)
+{
+    return g_photoActive && g_phExposureEv != 0.0f ? exp2f(g_phExposureEv) : 1.0f;
+}
 
 // Pause through the game's own Lua (mgsvcs_photolua.h); IGCS's timestop byte is no longer used.
 static volatile int g_phPauseWant = 0;
+// Hide the game's HUD while photo mode is open (human 2026-10-21), through the same Lua module: every UI element of
+// TppDefine.UI_STATUS_TYPE_ALL except the pause menu set INVALID, and put back with UnsetStatus. Our own overlays
+// (hitmarker) check this too.
+static volatile int g_phHideHud = 1;
+static int photo_lua_hud_hidden(void);   // mgsvcs_photolua.h
 static int photo_lua_alive(void);    // mgsvcs_photolua.h
 static int photo_lua_paused(void);   // mgsvcs_photolua.h
 // Filters: VANILLA (Fox's image), BLACK & WHITE and MGS1 CODEC (photo_filter.hlsl), 80s MOVIE and E3 2013 (the Image
@@ -575,6 +612,11 @@ static void ph_enter(void)
     g_photoActive = 1;
     g_phPanelHidden = 0;
     g_ph.recapture = 0;
+    g_phLensLogged = 0;
+    g_phFocalTarget = 0.0f;   // Focal length starts at the view the game had
+    g_phFovK = 0.0f;
+    g_phFovChanged = 0;
+    g_phPickNote[0] = 0;
     if (cam != NULL)
     {
         ph_cam_from_game(&g_phCam, cam);
@@ -665,6 +707,23 @@ static ID3D11VertexShader* g_phFocusVs = NULL;
 static ID3D11PixelShader* g_phFocusPs = NULL;
 static int g_phFocusFailed = 0;
 static int g_phFocusHeld = 0;           // a lens slider is held this frame (the overlay shows only then)
+// CPU copy of the main camera's cPSScene at the combine (rows 4..7 m_projection, 21 m_projectionParam): the lens
+// focal length from the zoom, and the distance of a clicked pixel
+static float g_phScene[120];
+static int g_phSceneValid = 0;
+static int g_phLinkLens = 1;            // DOF focal length = the view's (one lens, like a real camera; always on)
+
+// 35 mm-equivalent focal length of the current view: full-frame sensor height 24 mm, so
+// f = 12 mm / tan(fovY / 2) = 12 mm * m_projection[1][1] (row 5, column 1). 0 if not known yet.
+static float ph_view_focal_mm(void)
+{
+    if (!g_phSceneValid)
+    {
+        return 0.0f;
+    }
+    const float sy = fabsf(g_phScene[4 * 5 + 1]);
+    return sy > 0.05f && sy < 1000.0f ? 12.0f * sy : 0.0f;
+}
 
 static void ph_focus_lock(void)
 {
@@ -689,15 +748,22 @@ static int ph_focus_wanted(void)
 // Called at every combine draw (next to snap_combine), on the combine's context.
 static void photo_note_combine(ID3D11DeviceContext* ctx)
 {
-    if (!g_photoActive || !g_phDofOverride || g_phFocusFailed)
+    if (!g_photoActive || g_phFocusFailed)
     {
-        return;
+        return;   // photo mode open: the lens link and click-to-focus need these even with DOF off
     }
     ID3D11ShaderResourceView* srv = NULL;
     ID3D11Buffer* cb = NULL;
+    float cpu[120];
     ctx->PSGetShaderResources(11, 1, &srv);
     ctx->PSGetConstantBuffers(2, 1, &cb);
+    const int haveCpu = cb != NULL && load_scene_upload_any(cb, cpu);   // the plugin's CPU copy of this upload
     ph_focus_lock();
+    if (haveCpu)
+    {
+        memcpy(g_phScene, cpu, sizeof(g_phScene));
+        g_phSceneValid = 1;
+    }
     if (cb != NULL)
     {
         D3D11_BUFFER_DESC bd = {};
@@ -875,6 +941,225 @@ static void ph_focus_queue(void)
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     dl->AddCallback(ph_focus_draw_cb, NULL);
     dl->AddCallback(ImDrawCallback_ResetRenderState, NULL);
+}
+
+// ---- click to focus: left click on the picture = focus at that point's distance ----
+// The whole depth texture is copied to a staging texture (depth-stencil resources cannot be copied by region) on the
+// immediate context, then read a frame or two later without stalling (D3D11_MAP_FLAG_DO_NOT_WAIT).
+
+enum { kPhPickIdle, kPhPickWanted, kPhPickCopied };
+static int g_phPick = kPhPickIdle;
+static float g_phPickU = 0.0f, g_phPickV = 0.0f;   // clicked point, 0..1 of the screen
+static float g_phPickZ = 0.0f, g_phPickW = 0.0f;   // m_projectionParam z, w at the copy
+static ID3D11Texture2D* g_phPickStage = NULL;
+static D3D11_TEXTURE2D_DESC g_phPickDesc = {};
+static int g_phPickTries = 0;
+static float g_phMarkU = 0.0f, g_phMarkV = 0.0f;
+static DWORD g_phMarkUntil = 0;                    // focus marker shown until this tick
+
+static void ph_pick_done(float metres, const char* note)
+{
+    g_phPick = kPhPickIdle;
+    g_phPickTries = 0;
+    _snprintf_s(g_phPickNote, sizeof(g_phPickNote), _TRUNCATE, "%s", note);
+    if (metres > 0.0f)
+    {
+        unsigned char* dof = ph_struct(kPhDofStruct, kPhDofAperture + 4);
+        if (!g_phDofOverride && dof != NULL)
+        {
+            // clicking turns the depth of field on, starting from Fox's own lens
+            g_ph.dofFocal = *(float*)(dof + kPhDofFocal);
+            g_ph.dofAperture = *(float*)(dof + kPhDofAperture);
+            g_phDofOverride = 1;
+        }
+        g_ph.dofFocus = metres;
+        g_phMarkU = g_phPickU;
+        g_phMarkV = g_phPickV;
+        g_phMarkUntil = GetTickCount() + 1200;
+    }
+}
+
+static void ph_pick_cb(const ImDrawList*, const ImDrawCmd*)
+{
+    ImGui_ImplDX11_RenderState* rs = (ImGui_ImplDX11_RenderState*)ImGui::GetPlatformIO().Renderer_RenderState;
+    if (rs == NULL || rs->DeviceContext == NULL || g_phPick == kPhPickIdle)
+    {
+        return;
+    }
+    ID3D11DeviceContext* ctx = rs->DeviceContext;
+    if (ctx->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE)
+    {
+        ph_pick_done(0.0f, "click focus: not available here (deferred context)");
+        log_core("mgsvcs_core: photo: click focus skipped - the menu draws on a deferred context");
+        return;
+    }
+    if (g_phPick == kPhPickWanted)
+    {
+        ID3D11Resource* res = NULL;
+        ID3D11Texture2D* tex = NULL;
+        ph_focus_lock();
+        if (g_phDepthSrv != NULL && g_phSceneValid)
+        {
+            g_phDepthSrv->GetResource(&res);
+            g_phPickZ = g_phScene[4 * 21 + 2];
+            g_phPickW = g_phScene[4 * 21 + 3];
+        }
+        LeaveCriticalSection(&g_phFocusLock);
+        if (res == NULL)
+        {
+            ph_pick_done(0.0f, "click focus: no depth yet");
+            return;
+        }
+        res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex);
+        res->Release();
+        if (tex == NULL)
+        {
+            ph_pick_done(0.0f, "click focus: depth is not a 2D texture");
+            return;
+        }
+        D3D11_TEXTURE2D_DESC d;
+        tex->GetDesc(&d);
+        if (g_phPickStage == NULL || g_phPickDesc.Width != d.Width || g_phPickDesc.Height != d.Height ||
+            g_phPickDesc.Format != d.Format || g_phPickDesc.MipLevels != d.MipLevels || g_phPickDesc.ArraySize != d.ArraySize)
+        {
+            if (g_phPickStage != NULL)
+            {
+                g_phPickStage->Release();
+                g_phPickStage = NULL;
+            }
+            D3D11_TEXTURE2D_DESC s = d;
+            s.Usage = D3D11_USAGE_STAGING;
+            s.BindFlags = 0;
+            s.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            s.MiscFlags = 0;
+            if (d.SampleDesc.Count == 1)
+            {
+                rs->Device->CreateTexture2D(&s, NULL, &g_phPickStage);
+            }
+            g_phPickDesc = d;
+        }
+        if (g_phPickStage == NULL)
+        {
+            tex->Release();
+            ph_pick_done(0.0f, "click focus: cannot read this depth format");
+            return;
+        }
+        ctx->CopyResource(g_phPickStage, tex);
+        tex->Release();
+        g_phPick = kPhPickCopied;
+        g_phPickTries = 0;
+        return;
+    }
+    // copied: read it once the GPU is done (never wait)
+    D3D11_MAPPED_SUBRESOURCE m;
+    const HRESULT hr = ctx->Map(g_phPickStage, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
+    if (hr == DXGI_ERROR_WAS_STILL_DRAWING)
+    {
+        if (++g_phPickTries > 30)
+        {
+            ph_pick_done(0.0f, "click focus: depth read timed out");
+        }
+        return;
+    }
+    if (FAILED(hr))
+    {
+        ph_pick_done(0.0f, "click focus: depth read failed");
+        return;
+    }
+    const UINT w = g_phPickDesc.Width, h = g_phPickDesc.Height;
+    UINT x = (UINT)(g_phPickU * (float)w), y = (UINT)(g_phPickV * (float)h);
+    x = x >= w ? w - 1 : x;
+    y = y >= h ? h - 1 : y;
+    const unsigned char* row = (const unsigned char*)m.pData + (size_t)y * m.RowPitch;
+    float d = -1.0f;
+    switch (g_phPickDesc.Format)
+    {
+    case DXGI_FORMAT_R32_TYPELESS:
+    case DXGI_FORMAT_R32_FLOAT:
+    case DXGI_FORMAT_D32_FLOAT:
+        memcpy(&d, row + (size_t)x * 4, 4);
+        break;
+    case DXGI_FORMAT_R32G8X24_TYPELESS:
+    case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
+        memcpy(&d, row + (size_t)x * 8, 4);
+        break;
+    case DXGI_FORMAT_R24G8_TYPELESS:
+    case DXGI_FORMAT_D24_UNORM_S8_UINT:
+    {
+        unsigned v;
+        memcpy(&v, row + (size_t)x * 4, 4);
+        d = (float)(v & 0xFFFFFF) / 16777215.0f;
+        break;
+    }
+    default:
+        break;
+    }
+    ctx->Unmap(g_phPickStage, 0);
+    char line[160];
+    if (d < 0.0f)
+    {
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: photo: click focus: depth format %d not handled",
+            (int)g_phPickDesc.Format);
+        log_core(line);
+        ph_pick_done(0.0f, "click focus: depth format not handled");
+        return;
+    }
+    if (d <= 1e-7f)
+    {
+        ph_pick_done(0.0f, "sky: nothing to focus on there");   // reversed Z: 0 = sky
+        return;
+    }
+    // reversed Z, as in the combine: view distance = m_projectionParam.z / (depth - m_projectionParam.w)
+    const float denom = d - g_phPickW;
+    const float metres = denom > 1e-9f ? g_phPickZ / denom : 0.0f;
+    if (!(metres > 0.05f && metres < 100000.0f))
+    {
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: photo: click focus: depth %g gave %g m (z %g, w %g)",
+            (double)d, (double)metres, (double)g_phPickZ, (double)g_phPickW);
+        log_core(line);
+        ph_pick_done(0.0f, "click focus: distance out of range");
+        return;
+    }
+    char note[96];
+    _snprintf_s(note, sizeof(note), _TRUNCATE, "focused at %.2f m", (double)metres);
+    ph_pick_done(metres, note);
+}
+
+static void ph_pick_queue(void)
+{
+    ImGuiIO& io = ImGui::GetIO();
+    // a left click on the picture (not on the panel) asks for the distance there
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.WantCaptureMouse && g_phPick == kPhPickIdle &&
+        io.DisplaySize.x > 0.0f && io.DisplaySize.y > 0.0f)
+    {
+        g_phPickU = io.MousePos.x / io.DisplaySize.x;
+        g_phPickV = io.MousePos.y / io.DisplaySize.y;
+        g_phPick = kPhPickWanted;
+    }
+    if (g_phPick != kPhPickIdle)
+    {
+        ImDrawList* dl = ImGui::GetBackgroundDrawList();
+        dl->AddCallback(ph_pick_cb, NULL);
+        dl->AddCallback(ImDrawCallback_ResetRenderState, NULL);
+    }
+    // the marker: a small focus bracket at the clicked point
+    if ((LONG)(g_phMarkUntil - GetTickCount()) > 0)
+    {
+        ImDrawList* dl = ImGui::GetBackgroundDrawList();
+        const ImVec2 c(g_phMarkU * io.DisplaySize.x, g_phMarkV * io.DisplaySize.y);
+        const float r = 18.0f * (ImGui::GetFontSize() / 17.0f), k = r * 0.45f;
+        const ImU32 col = IM_COL32(255, 255, 255, 230);
+        for (int sx = -1; sx <= 1; sx += 2)
+        {
+            for (int sy = -1; sy <= 1; sy += 2)
+            {
+                const ImVec2 p(c.x + sx * r, c.y + sy * r);
+                dl->AddLine(p, ImVec2(p.x - sx * k, p.y), col, 2.0f);
+                dl->AddLine(p, ImVec2(p.x, p.y - sy * k), col, 2.0f);
+            }
+        }
+        dl->AddCircleFilled(c, 2.0f, col);
+    }
 }
 
 // ---- filters (photo_filter.hlsl): the swapchain image is copied, then drawn back through the filter ----
@@ -1158,12 +1443,204 @@ static int ph_choice(const char* label, const char* id, int* v, const char* cons
     return changed;
 }
 
+// ---- aperture icon (human 2026-10-21): an iris that opens and closes with the f-number ----
+// Outer ring = the lens barrel; N straight blades whose inner edges form the opening polygon (radius from the f-number on a
+// log scale, f/0.5 wide open .. f/32 nearly shut), each blade edge drawn on to the barrel; the blades turn a little as
+// they close, as a real diaphragm does. The opening eases toward the slider value, so moving it animates the iris.
+static float g_phIrisT = -1.0f;   // shown closure 0 (open) .. 1 (shut); -1 = not drawn yet
+
+static void ph_aperture_icon(float fnum, int blades, float size)
+{
+    float target = (logf(fnum > 0.5f ? fnum : 0.5f) - logf(0.5f)) / (logf(32.0f) - logf(0.5f));
+    target = target < 0.0f ? 0.0f : target > 1.0f ? 1.0f : target;
+    const float dt = ImGui::GetIO().DeltaTime;
+    g_phIrisT = g_phIrisT < 0.0f ? target : g_phIrisT + (target - g_phIrisT) * (1.0f - expf(-dt * 10.0f));
+    const int n = blades > 0 ? blades : 7;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float R = size * 0.5f;
+    const ImVec2 c(p.x + R, p.y + R);
+    const float r = R * (0.86f - 0.74f * g_phIrisT);   // opening radius
+    const float turn = 0.9f * g_phIrisT;               // blades turn as they close
+    dl->AddCircleFilled(c, R, IM_COL32(40, 40, 40, 235), 48);
+    ImVec2 v[16];
+    for (int i = 0; i < n; i++)
+    {
+        const float a = turn + 6.2831853f * (float)i / (float)n;
+        v[i] = ImVec2(c.x + r * cosf(a), c.y + r * sinf(a));
+    }
+    dl->AddConvexPolyFilled(v, n, IM_COL32(235, 235, 235, 70));   // light through the opening
+    for (int i = 0; i < n; i++)
+    {
+        // the blade edge: from this corner along the opening side, out to the barrel (ray / circle intersection)
+        const ImVec2 a = v[i], b = v[(i + 1) % n];
+        float dx = a.x - b.x, dy = a.y - b.y;
+        const float len = sqrtf(dx * dx + dy * dy) + 1e-6f;
+        dx /= len;
+        dy /= len;
+        const float px = a.x - c.x, py = a.y - c.y;
+        const float pd = px * dx + py * dy;
+        const float disc = pd * pd - (px * px + py * py - R * R);
+        const float t = -pd + sqrtf(disc > 0.0f ? disc : 0.0f);
+        dl->AddLine(a, ImVec2(a.x + dx * t, a.y + dy * t), IM_COL32(255, 255, 255, 170), 1.2f);
+    }
+    dl->AddCircle(c, R, IM_COL32(255, 255, 255, 200), 48, 1.5f);
+    ImGui::Dummy(ImVec2(size, size));
+}
+
+// ---- accordion (human 2026-10-21: "so photo mode does not become this tall card"): one section open at a time ----
+// A game-style header row: title, +/- on the right, the pause menu's thin rule under it; hover / open = a light wash of
+// the cursor colour. Clicking an open header closes it. Fixed width, so the bottom-right panel only changes height.
+enum { kPhSecCamera, kPhSecSettings, kPhSecImage, kPhSecTime };
+static int g_phOpenSection = kPhSecCamera;
+
+static bool ph_section(const char* title, int id)
+{
+    const float s = ImGui::GetFontSize() / 17.0f;
+    const float w = 420.0f * s;
+    const float h = ImGui::GetFontSize() + 10.0f * s;
+    ImGui::PushID(id);
+    ImGui::Dummy(ImVec2(w, 2.0f * s));
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const bool clicked = ImGui::InvisibleButton("##phsec", ImVec2(w, h));
+    const bool hovered = ImGui::IsItemHovered();
+    if (clicked)
+    {
+        g_phOpenSection = g_phOpenSection == id ? -1 : id;
+    }
+    const bool open = g_phOpenSection == id;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (open || hovered)
+    {
+        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), open ? IM_COL32(255, 255, 255, 38) : IM_COL32(255, 255, 255, 20));
+    }
+    const float ty = p.y + (h - ImGui::GetFontSize()) * 0.5f;
+    dl->AddText(ImVec2(p.x + 8.0f * s, ty), IM_COL32(255, 255, 255, open ? 240 : 205), title);
+    const char* mark = open ? "-" : "+";
+    dl->AddText(ImVec2(p.x + w - 10.0f * s - ImGui::CalcTextSize(mark).x, ty), IM_COL32(255, 255, 255, 205), mark);
+    dl->AddLine(ImVec2(p.x, p.y + h), ImVec2(p.x + w, p.y + h), IM_COL32(255, 255, 255, open ? 200 : 90), 1.0f);
+    ImGui::PopID();
+    if (open)
+    {
+        ImGui::Dummy(ImVec2(w, 3.0f * s));
+    }
+    return open;
+}
+
+// CAMERA SETTINGS (human 2026-10-21: one place for the lens): focal length (= the zoom), exposure, depth of field.
+// The DOF uses the same focal length as the view: one lens, like a real camera.
+static void ph_camera_settings(void)
+{
+    bool held = false;   // a lens control held this frame: the sharp zone shows over the picture (DOF on)
+    if (!ph_section("CAMERA SETTINGS", kPhSecSettings))
+    {
+        return;   // closed (ph_controls cleared g_phFocusHeld)
+    }
+    {
+        // focal length, 35 mm equivalent, measured from Fox's projection; photo_draw steers Fox's zoom value to it
+        unsigned char* fovs = ph_struct(kPhFovWrite, kPhFov + 4);
+        const float viewMm = ph_view_focal_mm();
+        if (g_phFocalTarget <= 0.0f && viewMm > 0.0f)
+        {
+            g_phFocalTarget = viewMm;   // start at the view the game had
+        }
+        ImGui::BeginDisabled(fovs == NULL || !g_ph.fovValid || g_phFocalTarget <= 0.0f);
+        float target = g_phFocalTarget > 0.0f ? g_phFocalTarget : 35.0f;
+        if (ImGui::SliderFloat("Focal length##ph", &target, 10.0f, 300.0f, "%.0f mm", ImGuiSliderFlags_Logarithmic))
+        {
+            g_phFocalTarget = target;
+            g_phFovOverride = 1;
+        }
+        held |= ImGui::IsItemActive();
+        ImGui::EndDisabled();
+    }
+    ImGui::SliderFloat("Exposure##ph", &g_phExposureEv, -3.0f, 3.0f, "%+.1f EV");
+    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+    {
+        g_phExposureEv = 0.0f;   // double-click: back to the game's exposure
+    }
+    {
+        unsigned char* dof = ph_struct(kPhDofStruct, kPhDofAperture + 4);
+        ImGui::BeginDisabled(dof == NULL || !(g_phInstalled & (1 << kPhDofWrite)));
+        bool on = g_phDofOverride != 0;
+        if (ImGui::Checkbox("Depth of field##ph", &on))
+        {
+            if (on && dof != NULL)
+            {
+                g_ph.dofFocus = *(float*)(dof + kPhDofFocus);
+                g_ph.dofFocal = *(float*)(dof + kPhDofFocal);
+                g_ph.dofAperture = *(float*)(dof + kPhDofAperture);
+            }
+            g_phDofOverride = on ? 1 : 0;
+        }
+        if (g_phDofOverride && dof != NULL)
+        {
+            ImGui::DragFloat("Focus distance##ph", &g_ph.dofFocus, 0.02f, 0.1f, 1000.0f, "%.2f m",
+                ImGuiSliderFlags_Logarithmic);
+            held |= ImGui::IsItemActive();
+            // the iris icon beside the aperture slider and the sharp range, animating with the f-number
+            const float iconSize = ImGui::GetFrameHeight() * 2.0f;
+            ph_aperture_icon(g_ph.dofAperture, g_phLensBlur ? g_phBlades : 0, iconSize);
+            ImGui::SameLine();
+            ImGui::BeginGroup();
+            ImGui::SetNextItemWidth(ImGui::CalcItemWidth() - iconSize - ImGui::GetStyle().ItemSpacing.x);
+            ImGui::SliderFloat("Aperture##ph", &g_ph.dofAperture, 0.5f, 32.0f, "f/%.1f", ImGuiSliderFlags_Logarithmic);
+            held |= ImGui::IsItemActive();
+            float nearM, farM;
+            ph_focus_limits(g_ph.dofFocus, g_ph.dofFocal, g_ph.dofAperture, &nearM, &farM);
+            if (farM >= 1e5f)
+            {
+                ImGui::TextDisabled("Sharp from %.2f m to infinity", nearM);
+            }
+            else
+            {
+                ImGui::TextDisabled("Sharp from %.2f m to %.2f m", nearM, farM);
+            }
+            ImGui::EndGroup();
+            ImGui::TextDisabled("Left-click the picture to focus there");
+            if (g_phPickNote[0] != 0)
+            {
+                ImGui::TextDisabled("%s", g_phPickNote);
+            }
+            // (written to Fox's DOF struct every frame by photo_draw)
+            static const char* const kBlur[] = { "GAME'S", "PHOTO" };
+            ph_choice("Lens blur", "##phlensblur", &g_phLensBlur, kBlur, 2);
+            if (g_phLensBlur)
+            {
+                static const char* const kLens[] = { "SPHERICAL", "ANAMORPHIC" };
+                ph_choice("Lens type", "##phlenstype", &g_phLensType, kLens, 2);
+                if (g_phLensType == 1)
+                {
+                    ImGui::SliderFloat("Squeeze##ph", &g_phSqueeze, 1.2f, 2.0f, "%.2fx");
+                    ImGui::SliderFloat("Cat's eye##ph", &g_phCatsEye, 0.0f, 1.0f, "%.2f");
+                }
+                ImGui::SliderFloat("Bokeh brightness##ph", &g_phBokeh, 0.0f, 0.95f, "%.2f");
+                ImGui::SliderFloat("Real highlights##ph", &g_phFoxHdr, 0.0f, 1.0f, "%.2f");
+                if (ph_choice("Aperture shape", "##phblades", &g_phBladesIdx, kPhBladeNames,
+                        (int)(sizeof(kPhBladeNames) / sizeof(kPhBladeNames[0]))))
+                {
+                    g_phBlades = kPhBladeCounts[g_phBladesIdx];
+                }
+                if (g_phBlades > 0)
+                {
+                    ImGui::SliderFloat("Blade rotation##ph", &g_phBladeRot, 0.0f, 72.0f, "%.0f deg");
+                }
+                ImGui::SliderFloat("Max blur##ph", &g_phMaxBlur, 8.0f, 100.0f, "%.0f");
+                static const char* const kQual[] = { "STANDARD", "HIGH (slower)" };
+                ph_choice("Quality", "##phdofq", &g_phDofQuality, kQual, 2);
+            }
+        }
+        ImGui::EndDisabled();
+    }
+    g_phFocusHeld = held && g_phDofOverride ? 1 : 0;   // the sharp zone only while a lens control is held
+}
+
 static void ph_controls(void)
 {
     g_phFocusHeld = 0;   // set again below while a lens slider is held
     static const char* kWeatherNames = "Clear\0Cloudy\0Rain\0Sandstorm\0Fog\0\0";  // IGCS labels, ids 0..4
 
-    ImGui::SeparatorText("CAMERA");
+    if (ph_section("CAMERA", kPhSecCamera))
     {
         unsigned char* cam = ph_struct(kPhCamera, kPhCamPos + 12);
         ImGui::BeginDisabled(cam == NULL);
@@ -1189,38 +1666,44 @@ static void ph_controls(void)
         }
         ImGui::EndDisabled();
     }
+    ph_camera_settings();
+
+    if (ph_section("IMAGE", kPhSecImage))
     {
-        unsigned char* fovs = ph_struct(kPhFovWrite, kPhFov + 4);
-        ImGui::BeginDisabled(fovs == NULL || !g_ph.fovValid);
-        if (ImGui::DragFloat("Zoom (wheel)##ph", &g_ph.fov, g_ph.fov > 0.01f ? g_ph.fov * 0.005f : 0.01f, 0.01f, 10000.0f,
-            "%.3f"))
+        bool hideHud = g_phHideHud != 0;
+        if (ImGui::Checkbox("Hide game HUD##ph", &hideHud))
         {
-            g_phFovOverride = 1;
+            g_phHideHud = hideHud ? 1 : 0;
         }
-        ImGui::EndDisabled();
+        if (g_phHideHud && !photo_lua_alive())
+        {
+            ImGui::SameLine();
+            ImGui::TextDisabled("(after a checkpoint load)");
+        }
+        if (ph_choice("Filter", "##phfilter", &g_phFilter, kPhFilterNames, kPhFilterCount))
+        {
+            // the other filters work on Fox's own image
+            photo_filter_set(g_phFilter == kPhFilter80s ? 1 : (g_phFilter == kPhFilterE3 ? 2 : 0));
+        }
+        if (g_phFilter == kPhFilter80s || g_phFilter == kPhFilterE3)
+        {
+            int iv = photo_intensity_get();
+            iv = iv < 0 ? 3 : iv;   // CUSTOM: shown, not selectable
+            ImGui::Indent(12.0f);
+            if (ph_choice("Intensity", "##phintensity", &iv, kPhIntensityNames, 3))
+            {
+                photo_intensity_set(iv);
+            }
+            ImGui::Unindent(12.0f);
+        }
+        ph_choice("Aspect", "##phaspect", &g_phAspect, kPhAspectNames, (int)(sizeof(kPhAspectNames) / sizeof(kPhAspectNames[0])));
+        ph_choice("Grid", "##phgrid", &g_phGrid, kPhGridNames, (int)(sizeof(kPhGridNames) / sizeof(kPhGridNames[0])));
     }
 
-    ImGui::SeparatorText("IMAGE");
-    if (ph_choice("Filter", "##phfilter", &g_phFilter, kPhFilterNames, kPhFilterCount))
+    if (!ph_section("TIME AND WEATHER", kPhSecTime))
     {
-        // the other filters work on Fox's own image
-        photo_filter_set(g_phFilter == kPhFilter80s ? 1 : (g_phFilter == kPhFilterE3 ? 2 : 0));
+        return;
     }
-    if (g_phFilter == kPhFilter80s || g_phFilter == kPhFilterE3)
-    {
-        int iv = photo_intensity_get();
-        iv = iv < 0 ? 3 : iv;   // CUSTOM: shown, not selectable
-        ImGui::Indent(12.0f);
-        if (ph_choice("Intensity", "##phintensity", &iv, kPhIntensityNames, 3))
-        {
-            photo_intensity_set(iv);
-        }
-        ImGui::Unindent(12.0f);
-    }
-    ph_choice("Aspect", "##phaspect", &g_phAspect, kPhAspectNames, (int)(sizeof(kPhAspectNames) / sizeof(kPhAspectNames[0])));
-    ph_choice("Grid", "##phgrid", &g_phGrid, kPhGridNames, (int)(sizeof(kPhGridNames) / sizeof(kPhGridNames[0])));
-
-    ImGui::SeparatorText("TIME AND WEATHER");
     {
         // the game's own pause (TppPause, through our Lua module): world and enemies stop, the free camera keeps moving
         const int alive = photo_lua_alive();
@@ -1292,49 +1775,6 @@ static void ph_controls(void)
         ImGui::EndDisabled();
     }
 
-    ImGui::SeparatorText("LENS");
-    {
-        unsigned char* dof = ph_struct(kPhDofStruct, kPhDofAperture + 4);
-        ImGui::BeginDisabled(dof == NULL || !(g_phInstalled & (1 << kPhDofWrite)));
-        bool on = g_phDofOverride != 0;
-        if (ImGui::Checkbox("Depth of field##ph", &on))
-        {
-            if (on && dof != NULL)
-            {
-                g_ph.dofFocus = *(float*)(dof + kPhDofFocus);
-                g_ph.dofFocal = *(float*)(dof + kPhDofFocal);
-                g_ph.dofAperture = *(float*)(dof + kPhDofAperture);
-            }
-            g_phDofOverride = on ? 1 : 0;
-        }
-        if (g_phDofOverride && dof != NULL)
-        {
-            // the sharp zone shows only while a lens slider is held (human 2026-10-12), gone on release
-            bool held = false;
-            ImGui::DragFloat("Focus distance (m)##ph", &g_ph.dofFocus, 0.02f, 0.1f, 1000.0f, "%.2f",
-                ImGuiSliderFlags_Logarithmic);
-            held |= ImGui::IsItemActive();
-            ImGui::SliderFloat("Focal length (mm)##ph", &g_ph.dofFocal, 1.0f, 400.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
-            held |= ImGui::IsItemActive();
-            ImGui::SliderFloat("Aperture##ph", &g_ph.dofAperture, 0.5f, 32.0f, "f/%.1f", ImGuiSliderFlags_Logarithmic);
-            held |= ImGui::IsItemActive();
-            g_phFocusHeld = held ? 1 : 0;
-            float nearM, farM;
-            ph_focus_limits(g_ph.dofFocus, g_ph.dofFocal, g_ph.dofAperture, &nearM, &farM);
-            if (farM >= 1e5f)
-            {
-                ImGui::TextDisabled("Sharp from %.2f m to infinity", nearM);
-            }
-            else
-            {
-                ImGui::TextDisabled("Sharp from %.2f m to %.2f m", nearM, farM);
-            }
-            *(float*)(dof + kPhDofFocus) = g_ph.dofFocus;
-            *(float*)(dof + kPhDofFocal) = g_ph.dofFocal;
-            *(float*)(dof + kPhDofAperture) = g_ph.dofAperture;
-        }
-        ImGui::EndDisabled();
-    }
 }
 
 // ---- the panel in the game's pause-menu style (FINDINGS "UI files": values read from the game's own data) ----
@@ -1456,9 +1896,58 @@ static void photo_draw(void)
     }
     // background draw list, in this order: filter (part of the photo), focus zone (only while a lens slider is held),
     // letterbox bars (part of the photo), grid (a guide: hidden with the panel)
+    // the lens, every frame (also with the panel hidden, so a click to focus still applies)
+    {
+        unsigned char* dof = ph_struct(kPhDofStruct, kPhDofAperture + 4);
+        const float mm = ph_view_focal_mm();
+        if (mm > 0.0f && !g_phLensLogged)
+        {
+            // calibration line: how Fox's zoom value relates to the real view (35 mm equivalent)
+            char line[200];
+            _snprintf_s(line, sizeof(line), _TRUNCATE,
+                "mgsvcs_core: photo: view = %.1f mm lens (vertical fov %.1f deg), Fox zoom value %.4f, Fox DOF focal %.2f",
+                (double)mm, (double)(2.0f * atanf(12.0f / mm) * 57.29578f), (double)g_ph.fov,
+                dof != NULL ? (double)*(float*)(dof + kPhDofFocal) : -1.0);
+            log_core(line);
+            g_phLensLogged = 1;
+        }
+        // Focal length -> Fox's zoom value. Fox's value IS a focal length in mm on a smaller sensor: the view's 35 mm
+        // equivalent is a fixed multiple of it (log 2026-10-21: 21.0 -> 37.3 mm, 23.1 -> 41.1 mm, x1.777; Fox's DOF
+        // focal = the same value). The factor is measured once per session, before we change anything.
+        if (g_phFovK <= 0.0f && mm > 0.0f && g_ph.fovValid && g_ph.fov > 0.01f && !g_phFovChanged)
+        {
+            g_phFovK = mm / g_ph.fov;
+            char line[160];
+            _snprintf_s(line, sizeof(line), _TRUNCATE,
+                "mgsvcs_core: photo: lens factor %.3f (view %.1f mm / Fox zoom %.3f)", (double)g_phFovK, (double)mm,
+                (double)g_ph.fov);
+            log_core(line);
+        }
+        if (g_phFocalTarget > 0.0f && g_phFovK > 0.0f && g_ph.fovValid)
+        {
+            const float want = g_phFocalTarget / g_phFovK;
+            if (fabsf(want - g_ph.fov) > 1e-4f * want)
+            {
+                g_ph.fov = want;
+                g_phFovOverride = 1;
+                g_phFovChanged = 1;
+            }
+        }
+        if (g_phDofOverride && dof != NULL)
+        {
+            if (g_phLinkLens && g_ph.fovValid && g_ph.fov > 0.01f)
+            {
+                g_ph.dofFocal = g_ph.fov;   // one lens: Fox's DOF focal is in Fox's own units = its zoom value
+            }
+            *(float*)(dof + kPhDofFocus) = g_ph.dofFocus;
+            *(float*)(dof + kPhDofFocal) = g_ph.dofFocal;
+            *(float*)(dof + kPhDofAperture) = g_ph.dofAperture;
+        }
+    }
     ph_filter_queue();
     ph_focus_queue();
     ph_letterbox_queue();
+    ph_pick_queue();   // left click on the picture = focus there (works with the panel hidden too)
     if (g_phPanelHidden)
     {
         return;
@@ -1478,7 +1967,7 @@ static void photo_draw(void)
         ph_controls();
         ImGui::Separator();
         ImGui::TextDisabled("WASD move   Q/E down/up   Shift fast   Ctrl slow");
-        ImGui::TextDisabled("Right mouse: look   Wheel: zoom   Z/C: roll");
+        ImGui::TextDisabled("Right mouse: look   Wheel: speed   Z/C: roll");
         ImGui::TextDisabled("H: hide panel (and grid) for the shot");
         if (ImGui::Button("EXIT PHOTO MODE##ph"))
         {
@@ -1508,4 +1997,10 @@ static void photo_menu_section(void)
     }
     ImGui::SameLine();
     ImGui::TextDisabled("or press the photo hotkey (Delete). Hooks: %d / %d", hooked, kPhSiteCount);
+}
+
+// mgsvcs_core.cpp scene_capture_armed(): keep the CPU copies of cPSScene uploads while photo mode is open
+static int photo_scene_wanted(void)
+{
+    return g_photoActive;
 }

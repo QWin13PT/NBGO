@@ -26,6 +26,9 @@
 #pragma comment(lib, "d3dcompiler.lib")
 #pragma comment(lib, "user32.lib")
 static void photo_note_combine(ID3D11DeviceContext* ctx);   // mgsvcs_photo.h (ADR-0045 focus overlay)
+static int photo_scene_wanted(void);   // mgsvcs_photo.h: photo mode needs the scene constants on the CPU
+static float photo_exposure_scale(void);   // mgsvcs_photo.h: photo mode Exposure (EV) on the combine's factor
+static void photo_dof_on_create_ps(ID3D11PixelShader* ps, unsigned long long hash);   // mgsvcs_photodof.h (ADR-0055)
 #ifdef MGSVCS_DLAA
 // Built only when third_party/dlss-sdk exists (tools/fetch_dlss_sdk.py). ADR-0024.
 #include <memory>
@@ -2826,6 +2829,7 @@ static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
             {
                 dof_on_create_ps(self, *out_shader, fnv1a64(bytecode, (size_t)length));   // ADR-0050 cutscene lens
             }
+            photo_dof_on_create_ps(*out_shader, fnv1a64(bytecode, (size_t)length));   // ADR-0055: Fox's DOF_0_ImageBlend
         }
         if (!g_inCreateMagenta && ao_armed() && bytecode != NULL && length != 0 &&
             out_shader != NULL && *out_shader != NULL &&
@@ -4312,7 +4316,7 @@ static int g_dlaaCamMissLogged = 0;
 
 static int scene_capture_armed(void)
 {
-    return g_dlaaCamera || g_dlaaEnable || g_vxEnable || g_expEnable || g_expLock || g_snapBusy;
+    return g_dlaaCamera || g_dlaaEnable || g_vxEnable || g_expEnable || g_expLock || g_snapBusy || photo_scene_wanted();
 }
 
 static int is_scene_cb(ID3D11Resource* res)
@@ -9135,7 +9139,8 @@ static void exposure_update(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb)
     LARGE_INTEGER freq;
     if (!g_expEnable || sceneCb == NULL || (!load_scene_upload(ctx, sceneCb, r) && !load_scene_upload_any(sceneCb, r)) || !(r[94] > 0.0f))
     {
-        g_expK = 0.0f;
+        // photo mode Exposure still applies when the slow adaptation is off (0 = no factor at all)
+        g_expK = photo_exposure_scale() != 1.0f ? photo_exposure_scale() : 0.0f;
         return;
     }
     QueryPerformanceCounter(&now);
@@ -9169,7 +9174,7 @@ static void exposure_update(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb)
         }
     }
     k = k < g_expMinK ? g_expMinK : k;
-    g_expK = (float)k;
+    g_expK = (float)k * photo_exposure_scale();   // photo mode Exposure (ADR-0045), 1 outside photo mode
 }
 
 // Voxel lighting settings for the combine (shared b12 buffer, floats 32..35).
@@ -9625,6 +9630,7 @@ static int ll_readable(const void* p, size_t n);
 #include "mgsvcs_ground.h"   // ADR-0043 footprints and tracks
 #include "mgsvcs_bike.h"     // motorcycle side project: lean layer
 #include "mgsvcs_photo.h"   // ADR-0045 photo mode P1
+#include "mgsvcs_photodof.h"   // ADR-0055 photo mode lens blur (after mgsvcs_photo.h)
 #include "mgsvcs_underwater.h"   // ADR-0037 am. 31: underwater view in photo mode (uses g_photoActive and the water globals)
 #include "mgsvcs_hitlua.h"  // ADR-0046 hitmarker: game hit messages from Lua
 #include "mgsvcs_photolua.h"   // ADR-0045 photo mode pause through the game's Lua
@@ -9694,6 +9700,14 @@ static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UI
     gi_note_sun_draw(self);
     hair_strands_before_draw(self);   // strand hair (lit): at Fox's sun pass and before its lighting combine
     ground_draw(self, orig);   // ADR-0043: at Fox's camera-velocity draw, before it runs
+    if (t_lastPsCtx == self)
+    {
+        photo_dof_before_bloom(self, (void*)t_lastPs);   // ADR-0055 am. 1: our lens blur before Fox's bloom
+    }
+    if (t_lastPsCtx == self && photo_dof_draw(self, (void*)t_lastPs))
+    {
+        return;   // ADR-0055: our photo-mode lens blur drew in place of Fox's DOF_0_ImageBlend
+    }
     if (water_draw(self, cs_issue_draw, reinterpret_cast<void*>(orig), count, start, 0, 0))
     {
         return;
@@ -12864,6 +12878,10 @@ static void read_ini(void)
                 if (strstr(line, "hotkey"))
                 {
                     g_photoHotkey = parse_hotkey(eq + 1);
+                }
+                else if (strstr(line, "dof_v1"))
+                {
+                    g_pdV1 = atoi(eq + 1) != 0;   // ADR-0055: the archived single-pass lens blur
                 }
                 else if (strstr(line, "enable"))
                 {

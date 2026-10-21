@@ -27,7 +27,11 @@ static int ll_readable(const void*, size_t) { return 1; }
 static int g_photoEnable = 0;
 static int g_photoActive = 0;
 static volatile int g_phPauseWant = 0;
+static volatile int g_phHideHud = 0;         // photo mode: hide the game HUD
+static volatile LONG g_skyRegion = 0;        // clouds: map region (mgsvcs_photolua.h MgsvCsPhotoWant)
+static int g_bikeSpawnProbe = 0;   // motorcycle spawn recon (mgsvcs_bike.h), off in this test
 #include "../../src/plugin/mgsvcs_hitlua.h"
+static void bike_spawn_after_load(lua_State*) {}   // motorcycle spawn recon (mgsvcs_bikespawn.h): not tested here
 #include "../../src/plugin/mgsvcs_photolua.h"
 
 static int g_fail = 0;
