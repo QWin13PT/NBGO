@@ -30,15 +30,18 @@ Status: **DONE** (human verified, closed) · **PROVISIONAL** (works, may be repl
 
 | Thread | Status | Next step |
 |---|---|---|
-| One lighting system, plan A (A1 test card, A2 anchor, A3 wiring, A4 "Lighting v1") | WIP | A1 round 1 done. A2 step 1 VERIFIED (no AO stacked on the rays), step 2 committed (screen GI 6 -> 1.5). Then the A2 anchor with exposure (interiors are physically ~1-2 % of outdoors), A3, A4 |
+| One lighting system, plan A (A1 test card, A2 anchor, A3 wiring, A4 "Lighting v1") | DONE | **Lighting v1 FROZEN 2026-10-21** (ADR-0044 amendment): every switch in developer tools > LIGHTING V1 as ticked, code defaults = INI = the tested install; ENHANCED preset; GI RAY TRACED opt-in. Freeze card + re-tests 1-3 in `analysis/lighting_v1_progress.md`. Open after: dawn colour seam, R2b, casters behind the camera, near RT hybrid, perf pass |
 | Lamp housing shadow on the wall (`local_light_ps`) | NEEDS TEST | Deployed (already in the 16:37 build; confirmed 2026-10-16): card A1 |
 | Rain sky (`sky_overcast`, A3 step 1) | NEEDS TEST | Deployed: card A3 |
 | Interior lift | NEEDS TEST | Deployed, off by default: A/B next to lamps (human chose "keep today's look" for interiors) |
 | Ray sky light, DXR (ADR-0042) | DONE (sky light) | Ray sun / lamp shadows and bounce built, newer layers off by default; judged inside plan A |
+| RTGI v2: screen probes + light memory v2 + contact rays (ADR-0042 RT stage, `analysis/rtgi_v2.md`) | DONE | Part of Lighting v1 (frozen 2026-10-21); v1 gather archived |
+| RT stage R2a: ray-traced sun shadows past the shadow maps (`analysis/rt_sun_r2.md`) | DONE | Part of Lighting v1; far leaf share 0.5 + steady world-keyed rays (2026-10-21, truth 30 % sunlit, solid 2 %). Next: R2b exact leaf cut-outs, casters behind the camera (height map) |
+| Night / dusk / flicker fixes, overnight 2026-10-20/21 (`analysis/rtgi_v2.md` 'In-game test 2') | DONE | Part of Lighting v1; plus the freeze card fixes 2026-10-21: game night sky behind our clouds, deck at the game's sky level, far backdrop darkened with the land (`mgsvcs_backdrop.h`) |
 | Soft sun shadows + light shafts (ADR-0032/0034) | PROVISIONAL | Work in game (2026-10-08). Keep, absorb or replace: decided by the lighting rework |
 | Volumetric clouds C2 (ADR-0030) | WIP | Human 2026-10-14: "glowing white blobs". Fix the look (shading, dark bases) inside A3 before anything uses clouds |
 | Atmosphere state, plan C | PARKED | After Lighting v1 ("A before C", human 2026-10-14) |
-| World state design (ADR-0044 amendment 2026-10-17, `analysis/world_state_research.md`) | WIP (S0 built, not deployed) | Human: GAME look default, no cost cap yet, Africa rain + overcast first. **S0 built 2026-10-17** (one weather table, id 5 accepted, "world" log line; amendment (3)): deploy, then a photo-mode weather sweep + one clear -> rain change for the log. Then S1 anchor, S2 rain combine copy. Recon R3 + R4 DONE 2026-10-17 (`analysis/rain_combine_distant_sun_recon.md`, FINDINGS Lighting): S2 and S5 build paths in ADR-0044 amendment 2026-10-17 (2) |
+| World state design (ADR-0044 amendment 2026-10-17, `analysis/world_state_research.md`) | NEEDS TEST (S0 deployed 2026-10-17 11:53) | Human: GAME look default, no cost cap yet, Africa rain + overcast first. **S0 built + deployed 2026-10-17** (one weather table, id 5 accepted, "world" log line; amendment (3)): human runs the photo-mode weather sweep (Africa, noon / 18:00 / 23:00), then I read the "world" log lines. Then S1 anchor, S2 rain combine copy. Recon R3 + R4 DONE 2026-10-17 (`analysis/rain_combine_distant_sun_recon.md`, FINDINGS Lighting): S2 and S5 build paths in ADR-0044 amendment 2026-10-17 (2) |
 | Sky (Phase 6 recon, sky dome copy) | PARKED | Folds into A3 (model sky -> sky light) |
 | Materials / BRDF | PARKED | Needs a character capture + lamp pass read; after Lighting v1 |
 | Unified lighting U1 (ADR-0040) | CLOSED | Replaced by ADR-0044. The reference renderer + scores (`tools/ref_run.py`) stay in use |
@@ -99,6 +102,6 @@ text is in `docs/state_history/STATE_2026-10-16.md`.
 
 ## Next
 
-1. Human runs the step 2 card.
-2. Read the log + snapshots after the human's run; mark each line above DONE / PARKED.
-3. Lighting A2 anchor -> A3 -> A4 "Lighting v1".
+1. Lighting v1 frozen 2026-10-21: commit (R1 alone first for the water session, then the rest, own hunks only).
+2. After the freeze (human picks): dawn colour seam, R2b leaf cut-outs, casters behind the camera, near RT shadow hybrid,
+   reflections from the light memory, performance pass; plan C (atmosphere) and materials were waiting on Lighting v1.

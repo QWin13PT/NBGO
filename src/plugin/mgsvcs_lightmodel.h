@@ -73,17 +73,42 @@ static int g_rtLight = 1;               // 1d-a: the rays replace the voxel band
 static int g_rtView = 0;                // grey test view over the image
 static float g_rtReach = 2000.0f;       // metres from the camera the ray light reaches (fades out over the last quarter)
 static int g_rtSun = 0;                 // ray-traced sun / moon shadows (static one-sided casters), combined with the maps
+static int g_rtSunFar = 1;              // RT stage R2a: ray-traced sun shadows only past the cascades ([lighting] rt_sun_far)
+static float g_rtSunFarStart = 50.0f;   // ... sun rays traced from this distance (m; Fox's maps fade out from ~55 m ahead)
+static float g_rtSunFarLeaf = 0.5f;     // ... leaf cards stop this share of them, steady samples (1 = solid; [lighting] rt_sun_far_leaf)
 static int g_rtSunRays = 4;             // sun rays per half-res pixel
 static float g_rtSunCone = 0.01f;       // half angle of the sun cone (radians): larger = softer edges
 static int g_rtViewSun = 0;             // test view: 0 sky visibility, 1 sun visibility, 2 ambient factor (Fox -> ours)
 static float g_rtAmbStats[4] = { 0.0f, 0.0f, 0.0f, 0.0f };   // ambient factor p10, median, p90, share of pixels covered
 static int g_rtBounce = 0;              // ray bounce light: rays that land on a visible surface bring its light
+// RT stage R1 ([lighting] ray_reflections, 2026-10-19): one reflection ray per reflective half-res pixel in the ray pass (the
+// lamp output's zw), turned into the change to the game's reflection (rt_refl_cs.hlsl) at the combine (t23)
+static int g_rtRefl = 1;
+static float g_rtReflStrength = 1.0f;    // 1 = the hit light through the game's own reflectance
+static float g_rtReflMaxRough = 0.6f;    // rougher surfaces keep the game's reflection
+static float g_rtReflBlur = 1.0f;        // the roughness blur's radius scale
+static DWORD g_rtReflTick = 0;           // last combine the reflections went into
+// RTGI v2 ([lighting] rtgi2, NOW TESTING, 2026-10-20; mgsvcs_rtgi2.h, analysis/rtgi_v2.md): the ray-traced GI gathered by screen
+// probes fed by the light memory v2 (our own multi-bounce light at the hits) with contact rays, in place of the RTGI v1 gather
+// (archived: 0 = v1). Runs while Global illumination is RAY TRACED.
+static int g_rtgi2 = 1;
+static int g_rtgi2Steady = 1;          // RTGI v2: the same ray pattern every frame + a slower light memory (no flicker) ([lighting] rtgi2_steady)
+static int g_rtgi2Strict = 1;          // RTGI v2: a hit takes a visible pixel's light only on the same surface (position + facing) ([lighting] rtgi2_strict)
+static volatile LONG g_rtWantsLamps = 0;   // the ray pass wants the lamp memory this frame (rt_kick): capture + merge without voxels
+static int g_rtgi2Lamps = 1;           // RTGI v2: the light memory's unseen cells get the lamps' light (needs the lamp memory filled) ([lighting] rtgi2_lamps)
+static int g_rtgi2ProbeRays = 4;         // [lighting] rtgi2_probe_rays: x 64 rays per probe (4 = 256)
+static int g_rtgi2Near = 1;              // [lighting] rtgi2_near: contact rays (G3)
+static int g_rtgi2NearRays = 4;          // [lighting] rtgi2_near_rays: contact rays per half-res pixel
+static float g_rtgi2NearRadius = 10.0f;  // [lighting] rtgi2_near_radius: contact radius in probe tiles (~0.25 m at 2 m)
+static int g_rtgi2CellRays = 4;          // [lighting] rtgi2_cell_rays: light memory relight rays per cell
+static int g_rtgi2CellEvery = 2;         // [lighting] rtgi2_cell_every: a used cell is relit every N passes
 static float g_rtBounceGain = 1.0f;     // bounce strength
 static int g_rtWorld = 0;               // persistent ray world: static triangles kept while off screen (step 1c)
 static float g_rtWorldRadius = 800.0f;  // kept within this distance of the camera (m)
 static float g_rtWorldAgeSec = 120.0f;  // an entry not seen for this long is dropped
 static int g_rtWorldRebuild = 10;       // its BLAS is rebuilt every N passes
 static float g_rtLeaf = 1.0f;           // leaf / grass cards block this share of the rays that cross them
+static float g_rtgi2Leaf = 0.6f;        // ... for RTGI v2's rays ([lighting] rtgi2_leaf; 2026-10-21 offline: dusk among trees 64 -> 90 % placed)
 static int g_rtSameFrame = 0;           // trace this frame's rays before the shadow passes (no lag; the GPUs take turns: slower)
 static int g_rtCharCast = 1;            // with same-frame tracing, characters also cast ray sun / lamp shadows
 // The map the player is on (mgsvcs_photolua.h: the game's TppLocation each second): 0 unknown, 1 Afghanistan, 2 Africa,
@@ -101,6 +126,13 @@ static ID3D11ShaderResourceView* g_cloudAmbShared = NULL;   // the clouds' ambie
 // S6 (Lighting v1, [lighting] cloud_shade, on): our clouds own the shade light too: the ray-traced sky light and the far ambient
 // take the sky under our clouds (rt_resolve_cs g_rtP2.w), not the game's weather sky map
 static int g_cloudShade = 1;
+// ... and without the rays (2026-10-20, [lighting] cloud_shade_ss): with Global illumination not RAY TRACED, Fox's ambient
+// re-coloured to the sky under our clouds (rt_resolve_cs.hlsl S6_GUESS), as the ray-traced path does past the rays' reach
+static int g_cloudShadeSs = 1;
+// ... at the game's sky level (2026-10-20, [lighting] cloud_shade_level): the match to Fox's sky map, not the physical level
+// (uncalibrated and ~20x darker at dusk: near-black shade under our clouds)
+static int g_cloudShadeLevel = 1;
+static DWORD g_s6GuessTick = 0;        // last time it was applied (menu status)
 // S7 (Lighting v1, "one air, one curve"): the sky dome finished like the land. [lighting] sky_haze: the land's haze (our fog
 // carried to the end of the air) on the sky in place of the game's fog over the sky; [lighting] sky_curve: the land's eye
 // adaptation and tone curve on the sky
@@ -127,7 +159,27 @@ static float g_cloudWetShown = 0.0f;
 static int g_sunDistantCopy = 1;        // [lighting] distant_sun: our copy of Fox's distant sun too (S5: cloud shadows past the cascades)
 static int g_atmoTrueSun = 1;           // [lighting] true_sun: our sky, anchor and clouds use the visible sky's sun (not Fox's clamped light)
 static int g_cloudsSunLevel = 0;        // [lighting] cloud_sun_level: clouds lit by the ground's sun (pi x S1 anchor), not matched to Fox's sky
+// [lighting] cloud_game_level (2026-10-21): in the game's overcast our deck is lifted to the game's own sky level (never
+// lowered), so the game's fog on the far land fits the sky behind it (sky_dome_ps.hlsl CloudGameLift); the largest lift
+static int g_cloudGameLevel = 1;
+static float g_cloudGameLiftMax = 16.0f;
+// [lighting] sky_night_game (2026-10-21): the visible sky hands back from the model sky (black at night: lit by the real sun)
+// to the game's own night sky by Fox's day factor (sky_dome_ps.hlsl); with it the deck lift above also acts at night
+static int g_skyNightGame = 1;
+// [lighting] backdrop_exposure (2026-10-21): Fox's far mountain backdrop takes the land's eye adaptation, as the sky dome does
+// (mgsvcs_backdrop.h)
+static int g_backdropExposure = 1;
+// ... this frame's sunbeam-haze dimming at the backdrop's distance as our combine applies it to the land (1 = none), and the
+// frame sequence: the combine bumps it, the sky dome copies it, so the backdrop knows both ran this frame (a time window failed
+// on slow snapshot frames)
+static float g_backdropShaftDim = 1.0f;
+static LONG g_backdropCombineSeq = 0;
+static LONG g_backdropDomeSeq = -1;
 static int g_rtFillNearest = 1;         // pixels without a ray result (turn edges) take the nearest rays' correction ([lighting] rt_fill_nearest)
+static int g_rtFillSurface = 1;         // ... from the same surface first (no trail behind moving edges) ([lighting] rt_fill_surface)
+static int g_rtNightSky = 1;            // S3 at night: the rays' sky light hands back to Fox's sky map by its day factor ([lighting] rt_night_sky)
+static int g_rtReliefLift = 1;          // ray origins above Fox's flat ground under 3D ground relief ([lighting] rt_relief_lift)
+static int g_rtLiftOk = 0;              // its pass built (mgsvcs_rt_lift.h; here for the menu)
 static int g_rtDenoise = 0;
 
 // Atmosphere state (ADR-0030 extended, mgsvcs_atmo.h): one description of the air per frame from the game's weather.
@@ -183,7 +235,7 @@ static inline int atmo_wx_ok(int id)
     return id >= 0 && id < kAtmoWxCount;
 }
 
-// One field of the table for a state: current -> target by Fox's blend (as every consumer blended its own table before S0)
+// One field of the table for a state: from -> to by Fox's blend (as every consumer blended its own table before S0)
 static inline float atmo_wx_mix(const AtmoState& s, float AtmoWx::*field)
 {
     const int a = atmo_wx_ok(s.weather[0]) ? s.weather[0] : 0;
@@ -299,6 +351,10 @@ static DWORD g_rtResolveTick = 0;      // last time the ray light was applied (m
 static int g_rtFailed = 0;
 static int g_rtPyrLevels = 0;          // levels of the ray hole-fill pyramid (mgsvcs_rt.h; 0 = not built: menu status)
 static char g_rtStatus[256] = "off";
+// RTGI v2 (mgsvcs_rtgi2.h) status for the menu
+static int g_rtgi2Ok = 0;                 // everything made: v2 can run (else RTGI v1 does)
+static volatile DWORD g_rtgi2Tick = 0;    // the last pass v2 ran in
+static char g_rtgi2Status[200] = "not started";
 
 static inline int lm_unified(void)
 {
@@ -408,7 +464,58 @@ static int lm_parse_key(const char* section, const char* line, const char* eq)
     {
         return 0;
     }
-    if (strstr(line, "capture_cycle"))
+    // RTGI v2 first, the longer keys before the shorter ones
+    if (strstr(line, "rtgi2_leaf"))
+    {
+        g_rtgi2Leaf = (float)atof(eq + 1);
+        g_rtgi2Leaf = g_rtgi2Leaf < 0.0f ? 0.0f : (g_rtgi2Leaf > 1.0f ? 1.0f : g_rtgi2Leaf);
+    }
+    else if (strstr(line, "rtgi2_lamps"))
+    {
+        g_rtgi2Lamps = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "rtgi2_strict"))
+    {
+        g_rtgi2Strict = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "rtgi2_steady"))
+    {
+        g_rtgi2Steady = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "rtgi2_probe_rays"))
+    {
+        g_rtgi2ProbeRays = atoi(eq + 1);
+        g_rtgi2ProbeRays = g_rtgi2ProbeRays < 1 ? 1 : (g_rtgi2ProbeRays > 8 ? 8 : g_rtgi2ProbeRays);
+    }
+    else if (strstr(line, "rtgi2_near_rays"))
+    {
+        g_rtgi2NearRays = atoi(eq + 1);
+        g_rtgi2NearRays = g_rtgi2NearRays < 1 ? 1 : (g_rtgi2NearRays > 16 ? 16 : g_rtgi2NearRays);
+    }
+    else if (strstr(line, "rtgi2_near_radius"))
+    {
+        g_rtgi2NearRadius = (float)atof(eq + 1);
+        g_rtgi2NearRadius = g_rtgi2NearRadius < 1.0f ? 1.0f : (g_rtgi2NearRadius > 40.0f ? 40.0f : g_rtgi2NearRadius);
+    }
+    else if (strstr(line, "rtgi2_near"))
+    {
+        g_rtgi2Near = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "rtgi2_cell_rays"))
+    {
+        g_rtgi2CellRays = atoi(eq + 1);
+        g_rtgi2CellRays = g_rtgi2CellRays < 1 ? 1 : (g_rtgi2CellRays > 16 ? 16 : g_rtgi2CellRays);
+    }
+    else if (strstr(line, "rtgi2_cell_every"))
+    {
+        g_rtgi2CellEvery = atoi(eq + 1);
+        g_rtgi2CellEvery = g_rtgi2CellEvery < 1 ? 1 : (g_rtgi2CellEvery > 8 ? 8 : g_rtgi2CellEvery);
+    }
+    else if (strstr(line, "rtgi2"))
+    {
+        g_rtgi2 = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "capture_cycle"))
     {
         g_capCycle = atoi(eq + 1);
         g_capCycle = g_capCycle < 0 ? 0 : (g_capCycle > 120 ? 120 : g_capCycle);
@@ -459,6 +566,31 @@ static int lm_parse_key(const char* section, const char* line, const char* eq)
     {
         g_cloudsSunLevel = atoi(eq + 1) != 0 ? 1 : 0;
     }
+    else if (strstr(line, "cloud_game_lift_max"))
+    {
+        float v = (float)atof(eq + 1);
+        g_cloudGameLiftMax = v < 1.0f ? 1.0f : (v > 32.0f ? 32.0f : v);
+    }
+    else if (strstr(line, "cloud_game_level"))
+    {
+        g_cloudGameLevel = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "backdrop_exposure"))
+    {
+        g_backdropExposure = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "sky_night_game"))
+    {
+        g_skyNightGame = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "cloud_shade_level"))   // before cloud_shade (its prefix)
+    {
+        g_cloudShadeLevel = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "cloud_shade_ss"))   // before cloud_shade (its prefix)
+    {
+        g_cloudShadeSs = atoi(eq + 1) != 0 ? 1 : 0;   // S6 without the rays
+    }
     else if (strstr(line, "cloud_shade"))
     {
         g_cloudShade = atoi(eq + 1) != 0 ? 1 : 0;   // S6
@@ -470,6 +602,22 @@ static int lm_parse_key(const char* section, const char* line, const char* eq)
     else if (strstr(line, "fog_game_light"))
     {
         g_atmoFogFoxLight = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "ray_refl_strength"))
+    {
+        g_rtReflStrength = (float)atof(eq + 1);
+    }
+    else if (strstr(line, "ray_refl_max_rough"))
+    {
+        g_rtReflMaxRough = (float)atof(eq + 1);
+    }
+    else if (strstr(line, "ray_refl_blur"))
+    {
+        g_rtReflBlur = (float)atof(eq + 1);
+    }
+    else if (strstr(line, "ray_reflections"))
+    {
+        g_rtRefl = atoi(eq + 1) != 0 ? 1 : 0;   // RT stage R1
     }
     else if (strstr(line, "sky_haze"))
     {
@@ -486,6 +634,32 @@ static int lm_parse_key(const char* section, const char* line, const char* eq)
     else if (strstr(line, "rt_fill_nearest"))
     {
         g_rtFillNearest = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "rt_sun_far_start"))   // before rt_sun_far (its prefix)
+    {
+        g_rtSunFarStart = (float)atof(eq + 1);
+        g_rtSunFarStart = g_rtSunFarStart < 0.0f ? 0.0f : (g_rtSunFarStart > 500.0f ? 500.0f : g_rtSunFarStart);
+    }
+    else if (strstr(line, "rt_sun_far_leaf"))   // before rt_sun_far (its prefix)
+    {
+        float v = (float)atof(eq + 1);
+        g_rtSunFarLeaf = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+    }
+    else if (strstr(line, "rt_sun_far"))
+    {
+        g_rtSunFar = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "rt_night_sky"))
+    {
+        g_rtNightSky = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "rt_fill_surface"))
+    {
+        g_rtFillSurface = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "rt_relief_lift"))
+    {
+        g_rtReliefLift = atoi(eq + 1) != 0 ? 1 : 0;
     }
     else if (strstr(line, "interior_lift_max"))   // the longer interior_lift_* keys before interior_lift
     {
@@ -537,17 +711,33 @@ static int lm_parse_key(const char* section, const char* line, const char* eq)
 // again; switch the new layers back on one at a time to compare (feedback: one layer at a time).
 static void lm_safe_defaults(void)
 {
+    g_rtgi2 = 0;   // RTGI v2 off: the RTGI v1 gather
+    g_rtgi2Steady = 0;
+    g_rtgi2Strict = 0;
+    g_rtgi2Lamps = 0;
+    g_rtgi2Leaf = 1.0f;
     g_rtSun = 0;
+    g_rtSunFar = 0;
+    g_rtSunFarLeaf = 1.0f;
     g_rtBounce = 0;
+    g_rtRefl = 0;
     g_rtLamp = 0;
     g_rtWorld = 0;
     g_rtDenoise = 0;
     g_rtLeaf = 1.0f;
     g_rtSameFrame = 0;
     g_rtFillNearest = 0;
+    g_rtFillSurface = 0;
+    g_rtNightSky = 0;
+    g_rtReliefLift = 0;
     g_atmoTrueSun = 0;
     g_cloudsSunLevel = 0;
+    g_cloudGameLevel = 0;
+    g_skyNightGame = 0;
+    g_backdropExposure = 0;
     g_cloudShade = 0;
+    g_cloudShadeSs = 0;
+    g_cloudShadeLevel = 0;
     g_s7Haze = 0;
     g_s7Curve = 0;
     g_atmoFogFox = 0;

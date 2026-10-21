@@ -46,6 +46,10 @@ first rain test ran with S2 off: another session's deploy reset `rain_copy` to 0
 
 ## S3 step 1: our sky as the ray-traced sky light
 
+**At night (2026-10-20, `[lighting] rt_night_sky = 1`, NOW TESTING):** the model sky is black after sunset, so the matched sky
+light was ~0 and the ray-traced shade went near black at night (snapshot 20261020_211436: Fox's ambient 0.288 -> 0.013). It now
+hands back to Fox's sky map by Fox's day factor. Built, not deployed (`analysis/rtgi_v2.md`, in-game test 2).
+
 Switch: developer tools > NOW TESTING > "Sky light from our sky" (`g_atmoSkyLight`, existing). `rt_resolve_cs.hlsl` SkyLight:
 our matched sky (with S1's level when Sky level > 0), and in bad weather it gives way to Fox's sky map by the same overcast
 amount as the visible sky (`sky_overcast`), so the scene is lit by the sky that is drawn. Needs Global illumination = Ray
@@ -191,8 +195,27 @@ The "steady" flag is current == next (state weather[0] == weather[2]). Offline r
 while the clock dims Fox's values -> fade back): the held sky stays at the clear level, follows the clock, and lands on 1.0x
 in clear without a jump. Built, NEEDS TEST.
 
-Next S6 steps: the non-ray ambient (GI off) and the voxel band; Fox's fog colour over the sky (its fog texture) still follows
+**S6 step 3: without the rays (`[lighting] cloud_shade_ss = 1`, NOW TESTING, 2026-10-20).** With Global illumination not
+RAY TRACED, nothing re-coloured the shade: Fox's weather ambient stayed under our clouds. Now `rt_resolve_cs.hlsl` S6_GUESS
+(no rays, no ray-test resources: its own cb, the band's targets) writes R = SkyLight(N) / FoxSky(N), the guess the
+ray-traced path uses past the rays' reach, and the band's apply pass multiplies Fox's ambient by it (mix 0; no interior
+lift, no bounce capture). Daytime, while our clouds draw. Built (compiles, 0.06 s fxc), deployed 2026-10-20 ~16:40, UNVERIFIED-GPU (freeze card A2).
+The voxel band is archived (ADR-0044), so S6 needs nothing there.
+
+Next S6 steps (before step 3): the non-ray ambient (GI off) and the voxel band; Fox's fog colour over the sky (its fog texture) still follows
 the weather.
+
+**Change 2026-10-19 (with our fog archived):** the fog over the sky is no longer held: it follows the current weather again,
+as in vanilla, because the land has the game's fog of this weather again and a held clear-weather amount (0.3 against 1.0 in
+rain) would leave a thin-fogged sky over thick-fogged land. The sky's brightness, tint and night glow keep the hold (human:
+"keep the clear-weather brightness and colour hold"). Deployed (C0F65BA1), NEEDS TEST: rain horizon.
+
+**Clouds keep the game's weather timing (`[clouds] sync_fade = 1`, NOW TESTING, 2026-10-19):** screenshot 20261019164927
+(photo mode cloudy -> clear): the game's fog was already clear-weather teal-blue on the far mountains while our deck was still
+overcast. Our cover lagged a clearing on purpose (formation v2: tc = smooth((t - 0.4) / 0.6)) and then fell with a 1-minute
+filter; the game's fog follows only the game's fade (the log: photo mode switches at once, blend 1.00; natural changes fade
+over ~20 s). With sync_fade the cover takes the game's own fade (no lead / lag; the rain darkening keeps its shaping) and a 3 s
+anti-jump filter. Built (dist C2E3DBD1), NEEDS TEST: photo mode cloudy <-> clear, a natural change.
 
 ## Test round 2026-10-19 (5): red light at dawn / dusk, bright band on the horizon (screenshots 20261019130045..130625)
 
@@ -303,6 +326,75 @@ S7 sky haze too). Preview: the clouds' own light is neutral to warm in every sho
 / 0.29, sunset 0.70 / 0.41 / 0.22), the clear sky passing 0.94-0.96 in clear, 0 under decks. VERIFIED (cause from the images
 and the code; fix offline), NEEDS TEST. Built (dist 4F948963).
 
+## RT stage R1: ray-traced reflections (`[lighting] ray_reflections = 1`, NOW TESTING, 2026-10-19)
+
+Human: "do we have a stage to improve the ray tracing? it doesn't really look like ray tracing". Today's rays carry only
+diffuse light (sky visibility + bounce); what reads as ray tracing is reflections, far / sharp shadows and strong indirect
+light. RT stage (DECISIONS ADR-0042 amendment 2026-10-19): R1 reflections, R2 far sun shadows, R3 stronger bounce, R4 contact.
+
+R1 path, no new D3D12 / D3D11 sharing:
+1. `rt_rad_cs` (the light leaving each visible surface, at the combine) writes a = Fox's G-buffer roughness for reflective
+   pixels (specular map > 0, roughness <= `ray_refl_max_rough`), else -1 (was always 1, unused).
+2. `rt_vis_cs` traces one ray per marked pixel along the mirror direction spread over a roughness cone (`rt_refl.hlsli`:
+   tan = 0.7 r^2, kept above the geometric surface); hit light from the frame (`HitRadiance`) or the light memory
+   (`CacheRead`); miss or unknown surface: a = 0 (the game's sky reflection stays). Into the lamp output's spare zw (the
+   denoiser copies it through; constants 14 / 15 = on, max roughness).
+3. `rt_refl_cs` (D3D11, at the combine after `rt_radiance`): the game's reflection as its sun pass builds it (material table,
+   fresnel LUT, specular map, (1 - r) / 2, sky reflection map, envRate with the sun taken as visible), the ray result matched
+   to the same surface point (3 x 3 position match around its place in the traced frame, as `rt_resolve_cs`), rough surfaces
+   averaging up to 5 x 5 neighbours' rays by position: change = reflectance x (L - sky) x hit share -> t23 (ahead of the
+   voxel reflections; params[15]).
+Checks: shaders compile (rt_vis_cs dxc: 20.6 -> 24.4 KB, two more ray queries; rt_refl_cs / rt_rad_cs fxc); plugin builds
+(dist B88A9F7B). Offline `tests\rt\run_rt_refl.bat [rays]`: a synthetic floor + blocks + a tower whose top is above the view,
+traced on the GPU with the shared ray code: mirror-sharp at roughness 0, blurring with roughness, the tower reflected in full
+(off screen: what screen-space reflections cannot), no self-hit speckles; 1 ray per pixel grainy on rough bands (the resolve's
+neighbour average is for that). Images `captures/results/rt/rt_refl_test.png`. Not offline-checkable without a snapshot: the
+resolve's match to the game's reflection and the units of the hit light. NEEDS TEST in game (water, wet ground in rain,
+vehicles, windows) with Global illumination: RAY TRACED. Known limits: hit light is diffuse only (no highlights in reflections),
+surfaces never seen reflect as the game's sky, the sun shadow in the game's sky term is taken as lit.
+Human 2026-10-20 after the test: on water it does not show (expected: the sea and rivers build their own reflections; the water
+session wired R1 into them, ADR-0037 amendment 35); elsewhere too few reflective surfaces to judge. Focus moved to RTGI v2.
+
+## RTGI v2 (RT stage, offline, 2026-10-20): see `analysis/rtgi_v2.md`
+
+G0 scoring set (shed + river canyon + desert, path-traced truth) and G2 screen probes, offline only. In game now vs truth in the
+shed: the right brightness but 45 % of the light placed within 25 % and grey where the truth is warm wood bounce. G2 places 72 %
+(today's hit light) / 95 % (true hit light), flickers less than the RTGI v1 gather everywhere, 2-3x cheaper; the warmth needs
+G1 (our own light at the hits), the crisp contact band G3. Nothing deployed.
+G1 light memory v2 (offline, same day): cells keep albedo + direct of the visible pixels and our own indirect light, relit
+every frame; with it G2 gets the shed's warm wood bounce from our light (95 % placed, colour = the 8-bounce truth), outdoors
+unchanged. Remaining: G2 is ~10 % bright near edges and soft below its tile (G3); G1's relight needs a per-frame budget in game.
+G3 (offline, same day): contact rays per pixel (near light traced, far light from the probes x the pixel's open share) take the
+shed's creases from 69 to 80 % placed and bring back the TV's edges and plank seams; the per-probe direction term failed
+(dark outdoors on grass) and stays off. The "+10 % bright" turned out to be a scoring artefact (raw medians of a noisy truth;
+fixed). Final offline recipe for the in-game port: G2 + G1 + G3 contact (analysis/rtgi_v2.md).
+In-game port built the same day (`mgsvcs_rtgi2.h`, `rtgi_v2_cs.hlsl`; `[lighting] rtgi2 = 1`, NOW TESTING; v1 archived),
+deployed for the in-game A/B. Checked offline with the game's own shaders: shed 96 % within 25 % (v1 in game 44 %), outdoors 98-100 %, 7-9 ms GPU.
+The albedo guess for unseen surfaces had to be the median, not the mean (the shed's white map: 13 % bright, grey).
+
+## Cloud scale v3 (`[clouds] scale = 1`, NOW TESTING, 2026-10-19)
+
+Human: "the clouds seem too close to the user and not like a distant sky, the sense of scale is wrong". Measured (code +
+preview): heights were right (base 1.4-1.9 km above Snake in Afghanistan: world y 1600 + 600, camera ~200-600 m in the log);
+the shapes were not: each cloud a peak of an isotropic 3D noise (features ~1.75 km) above a low cover, so ~0.5-1 km wide and
+nearly as deep (0.6-1 km), a soft base (10-20 % fade-in), packed every 1-2 km: round cotton balls, the cues of small near
+clouds. Real fair-weather cumulus: base at the condensation level (125 m per degree of dew-point depression above the ground),
+humilis 0.2-0.6 km deep and 0.5-2 km wide, one hard flat base, cells ~2.5x the base height apart.
+
+v3 (cloud_common.hlsli, fair-weather cumulus only, `CloudV3W`: not decks, not stratus, not towers / cumulonimbus, not dense
+fields above ~0.3-0.5 local cover): one cloud per convective cell of a jittered grid spaced 2.5x the base above the ground
+(`g_cScale.y`, 2.5-7 km), the union of the 3 x 3 nearest cells' half-domes (radius from the local cover, x a per-cell size
+0.45-1.3, x sqrt(1 - h^2)), billows from the base noise pushing the outline in proportion to the cloud; shallower fair-weather
+depth (0.25-1.4 km x 0.45-1 by cover), a hard flat base (fade-in 3 %), flatter billows, less erosion near the base. The clear
+weather's base per region at the condensation level: Afghanistan 2600 m (dry ~18 deg: ~2.25 km above ~350 m ground), Africa
+950 m (~7 deg), the sea 650 m (~5 deg); other weathers keep their bases.
+Preview iterations: (1) the noise's cellular channel as the cell: boxes; (2) + billows: crumbs; (3) geometry from the cover:
+good in Afghanistan, loaves in Africa (that channel mixes 3 octaves: a plateau round each centre, flat tops and walls);
+(4) true per-cell distance (in-shader jittered grid, union of domes): good in both. Decks, rain, fog stratus, storms:
+pixel-identical to before. Images: `captures/results/clouds/scale_compare_*.png`. cloud_march_cs compiles in 2.3 s (was 1.0).
+Preview: `cloud_preview.exe <out> <filter> <formation> <time> <haze> <scale 0/1> <region 0-3> [shader v3 alone] [v3 weight
+override]`. Built (dist 350679FA), NEEDS TEST in game.
+
 ## S4a: clouds lit by the ground's sun (`[lighting] cloud_sun_level`, default 0)
 
 In game the clouds were "glowing white blobs" (snapshots 20261014_155624 / 155649: clipped white with a bloom halo). Their
@@ -330,6 +422,86 @@ turn for the worse and lag a clearing, and rain darkness follows. Rain / fog dec
 
 Preview: `cloud_preview.exe <out> _ <formation 0/1> <time s>` (the exe from `tests\run_cloud_preview.bat`), new shots
 `storm_anvils`, `storm_from_above`, `cloudy_sheet_sunset`. Comparison image: `captures/results/clouds_v2_compare.png`.
+
+## Freeze card round 2026-10-21: far mountains at dusk / night, far foliage (deployed, NEEDS TEST)
+
+Human (route stops 4-7, screenshots 20261021103304 rain 12:27, 103405 cloudy 17:49, 103534 clear 21:54, 105102 rain 12:47,
+105138 cloudy 17:46, 105207 cloudy 20:04): "the distant mountains look wrong" (cloudy dusk, night), "the foliage doesn't
+seem properly lit" (cloudy 17:49); then "when I tested the rain, it looked normal, but the cloudy at that time or at night it
+looked bad. When I deactivated all settings, it looked exactly the same, but it looked better due to matching the vanilla
+lighting / sky".
+
+| Finding | Cause (code + screenshots) | Fix | Tag |
+|---|---|---|---|
+| The far ridge is a pale flat band in every shot, the same with everything off | it is the game's own fog (fully fogged land), which we do not touch; it fits only a sky as bright as the game's | the sky behind it, below | VERIFIED (human A/B: identical with End) |
+| Clear 21:54: near-black sky behind the lit ridge | at night Fox's sky material carries the moon, so the model-sky gate (sun-material height > -0.05) stays open; the model sky is lit by the real sun, far below the horizon: black (or a faint glow toward the set sun the three-direction match cannot turn into a moonlit sky). Deployed INI has `sky = 1` (Physical) | `[lighting] sky_night_game = 1`: the model blend x Fox's day factor (0 from 18:14:13 to 06:04:33, 1 a quarter hour inside the day), as the rays' sky light already does (rt_night_sky) | LIKELY (code path; no vanilla sky reference at that minute) |
+| Cloudy 17:46 / 20:04: dark deck, pale ridge | our deck at dusk takes only the low sun's light (x kk x sunI held at clear level); at night only 0.5 x the clear-weather night glow (holdB.z 0.667): ~1/3 of the game's overcast night term, before the game's moonlit glow. Fox's overcast sky is its flat glow at sunI 2.36e5 (world_state_research 1.3) | `[lighting] cloud_game_level = 1`: per pixel, the game's own sky in this direction (Fox's own table of this weather bound at t9, its constants, overcast flattening, sun, night glow, tint, no hold) against our broad level (our clear sky x the clouds' mean transmittance + their mean light, cloud_march_cs [3], new [4].y = the clear sky's cosine-weighted mean luminance); the clouds' light is lifted until the two agree, never lowered, at most x8 (`cloud_game_lift_max`), weighted by the game's overcast and (with sky_night_game) by the night. Clear day: unchanged | LIKELY (levels not measured: no snapshot at those minutes) |
+| Cloudy 17:49: trees 50-200 m near black, grass in front sunlit | R2a far sun rays treat leaf cards as solid (`g_rtLeaf` 1): a canopy shades itself. On the pixels leaves decide past 50 m (four snapshots, 4158 px), the path-traced truth (cards at measured opacity) is 23-41 % sunlit (mean 30 %); solid 2-4 %; share 0.6: 21-25 %; 0.5: 29-34 % (30 %); 0.4: 39-44 %. Far pixels placed within 0.25: unchanged (90-98 %) | `[lighting] rt_sun_far_leaf = 0.5`: the far sun rays' own leaf share (g_sunRays bits 20..27, bit 28), with steady samples keyed to the surface point (5 cm cells): seed 1 vs 2 changes 0 % of far pixels (per-frame keys: 0.7-1.5 %) | VERIFIED offline (harness `MGSVCS_IG_SUNLEAF`, `MGSVCS_IG_SEED`) |
+
+Side finding: with the per-frame keys, seed 1 gives a leaf-pixel mean of 0.30 and every other seed tried (2-6, 64, 65)
+0.20-0.21, so the earlier single-seed leaf sweeps were biased high; the steady keys give 0.208, the typical value.
+
+Built 2026-10-21 ~11:23 (sky_dome_ps fxc 0.25 s, cloud_march_cs pass 0 1.7 s, rt_vis_cs dxc 4.5 s; plugin builds).
+Deployed 2026-10-21 (asi md5 3a3413fc). Re-test: stops 5-7 with the three new switches at the top of NOW TESTING, plus cloudy noon (the lift must leave a
+bright noon deck alone). Not done: the water's sky reflection, a measured vanilla-vs-ours sky level (a Home snapshot facing the
+ridge at those minutes would give it).
+
+### Re-test 1 (2026-10-21 ~11:35, screenshots 20261021113534 cloudy 19:28, 113037 / 113039 clear 06:54 game / ours)
+
+Human: "same issue with the far mountain". Cloudy 19:28 with the build live (menu shows the switches): the sky just above the
+ridge ~55 (sRGB mean) vs the ridge ~90; at 20:04 before it was ~47. The 06:54 pair: the ridge is the same with and without
+our layers (205 187 179 / 199 179 169); the sky behind it is not (game near-white 253 249 238, ours peach 224 186 159 with
+orange-lit clouds): there it is a colour seam, not a brightness one.
+
+Cause of the night failure: the clouds' ambient [3], [4] is measured against the model sky, which is black at night, so its
+valid flags were 0 and CloudGameLift returned x1 after dark. Fix: at night the clouds' own light counts 0 and their mean
+transmittance comes from [2].w (the open share by opacity, always written); largest lift 8 -> 16 (the lift is computed to
+meet the game's sky; the cap only limits it). Built 11:47, deployed (asi md5 8f0ca3d2), NEEDS TEST.
+
+Tried and dropped (never deployed): the game's fog volume over the distance to our clouds (`cloud_game_air`, sampled as the
+combine samples it for the land). Offline on the two exported fog captures (`captures/emu/*_fogcmp`): the game's fog is so
+thick that at the cloud base's distance it lets 1.2 % (Africa day) / 0.1 % (Afghanistan night) through just above the skyline,
+4 % at 8 deg and 6 % at 18 deg: it would erase every cloud below ~30 deg. The game itself puts only its sky-fog amount over the
+sky. Land just below the skyline in those frames: 336-804 m, in-scatter 0.007 / 0.19, transmittance 0.73 / 0.58.
+
+### Re-test 2 (2026-10-21 13:02, snapshot 20261021_130259, clear night, facing the ridge)
+
+The two halves (the game's frame / ours) measured, sRGB means: far ridge 25 / 33 / 39 in both; sky above it the same in both;
+hills in front (1.2 km) 18 / 25 / 26 game vs 9 / 14 / 17 ours; land ~90 m 30 / 32 / 28 vs 17 / 17 / 16. The light reaching the
+hills is nearly the same in both (inLightDiffuse 0.096 / 0.088, ambient 0.062 / 0.056 luminance), so the land is darkened in
+our combine: its eye-adaptation factor was x0.607 (cb_2408_PS_12 [22], the night limit with night_darkness 0.09), plus our AO
+/ GI. The ridge (depth 0 at the combine) is not land: Fox draws it after the sky layers as a 64-triangle cylinder ~3.7 km out
+with a 1024 x 128 mountain panorama, Prim_Poly_LitDP1_NS_VF_ps efc6e22534d65822, far test GreaterEqual (recon EID 13771 in
+phase2a_field_exhigh; disassembly: sRGB decode, Fox's fog, sRGB encode, premultiplied). Our combine darkens the land, the sky
+dome takes the same factor ([lighting] sky_curve = 1 in the human's install), the backdrop never did: it glowed above a
+darker land at night. VERIFIED (snapshot + capture).
+
+Fix `[lighting] backdrop_exposure = 1` (`mgsvcs_backdrop.h`, new): at that draw (its PS + the far test), Fox's blend state with
+the colour source x the blend factor = the land's factor taken to encoded space at a night ridge level (enc 0.15: x0.743 for
+x0.607); only while our sky copy drew with sky_curve and the factor is below 1. Offline on the snapshot (the fix applied to
+the 21 404 backdrop pixels): ridge 25 / 33 / 39 -> 19 / 25 / 30; ridge / hills (linear) game 1.65, ours 3.73 -> 2.32 (the
+rest is our darker shading of the hills themselves, with the game's haze in front: the fully fogged ridge is now haze x the
+same factor as the land's haze). Plugin builds (13:19). Deployed (asi md5 6187ed98), NEEDS TEST. Dawn 06:54 (factor ~1) is unchanged: there the seam
+is the sky's colour (peach vs the game's near-white), still open.
+
+### Re-test 3 (2026-10-21 13:36, snapshot 20261021_133616, night): "improved, but at night it should be even darker"
+
+The snapshot's ours half did not have the fix (backdrop 22-26 in both halves; the log shows it applied in play): the 250 ms
+"sky drawn recently" window fails on a snapshot frame (it copies ~150 MB). Now a frame sequence: the combine bumps it, the sky
+dome copies it, the backdrop needs both this frame.
+Why darker: far land (0.8-2 km) per unit of light ours / game = 0.216 / 0.594 = 0.36: eye adaptation 0.598, and the sunbeams'
+haze (Fog: SUNBEAMS), which in our combine dims what lies behind it by lerp(1, exp(-0.0008 / m x z), 0.5): 0.69 at 1.2 km, 0.52
+at the backdrop's ~4 km. By day the sunbeams add that light back (06:54 pair: far land 0.95x the game's), at night not. Factor
+now = eye adaptation x lerp(1, sunbeam dimming at 4 km, night): x0.311 at night. Offline (fix applied to the snapshot's 26 378
+backdrop pixels): backdrop / land just below (linear) game 0.83, deployed build 1.69, new 1.02. Built 13:42, deployed (asi md5 bcedf674), NEEDS TEST.
+
+## Lighting v1 frozen (2026-10-21)
+
+Human after re-test 3: "It seems fixed", then "go" to the freeze. The log confirms the backdrop path in play ("darkened with
+the land x0.454 = eye adaptation x sunbeam haze 0.520"); no snapshot after that deploy. Freeze: every switch in developer
+tools > LIGHTING V1 (the former NOW TESTING block) as ticked; code defaults = `src/ini/mgsvcs.ini` = the tested install,
+checked key by key for ~50 keys; the physical cloud level moved to ARCHIVED (off). ADR-0044 amendment 2026-10-21 lists the
+contents, the player-menu side (ENHANCED; GI RAY TRACED opt-in) and what stays open.
 
 ## Pending human tests (one session)
 

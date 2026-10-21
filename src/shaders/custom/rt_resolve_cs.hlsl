@@ -40,6 +40,8 @@ cbuffer cMgsvcsRtResolve : register(b12)
                     // sky has no clouds yet: it gives way by the weather's overcast amount, as the visible sky does),
                     // z 1 = hole fill from the nearest rays (u2 = the fill pyramid's mip 0), w 1 = S6: our clouds own the sky
                     // light (t8 the clouds' ambient [3] x the physical sky level, state [28]; no hand-back to Fox's sky map)
+    float4 g_rtP3;  // x S3 at night ([lighting] rt_night_sky): Fox's day factor (1 = day or the switch off, 0 = night: Fox's sky map)
+                    // y 1 = S6 at the game's sky level ([lighting] cloud_shade_level: the match to Fox's sky map, not physical)
 };
 cbuffer cMgsvcsGi : register(b13)
 {
@@ -112,6 +114,16 @@ float3 SkyLight(float3 d)
         if (g_rtP.z > 0.5)
         {
             float3 ours = AtmoSkyMatched(g_atmo, d);
+            // S3 at night (2026-10-20, [lighting] rt_night_sky; human: "when little to no light ... looks bad at shadow"): our model
+            // sky follows the sun below the horizon and goes black (the match to Fox's sky map then has nothing to scale), while
+            // Fox's sky map, which Fox's own ambient is built from, holds the night sky. The rays' sky light gave way to nothing:
+            // snapshot 20261020_211436 (no direct light), Fox's ambient 0.288 -> 0.013 after ours. Now it hands back to Fox's
+            // sky map by Fox's day factor (g_rtP3.x), and wherever the match is not valid ([4].w).
+            const float dayW = g_atmo[4].w > 0.5 ? saturate(g_rtP3.x) : 0.0;
+            if (g_rtP.y > 0.5 && dayW < 1.0)
+            {
+                ours = lerp(FoxSky(d), ours, dayW);
+            }
             sky = (g_rtP.y > 0.5 && g_rtP2.y > 0.0) ? lerp(ours, FoxSky(d), saturate(g_rtP2.y)) : ours;
         }
         else
@@ -131,11 +143,63 @@ float3 SkyLight(float3 d)
         {
             E0[c] = g_atmo[8 + c].rgb;
         }
-        sky = lerp(sky, AtmoSkyUnderClouds(E0, d, rc, rc4) * phys.x, w6);
+        // The level: physical ([28].x: S1 anchor x calibration; 2026-10-20 snapshot 20261020_211436, 17:58 cloudy, our clouds on:
+        // 0.044x the matched level - calibration never measured that session, and Fox keeps its light >= 24 deg up while the
+        // visible sun had set - so the near shade came out 0.046x Fox's ambient), or with g_rtP3.y (Lighting v1 is GAME-anchored)
+        // the GAME level: the sky under our clouds scaled so that, straight up, it equals the match to Fox's sky map (Fox's
+        // brightness in this weather and at this hour); our clouds keep its colour and its shape over the sky. Not the match's
+        // gain alone: Fox's cloudy sky map is already the weather's sky, and our deck dimmed it a second time (snapshot
+        // 20261020_225120, 17:58 cloudy, deck: the shade 0.015x Fox's ambient = 0.044 physical x ~0.4 the deck).
+        float lvl = phys.x;
+        if (g_rtP3.y > 0.5 && g_atmo[4].w > 0.5)
+        {
+            const float3 kL = float3(0.2126, 0.7152, 0.0722);
+            const float upClouds = dot(AtmoSkyUnderClouds(E0, float3(0.0, 1.0, 0.0), rc, rc4), kL);
+            const float upGame = dot(AtmoSkyMatched(g_atmo, float3(0.0, 1.0, 0.0)), kL);
+            lvl = upClouds > 1e-12 && upGame > 0.0 ? upGame / upClouds : phys.x;
+        }
+        sky = lerp(sky, AtmoSkyUnderClouds(E0, d, rc, rc4) * lvl, w6);
     }
     return sky;
 }
 
+#ifdef S6_GUESS
+// S6 without the rays (Lighting v1, 2026-10-20; [lighting] cloud_shade_ss, Global illumination not RAY TRACED): while our
+// clouds draw, Fox's ambient (built from Fox's weather sky map) is re-coloured to the sky under our clouds. Per pixel the
+// guess the ray-traced path uses beyond the rays' reach and in its holes, Rm = SkyLight(N) / FoxSky(N), so both GI modes light
+// the shade from the same sky. Written straight into the band's blurred targets (u0 B = (0, 0, 0, 1): no bounce, sky seen
+// 1; u1 R = (Rm, 1)), which the apply pass (voxel_ao_apply_ps.hlsl AMB_NF_MUL, mix 0) multiplies Fox's ambient by.
+// b12: g_rtP = (0, 1, 1, 0), g_rtP2 = (1, 0, 0, 1); t0 depth, t1 Fox's G-buffer normal, t8 the clouds' ambient, t9 Fox's sky
+// map, t11 the atmosphere state. UNVERIFIED-GPU (compiled; no offline runner for this pass).
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= uint2(g_size.xy)))
+    {
+        return;
+    }
+    float4 R = float4(1.0, 1.0, 1.0, 0.0);
+    int2 px = clamp(int2(id.xy) * 2 + 1, int2(0, 0), int2(g_size.zw) - 1);
+    if (g_depth.Load(int3(px, 0)) > 0.0)
+    {
+        float3 enc = g_normal.Load(int3(px, 0)).xyz;
+        float2 nxy = enc.xy * 2.0 - 1.0;
+        float nz = 2.0 * enc.z * enc.z - 1.0;
+        float kk = 1.0 - nz * nz;
+        float2 n2 = (kk * nxy) * rsqrt(max(dot(nxy, nxy) * kk, 1e-12));
+        float3 N = normalize(ToWorldDir(float3(n2, nz)));
+        float3 open = FoxSky(N);
+        if (dot(open, 1.0) > 1e-9)
+        {
+            R = float4(clamp(SkyLight(N) / max(open, 1e-9), 0.1, 10.0), 1.0);
+        }
+    }
+    g_outB[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
+    g_outR[id.xy] = all(R == R) ? R : float4(1.0, 1.0, 1.0, 0.0);
+}
+#endif
+
+#if !defined(RTGI_SKY_SH) && !defined(S6_GUESS)
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
@@ -307,3 +371,60 @@ void main(uint3 id : SV_DispatchThreadID)
         g_outPyr[id.xy] = all(pyr0 == pyr0) ? pyr0 : float4(0.0, 0.0, 0.0, 0.0);
     }
 }
+#endif
+
+#ifdef RTGI_SKY_SH
+// RTGI v2 (mgsvcs_rtgi2.h): this resolve's own sky light (SkyLight above: the model sky, S3, S6) projected on order-2 SH, so
+// the D3D12 light memory's relight lights its cells with the same sky as the shade (via rt_prep_cs.hlsl's extra row, a frame
+// later). 256 directions on a Fibonacci sphere; one group. u3: [0..8] rgb, [9].x = 1 valid.
+RWStructuredBuffer<float4> g_shOut : register(u3);
+groupshared float3 gs_sh[64][9];
+
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
+{
+    float3 acc[9];
+    [unroll]
+    for (int j = 0; j < 9; ++j)
+    {
+        acc[j] = 0.0;
+    }
+    const bool on = g_rtP.y > 0.5 || g_rtP.z > 0.5;
+    for (uint k = 0; k < 4; ++k)
+    {
+        float idx = gi * 4 + k + 0.5;
+        float z = 1.0 - idx * (2.0 / 256.0);
+        float r = sqrt(saturate(1.0 - z * z));
+        float ph = idx * 2.39996323;
+        float3 d = float3(r * cos(ph), z, r * sin(ph));
+        float3 E = on ? SkyLight(d) : 0.0;
+        E = all(E == E) && all(abs(E) < 1e5) ? max(E, 0.0) : 0.0;
+        float b[9] = { 0.282095, 0.488603 * d.y, 0.488603 * d.z, 0.488603 * d.x, 1.092548 * d.x * d.y, 1.092548 * d.y * d.z,
+            0.315392 * (3.0 * d.z * d.z - 1.0), 1.092548 * d.x * d.z, 0.546274 * (d.x * d.x - d.y * d.y) };
+        [unroll]
+        for (int j2 = 0; j2 < 9; ++j2)
+        {
+            acc[j2] += E * b[j2];
+        }
+    }
+    [unroll]
+    for (int j3 = 0; j3 < 9; ++j3)
+    {
+        gs_sh[gi][j3] = acc[j3];
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (gi < 9)
+    {
+        float3 t = 0.0;
+        for (uint q = 0; q < 64; ++q)
+        {
+            t += gs_sh[q][gi];
+        }
+        g_shOut[gi] = float4(t * (4.0 * 3.14159265 / 256.0), 0.0);
+    }
+    if (gi == 9)
+    {
+        g_shOut[9] = float4(on ? 1.0 : 0.0, 0.0, 0.0, 0.0);
+    }
+}
+#endif

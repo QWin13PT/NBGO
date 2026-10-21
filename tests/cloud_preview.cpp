@@ -284,7 +284,19 @@ int main(int argc, char** argv)
     Tex ldr = Tex2(W, H, DXGI_FORMAT_R8G8B8A8_UNORM);
     Tex amb = Structured(5, nullptr);
     ID3D11Buffer* atmoCb = Cb(96);
-    ID3D11Buffer* cloudCb = Cb(14 * 16);
+    ID3D11Buffer* cloudCb = Cb(15 * 16);
+    // argv[6] = 1: cloud scale v3 (cloud_common.hlsli CloudV3); argv[7] = region as the plugin (0 none, 1 Afghanistan, 2 Africa,
+    // 3 the sea): cover x, base +, type + (mgsvcs_clouds.h kRegion), with v3 the clear-weather base at the region's condensation
+    // level and the camera on the region's ground (from the game's log)
+    const int scale3 = argc > 6 ? atoi(argv[6]) : 0;
+    const int region = argc > 7 ? atoi(argv[7]) : 0;
+    const int scaleShader = argc > 8 ? atoi(argv[8]) : scale3;   // argv[8]: the shader's v3 switch alone (A/B of its parts)
+    const float scaleForce = argc > 9 ? (float)atof(argv[9]) : 0.0f;   // argv[9]: v3 weight override (1 everywhere, -1 nowhere)
+    static const float kRegion[4][3] = { { 1.0f, 0.0f, 0.0f }, { 0.6f, 600.0f, -0.05f }, { 1.35f, -200.0f, 0.05f },
+        { 1.1f, -400.0f, -0.05f } };
+    static const float kRegionLcl[4] = { 1600.0f, 2600.0f, 950.0f, 650.0f };
+    static const float kRegionGround[4] = { 0.0f, 350.0f, 50.0f, 0.0f };
+    const int rgi = region >= 0 && region < 4 ? region : 0;
     // our fog's haze on the clouds (g_cHaze): the game's defaults, clear haze 3e-5 / m x the weather's haze; argv[5] = 0 turns it off
     ID3D11Buffer* prevCb = Cb(16);
     D3D11_TEXTURE2D_DESC rd = {};
@@ -305,7 +317,23 @@ int main(int argc, char** argv)
         {
             continue;
         }
-        const Wx& wx = kWx[s.wx];
+        Wx wx = kWx[s.wx];
+        {
+            const float* rf = kRegion[rgi];
+            float x = (wx.cov - 0.7f) / 0.2f;
+            x = x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f : x);
+            const float deck = x * x * (3.0f - 2.0f * x);
+            wx.cov = wx.cov * rf[0] + (wx.cov - wx.cov * rf[0]) * deck;
+            wx.base += rf[1];
+            if (scale3 && s.wx == 0)   // the clear weather's fair-weather cumulus only (as the plugin)
+            {
+                wx.base = kRegionLcl[rgi];
+            }
+            wx.type += rf[2] * (1.0f - deck);
+        }
+        const float ground = kRegionGround[rgi];
+        float agl = wx.base - ground;
+        const float spacing = agl * 2.5f < 2500.0f ? 2500.0f : (agl * 2.5f > 7000.0f ? 7000.0f : agl * 2.5f);
         V3 sun = Dir(s.sunAz, s.sunEl);
         // atmosphere LUTs for this sun (state [0] = sun direction; passes 1..3 as the game runs them)
         float state[28 * 4] = {};
@@ -336,7 +364,7 @@ int main(int argc, char** argv)
         V3 u = Cross(f, r);
         float tx = tanf(30.0f * kPi / 180.0f), ty = tx * H / W;
         const bool hazeOn = argc > 5 ? atoi(argv[5]) != 0 : true;
-        float cc[14][4] = {
+        float cc[15][4] = {
             { wx.base, 9000.0f, 32000.0f, 9000.0f },              // base, top, weather tile, cirrus altitude
             { 0.0f, 0.0f, 0.0f, 0.0f },                           // wind offsets
             { 7000.0f, 500.0f, 0.55f, 0.08f },                    // base tile, detail tile, erosion, extinction
@@ -344,13 +372,14 @@ int main(int argc, char** argv)
             { 0.8f, -0.3f, 0.25f, 0.5f },                          // phase forward g, backward g, backward weight, octave factor
             { 0.8f, 1.0f, 1.0f, wx.haze },                        // ambient, powder, sun scale, haze
             { sun.x, sun.y, sun.z, evolveT },                     // w formation time (s)
-            { 0.0f, s.camH, 0.0f, 0.0f },
+            { 0.0f, ground + s.camH, 0.0f, 0.0f },
             { r.x * tx, r.y * tx, r.z * tx, formation > 0.5f ? wx.sheet : 0.0f },   // w mid-level sheet amount
             { u.x * ty, u.y * ty, u.z * ty, wx.sheetAlt },        // w its altitude (m)
             { f.x, f.y, f.z, formation },                         // w formation v2
             { (float)W, (float)H, 300.0f, 60000.0f },             // size, longest step (m), longest march
             { 0.0f, 0.0f, 0.0f, 0.0f },                           // game only (sample pattern, history)
             { hazeOn ? 3e-5f * wx.haze : 0.0f, hazeOn ? 1.0f : 0.0f, 0.0f, 50.0f },   // g_cHaze
+            { scaleShader ? 1.0f : 0.0f, spacing, scaleForce, 0.0f },                  // g_cScale (cloud scale v3)
         };
         g_ctx->UpdateSubresource(cloudCb, 0, nullptr, cc, 0, 0);
         g_ctx->CSSetConstantBuffers(4, 1, &cloudCb);
@@ -477,7 +506,7 @@ int main(int argc, char** argv)
                 V3 f2 = Dir(yaw, s.camPitch);
                 V3 r2 = Norm(Cross(Mk(0, 1, 0), f2));
                 V3 u2 = Cross(f2, r2);
-                V3 eye = Mk(0.0f, s.camH, 0.0f);
+                V3 eye = Mk(0.0f, ground + s.camH, 0.0f);
                 auto dot3 = [](V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
                 float sc[30][4] = {};
                 float r8[4] = { -r2.x, -r2.y, -r2.z, dot3(r2, eye) };
@@ -487,7 +516,7 @@ int main(int argc, char** argv)
                 float r21[4] = { -tx, ty, 0.0f, 0.0f };
                 memcpy(sc[8], r8, 16); memcpy(sc[9], r9, 16); memcpy(sc[10], r10, 16); memcpy(sc[20], r20, 16); memcpy(sc[21], r21, 16);
                 g_ctx->UpdateSubresource(sceneCb, 0, nullptr, sc, 0, 0);
-                float gc[14][4];
+                float gc[15][4];
                 memcpy(gc, cc, sizeof(gc));
                 gc[7][3] = (float)fr;
                 float v11[4] = { (float)cw, (float)ch, 300.0f, 60000.0f };

@@ -52,6 +52,8 @@ static void rt_stream_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, const fl
     UINT count, UINT instances, UINT start, INT base, UINT startInstance);
 static void rt_sun_bind(ID3D11DeviceContext* ctx);
 static void rt_radiance(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* albedo, ID3D11ShaderResourceView* diffuse);
+static ID3D11ShaderResourceView* rt_refl_resolve(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth,
+    ID3D11ShaderResourceView* normal, ID3D11Buffer* sceneCb);   // mgsvcs_rt.h: RT stage R1, the reflections for t23
 static void rt_sun_unbind(ID3D11DeviceContext* ctx);
 static void rt_lamp_bind(ID3D11DeviceContext* ctx);
 static void rt_lamp_unbind(ID3D11DeviceContext* ctx);
@@ -68,6 +70,7 @@ static ID3D11PixelShader* film_bind(ID3D11DeviceContext* ctx, ID3D11PixelShader*
 static void film_on_create_ps(ID3D11PixelShader* ps, uint64_t hash);
 static int clouds_wanted(void);   // atmosphere stage 5 (mgsvcs_clouds.h)
 static void clouds_on_create_ps(const void* bytes, SIZE_T size, ID3D11PixelShader* ps, uint64_t hash);
+static void backdrop_on_create_ps(ID3D11PixelShader* ps, uint64_t hash);   // mgsvcs_backdrop.h (Lighting v1)
 static int atmo_fog_wanted(void);
 static int atmo_fog_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth, ID3D11ShaderResourceView* foxFog,
     ID3D11Buffer* sceneCb, ID3D11SamplerState* linSmp);
@@ -2776,6 +2779,7 @@ static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
         {
             skydome_classify(self, bytecode, length, *out_shader);   // ADR-0030 extended: Fox's visible sky
             clouds_on_create_ps(bytecode, length, *out_shader, fnv1a64(bytecode, (size_t)length));   // its clouds and stars
+            backdrop_on_create_ps(*out_shader, fnv1a64(bytecode, (size_t)length));   // its far mountain backdrop
             film_on_create_ps(*out_shader, fnv1a64(bytecode, (size_t)length));   // ADR-0047: HUD / blit = grain point
         }
         if (!g_inCreateMagenta && vx_armed() && bytecode != NULL && length != 0 && out_shader != NULL &&
@@ -8734,6 +8738,109 @@ static int vg_ensure(ID3D11Device* dev)
 }
 
 // in4 = depth, normal, diffuse light, albedo. Writes base GI + voxel bounce into the raw GI slot (g_giUav[0]).
+// RT lamps hook (2026-10-20): the lamp memory (Fox's lamps of the last seconds, world space: voxel_lamps_cs.hlsl) for the ray
+// pass when the voxel GI (archived) does not run - its buffers made here if the voxel GI never made them, the same layout.
+// RTGI v2's light memory lights the cells no pixel shows with it ([lighting] rtgi2_lamps; offline, fire + lamp snapshot
+// 20261020_210912: 45 -> 81 % of the light placed, the truth's warm bounce), and the ray-traced lamp shadows read it.
+static int rtlamp_ensure(ID3D11Device* dev)
+{
+    if (g_ltBuf != NULL && g_lampBuf != NULL && g_lmParamCb != NULL)
+    {
+        return 1;
+    }
+    if (dev == NULL || g_ltBuf != NULL || g_lampBuf != NULL)
+    {
+        return 0;   // half made elsewhere: leave it to vg_ensure
+    }
+    D3D11_BUFFER_DESC bd = {};
+    D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+    D3D11_BUFFER_DESC cb = {};
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+    ud.Format = DXGI_FORMAT_R32_TYPELESS;
+    ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+    sd.Format = DXGI_FORMAT_R32_TYPELESS;
+    sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
+    sd.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
+    cb.ByteWidth = 16;
+    cb.Usage = D3D11_USAGE_DEFAULT;
+    cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    std::vector<char> zero(4 * 32 * 176, 0);
+    D3D11_SUBRESOURCE_DATA init = { zero.data(), 0, 0 };
+    bd.ByteWidth = 128 * 96;   // lamp memory (empty: colour 0 = a free slot)
+    ud.Buffer.NumElements = 128 * 24;
+    sd.BufferEx.NumElements = 128 * 24;
+    int ok = SUCCEEDED(dev->CreateBuffer(&bd, &init, &g_ltBuf)) && SUCCEEDED(dev->CreateUnorderedAccessView(g_ltBuf, &ud, &g_ltUav)) &&
+        SUCCEEDED(dev->CreateShaderResourceView(g_ltBuf, &sd, &g_ltSrv)) && SUCCEEDED(dev->CreateBuffer(&cb, NULL, &g_lmParamCb));
+    bd.ByteWidth = 4 * 32 * 176;   // four lamp lists
+    ud.Buffer.NumElements = 4 * 32 * 44;
+    sd.BufferEx.NumElements = 4 * 32 * 44;
+    ok = ok && SUCCEEDED(dev->CreateBuffer(&bd, &init, &g_lampBuf)) && SUCCEEDED(dev->CreateUnorderedAccessView(g_lampBuf, &ud, &g_lampUav)) &&
+        SUCCEEDED(dev->CreateShaderResourceView(g_lampBuf, &sd, &g_lampSrv));
+    if (g_vxStartTick == 0)
+    {
+        g_vxStartTick = GetTickCount();
+    }
+    log_core(ok ? "mgsvcs_core: lamp memory for the rays made (no voxel GI)" : "mgsvcs_core: lamp memory for the rays: buffer creation failed");
+    return ok;
+}
+
+// The lamp memory merge alone (vg_run's step 1b): this frame's lamps into the table. No voxel density: the shadow target stays
+// at the lamp (VgFreeLightPos finds nothing to lift it out of).
+static void rtlamp_merge(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb)
+{
+    ID3D11ComputeShader* oldCs = NULL;
+    ID3D11ClassInstance* oldInst[16];
+    UINT oldInstN = 16;
+    ID3D11Buffer* oldCb[2] = { NULL, NULL };   // b2, b12
+    ID3D11ShaderResourceView* oldSrv[10] = {};
+    ID3D11UnorderedAccessView* oldUav = NULL;
+    ID3D11SamplerState* oldSmp = NULL;
+    ctx->CSGetShader(&oldCs, oldInst, &oldInstN);
+    ctx->CSGetConstantBuffers(2, 1, &oldCb[0]);
+    ctx->CSGetConstantBuffers(12, 1, &oldCb[1]);
+    ctx->CSGetShaderResources(0, 10, oldSrv);
+    ctx->CSGetUnorderedAccessViews(0, 1, &oldUav);
+    ctx->CSGetSamplers(0, 1, &oldSmp);
+    float lm[4] = { (float)(GetTickCount() - g_vxStartTick) * 0.001f, g_lampMemSec, 0.0f, 0.0f };
+    ctx->UpdateSubresource(g_lmParamCb, 0, NULL, lm, 0, 0);
+    ID3D11ShaderResourceView* srv[10] = {};
+    srv[7] = g_lampSrv;
+    ID3D11ShaderResourceView* nullSrv[10] = {};
+    ID3D11UnorderedAccessView* nullUav = NULL;
+    ctx->CSSetConstantBuffers(2, 1, &sceneCb);
+    ctx->CSSetConstantBuffers(12, 1, &g_lmParamCb);
+    ctx->CSSetShaderResources(0, 10, srv);
+    ctx->CSSetSamplers(0, 1, &g_aoSmp);
+    ctx->CSSetShader(g_vlampCs, NULL, 0);
+    ctx->CSSetUnorderedAccessViews(0, 1, &g_ltUav, NULL);
+    ctx->Dispatch(1, 1, 1);
+    ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
+    ctx->CSSetShaderResources(0, 10, nullSrv);
+    ctx->CSSetShader(oldCs, oldInstN > 0 ? oldInst : NULL, oldInstN);
+    ctx->CSSetConstantBuffers(2, 1, &oldCb[0]);
+    ctx->CSSetConstantBuffers(12, 1, &oldCb[1]);
+    ctx->CSSetShaderResources(0, 10, oldSrv);
+    ctx->CSSetUnorderedAccessViews(0, 1, &oldUav, NULL);
+    ctx->CSSetSamplers(0, 1, &oldSmp);
+    gi_release((IUnknown**)&oldCs);
+    for (UINT i = 0; i < oldInstN && i < 16; ++i)
+    {
+        gi_release((IUnknown**)&oldInst[i]);
+    }
+    gi_release((IUnknown**)&oldCb[0]);
+    gi_release((IUnknown**)&oldCb[1]);
+    for (int i = 0; i < 10; ++i)
+    {
+        gi_release((IUnknown**)&oldSrv[i]);
+    }
+    gi_release((IUnknown**)&oldUav);
+    gi_release((IUnknown**)&oldSmp);
+}
+
 static void vg_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* const in4[4], ID3D11Buffer* sceneCb)
 {
     ID3D11ComputeShader* oldCs = NULL;
@@ -9002,7 +9109,8 @@ static void lamp_capture(ID3D11DeviceContext* ctx)
     ID3D11Buffer* cb = NULL;
     D3D11_BUFFER_DESC bd = {};
     int type;
-    if (!g_vxLive || !g_vxGiLive || !g_vxLightLive || g_lampBuf == NULL || t_lastPsCtx != ctx || t_lastPs == NULL)
+    // (g_rtWantsLamps: RT lamps hook, 2026-10-20 - the ray pass's lamp memory without the voxel GI)
+    if (!((g_vxLive && g_vxGiLive && g_vxLightLive) || g_rtWantsLamps) || g_lampBuf == NULL || t_lastPsCtx != ctx || t_lastPs == NULL)
     {
         return;
     }
@@ -9371,6 +9479,10 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         int shaftRun = !fogOn && g_shaftLive && !g_shaftFailed && g_shaftCs != NULL && g_shaftSrv != NULL && g_sunLightCopied &&
             g_sunShadowSrv != NULL && g_sunShadowSmp != NULL && g_sunLightCopy != NULL;
         combine_shaft_params(params, shaftRun);
+        // Lighting v1 (mgsvcs_backdrop.h): the sunbeams' haze dims what lies behind it, lerp(1, exp(-density x z), extinction);
+        // at the far backdrop (~4 km, Fox's far plane) that is this factor
+        g_backdropShaftDim = shaftRun ? 1.0f - g_shaftExtinction * (1.0f - expf(-g_shaftDensity * 4000.0f)) : 1.0f;
+        InterlockedIncrement(&g_backdropCombineSeq);
         if (fogOn)
         {
             params[24] = 1.0f;               // the combine reads t22
@@ -9395,6 +9507,13 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         in4[2] = combine[1];       // diffuse light
         in4[3] = combine[0];       // albedo
         rt_radiance(ctx, combine[0], combine[1]);   // ADR-0042: light leaving each visible surface, for the ray bounce
+        // RT stage R1: the ray-traced reflections into t23 (ahead of the voxel reflections)
+        ID3D11ShaderResourceView* rtRefl = rt_refl_resolve(ctx, combine[3], g_giNormalSrv, sceneCb);
+        if (rtRefl != NULL)
+        {
+            params[15] = 1.0f;   // combine: add the reflection change (t23)
+            ctx->UpdateSubresource(g_giParamsCb, 0, NULL, params, 0, 0);
+        }
         if (giRun)
         {
             ProfQuery pq;
@@ -9456,6 +9575,10 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
                 g_vgRanLogged = 1;
                 log_core("mgsvcs_core: RTGI ran at the lighting combine (first frame)");
             }
+        }
+        else if (g_rtWantsLamps && g_vlampCs != NULL && rtlamp_ensure(dev))
+        {
+            rtlamp_merge(ctx, sceneCb);   // RT lamps hook (2026-10-20): the lamp memory for the ray pass, without the voxel GI
         }
         if (g_vxLive && !g_vxFailed && g_vxDebugCs != NULL && vx_ensure(dev))
         {
@@ -9533,7 +9656,7 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         ctx->PSGetShaderResources(kShaftPsSlot, 1, &oldShaft);
         ctx->PSSetShaderResources(kShaftPsSlot, 1, (fogOn && g_atmoFogSrvPub != NULL) ? &g_atmoFogSrvPub : &g_shaftSrv);
         ID3D11ShaderResourceView* oldRefl = NULL;
-        ID3D11ShaderResourceView* reflSrv = reflBound ? g_vrfSrv : NULL;
+        ID3D11ShaderResourceView* reflSrv = rtRefl != NULL ? rtRefl : (reflBound ? g_vrfSrv : NULL);
         ctx->PSGetShaderResources(23, 1, &oldRefl);
         ctx->PSSetShaderResources(23, 1, &reflSrv);
         ctx->PSSetConstantBuffers(12, 1, &g_giParamsCb);
@@ -9642,6 +9765,7 @@ static int ll_readable(const void* p, size_t n);
 static ID3D11ShaderResourceView* water_atmo_trans_srv(void) { return atmo_sky_for_light() ? g_atmoLutSrv[0] : NULL; }
 static const int g_waterAtmoTransReg = (g_waterAtmoTransFn = water_atmo_trans_srv, 0);
 #include "mgsvcs_clouds.h"  // atmosphere stage 5: volumetric clouds at Fox's sky draw
+#include "mgsvcs_backdrop.h"   // Lighting v1: Fox's far mountain backdrop takes the land's eye adaptation
 #include "mgsvcs_cloudlight.h"   // ADR-0044 B2: the volumetric clouds in the lighting (cloud shadow map for the sun pass)
 #include "mgsvcs_film.h"   // ADR-0047 film print ("80s movie filter") at Fox's grade
 // photo mode filter "80s MOVIE" switches the film print (mgsvcs_photo.h forward-declares these)
@@ -9714,6 +9838,10 @@ static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UI
     }
     lamp_capture(self);
     if (clouds_draw(self, cs_issue_draw, reinterpret_cast<void*>(orig), count, start, 0))
+    {
+        return;
+    }
+    if (backdrop_draw(self, cs_issue_draw, reinterpret_cast<void*>(orig), count, start, 0))
     {
         return;
     }
@@ -10350,13 +10478,125 @@ static void rt_only_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buff
         rs->GetDesc(&rd);
     }
     ctx->GSGetShader(&oldGs, NULL, NULL);
-    const int kind = vx_vs_dynamic(t_lastVs) ? 3 : (rd.CullMode == D3D11_CULL_NONE ? 2 : 1);
+    const int kind = vx_vs_dynamic(t_lastVs) ? 3 :   // 4: Fox's terrain (flag 1.25: the relief lift's only lids, 2026-10-20)
+        (ground_terrain_kind((ID3D11VertexShader*)t_lastVs) == 1 ? 4 : (rd.CullMode == D3D11_CULL_NONE ? 2 : 1));
     ctx->VSSetConstantBuffers(2, 1, &cam->scene);
     rt_stream_draw(ctx, dev, cam->E, kind, issue, instanced, count, instances, start, base, startInstance);
     ctx->VSSetConstantBuffers(2, 1, &foxVsCb);
     ctx->GSSetShader(oldGs, NULL, 0);
     gi_release((IUnknown**)&oldGs);
     gi_release((IUnknown**)&rs);
+}
+
+// RT capture census (2026-10-20, log only): for one frame every ~600 ray passes, the G-buffer draws the ray capture skips (a VS
+// that is not a registered static VS, or Fox's own tessellation) with their triangles, VS hash and whether the ground code knows
+// the VS as terrain - to find what draws the very far terrain (human 2026-10-20: "the very far terrain still doesn't cast any
+// shadows"). Log line "RT capture skipped".
+static volatile LONG g_rtSkipProbe = 0;
+struct RtSkipRow
+{
+    uint64_t vs;
+    UINT tris;
+    UINT draws;
+    int terrain;
+    int tess;
+};
+static RtSkipRow g_rtSkipRows[16] = {};
+static SRWLOCK g_rtSkipLock = SRWLOCK_INIT;
+
+static void rt_skip_note(ID3D11DeviceContext* ctx, UINT count, UINT instances, int instanced, int tess)
+{
+    ID3D11RenderTargetView* rtv[8] = {};
+    ID3D11DepthStencilView* dsv = NULL;
+    ctx->OMGetRenderTargets(8, rtv, &dsv);
+    int nrt = 0;
+    for (int i = 0; i < 8; ++i)
+    {
+        nrt += rtv[i] != NULL;
+        gi_release((IUnknown**)&rtv[i]);
+    }
+    const int gbuffer = nrt >= 3 && dsv != NULL;
+    gi_release((IUnknown**)&dsv);
+    if (!gbuffer)
+    {
+        return;
+    }
+    uint64_t h = 0;
+    AcquireSRWLockShared(&g_classLock);
+    if (g_vsHash != NULL)
+    {
+        std::unordered_map<void*, uint64_t>::const_iterator it = g_vsHash->find(t_lastVs);
+        if (it != g_vsHash->end())
+        {
+            h = it->second;
+        }
+    }
+    ReleaseSRWLockShared(&g_classLock);
+    const UINT tris = count / 3 * (instanced ? (instances < 1 ? 1 : instances) : 1);
+    const int terrain = ground_terrain_kind((ID3D11VertexShader*)t_lastVs);
+    AcquireSRWLockExclusive(&g_rtSkipLock);
+    int slot = -1;
+    for (int i = 0; i < 16; ++i)
+    {
+        if (g_rtSkipRows[i].draws > 0 && g_rtSkipRows[i].vs == h && g_rtSkipRows[i].tess == tess)
+        {
+            slot = i;
+            break;
+        }
+        if (slot < 0 && g_rtSkipRows[i].draws == 0)
+        {
+            slot = i;
+        }
+    }
+    if (slot >= 0)
+    {
+        g_rtSkipRows[slot].vs = h;
+        g_rtSkipRows[slot].tris += tris;
+        g_rtSkipRows[slot].draws += 1;
+        g_rtSkipRows[slot].terrain = terrain;
+        g_rtSkipRows[slot].tess = tess;
+    }
+    ReleaseSRWLockExclusive(&g_rtSkipLock);
+}
+
+// rt_kick: the sampled frame's skipped draws, largest first (4), then the table is emptied
+static void rt_skip_report(void)
+{
+    RtSkipRow rows[16];
+    AcquireSRWLockExclusive(&g_rtSkipLock);
+    memcpy(rows, g_rtSkipRows, sizeof(rows));
+    memset(g_rtSkipRows, 0, sizeof(g_rtSkipRows));
+    ReleaseSRWLockExclusive(&g_rtSkipLock);
+    UINT total = 0;
+    UINT draws = 0;
+    for (int i = 0; i < 16; ++i)
+    {
+        total += rows[i].tris;
+        draws += rows[i].draws;
+    }
+    char line[600];
+    int n = _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: RT capture skipped (one frame): %u G-buffer draws, %uk triangles",
+        draws, total / 1000);
+    for (int k = 0; k < 4 && n > 0; ++k)
+    {
+        int best = -1;
+        for (int i = 0; i < 16; ++i)
+        {
+            if (rows[i].draws > 0 && (best < 0 || rows[i].tris > rows[best].tris))
+            {
+                best = i;
+            }
+        }
+        if (best < 0)
+        {
+            break;
+        }
+        int m = _snprintf_s(line + n, sizeof(line) - n, _TRUNCATE, " | VS %016llx: %u draws, %uk tris%s%s", (unsigned long long)rows[best].vs,
+            rows[best].draws, rows[best].tris / 1000, rows[best].terrain ? " (terrain)" : "", rows[best].tess ? " (Fox tessellation)" : "");
+        n = m > 0 ? n + m : -1;
+        rows[best].draws = 0;
+    }
+    log_core(line);
 }
 
 // Called after Fox's own DrawIndexed(Instanced). Cheap early outs first; the rest only for meshes of the G-buffer pass.
@@ -10370,6 +10610,10 @@ static void vx_after_draw(ID3D11DeviceContext* ctx, UINT count, UINT instances, 
     int nrt = 0;
     const int vxOn = g_vxLive && !g_vxFailed;
     const int rtTris = g_rtLive && !g_rtFailed;   // ADR-0044 B1: the ray triangles do not need the voxel world
+    if (rtTris && g_rtSkipProbe && t_lastVsCtx == ctx && t_lastVs != NULL && !vx_is_static_vs(t_lastVs))
+    {
+        rt_skip_note(ctx, count, instances, instanced, 0);   // RT capture census (log only)
+    }
     if (!(vxOn || rtTris) || issue == NULL || g_origPSSet == NULL || t_lastVsCtx != ctx || t_lastVs == NULL ||
         t_lastPsCtx != ctx || t_lastPs == NULL || !vx_is_static_vs(t_lastVs))
     {
@@ -10390,6 +10634,10 @@ static void vx_after_draw(ID3D11DeviceContext* ctx, UINT count, UINT instances, 
         if (cam == NULL && rtTris && hs == NULL && dev != NULL)
         {
             rt_only_draw(ctx, dev, oldVsCb, count, instances, start, base, startInstance, issue, instanced);
+        }
+        else if (rtTris && hs != NULL && g_rtSkipProbe)
+        {
+            rt_skip_note(ctx, count, instances, instanced, 1);   // RT capture census: Fox's own tessellated draws are not captured
         }
         ID3D11GeometryShader* gs = (cam != NULL && hs == NULL) ? vx_get_gs(dev, t_lastVs) : NULL;
         if (cam != NULL && hs == NULL && gs == NULL)
@@ -10461,7 +10709,8 @@ static void vx_after_draw(ID3D11DeviceContext* ctx, UINT count, UINT instances, 
                     {
                         oldRs->GetDesc(&rd);
                     }
-                    const int kind = vx_vs_dynamic(t_lastVs) ? 3 : (rd.CullMode == D3D11_CULL_NONE ? 2 : 1);
+                    const int kind = vx_vs_dynamic(t_lastVs) ? 3 :   // 4: Fox's terrain (flag 1.25: the relief lift's only lids, 2026-10-20)
+        (ground_terrain_kind((ID3D11VertexShader*)t_lastVs) == 1 ? 4 : (rd.CullMode == D3D11_CULL_NONE ? 2 : 1));
                     rt_stream_draw(ctx, dev, cam->E, kind, issue, instanced, count, instances, start, base, startInstance);
                 }
             }
@@ -10569,6 +10818,9 @@ static ID3D11ComputeShader* g_nfCs = NULL;        // voxel_nf_cs.hlsl
 static ID3D11ComputeShader* g_nfBlurCs = NULL;    // voxel_nf_blur_cs.hlsl
 static ID3D11ComputeShader* g_rtFillBlurCs = NULL;   // voxel_nf_blur_cs.hlsl FILL_HOLES: the ray-traced GI on its own (ADR-0044 B1)
 static ID3D11ComputeShader* g_rtFillPyrCs = NULL;    // + FILL_PYRAMID: holes from the nearest rays ([lighting] rt_fill_nearest)
+static ID3D11ComputeShader* g_rtFillSurfCs = NULL;   // + FILL_SURFACE: from the same surface first ([lighting] rt_fill_surface)
+static ID3D11ComputeShader* g_s6GuessCs = NULL;      // rt_resolve_cs.hlsl S6_GUESS: S6 without the rays ([lighting] cloud_shade_ss)
+static ID3D11Buffer* g_s6GuessCb = NULL;            // its b12 (the resolve's 12 floats)
 static ID3D11PixelShader* g_ambNfMulPs = NULL;    // voxel_ao_apply_ps.hlsl AMB_NF_MUL
 static ID3D11PixelShader* g_ambNfAddPs = NULL;    // voxel_ao_apply_ps.hlsl AMB_NF_ADD
 static ID3D11BlendState* g_ambAddBlend = NULL;
@@ -10682,6 +10934,10 @@ static int amb_prepare(ID3D11Device* dev)
             g_rtFillBlurCs = gi_compile_cs(dev, "voxel_nf_blur_cs.hlsl", fill);
             const D3D_SHADER_MACRO fillPyr[3] = { { "FILL_HOLES", "1" }, { "FILL_PYRAMID", "1" }, { NULL, NULL } };
             g_rtFillPyrCs = gi_compile_cs(dev, "voxel_nf_blur_cs.hlsl", fillPyr);
+            const D3D_SHADER_MACRO fillSurf[4] = { { "FILL_HOLES", "1" }, { "FILL_PYRAMID", "1" }, { "FILL_SURFACE", "1" }, { NULL, NULL } };
+            g_rtFillSurfCs = gi_compile_cs(dev, "voxel_nf_blur_cs.hlsl", fillSurf);
+            const D3D_SHADER_MACRO s6g[2] = { { "S6_GUESS", "1" }, { NULL, NULL } };
+            g_s6GuessCs = gi_compile_cs(dev, "rt_resolve_cs.hlsl", s6g);
         }
         g_inCreateMagenta = 1;
         if (mb != NULL && g_origCreatePs != NULL)
@@ -10769,6 +11025,12 @@ static int nf_ensure(ID3D11Device* dev, UINT w, UINT h)
         cbNf.ByteWidth = 48;   // + g_nf3 (model sky switch)
         // the apply buffer: g_cam + g_nfa + g_lift (ADR-0044 A2 step 3, the deliberate interior lift)
         ok = SUCCEEDED(dev->CreateBuffer(&cbNf, NULL, &g_nfParamCb)) && SUCCEEDED(dev->CreateBuffer(&cbNf, NULL, &g_nfApplyCb));
+        D3D11_BUFFER_DESC cbS6 = cb;
+        cbS6.ByteWidth = 64;   // the resolve's b12 (+ g_rtP3)
+        if (ok && FAILED(dev->CreateBuffer(&cbS6, NULL, &g_s6GuessCb)))
+        {
+            g_s6GuessCb = NULL;   // S6 without the rays stays off; the band is fine
+        }
     }
     if (!ok)
     {
@@ -11116,6 +11378,7 @@ static void amb_after_draw(ID3D11DeviceContext* ctx)
         const int rtOnly = !nf && rtWork && normal != NULL && !g_nfFailed && g_rtFillBlurCs != NULL &&
             nf_ensure(dev, (fw + 1) / 2, (fh + 1) / 2);
         int rtApplied = 0;
+        int s6Applied = 0;   // S6 without the rays: the band's targets hold Fox's ambient re-coloured, no ray light
         ProfQuery apq;
         int apr = prof_begin(ctx, PROF_VXAO, &apq);
         // --- compute: density volume, rays, blur ---
@@ -11174,6 +11437,11 @@ static void amb_after_draw(ID3D11DeviceContext* ctx)
             GetTickCount() - g_skyCapTick < 500) ? g_skyMapSrv : NULL, g_aoSmp) && atmo_sky_for_light();
         ctx->CSSetConstantBuffers(2, 1, &scene);
         rt_prep(ctx, depth, normal, fw, fh);   // ADR-0042 1b: ray test pixel inputs (b2 = scene bound above)
+        // S6 without the rays (Lighting v1, [lighting] cloud_shade_ss): Global illumination not RAY TRACED, our clouds drawing
+        const int s6g = !nf && !rtOnly && !ao && normal != NULL && g_cloudShade && g_cloudShadeSs && atmoSky &&
+            clouds_drawing() && g_atmo.day > 0.0f && g_s6GuessCs != NULL && g_s6GuessCb != NULL && g_cloudAmbShared != NULL &&
+            g_atmoStateSrv != NULL && g_skyMapSrv != NULL && g_skyObjCopy != NULL && GetTickCount() - g_skyCapTick < 500 &&
+            nf_ensure(dev, hw, hh);
         if (nf)
         {
             // near-field traced ambient (voxel_nf_cs.hlsl) + its blur; replaces the AO rays
@@ -11278,7 +11546,9 @@ static void amb_after_draw(ID3D11DeviceContext* ctx)
                 ctx->CSSetConstantBuffers(13, 1, &g_aoSizeCb);
                 ctx->CSSetShaderResources(0, 6, srv);
                 ctx->CSSetSamplers(0, 1, &g_aoSmp);
-                ctx->CSSetShader(pyr != NULL ? g_rtFillPyrCs : g_rtFillBlurCs, NULL, 0);
+                ID3D11ComputeShader* fillCs = pyr == NULL ? g_rtFillBlurCs :
+                    (g_rtFillSurface && g_rtFillSurfCs != NULL ? g_rtFillSurfCs : g_rtFillPyrCs);   // RTGI v2 trail fix
+                ctx->CSSetShader(fillCs, NULL, 0);
                 ctx->CSSetUnorderedAccessViews(0, 2, &g_nfUav[2], NULL);
                 ctx->Dispatch((hw + 7) / 8, (hh + 7) / 8, 1);
                 ctx->CSSetUnorderedAccessViews(0, 2, nullUav2, NULL);
@@ -11294,6 +11564,55 @@ static void amb_after_draw(ID3D11DeviceContext* ctx)
                 gi_release((IUnknown**)&oldHi[i]);
             }
             gi_release((IUnknown**)&oldUav2);
+        }
+        else if (s6g)
+        {
+            // S6 without the rays: Fox's ambient re-coloured to the sky under our clouds (rt_resolve_cs.hlsl S6_GUESS), written
+            // straight into the band's blurred targets; the apply pass below multiplies Fox's ambient by it (mix 0)
+            ID3D11Buffer* oldCb10 = NULL;
+            ID3D11ShaderResourceView* oldT8[4] = { NULL, NULL, NULL, NULL };   // t8..t11
+            ID3D11UnorderedAccessView* oldUav2 = NULL;                        // u1 (the caller saves u0 only)
+            ID3D11UnorderedAccessView* nullUav2[2] = { NULL, NULL };
+            ctx->CSGetConstantBuffers(10, 1, &oldCb10);
+            ctx->CSGetShaderResources(8, 4, oldT8);
+            ctx->CSGetUnorderedAccessViews(1, 1, &oldUav2);
+            // b12 as the resolve's: P = (reach 0, sky map valid, model sky, takeover 0), P2 = (stand-alone, no hand-back, no
+            // fill pyramid, S6)
+            // (P3.x: Fox's day factor, S3 at night; this pass only runs by day)
+            const float gc[16] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f,
+                g_rtNightSky ? (g_atmo.day > 1.0f ? 1.0f : g_atmo.day) : 1.0f, g_cloudShadeLevel ? 1.0f : 0.0f, 0.0f, 0.0f };
+            ctx->UpdateSubresource(g_s6GuessCb, 0, NULL, gc, 0, 0);
+            ID3D11ShaderResourceView* t8[4] = { g_cloudAmbShared, g_skyMapSrv, NULL, g_atmoStateSrv };
+            srv[0] = depth;
+            srv[1] = normal;
+            srv[2] = NULL;
+            srv[3] = NULL;
+            srv[4] = NULL;
+            srv[5] = NULL;
+            ctx->CSSetConstantBuffers(2, 1, &scene);
+            ctx->CSSetConstantBuffers(10, 1, &g_skyObjCopy);
+            ctx->CSSetConstantBuffers(12, 1, &g_s6GuessCb);
+            ctx->CSSetConstantBuffers(13, 1, &g_aoSizeCb);
+            ctx->CSSetShaderResources(0, 6, srv);
+            ctx->CSSetShaderResources(8, 4, t8);
+            ctx->CSSetSamplers(0, 1, &g_aoSmp);
+            ctx->CSSetShader(g_s6GuessCs, NULL, 0);
+            ctx->CSSetUnorderedAccessViews(0, 2, &g_nfUav[2], NULL);
+            ctx->Dispatch((hw + 7) / 8, (hh + 7) / 8, 1);
+            ctx->CSSetUnorderedAccessViews(0, 2, nullUav2, NULL);
+            ctx->CSSetShaderResources(0, 6, nullSrv);
+            ctx->CSSetShaderResources(8, 4, oldT8);
+            ctx->CSSetUnorderedAccessViews(1, 1, &oldUav2, NULL);
+            ctx->CSSetConstantBuffers(10, 1, &oldCb10);
+            gi_release((IUnknown**)&oldCb10);
+            for (int i = 0; i < 4; ++i)
+            {
+                gi_release((IUnknown**)&oldT8[i]);
+            }
+            gi_release((IUnknown**)&oldUav2);
+            rtApplied = 1;
+            s6Applied = 1;
+            g_s6GuessTick = GetTickCount();
         }
         else if (ao)
         {
@@ -11394,14 +11713,14 @@ static void amb_after_draw(ID3D11DeviceContext* ctx)
             {
                 // the stand-alone ray result is a ratio on Fox's ambient (mix 0, full strength); ADR-0044 A2 step 3: the
                 // deliberate interior lift only there (rays on their own), undone again for the bounce (rt_amb_cap phase 1)
-                int lift = g_lmInteriorLift && !nf && GetTickCount() - g_rtResolveTick < 500;
+                int lift = g_lmInteriorLift && !nf && !s6Applied && GetTickCount() - g_rtResolveTick < 500;
                 g_lmLiftNow = lift;
                 float na[12] = { r[86], r[87], 0.7f, 0.0f, nf ? g_nfMix : 0.0f, nf ? g_vxAoStrength : 1.0f, 0.0f, 0.0f,
                     lift ? g_lmLiftMax : 0.0f, g_lmLiftKnee, g_lmLiftPower, 0.0f };
                 ctx->UpdateSubresource(g_nfApplyCb, 0, NULL, na, 0, 0);
                 newCb12 = g_nfApplyCb;
             }
-            if (nfApply)
+            if (nfApply && !s6Applied)
             {
                 rt_amb_cap(ctx, 0);   // ADR-0044 B1: Fox's ambient before our change (the ray bounce reads the light without it)
             }
@@ -11540,6 +11859,10 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
     }
     lamp_capture(self);
     if (clouds_draw(self, cs_issue_draw_indexed, reinterpret_cast<void*>(orig), count, start, base))
+    {
+        return;
+    }
+    if (backdrop_draw(self, cs_issue_draw_indexed, reinterpret_cast<void*>(orig), count, start, base))
     {
         return;
     }

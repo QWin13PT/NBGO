@@ -58,7 +58,8 @@ cbuffer cMgsvcsSun : register(b12)
 cbuffer cMgsvcsRtSun : register(b13)
 {
     float4 g_rtSunE;      // xyz origin of the ray result's positions (world - E), w = 1 when valid
-    float4 g_rtSunP;      // x = 1 ray sun shadows on, y,z half-res size of the ray result
+    float4 g_rtSunP;      // x = 1 ray sun shadows on, y,z half-res size of the ray result, w = 1 R2a: far shadows only (the
+                          // near copy fades from its maps to the rays where Fox fades to lit; the distant copy takes the rays)
 };
 
 SamplerState g_samplerPoint_Wrap : register(s8);
@@ -85,6 +86,47 @@ Texture2D<float> g_cloudShadow : register(t16);   // ADR-0044 B2 (atmo_cloudshad
 // Fox's cascade pick for a view-space position (shadow_pos = cascade 0 clip position). Returns the cascade
 // level (0..3) in .x, the cascade-local clip xy in .yz and the comparison depth in .w. Instruction for
 // instruction from the disassembly (CalcCascadeShadowUVWithCascadeBlend).
+// The ray pass's sun visibility here (rt_vis_cs.hlsl output y high half; ADR-0042 / R2a). The result is a few frames old: only
+// stored points that are still this pixel's surface (a few cm) are averaged over the 3 x 3 half-res neighbourhood. False when
+// none (moving things, newly seen surfaces, not traced: nearer than the rays' start, facing away): the caller keeps its own.
+bool RaySunVis(float3 viewPos, float2 pxy, out float vis)
+{
+    vis = 1.0;
+    float3 pw = float3(dot(g_scene[8].xyz, viewPos), dot(g_scene[9].xyz, viewPos), dot(g_scene[10].xyz, viewPos)) +
+        (float3(g_scene[8].w, g_scene[9].w, g_scene[10].w) - g_rtSunE.xyz);
+    float dist = length(viewPos);
+    float tol = 0.05 + 0.004 * dist;
+    int2 q0 = int2(pxy * 0.5);
+    int2 qmax = int2(g_rtSunP.yz) - 1;
+    float sum = 0.0;
+    float wsum = 0.0;
+    [unroll]
+    for (int oy = -1; oy <= 1; ++oy)
+    {
+        [unroll]
+        for (int ox = -1; ox <= 1; ++ox)
+        {
+            int2 q = clamp(q0 + int2(ox, oy), int2(0, 0), qmax);
+            float4 P = g_rtPos.Load(int3(q, 0));
+            if (P.w > 0.0 && length(P.xyz - pw) < tol)
+            {
+                float sv = f16tof32(g_rtOut.Load(int3(q, 0)).y >> 16);
+                if (sv >= 0.0)
+                {
+                    sum += sv;
+                    wsum += 1.0;
+                }
+            }
+        }
+    }
+    if (wsum > 0.0)
+    {
+        vis = sum / wsum;
+        return true;
+    }
+    return false;
+}
+
 float4 PickCascade(float3 shadowPos, float2 pxy, float res)
 {
     float uvArea = 1.0 - 8.0 / res;
@@ -215,6 +257,15 @@ Output main(float4 position : SV_Position, float4 clipPos : TEXCOORD0, float4 sa
 
 #if MGSVCS_SUN_DISTANT
     float outShadow = 1.0;   // Fox's distant pass: shadow fixed at 1
+    // R2a (and the archived ray sun shadows): past the cascades the rays' visibility
+    if (g_rtSunP.x > 0.5 && g_rtSunE.w > 0.5)
+    {
+        float rv;
+        if (RaySunVis(viewPos, pxy, rv))
+        {
+            outShadow = rv;
+        }
+    }
 #else
     // ---- shadow ----
     // Distance fade first (it only needs the view position): where it reaches 1 the shadow term drops out of
@@ -254,44 +305,27 @@ Output main(float4 position : SV_Position, float4 clipPos : TEXCOORD0, float4 sa
     }
 
     float outShadow = shadow + (1.0 - shadow) * range;
+    // R2a (RT stage, 2026-10-20, [lighting] rt_sun_far): where Fox fades its maps out (range 0 -> 1, the last cascade's
+    // sphere), it fades to the rays' visibility instead of to lit, so the far shadows continue the near ones (one source each)
+    if (g_rtSunP.x > 0.5 && g_rtSunP.w > 0.5 && g_rtSunE.w > 0.5 && range > 0.0)
+    {
+        float rv;
+        if (RaySunVis(viewPos, pxy, rv))
+        {
+            outShadow = shadow + (rv - shadow) * range;
+        }
+    }
     outShadow = saturate(outShadow - g_light[6].w);
 
-    // ---- ray-traced sun shadow (ADR-0042): static one-sided geometry (buildings, rocks, terrain) traced toward the sun, at any
-    // distance. The darker of the two wins: the shadow maps keep leaves, grass, characters and off-screen casters; the rays add
-    // what the maps miss (beyond their range, and contact detail). The ray result is a few frames old: only stored points that
-    // are still this pixel's surface (a few cm) are averaged over the 3x3 half-res neighbourhood; none = shadow maps only.
-    if (g_rtSunP.x > 0.5 && g_rtSunE.w > 0.5)
+    // ---- ray-traced sun shadow (ADR-0042): archived mode (g_rtSunP.w = 0, the developer switch): static one-sided geometry
+    // traced toward the sun at any distance, the darker of the two wins (the maps keep leaves, grass, characters and off-screen
+    // casters). R2a (g_rtSunP.w = 1) is above: no stacking, the rays only where the maps end.
+    if (g_rtSunP.x > 0.5 && g_rtSunP.w < 0.5 && g_rtSunE.w > 0.5)
     {
-        float3 pw = float3(dot(g_scene[8].xyz, viewPos), dot(g_scene[9].xyz, viewPos), dot(g_scene[10].xyz, viewPos)) +
-            (float3(g_scene[8].w, g_scene[9].w, g_scene[10].w) - g_rtSunE.xyz);
-        float dist = length(viewPos);
-        float tol = 0.05 + 0.004 * dist;
-        int2 q0 = int2(pxy * 0.5);
-        int2 qmax = int2(g_rtSunP.yz) - 1;
-        float sum = 0.0;
-        float wsum = 0.0;
-        [unroll]
-        for (int oy = -1; oy <= 1; ++oy)
+        float rv;
+        if (RaySunVis(viewPos, pxy, rv))
         {
-            [unroll]
-            for (int ox = -1; ox <= 1; ++ox)
-            {
-                int2 q = clamp(q0 + int2(ox, oy), int2(0, 0), qmax);
-                float4 P = g_rtPos.Load(int3(q, 0));
-                if (P.w > 0.0 && length(P.xyz - pw) < tol)
-                {
-                    float sv = f16tof32(g_rtOut.Load(int3(q, 0)).y >> 16);
-                    if (sv >= 0.0)
-                    {
-                        sum += sv;
-                        wsum += 1.0;
-                    }
-                }
-            }
-        }
-        if (wsum > 0.0)
-        {
-            outShadow = min(outShadow, sum / wsum);
+            outShadow = min(outShadow, rv);
         }
     }
 #endif

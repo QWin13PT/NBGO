@@ -30,6 +30,17 @@ static float g_cloudsFresh = 0.35f;       // share of a new sample taken by its 
 // tens of km wide, towers in the densest parts, anvils, a mid-level sheet (altocumulus / altostratus, per weather), cumulus
 // that builds through the afternoon (Fox's clock), clouds that lead a turn for the worse and lag a clearing
 static int g_cloudsFormation = 1;
+// [clouds] sync_fade (2026-10-19, on): the cover follows the game's own weather fade (no lead / lag, a 3 s anti-jump filter
+// instead of the 15 s rise / 1 min clearing): the fog is the game's again, and it follows only the game's fade, so a deck that
+// cleared a minute later hung over the game's clear-blue haze (screenshot 20261019164927, photo mode cloudy -> clear; the log
+// shows photo mode switches the weather at once, blend 1.00, so the filter is short; natural changes fade over ~20 s)
+static int g_cloudsSyncFade = 1;
+// [clouds] scale (cloud scale v3, 2026-10-19): fair-weather cumulus at real dimensions (cloud_common.hlsli CloudV3): one per
+// convective cell spaced 2.5 x the base above the ground, wider than deep, a hard flat base; the clear-weather base per region
+// at the condensation level, 125 m per degree of dew-point depression above the ground (Afghanistan dry ~18 deg: ~2.25 km;
+// Africa humid ~7 deg: ~0.9 km; the sea ~5 deg: ~0.65 km; ground heights from the log: Afghanistan ~350 m, Africa ~50 m, sea 0)
+static int g_cloudsScale = 1;
+static float g_cloudSpacing = 4000.0f;   // this frame's convective cell spacing (m)
 static float g_cloudsEvolve = 2.0f;       // formation time per real second (cells, boil)
 static double g_cloudEvolveT = 0.0;       // formation time (s), wraps at 10 000 (the shader's drift speeds tile there)
 // The clear sky behind our clouds in every weather ([clouds] clear_sky, on with the clouds; human 2026-10-19): a copy of Fox's
@@ -109,6 +120,8 @@ static void clouds_ini_line(const char* line, const char* val)
     else if (strstr(line, "clear_sky")) g_cloudsClearSky = i != 0;
     else if (strstr(line, "cover_override")) g_cloudsCoverTest = f;
     else if (strstr(line, "own_haze")) g_cloudsOwnHaze = i != 0;
+    else if (strstr(line, "sync_fade")) g_cloudsSyncFade = i != 0;
+    else if (strstr(line, "scale")) g_cloudsScale = i != 0;
     else if (strstr(line, "evolve")) g_cloudsEvolve = f;
     else if (strstr(line, "cover")) g_cloudsCover = f;
     else if (strstr(line, "base_offset")) g_cloudsBase = f;
@@ -257,7 +270,7 @@ static int clouds_ensure(ID3D11Device* dev)
     if (ok)
     {
         D3D11_BUFFER_DESC cd = {};
-        cd.ByteWidth = 14 * 16;   // + g_cHaze
+        cd.ByteWidth = 15 * 16;   // + g_cHaze, g_cScale
         cd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         D3D11_BUFFER_DESC nd = {};
         nd.ByteWidth = 16;
@@ -415,7 +428,10 @@ static void clouds_weather(float* out, int n = 5)
     if (g_cloudsFormation && a != b)
     {
         const int worse = g_atmoWx[b].cloud[0] > g_atmoWx[a].cloud[0];
-        tc = worse ? clouds_smooth01(t / 0.6f) : clouds_smooth01((t - 0.4f) / 0.6f);
+        if (!g_cloudsSyncFade)   // with sync_fade the cover keeps the game's own fade (its fog follows only that)
+        {
+            tc = worse ? clouds_smooth01(t / 0.6f) : clouds_smooth01((t - 0.4f) / 0.6f);
+        }
         tw = worse ? clouds_smooth01((t - 0.35f) / 0.65f) : clouds_smooth01(t / 0.6f);
     }
     for (int k = 0; k < n && k < 7; ++k)
@@ -482,14 +498,33 @@ static int clouds_run(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, UINT full
         const float deck = clouds_smooth01((wx[0] - 0.7f) / 0.2f);
         wx[0] = wx[0] * rf[0] + (wx[0] - wx[0] * rf[0]) * deck;
         wx[4] += rf[1];
+        // cloud scale v3: the clear weather's base (its fair-weather cumulus) at the region's condensation level (world m:
+        // ground + 125 m x the dew-point depression), for the clear weather's share of the blend only (the other weathers keep
+        // their bases: the fog weather's stratus at 500 m, decks, storms)
+        static const float kRegionLcl[4] = { 1600.0f, 2600.0f, 950.0f, 650.0f };
+        static const float kRegionGround[4] = { 0.0f, 350.0f, 50.0f, 0.0f };
+        const int ri = rg >= 0 && rg < 4 ? (int)rg : 0;
+        if (g_cloudsScale)
+        {
+            float wClear = 1.0f;   // no weather (title / ACC): the clear row
+            if (g_atmo.known)
+            {
+                const float bt = g_atmo.blend < 0.0f ? 0.0f : (g_atmo.blend > 1.0f ? 1.0f : g_atmo.blend);
+                wClear = (g_atmo.weather[0] == 0 ? 1.0f - bt : 0.0f) + (g_atmo.weather[2] == 0 ? bt : 0.0f);
+            }
+            wx[4] += (kRegionLcl[ri] - g_atmoWx[0].cloud[4] - rf[1]) * wClear;
+        }
         wx[4] = (noWx && wx[4] < 1600.0f) ? 1600.0f : wx[4];
+        // convective cells ~2.5 x the base above the ground apart (2.5-7 km)
+        const float agl = wx[4] + g_cloudsBase - kRegionGround[ri];
+        g_cloudSpacing = agl * 2.5f < 2500.0f ? 2500.0f : (agl * 2.5f > 7000.0f ? 7000.0f : agl * 2.5f);
         wx[1] += rf[2] * (1.0f - deck);
     }
     {
         // the cover rises with the weather in ~15 s and falls over ~1 min (a clearing); a gap in drawing (a load) jumps to it
         const float target = wx[0];
         const int jump = g_cloudCoverNow < 0.0f || GetTickCount() - g_cloudTick > 2000;
-        const float tau = target > g_cloudCoverNow ? 15.0f : 60.0f;
+        const float tau = g_cloudsSyncFade ? 3.0f : (target > g_cloudCoverNow ? 15.0f : 60.0f);
         g_cloudCoverNow = jump ? target : g_cloudCoverNow + (target - g_cloudCoverNow) * (1.0f - expf(-(float)dt / tau));
         wx[0] = g_cloudCoverNow;
     }
@@ -524,7 +559,7 @@ static int clouds_run(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, UINT full
             fogH = atmo_wx_mix(g_atmo, &AtmoWx::fogHeight);
         }
     }
-    float cb[14][4] = {
+    float cb[15][4] = {
         { g_cloudBaseNow, 9000.0f, 32000.0f, 9000.0f },
         { (float)g_cloudWindX, (float)g_cloudWindZ, (float)g_cloudWindX * 0.3f, (float)g_cloudWindZ * 0.3f },
         { 7000.0f, 500.0f, g_cloudsErosion, 0.08f * g_cloudsDensity },
@@ -539,6 +574,7 @@ static int clouds_run(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, UINT full
         { (float)g_cloudW, (float)g_cloudH, g_cloudsStep < 50.0f ? 50.0f : g_cloudsStep, 60000.0f },
         { (float)(g_cloudFrame & 3), g_cloudHistValid ? 1.0f : 0.0f, g_cloudsFresh, 0.06f },
         { hazeExt, g_cloudsOwnHaze ? 1.0f : 0.0f, fogExt, fogH },                      // g_cHaze
+        { g_cloudsScale ? 1.0f : 0.0f, g_cloudSpacing, 0.0f, 0.0f },                    // g_cScale (cloud scale v3)
     };
     ctx->UpdateSubresource(g_cloudCb, 0, NULL, cb, 0, 0);
 
@@ -886,11 +922,22 @@ static int clouds_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT 
     const int useClear = g_cloudsClearSky && !clearSteady && g_skyClearSrv != NULL && g_skyClearTick != 0;
     // S6: the clear weather's sky level held through bad weather (t7 = the atmosphere state, its [29], [30])
     const int hold = g_cloudsClearSky && g_atmoStateSrv != NULL;
-    float v[20] = { g_atmoDome, g_atmoColour, sunLevel ? 2.0f : 1.0f,
+    // [lighting] cloud_game_level (2026-10-21): the deck at the game's own sky level in its overcast (t9 Fox's own table of this
+    // weather, t10 the clouds' ambient; sky_dome_ps.hlsl CloudGameLift)
+    const int gameLvl = g_cloudGameLevel && foxT3 != NULL && g_cloudAmbSrv != NULL;
+    float v[24] = { g_atmoDome, g_atmoColour, sunLevel ? 2.0f : 1.0f,
         g_cloudsBright * dayF * (sunLevel ? 3.14159265f * g_atmoFox.anchor[0] : 1.0f), useClear ? 1.0f : 0.0f,
         hold ? 1.0f : 0.0f, 0.0f, 0.0f };
     skydome_s7(v);   // S7: as skydome_bind set it (t6 bound there)
+    skydome_p6(v, gameLvl);
     ctx->UpdateSubresource(g_skyDomeCb, 0, NULL, v, 0, 0);
+    ID3D11ShaderResourceView* oldT9[2] = { NULL, NULL };
+    if (gameLvl)
+    {
+        ctx->PSGetShaderResources(9, 2, oldT9);
+        ID3D11ShaderResourceView* t9[2] = { foxT3, g_cloudAmbSrv };
+        ctx->PSSetShaderResources(9, 2, t9);
+    }
     ID3D11ShaderResourceView* oldT5 = NULL;
     ctx->PSGetShaderResources(5, 1, &oldT5);
     ctx->PSSetShaderResources(5, 1, &g_cloudImgSrv[g_cloudCur]);
@@ -907,14 +954,21 @@ static int clouds_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT 
     {
         ctx->PSSetShaderResources(3, 1, &foxT3);
     }
+    if (gameLvl)
+    {
+        ctx->PSSetShaderResources(9, 2, oldT9);
+        gi_release((IUnknown**)&oldT9[0]);
+        gi_release((IUnknown**)&oldT9[1]);
+    }
     gi_release((IUnknown**)&foxT3);
     ctx->PSSetShaderResources(5, 1, &oldT5);
     gi_release((IUnknown**)&oldT5);
     ctx->PSSetShaderResources(7, 1, &oldT7);
     gi_release((IUnknown**)&oldT7);
     // back to "no clouds" for any other draw with the copy bound before Fox binds its next shader
-    float v0[20] = { g_atmoDome, g_atmoColour, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    float v0[24] = { g_atmoDome, g_atmoColour, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
     skydome_s7(v0);
+    skydome_p6(v0, 0);
     ctx->UpdateSubresource(g_skyDomeCb, 0, NULL, v0, 0, 0);
     g_cloudCur = 1 - g_cloudCur;
     g_cloudTick = now;
@@ -924,8 +978,9 @@ static int clouds_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT 
         float wxv[5];
         clouds_weather(wxv);
         char line[200];
-        sprintf_s(line, sizeof(line), "mgsvcs_core: clouds: drawing (image %ux%u, frame %u, cover %.2f type %.2f base %.0f m)",
-            g_cloudW, g_cloudH, g_cloudFrame, (double)(wxv[0] * g_cloudsCover), (double)wxv[1], (double)(wxv[4] + g_cloudsBase));
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: clouds: drawing (image %ux%u, frame %u, cover %.2f type %.2f base "
+            "%.0f m)", g_cloudW, g_cloudH, g_cloudFrame, (double)(wxv[0] * g_cloudsCover), (double)wxv[1],
+            (double)(wxv[4] + g_cloudsBase));
         log_core(line);
     }
     return 1;

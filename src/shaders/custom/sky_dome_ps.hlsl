@@ -48,6 +48,10 @@ cbuffer cMgsvcsSkyDome : register(b13)
     float4 g_skyP5;         // x black tightness c, y pedestal b, z 1 = the land uses the GT curve (0 = Fox's TppTonemap), w 1 = the
                             // haze (t6) carries the game's own fog thickness ([lighting] fog_game_thickness): it goes on the sky
                             // by the game's own sky-fog amount, as its fog column does
+    float4 g_skyP6;         // x 1 = our clouds at the game's sky level in its overcast and at night ([lighting] cloud_game_level;
+                            // t9 Fox's own table of this weather, t10 the clouds' ambient), y 1 = the game's own sky at night
+                            // ([lighting] sky_night_game), z the largest lift, w Fox's day factor (0 night, 1 a quarter hour
+                            // inside its day)
 };
 
 SamplerState inMoonSampler : register(s0);
@@ -60,11 +64,13 @@ Texture2D<float4> g_clouds : register(t5);
 StructuredBuffer<float4> g_atmoSt : register(t7);   // g_skyP2.y: the atmosphere state (atmo_sky_cs pass 4 [29], [30])
 Texture2D<float4> g_skyHaze : register(t6);         // S7 g_skyP3.x: the land's haze to the end of the air (half res)
 Texture2D inMesh : register(t8);
+Texture2D g_foxTab : register(t9);                   // g_skyP6.x: Fox's own inInscattering of this weather (t3 may be our copy)
+StructuredBuffer<float4> g_cloudAmb : register(t10); // g_skyP6.x: the clouds' ambient (cloud_march_cs pass 0: [3], [4])
 Texture2D g_tex_fog : register(t12);
 
 // Fox's clear-sky scattering (Rayleigh + Mie, before the sun's intensity) for view direction v' (y clamped >= 0) with
-// mu = max(view y, 0); exactly instructions 74..183.
-void FoxScatter(float3 v, float muV, out float3 ray, out float3 mie, out float3 glow)
+// mu = max(view y, 0); exactly instructions 74..183. tab: the table; clearT: it is our copy of the clear weather's (below).
+void FoxScatterT(Texture2D tab, bool clearT, float3 v, float muV, out float3 ray, out float3 mie, out float3 glow)
 {
     float3 sunDir = g_mat[3].xyz;
     float nu = dot(v, sunDir);
@@ -73,7 +79,6 @@ void FoxScatter(float3 v, float muV, out float3 ray, out float3 mie, out float3 
     // exactly the same as clear, but with our clouds covering all of it?"): Fox re-bakes its table with grey constants in
     // overcast (sky draw cPSMaterial: Rayleigh 0.04 grey, Mie g 0.077 vs 0.0058 / 0.0135 / 0.0331 and 0.873, VERIFIED in the
     // clear and overcast captures), so t3 is then our copy of its clear table and these are the clear constants
-    const bool clearT = g_skyP2.x > 0.5;
     float g = clearT ? 0.87308 : g_mat[2].x;
     float phM = (1.0 - g * g) * 0.079577 / ((1.0 - nu * g) * (1.0 - nu * g));
     float rmu = muV * 6360.009766;
@@ -90,8 +95,8 @@ void FoxScatter(float3 v, float muV, out float3 ray, out float3 mie, out float3 
     float nuF = (nu + 1.0) / 2.0 * 7.0;
     float nuI = floor(nuF);
     float fr = nuF - nuI;
-    float4 s0 = inInscattering.Sample(g_samplerLinear_Clamp, float2((uMuS + nuI) / 8.0, vMu));
-    float4 s1 = inInscattering.Sample(g_samplerLinear_Clamp, float2((uMuS + nuI + 1.0) / 8.0, vMu));
+    float4 s0 = tab.Sample(g_samplerLinear_Clamp, float2((uMuS + nuI) / 8.0, vMu));
+    float4 s1 = tab.Sample(g_samplerLinear_Clamp, float2((uMuS + nuI + 1.0) / 8.0, vMu));
     float4 ins = max(s0 * (1.0 - fr) + s1 * fr, 0.0);
     float3 mieRaw = ins.rgb * ins.w / max(ins.r, 0.0001);
     float3 betaR = clearT ? float3(0.0058, 0.0135, 0.0331) : g_mat[0].xyz;
@@ -102,9 +107,56 @@ void FoxScatter(float3 v, float muV, out float3 ray, out float3 mie, out float3 
     ray = phR * ins.rgb;
 }
 
+void FoxScatter(float3 v, float muV, out float3 ray, out float3 mie, out float3 glow)
+{
+    FoxScatterT(inInscattering, g_skyP2.x > 0.5, v, muV, ray, mie, glow);
+}
+
 float Lum(float3 c)
 {
     return dot(c, float3(0.2126, 0.7152, 0.0722));
+}
+
+// Lighting v1 (2026-10-21, [lighting] cloud_game_level): the factor on our clouds' light that brings the sky's broad level to
+// the game's own sky in its overcast. Human (freeze card, cloudy 17:46 and 20:04, screenshots 20261021105138 / 105207): the far
+// ridge (the game's fog, unchanged by us) stood pale against a dark deck; with everything off the same ridge fits, because the
+// game's grey overcast sky is as bright as its fog. Our deck at dusk takes only the low sun's light, and at night only half the
+// clear weather's night glow (about a third of the game's overcast night sky). Here: the game's own sky in this direction (its
+// table, constants, overcast flattening, sun, night glow and tint of this weather, no clear-weather hold) against our sky's broad
+// level (the clear sky x the share that passes the clouds + the clouds' own mean light, cloud_march_cs [3], [4]); the clouds'
+// light is lifted so the two agree, never lowered, at most g_skyP6.z, by the game's overcast and, with the game's own night
+// sky behind them (g_skyP6.y), by the night (the clear 21:54 shot: unlit clouds ~7x darker than the moonlit sky); a clear day is
+// unchanged.
+// v, muV: the view direction as FoxScatter takes it; clearC: our sky behind the clouds (no moon), tintO: our tint; cloudK: the
+// clouds' light factor this frame (x sunUp); nightO: our night glow.
+// At night the clouds' ambient [3], [4] is invalid (it is measured against the model sky, black then: in game 2026-10-21 the lift
+// stayed x1 after dark), so the clouds' own light counts 0 there and their mean transmittance comes from [2].w (the open sky's
+// share by opacity alone).
+float CloudGameLift(float3 v, float muV, float3 clearC, float3 tintO, float3 cloudK, float3 nightO)
+{
+    const float ov = max(saturate(g_obj[10].x), g_skyP6.y > 0.5 ? 1.0 - saturate(g_skyP6.w) : 0.0);
+    const float4 a2 = g_cloudAmb[2];
+    const float4 a3 = g_cloudAmb[3];
+    const float4 a4 = g_cloudAmb[4];
+    if (g_skyP6.x < 0.5 || ov <= 0.0)
+    {
+        return 1.0;
+    }
+    const bool ownOk = a3.w > 0.5 && a4.w > 0.5 && a4.y > 0.0;
+    float3 r, m, gl;
+    FoxScatterT(g_foxTab, false, v, muV, r, m, gl);
+    const float3 sV = r * (1.0 - g_obj[10].x) + g_obj[10].x * gl + m;
+    const float e = g_scene[23].z;
+    const float3 tintV = float3(g_mat[0].w, g_mat[4].w, g_mat[6].w);
+    const float3 game = (max(sV, 0.0) * min(g_mat[3].w * e, 1000.0) + e * (g_mat[7].x * float3(0.003284, 0.004110, 0.006240))) *
+        tintV;
+    const float tbar = a4.w > 0.5 ? saturate(a4.x) : saturate(a2.w);
+    const float clearL = Lum(max(clearC, 0.0) * tintO) * tbar;
+    const float3 cloudMean = (ownOk ? max(a3.rgb, 0.0) * a4.y * cloudK : 0.0) + nightO * 0.5 * (1.0 - tbar);
+    const float cloudL = Lum(cloudMean * tintO);
+    float lift = (Lum(game) - clearL) / max(cloudL, 1e-6);
+    lift = lift == lift ? clamp(lift, 1.0, max(g_skyP6.z, 1.0)) : 1.0;
+    return lerp(1.0, lift, ov);
 }
 
 // S7 one curve: the Gran Turismo curve (H. Uchimura, CEDEC 2017) with the combine's settings, as its gt_tonemap
@@ -159,8 +211,9 @@ float4 main(float4 pos : SV_Position, float3 v1 : SKY_S1, float4 v2 : SKY_S2, fl
     float4 moon = v3 * inMoonTexture.Sample(inMoonSampler, v2.zw);
     float inside = all(v2.zw <= 1.0) && all(v2.zw >= 0.0) && muV >= 0.0001 ? 1.0 : 0.0;
     float4 mo = float4(min(max(moon.w * moon.xyz, 0.0), 1.0), moon.w) * inside;
-    // S6: with our clouds over a clear sky, the clear weather's level in every weather (Fox's per-weather sky intensity, tint,
-    // fog over the sky and night glow x the held ratio clear / weather; 1 in clear weather or without it)
+    // S6: with our clouds over a clear sky, the clear weather's level in every weather (Fox's per-weather sky intensity, tint
+    // and night glow x the held ratio clear / weather; 1 in clear weather or without it). The fog over the sky is not held
+    // (2026-10-19, the game's fog is the fog again): see fogAmt below.
     float4 holdA = g_skyP2.y > 0.5 ? g_atmoSt[29] : float4(1.0, 1.0, 1.0, 1.0);
     float4 holdB = g_skyP2.y > 0.5 ? g_atmoSt[30] : float4(1.0, 1.0, 1.0, 1.0);
     holdA = all(holdA == holdA) && holdA.x > 0.0 ? holdA : float4(1.0, 1.0, 1.0, 1.0);
@@ -203,12 +256,20 @@ float4 main(float4 pos : SV_Position, float3 v1 : SKY_S1, float4 v2 : SKY_S2, fl
         // ADR-0044 A3: the model has no clouds, so under overcast it hands back to Fox's own overcast sky, by the larger of
         // Fox's flattening and the weather's overcast (g_skyP.w while our clouds do not draw; with them it is 0)
         float ov = g_skyP.z > 0.5 ? 0.0 : max(saturate(cl), saturate(g_skyP.w));
-        S = lerp(S, Sm, saturate(g_skyP.x) * saturate((g_mat[3].y + 0.05) / 0.1) * (1.0 - ov));
+        // [lighting] sky_night_game (2026-10-21): at night Fox's sky material carries the moon, so the gate above stays open
+        // while the model sky (lit by the real sun, far below the horizon) is black, or a faint glow toward the set sun that the
+        // three-direction match cannot turn into a moonlit sky. Human (freeze card, clear 21:54, screenshot 20261021103534): a
+        // near-black sky behind the game's lit fog on the far ridge. The model hands back to Fox's own night sky by Fox's day
+        // factor, as the rays' sky light does (rt_resolve_cs, rt_night_sky).
+        const float dayW = g_skyP6.y > 0.5 ? saturate(g_skyP6.w) : 1.0;
+        S = lerp(S, Sm, saturate(g_skyP.x) * saturate((g_mat[3].y + 0.05) / 0.1) * (1.0 - ov) * dayW);
     }
     float3 c = max(S, 0.0) * sunI;
     c += night;
+    const float3 clearNoMoon = c;
     c = c * (1.0 - mo.w) + mo.xyz;
     float cloudA = 0.0;
+    const float3 tintO = float3(g_mat[0].w, g_mat[4].w, g_mat[6].w) * holdA.yzw;
     if (g_skyP.z > 0.5)
     {
         float4 cld = g_clouds.SampleLevel(g_samplerLinear_Clamp, pos.xy / g_sys[1].xy, 0);
@@ -222,10 +283,12 @@ float4 main(float4 pos : SV_Position, float3 v1 : SKY_S1, float4 v2 : SKY_S2, fl
         // frame's exposure, so a sunlit cloud is as bright as a white thing in the same sun. z = 1: matched to Fox's sky like
         // the model sky (kk x Fox's sun in the sky): in game "glowing white blobs" (human 2026-10-14).
         float3 cloudK = g_skyP.z > 1.5 ? (g_skyP.w * g_scene[23].z).xxx : kk * sunI * g_skyP.w;
-        c = c * T + max(cld.rgb, 0.0) * cloudK * sunUp + night * (1.0 - T) * 0.5;
+        float3 cloudL = max(cld.rgb, 0.0) * cloudK * sunUp + night * (1.0 - T) * 0.5;
+        cloudL *= CloudGameLift(v, muV, clearNoMoon, tintO, cloudK * sunUp, night);
+        c = c * T + cloudL;
         cloudA = 1.0 - T;
     }
-    c *= float3(g_mat[0].w, g_mat[4].w, g_mat[6].w) * holdA.yzw;
+    c *= tintO;
     // S7 (Lighting v1, one air): the land's haze carried on to the end of the air (atmo_fog_cs u1) in place of the game's fog
     // column, so the far land and the sky behind it end in the same haze (the horizon seam, world_state_research L7)
     const bool s7Haze = g_skyP3.x > 0.5;
@@ -249,7 +312,10 @@ float4 main(float4 pos : SV_Position, float3 v1 : SKY_S1, float4 v2 : SKY_S2, fl
     float h = saturate((muV - 1.0) * g_mat[6].y);
     float hx = h * g_mat[6].x;
     float hf = (h + hx) / (hx + 1.0);
-    float fogAmt = s7Haze ? 0.0 : g_mat[1].w * holdB.x + g_mat[5].w * holdB.y * hf;
+    // the game's fog over the sky follows the weather (not the S6 clear-weather hold: holdB.xy stay unused): the land has the
+    // game's fog of this weather again (our volumetric fog archived 2026-10-19), so in rain a held clear-weather amount would
+    // leave a thin-fogged sky over thick-fogged land, a seam at the horizon. The sky's brightness, tint and night glow keep the hold.
+    float fogAmt = s7Haze ? 0.0 : g_mat[1].w + g_mat[5].w * hf;
     if (s7Fox)
     {
         // S7 with the game's thickness: the game's own sky-fog formula and amount (this weather's: the land's fog is this

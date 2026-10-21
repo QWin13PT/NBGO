@@ -25,6 +25,9 @@
 // Output (uint4, two halves each): x = bent normal (octahedral), y = (sky visibility, -1 = sky pixel; sun visibility, -1 = not
 // traced), z = (bounce r, g), w = (bounce b, share of rays that landed out of view).
 // Lamp output (uint2): x = 4 lamp-memory slots (8 bits each, 255 = none), y = their visibility (8 bits each, 255 = fully lit).
+// RT stage R1 (g_reflOn): the lamp output's spare zw carry the reflection ray: z = (r, g), w = (b, a) half, rgb = the light of
+// the surface the mirror ray (spread by the roughness) landed on, a = 1 when that surface is known (seen this frame or in the
+// light memory), 0 = a miss or an unknown surface (the game's own sky reflection stays). Roughness comes in g_rad.w (rt_rad_cs).
 
 RaytracingAccelerationStructure g_scene : register(t0);
 StructuredBuffer<float4> g_pos : register(t1);   // world - E, w = distance (0 = sky); extra row g_h: camera + sun (rt_prep_cs)
@@ -44,15 +47,19 @@ cbuffer Params : register(b0)
     uint g_h;
     uint g_rays;
     uint g_seed;
-    uint g_sunRays;
+    uint g_sunRays;    // bits 0..7: sun rays per pixel (0 = none); bits 8..19: traced only from this distance (m; R2a far
+                       // shadows); bit 28: the sun rays' own leaf share (bits 20..27, x 255) and steady samples (RaySunSteady)
     float g_sunCone;   // half angle of the sun cone (radians)
     float g_bounce;    // bounce strength (0 = sky only)
     float3 g_E;        // origin of the positions (world = position + E)
     uint g_lampRays;   // shadow rays per lamp (0 = lamp shadows off)
     float g_leaf;      // leaf / grass cards (flag 2) block this share of the rays that cross them (no texture cut-outs yet)
     uint g_charCast;   // 1: characters (flag 3) also block sun / lamp rays (same-frame tracing: no trail behind them)
-    uint2 g_pad2;
+    uint g_reflOn;          // RT stage R1: bit 0 = one reflection ray per reflective pixel (lamp output zw); bit 1 reserved
+    float g_reflMaxRough;   // ... up to this roughness
 };
+
+#include "rt_refl.hlsli"
 
 static const float kPi = 3.14159265;
 
@@ -123,15 +130,20 @@ float Flag(uint inst, uint prim)
     return inst == 0 ? g_vb[prim * 3].w : g_tab[prim * 3].w;
 }
 
-// A leaf card lets this ray through? Decided per (triangle, ray), stable for that pair: g_leaf of the rays are stopped.
-bool LeafPasses(uint prim, uint rayKey)
+// A leaf card lets this ray through? Decided per (triangle, ray), stable for that pair: leaf of the rays are stopped.
+bool LeafPassesL(uint prim, uint rayKey, float leaf)
 {
-    return (HashU(prim * 0x9e3779b9u ^ rayKey) >> 8) * (1.0 / 16777216.0) >= g_leaf;
+    return (HashU(prim * 0x9e3779b9u ^ rayKey) >> 8) * (1.0 / 16777216.0) >= leaf;
 }
 
-// Does the candidate triangle block a sun / lamp ray? One-sided static geometry always, leaf cards stochastically, characters
-// only in same-frame tracing.
-bool Caster(uint inst, uint prim, uint rayKey)
+bool LeafPasses(uint prim, uint rayKey)
+{
+    return LeafPassesL(prim, rayKey, g_leaf);
+}
+
+// Does the candidate triangle block a sun / lamp ray? One-sided static geometry always, leaf cards stochastically (this leaf
+// share), characters only in same-frame tracing.
+bool CasterL(uint inst, uint prim, uint rayKey, float leaf)
 {
     float w = Flag(inst, prim);
     if (w < 1.5)
@@ -140,9 +152,29 @@ bool Caster(uint inst, uint prim, uint rayKey)
     }
     if (w < 2.5)
     {
-        return !LeafPasses(prim, rayKey);
+        return !LeafPassesL(prim, rayKey, leaf);
     }
     return g_charCast != 0;
+}
+
+bool Caster(uint inst, uint prim, uint rayKey)
+{
+    return CasterL(inst, prim, rayKey, g_leaf);
+}
+
+// R2a steady sun rays (2026-10-21): the samples and leaf decisions keyed to the surface point (world position, 5 cm cells), not
+// the pixel and frame. With leaves letting rays through, per-frame keys would make every far canopy shimmer; keyed this way a
+// still view gets the same rays every frame and a point keeps its rays while the camera moves.
+uint RaySunKey(float3 world)
+{
+    int3 c = (int3)floor(world * 20.0);
+    return HashU((uint)c.x * 73856093u ^ HashU((uint)c.y * 19349663u ^ HashU((uint)c.z * 83492791u)));
+}
+
+float2 RaySunSteady(uint key, uint k)
+{
+    float2 off = float2((HashU(key ^ 0x51ed27u) >> 8) * (1.0 / 16777216.0), (HashU(key ^ 0x2f6b9du) >> 8) * (1.0 / 16777216.0));
+    return frac(float2(k * 0.7548776662, k * 0.5698402910) + off);
 }
 
 // One sky ray. Three query kinds, cheapest that does the job:
@@ -365,7 +397,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float unseen = 0.0;
     // this pixel's light into the light memory (rays of later passes that land here while it is off screen read it)
     float3 camW = camE.xyz + g_E;
-    if (camOk)
+    if (camE.w > 0.5 && (g_bounce > 0.0 || g_reflOn != 0u))   // the reflections read the light memory too
     {
         float3 L0 = g_rad[i].rgb;
         if (all(L0 == L0) && all(L0 >= 0.0) && all(L0 < 6e4))
@@ -422,33 +454,47 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     float bl = length(bent);
     float sun = -1.0;
-    if (g_sunRays > 0 && sunDir.w > 0.5)
+    const uint sunRays = g_sunRays & 0xffu;
+    // R2a (2026-10-21, [lighting] rt_sun_far_leaf): with solid cards a far canopy shaded itself black; on the pixels leaves
+    // decide past 50 m, the path-traced truth (cards at their measured opacity) is 23-41 % sunlit (30 % over four snapshots),
+    // solid cards 2-4 %, a share of 0.5 29-34 % (30 %). Human (freeze card, cloudy 17:49): "the foliage doesn't seem properly lit".
+    const bool sunOwn = (g_sunRays & 0x10000000u) != 0u;
+    const float sunLeaf = sunOwn ? (float)((g_sunRays >> 20) & 0xffu) / 255.0 : g_leaf;
+    const uint sunKey = sunOwn ? RaySunKey(P.xyz + g_E) : 0u;
+    if (sunRays > 0 && sunDir.w > 0.5 && dist >= (float)((g_sunRays >> 8) & 0xfffu))   // nearer than the start: not traced (-1)
     {
         float3 L = normalize(sunDir.xyz);
-        sun = 0.0;
-        if (dot(gn, L) > -0.05)   // facing away (by the geometry): Fox's N.L leaves it dark anyway
+        // Facing away by its triangles but toward the sun by its shading normal (a normal-mapped slope, lit in the game): the
+        // rays start from the shading normal's side, as the reference renderer does, so they bring the shadows cast by other
+        // things and Fox's N.L keeps the rest. Was sun = 0 ("Fox's N.L leaves it dark anyway"): R2 offline 2026-10-20, 93-95 %
+        // of the rays' wrong far shadow. Facing away both ways: not traced (-1), dark by N.L anyway.
+        const bool away = dot(gn, L) <= -0.05;
+        if (!away || dot(n, L) > 0.0)
         {
+            const float3 os = away ? P.xyz + n * (0.005 + 0.001 * dist) : o;
+            sun = 0.0;
             float3 lt, lb;
             Frame(L, lt, lb);
-            for (uint k = 0; k < g_sunRays; ++k)
+            for (uint k = 0; k < sunRays; ++k)
             {
-                float2 u = Sample2(id.xy, 32u + k);
+                float2 u = sunOwn ? RaySunSteady(sunKey, k) : Sample2(id.xy, 32u + k);
                 float u1 = u.x, u2 = u.y;
                 float rr = sqrt(u1) * g_sunCone, ph = 2.0 * kPi * u2;
                 float3 d = normalize(L + lt * (rr * cos(ph)) + lb * (rr * sin(ph)));
                 RayDesc ray;
-                ray.Origin = o;
+                ray.Origin = os;
                 ray.Direction = d;
                 ray.TMin = tmin;
                 ray.TMax = 1e5;
                 RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> q;
                 q.TraceRayInline(g_scene, RAY_FLAG_NONE, 0xFF, ray);
                 bool blocked = false;
-                uint rayKey = HashU(i * 7919u + (100u + k) * 104729u + g_seed * 15485863u);
+                uint rayKey = sunOwn ? HashU(sunKey + (100u + k) * 104729u) :
+                    HashU(i * 7919u + (100u + k) * 104729u + g_seed * 15485863u);
                 while (q.Proceed())
                 {
                     if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
-                        Caster(q.CandidateInstanceIndex(), q.CandidatePrimitiveIndex(), rayKey))
+                        CasterL(q.CandidateInstanceIndex(), q.CandidatePrimitiveIndex(), rayKey, sunLeaf))
                     {
                         blocked = true;
                         q.Abort();   // any caster in the way: the sun is hidden along this ray
@@ -456,7 +502,7 @@ void main(uint3 id : SV_DispatchThreadID)
                 }
                 sun += blocked ? 0.0 : 1.0;
             }
-            sun /= g_sunRays;
+            sun /= sunRays;
         }
     }
     // lamps: pick the 4 that light this point most (falloff as voxel_light_cs.hlsl), trace toward each
@@ -572,8 +618,50 @@ void main(uint3 id : SV_DispatchThreadID)
             lv |= v8 << (8 * k);
         }
     }
-    g_outLamp[i] = uint4(ids, lv, 0u, 0u);
+    // RT stage R1 (ray-traced reflections, [lighting] ray_reflections): one ray along the mirror direction, spread by the
+    // roughness, for pixels the radiance pass marked reflective (g_rad.w = roughness, < 0 = not reflective or too rough). A hit on
+    // a surface this frame sees (or the light memory holds) brings its light; a miss or an unknown surface leaves the game's own
+    // sky reflection (a = 0). The resolve (rt_refl_cs.hlsl) turns it into the change to the game's reflection.
+    float4 refl = 0.0;
+    if ((g_reflOn & 1u) != 0u && camE.w > 0.5)   // bit 0: the G-buffer's rays
+    {
+        float rough = g_rad[i].w;
+        if (rough >= 0.0 && rough <= g_reflMaxRough)
+        {
+            float3 V = normalize(P.xyz - camE.xyz);
+            float3 Rd = ReflRayDir(V, n, gn, rough, Sample2(id.xy, 120u));
+            RayDesc ray;
+            ray.Origin = o;
+            ray.Direction = Rd;
+            ray.TMin = tmin;
+            ray.TMax = 1e5;
+            float tHit;
+            uint hitInst, hitPrim;
+            if (SkyRayHit(ray, HashU(i * 7919u + 911u * 104729u + g_seed * 15485863u), true, tHit, hitInst, hitPrim))
+            {
+                float3 hp = o + Rd * tHit;
+                bool seen;
+                float3 L = HitRadiance(hp, rows0, rows1, rows2, proj, c28fs, camE.xyz, seen);
+                if (!seen)
+                {
+                    float3 Lc;
+                    if (CacheRead(CacheKey(hp + g_E, HitNormal(hitInst, hitPrim, Rd), length(hp + g_E - camW)), Lc))
+                    {
+                        L = Lc;
+                        seen = true;
+                    }
+                }
+                if (seen && all(L == L) && all(L < 6e4))
+                {
+                    refl = float4(max(L, 0.0), 1.0);
+                }
+            }
+        }
+    }
+    g_outLamp[i] = uint4(ids, lv, Pack2(refl.r, refl.g), Pack2(refl.b, refl.a));
     float2 oct = OctEncode(bl > 1e-4 ? bent / bl : n);
-    H = H * (g_bounce / g_rays);
-    g_out[i] = uint4(Pack2(oct.x, oct.y), Pack2(vis / g_rays, sun), Pack2(H.r, H.g), Pack2(H.b, unseen / g_rays));
+    // g_rays = 0 while RTGI v2 (rtgi_v2_cs.hlsl) gathers the GI: its pass overwrites this half after; keep it finite here
+    const float invRays = g_rays > 0 ? 1.0 / g_rays : 0.0;
+    H = H * (g_bounce * invRays);
+    g_out[i] = uint4(Pack2(oct.x, oct.y), Pack2(vis * invRays, sun), Pack2(H.r, H.g), Pack2(H.b, unseen * invRays));
 }

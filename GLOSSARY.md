@@ -648,6 +648,14 @@ uses one to say which priority slots currently hold a value.
 A plugin build with extra log lines that only read the game's memory and write what they find to `mgsvcs_core.log`.
 It changes nothing on screen. It turns a "the code says so" finding from the decompiler into "the game showed it".
 
+## Weather fade (blend)
+
+How Fox changes the weather without a jump. Its weather block holds three ids, the *current* weather, the *next* one
+and the *requested* one, plus a number from 0 to 1 at byte +0x1C of the block: how far the picture has faded from
+current to next. A natural change takes about 20 s of real time; when it reaches 1, current becomes next. Our
+atmosphere layers (sun cone, shadow softness, haze, clouds) mix their per-weather settings with the same number, so
+they fade together with Fox.
+
 ## Navier-Stokes (2D grid fluid)
 
 The equations for how a fluid moves. The usual real-time version, used for smoke and by tools like FluidNinja, keeps a

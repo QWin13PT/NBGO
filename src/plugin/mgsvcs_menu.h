@@ -868,11 +868,159 @@ static void menu_draw_ui(void)
     }
     ImGui::Separator();
 
-    // What the current step of the plan needs, in one place (the same switches as in the sections below). Update this block
-    // when the step changes; everything else stays collapsed.
-    if (ImGui::CollapsingHeader("NOW TESTING (Lighting v1): everything under test, the recommended state ticked",
+    // Lighting v1, frozen 2026-10-21 (ADR-0044 amendment): every switch here as ticked is the frozen look (code defaults = INI).
+    // The next step's switches under test go in a new NOW TESTING block above this one; everything else stays collapsed.
+    if (ImGui::CollapsingHeader("LIGHTING V1 (frozen 2026-10-21): every switch as ticked here is the frozen look",
             ImGuiTreeNodeFlags_DefaultOpen))
     {
+        ImGui::SeparatorText("FREEZE CARD FIXES 2026-10-21: the sky behind far mountains, far foliage");
+        bool bde = g_backdropExposure != 0;
+        if (ImGui::Checkbox("The far mountain backdrop takes our eye adaptation (as the land and sky do)##cgl", &bde))
+        {
+            g_backdropExposure = bde ? 1 : 0;
+        }
+        menu_help("NOW TESTING 2026-10-21 (snapshot 13:02, clear night: the ridge the same in the game's frame and ours, the hills "
+            "in front of it half as bright in ours). The far ridge is a separate game draw (a mountain panorama on a cylinder "
+            "~3.7 km out, after the sky). Our eye adaptation (Eye adaptation NATURAL, Night darkness) darkens the land in our "
+            "combine and the sky dome by the same factor (x0.61 in that frame), but not this draw, so at night the ridge glowed "
+            "above a darker land. On: the same factor on it, and at night also the sunbeams' haze dimming our combine gives the "
+            "land behind it (x0.52 at ~4 km; by day the sunbeams add that light back): x0.31 at night (13:36 snapshot), where the "
+            "game's ridge is as bright as the land just below it, ours then too. Off: as before.");
+        ImGui::TextDisabled("Backdrop: %s", g_backdropPsN == 0 ? "the game's shader not captured yet" :
+            (GetTickCount() - g_backdropTick < 1000 ? "darkened with the land" : "not darkened (factor 1, or our sky copy / sky_curve off)"));
+        if (GetTickCount() - g_backdropTick < 1000)
+        {
+            ImGui::SameLine();
+            ImGui::TextDisabled("x%.2f", g_backdropK);
+        }
+        bool sng = g_skyNightGame != 0;
+        if (ImGui::Checkbox("At night the sky is the game's night sky (our sky model is black there)##cgl", &sng))
+        {
+            g_skyNightGame = sng ? 1 : 0;
+        }
+        menu_help("NOW TESTING 2026-10-21 (freeze card: clear 21:54, a near-black sky behind the pale far ridge). The far ridge "
+            "is the game's own fog, which we do not change. Our sky model is lit by the real sun, so it is black once that sun has "
+            "set, and the sky used it whenever the moon was up. On: by the game's day factor (0 from 18:14 to 06:04, 1 a quarter "
+            "hour inside the day) the visible sky hands back to the game's own moonlit night sky, as the rays' sky light already "
+            "does. Daytime unchanged. Off: as before 2026-10-21.");
+        bool cgl = g_cloudGameLevel != 0;
+        if (ImGui::Checkbox("Our cloud deck at the game's sky level (overcast, night)##cgl", &cgl))
+        {
+            g_cloudGameLevel = cgl ? 1 : 0;
+        }
+        menu_help("NOW TESTING 2026-10-21 (freeze card: far mountains wrong at cloudy 17:46 and 20:04). The game's fog on the far "
+            "ridge fits its grey overcast sky, which is as bright as the fog. Our deck was far darker: at dusk it takes only the "
+            "low sun's light, at night only half the clear weather's night glow (about a third of the game's overcast night sky; "
+            "at a clear night ~7x darker than the moonlit sky). On: in the game's overcast (cloudy, rain), and at night with the "
+            "switch above, the clouds' light is lifted until the sky's broad level equals the game's own sky in that direction; "
+            "never lowered, so a bright noon deck stays as it was; a clear day is unchanged. Our clouds keep their shapes. Off: as "
+            "before 2026-10-21.");
+        ImGui::SliderFloat("Largest lift##cgl", &g_cloudGameLiftMax, 1.0f, 32.0f, "x%.1f");
+        ImGui::SliderFloat("Leaves stop this share of the far sun rays (R2a; 1 = solid)##cgl", &g_rtSunFarLeaf, 0.0f, 1.0f, "%.2f");
+        menu_help("NOW TESTING 2026-10-21 (freeze card: cloudy 17:49, trees 50-200 m away near black). Past ~50 m the sun is "
+            "traced (R2a) and leaf cards were solid, so a canopy shaded itself: on the pixels leaves decide, the path-traced truth "
+            "(cards at their real opacity) is 23-41 % sunlit (30 % on average, four snapshots), solid cards gave 2-4 %, 0.5 gives "
+            "29-34 % (30 %). Below 1 the rays are also steady (fixed per surface point, so a still view does not shimmer). "
+            "1 = solid, as before.");
+        ImGui::SeparatorText("RT STAGE: RTGI v2 (screen probes + light memory v2 + contact rays)");
+        bool v2 = g_rtgi2 != 0;
+        if (ImGui::Checkbox("RTGI v2: the ray-traced GI from screen probes##rtgi2", &v2))
+        {
+            g_rtgi2 = v2 ? 1 : 0;
+        }
+        menu_help("Replaces the RTGI v1 gather (8 rays per pixel, then a blur: blotches, grey bounce) with three parts: probes every "
+            "16 screen pixels, 256 rays each, sharing with their neighbours on the same surface (clean light, no blotches); a "
+            "light memory that keeps each surface's own colour and direct light and relights itself every few frames, so light "
+            "bouncing between walls carries their colour (the warm bounce of a wooden room, from our light, not the game's flat "
+            "ambient); short contact rays per pixel for corners and things standing on surfaces. Scored offline against a "
+            "path-traced truth on three snapshots: the shed 45 -> 96 % of the light within 25 %, the truth's colour; outdoors "
+            "unchanged. Needs Global illumination: RAY TRACED. Off = the RTGI v1 gather (ARCHIVED).");
+        bool v2n = g_rtgi2Near != 0;
+        ImGui::SliderFloat("Leaves stop this share of RTGI v2's rays##rtgi2", &g_rtgi2Leaf, 0.0f, 1.0f, "%.2f");
+        menu_help("NOW TESTING 2026-10-21. 1 = leaf and grass cards block every ray (solid canopies: dark under trees). The path-traced truth lets 20-60 % through by the cards' own opacity; 0.6 placed 90 % of the light right among trees at dusk (64 % at 1). Costs ~1-2 ms (cards need the slower ray kind).");
+        bool v2l = g_rtgi2Lamps != 0;
+        if (ImGui::Checkbox("Lamps light the surfaces the camera does not see (light memory)##rtgi2", &v2l))
+        {
+            g_rtgi2Lamps = v2l ? 1 : 0;
+        }
+        menu_help("NOW TESTING 2026-10-20 (night). The light memory knew the lamps' light only from the pixels on screen; a surface out of view (a crate's back, the inside of a fire barrel, a tent's underside) had the sun only, so at night lamps brought no bounce from there. On: the 4 lamps lighting such a surface most, a shadow ray each. Needs the lamp memory (it is filled with the ray-traced lamp shadows on).");
+        bool v2t = g_rtgi2Strict != 0;
+        if (ImGui::Checkbox("Strict hits: a ray takes a visible pixel's light only on the same surface##rtgi2", &v2t))
+        {
+            g_rtgi2Strict = v2t ? 1 : 0;
+        }
+        menu_help("NOW TESTING 2026-10-20 (night, fire and lamp snapshot). A ray landing on a surface the frame shows reads that pixel's light; the match allowed 5 cm + 2 % of the distance and any facing, so a hidden face next to a lit one (the outside of a fire barrel by its rim, the back of a crate) took the lit face's light: orange glows and smudges. On: 2 cm + 1 % and the same facing; otherwise the light memory answers. Off: the loose match (before 2026-10-20).");
+        bool v2s = g_rtgi2Steady != 0;
+        if (ImGui::Checkbox("Steady rays: the same ray pattern every frame (no flicker)##rtgi2", &v2s))
+        {
+            g_rtgi2Steady = v2s ? 1 : 0;
+        }
+        menu_help("NOW TESTING 2026-10-20 (light flickering, dark scenes). On: the probes, contact rays and leaf decisions use one fixed ray pattern, so a still view gets the same light every frame (any noise stays put instead of flickering), and the light memory averages its last ~12 relights instead of ~4 (a lamp switched on settles in about half a second). Off: new random rays every frame (before 2026-10-20). No history on screen either way.");
+        if (ImGui::Checkbox("Contact rays (corners, things on surfaces)##rtgi2", &v2n))
+        {
+            g_rtgi2Near = v2n ? 1 : 0;
+        }
+        ImGui::SliderInt("Probe rays (x 64)##rtgi2", &g_rtgi2ProbeRays, 1, 8);
+        ImGui::SliderInt("Contact rays per pixel##rtgi2", &g_rtgi2NearRays, 1, 8);
+        ImGui::SliderFloat("Contact radius (probe tiles)##rtgi2", &g_rtgi2NearRadius, 2.0f, 30.0f, "%.0f");
+        ImGui::SliderInt("Light memory: rays per cell##rtgi2", &g_rtgi2CellRays, 1, 16);
+        ImGui::SliderInt("Light memory: relight every N frames##rtgi2", &g_rtgi2CellEvery, 1, 8);
+        menu_help("Probe rays: 4 (256) scored clean; fewer shows blotches. Contact radius: 10 tiles is about 25 cm at 2 m, growing "
+            "with distance. Light memory: each used cell is relit every N frames with this many rays; a change of light (a lamp "
+            "switched on) reaches the bounce over a few relights.");
+        ImGui::TextWrapped("RTGI v2: %s", GetTickCount() - g_rtgi2Tick < 500 ? g_rtgi2Status :
+            (!g_rtgi2Ok && strcmp(g_rtgi2Status, "not started") != 0 ? g_rtgi2Status : (g_rtgi2 ? "waiting (needs Global illumination: RAY TRACED, and a ray result)" :
+            "off (the RTGI v1 gather)")));
+        {
+            bool lift = g_rtReliefLift != 0;
+            if (ImGui::Checkbox("Rays start above the game's flat ground under 3D ground relief##lift", &lift))
+            {
+                g_rtReliefLift = lift ? 1 : 0;
+            }
+            menu_help("NOW TESTING 2026-10-20. The rays trace the game's own ground, which stays flat; WORLD > Ground relief: 3D "
+                "GEOMETRY carves the ground you see up to a few cm below it, so rays from the dips started under the flat ground "
+                "and saw no sky (dark blotches in the shape of the dips). On: before the rays, each pixel within the relief's "
+                "reach that has the flat ground just over it starts its rays from just above it. Does nothing with the relief "
+                "off or on PARALLAX (v1 and v2 alike).");
+            ImGui::TextDisabled("Relief lift: %s", !g_rtLiftOk ? "not available (see the log)" : (g_gReliefLive == 1 ?
+                (g_rtReliefLift ? "running (3D relief live)" : "off") : "idle (no 3D relief live)"));
+        }
+
+        ImGui::SeparatorText("RT STAGE R2a: ray-traced sun shadows past the shadow maps");
+        {
+            bool far2 = g_rtSunFar != 0;
+            if (ImGui::Checkbox("Ray-traced sun shadows where the game has none (past ~100 m)##r2a", &far2))
+            {
+                g_rtSunFar = far2 ? 1 : 0;
+            }
+            ImGui::SliderFloat("Rays start at (m)##r2a", &g_rtSunFarStart, 20.0f, 150.0f, "%.0f");
+            menu_help("NOW TESTING 2026-10-20 (RT stage R2a). The game's sun shadows end ~100 m away (its 4 shadow maps cover 13-97 m; past them its distant pass has no shadow at all). On: past that, the sun is traced (4 rays per pixel against the frame's buildings, rocks, terrain and leaves), so far cliffs, ridges and buildings shade what lies behind them; where the game fades its shadows out, it fades to the rays' shadow instead of to sunlit, so near and far join without stacking. Offline (path-traced truth, canyon at 100-200 m): 72 -> 98 % of the far pixels right. Needs Global illumination: RAY TRACED and 'Cloud shadows past ~100 m' (our copy of the game's distant sun). Leaves: the far sun rays' leaf share at the top of NOW TESTING (no exact cut-outs yet); casters behind the camera are not seen yet.");
+            if (g_rtSunFar && !g_sunDistantCopy)
+            {
+                ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "Past the shadow maps it needs 'Cloud shadows past ~100 m' on.");
+            }
+            if (g_rtSun)
+            {
+                ImGui::TextDisabled("The archived all-distance ray sun shadows are on: they take over (darker of rays and maps).");
+            }
+        }
+
+        ImGui::SeparatorText("RT STAGE R1: ray-traced reflections");
+        bool rtRefl = g_rtRefl != 0;
+        if (ImGui::Checkbox("Ray-traced reflections (water, wet ground, glass, metal, vehicles)##r1", &rtRefl))
+        {
+            g_rtRefl = rtRefl ? 1 : 0;
+        }
+        menu_help("One ray per reflective pixel (half resolution) along the mirror direction, spread by the surface's roughness. "
+            "Where it lands on something the frame sees (or the light memory has seen in the last ~30 s), that thing's light "
+            "replaces the game's sky / cubemap reflection through the game's own material factor; a miss keeps the game's sky. "
+            "Rough surfaces average their neighbours' rays (no history, no smear). Needs Global illumination: RAY TRACED.");
+        ImGui::SliderFloat("Strength##r1", &g_rtReflStrength, 0.0f, 2.0f, "%.2f");
+        ImGui::SliderFloat("Roughest surface reflected##r1", &g_rtReflMaxRough, 0.05f, 1.0f, "%.2f");
+        ImGui::SliderFloat("Blur of rough reflections##r1", &g_rtReflBlur, 0.0f, 1.5f, "%.2f");
+        ImGui::Text("Reflections: %s", GetTickCount() - g_rtReflTick < 500 ? "running" :
+            (g_rtRefl ? "waiting (needs Global illumination: RAY TRACED, and a ray result)" : "off (the game's reflections)"));
+
         ImGui::SeparatorText("S7: one curve (the sky finished like the land)");
         menu_help("The 'one air' half of S7 (our haze on the sky, from the game's fog thickness and light) needs our volumetric "
             "fog, archived 2026-10-19: see ARCHIVED > Our volumetric fog. With the game's fog the sky has the game's own fog over it.");
@@ -927,18 +1075,6 @@ static void menu_draw_ui(void)
         {
             ImGui::TextDisabled("No clear-sky copy yet: it is taken the first time the weather is clear.");
         }
-        bool cloudSun = g_cloudsSunLevel != 0;
-        if (ImGui::Checkbox("Physical cloud level from the sun anchor (experimental: darker than the game's sky)##s4", &cloudSun))
-        {
-            g_cloudsSunLevel = cloudSun ? 1 : 0;
-        }
-        menu_help("Off (recommended): the clouds' brightness is matched to the game's clear sky. On: the S1 anchor's physical "
-            "sun level; the game's sky is brighter than physical, so the clouds come out too dark, most of all far away "
-            "(human 2026-10-19). Kept for the later air work.");
-        if (g_cloudsSunLevel && !(g_atmoFox.anchor[3] > 0.5f))
-        {
-            ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "No anchor yet: clear daytime once, until then the old match is used.");
-        }
         {
             static const char* const kRegionName[4] = { "unknown (x1)", "Afghanistan (dry: x0.6, higher)",
                 "Africa (humid: x1.35, lower)", "Mother Base (sea: x1.1, low)" };
@@ -964,6 +1100,26 @@ static void menu_draw_ui(void)
         {
             g_cloudsFormation = formation ? 1 : 0;
         }
+        bool scale3 = g_cloudsScale != 0;
+        if (ImGui::Checkbox("Cloud scale v3: real-size fair-weather cumulus (wide, flat-based, spaced by the base height)##s4", &scale3))
+        {
+            g_cloudsScale = scale3 ? 1 : 0;
+        }
+        menu_help("Fair-weather cumulus at real dimensions: one cloud per convection cell, spaced about 2.5x the base height "
+            "above the ground (shown below), 0.3-0.6 km deep (deeper as the afternoon builds), wider than deep, with one hard "
+            "flat base; the clear-weather base per map at the condensation level (Afghanistan ~2.25 km above the ground, Africa "
+            "~0.9 km, the sea ~0.65 km). Off: round puffs about as deep as wide, packed every 1-2 km, which read as small and "
+            "near. Overcast and rain decks are the same either way.");
+        ImGui::Text("Cloud base now %.0f m (world), cell spacing %.1f km", g_cloudBaseNow, g_cloudSpacing * 0.001f);
+        bool syncFade = g_cloudsSyncFade != 0;
+        if (ImGui::Checkbox("Clouds come and go with the game's weather fade (no lead / lag)##s4", &syncFade))
+        {
+            g_cloudsSyncFade = syncFade ? 1 : 0;
+        }
+        menu_help("On: the cloud cover changes exactly as the game fades its weather (about 20 s; at once in photo mode), so the game's fog and haze, "
+            "which follow only that fade, always match the clouds. Off: clouds arrive before bad weather and clear about a "
+            "minute after it, which left an overcast sky over the game's clear-blue haze (photo mode cloudy -> clear, "
+            "2026-10-19).");
         menu_help("Cells that form and dissolve, cumulus that boils, cloud banks tens of km wide, towers in the densest parts, "
             "anvils on storm clouds, a mid-level sheet (altocumulus / altostratus) set per weather, cumulus that builds through "
             "the afternoon, and clouds that arrive before the rain and leave after it. Off: the clouds as before.");
@@ -979,6 +1135,22 @@ static void menu_draw_ui(void)
         {
             g_cloudShade = s6 ? 1 : 0;
         }
+        bool s6lv = g_cloudShadeLevel != 0;
+        if (ImGui::Checkbox("... at the game's sky level (not the physical one)##s6", &s6lv))
+        {
+            g_cloudShadeLevel = s6lv ? 1 : 0;
+        }
+        menu_help("NOW TESTING 2026-10-20 (dark shade under our clouds at dusk). S6 lit the shade with our clear sky at its physical level, which needs the clear-noon calibration (often not measured yet in a session) and is far darker than the game's sky at dusk (the game keeps its sun >= 24 deg up while the real one has set): a snapshot at 17:58, cloudy, had the shade at 0.046x the game's. On: the game's sky level, our clouds only shade and colour it. Off: the physical level (before 2026-10-20).");
+        bool s6ss = g_cloudShadeSs != 0;
+        if (ImGui::Checkbox("... also without the rays (Global illumination SCREEN-SPACE or off)##s6", &s6ss))
+        {
+            g_cloudShadeSs = s6ss ? 1 : 0;
+        }
+        menu_help("NOW TESTING 2026-10-20. With S6 on and the GI not RAY TRACED: the game's ambient is re-coloured to the sky under "
+            "our clouds (our sky / the game's weather sky at each surface's facing), as RAY TRACED does past the rays' reach, so "
+            "both GI modes light the shade from the same sky. Off: the game's weather ambient (before 2026-10-20).");
+        ImGui::TextDisabled("Without the rays: %s", GetTickCount() - g_s6GuessTick < 500 ? "running (shade re-coloured to our clouds' sky)" :
+            "idle (needs our clouds drawing, daytime, and the GI not RAY TRACED)");
         menu_help("With our clouds drawing and the ray-traced GI on: the sky light the rays carry is our clear sky at its physical "
             "level x what our clouds let through and add (the same sky the haze uses), and past the rays' reach the game's "
             "ambient is re-coloured to that sky. Off: our sky matched to the game's weather sky, handing back to it in bad "
@@ -998,6 +1170,12 @@ static void menu_draw_ui(void)
         }
         {
             bool fill = g_rtFillNearest != 0;
+            bool night = g_rtNightSky != 0;
+            if (ImGui::Checkbox("At night the rays see the game's night sky (our sky model is black after sunset)##s3", &night))
+            {
+                g_rtNightSky = night ? 1 : 0;
+            }
+            menu_help("NOW TESTING 2026-10-20 (dark scenes looked bad in the shade). Our sky model follows the sun below the horizon and goes black, so at night and late dusk the ray-traced shade got almost no sky light (a snapshot with no direct light: the game's ambient 0.29, ours 0.013). On: the rays' sky light gives way to the game's own sky map by the game's day factor, so the night shade is lit like the game's. Off: our model sky at every hour (before 2026-10-20).");
             if (ImGui::Checkbox("Fill the turn edges from the nearest rays (one rule for every light)##s3", &fill))
             {
                 g_rtFillNearest = fill ? 1 : 0;
@@ -1010,6 +1188,15 @@ static void menu_draw_ui(void)
             {
                 ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "Not available: the fill pyramid did not build (see the log).");
             }
+            bool surf = g_rtFillSurface != 0;
+            if (ImGui::Checkbox("... from the same surface first (no trail behind moving edges)##s3", &surf))
+            {
+                g_rtFillSurface = surf ? 1 : 0;
+            }
+            menu_help("NOW TESTING 2026-10-20 (RTGI v2 trail). With the fill above on: a surface the camera uncovers behind a "
+                "pole, a box or a character takes the rays' light from its own visible part (same plane, same facing, up to 64 "
+                "pixels away) before the nearest-rays mean, which dragged the edge's own light along behind it. Off: the mean "
+                "only (before 2026-10-20).");
         }
         ImGui::SliderFloat("Sky level: the game's (0) .. physical, from the sun (1)##s3", &g_atmoBalance, 0.0f, 1.0f, "%.2f");
         ImGui::TextWrapped("At clear noon our sky equals the game's in brightness by design (S1), so look at the colour and "
@@ -2511,6 +2698,37 @@ static void menu_draw_ui(void)
     }
 
     ImGui::SeparatorText("ARCHIVED (off by default, kept for reference)");
+
+    if (ImGui::CollapsingHeader("Physical cloud level (archived 2026-10-21, Lighting v1 freeze)"))
+    {
+        menu_help("Archived at the Lighting v1 freeze (freeze card: \"experimental, known too dark; leave it off\"). The clouds' "
+            "brightness from the S1 sun anchor instead of the match to the game's clear sky; kept for the later air work.");
+        bool cloudSun = g_cloudsSunLevel != 0;
+        if (ImGui::Checkbox("Physical cloud level from the sun anchor (experimental: darker than the game's sky)##s4", &cloudSun))
+        {
+            g_cloudsSunLevel = cloudSun ? 1 : 0;
+        }
+        menu_help("Off (recommended): the clouds' brightness is matched to the game's clear sky. On: the S1 anchor's physical "
+            "sun level; the game's sky is brighter than physical, so the clouds come out too dark, most of all far away "
+            "(human 2026-10-19). Kept for the later air work.");
+        if (g_cloudsSunLevel && !(g_atmoFox.anchor[3] > 0.5f))
+        {
+            ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "No anchor yet: clear daytime once, until then the old match is used.");
+        }
+    }
+
+    if (ImGui::CollapsingHeader("RTGI v1 gather (archived 2026-10-20)"))
+    {
+        menu_help("Archived 2026-10-20 for RTGI v2 (NOW TESTING; human: \"vastly improving/remaking our rtgi\"). v1: 8 rays per "
+            "half-res pixel, three a-trous passes, the bounce from the game's own light (its flat ambient indoors) and the v1 "
+            "light memory. Scored offline against a path-traced truth (analysis/rtgi_v2.md): the shed 45 % of the light within "
+            "25 %, grey where the truth is warm, blotches the size of the filter. Ticking this runs it again in place of v2.");
+        bool v1 = g_rtgi2 == 0;
+        if (ImGui::Checkbox("Use the RTGI v1 gather (in place of RTGI v2)##rtgi1", &v1))
+        {
+            g_rtgi2 = v1 ? 0 : 1;
+        }
+    }
 
     if (ImGui::CollapsingHeader("Our volumetric fog (archived 2026-10-19)"))
     {

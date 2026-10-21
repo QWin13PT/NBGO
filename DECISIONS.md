@@ -751,6 +751,50 @@ D3D12 device on the high-performance adapter (the default adapter on the laptop 
 1c. Triangles every frame: stream output folded into the voxelizer's single re-issue (one GS with a stream-output declaration and rasterized stream 0) into a buffer shared with D3D12; BLAS rebuilt per frame first (budget check: ~1 M triangles), static caching / refit later.
 1d. RT sky light / AO replaces the voxel band's sky term up close (voxel band keeps bounce + far field); scored with snapshots like U2. Then lamp and sun shadow rays, then bounce.
 
+**Amendment 2026-10-19, the RT stage (human: "it doesn't really look like ray tracing"; "Start the RT stage now with R1").**
+Today's rays carry only diffuse light (sky visibility + bounce, 8 rays per half-res pixel, denoised): none of what reads as
+ray tracing. Stage plan: **R1 ray-traced reflections** (water, wet ground, glass, metal, vehicles), **R2 ray sun shadows
+beyond the cascades** (with exact leaf cut-outs: the retry conditions of world_state_research 3.7), **R3 a stronger bounce**
+(spatial reuse, no history), **R4 short contact rays**. Each behind a NOW TESTING switch, checked offline first.
+R1 built (not deployed): the light pass marks reflective pixels (rt_rad_cs a = roughness), the ray pass traces one ray per
+reflective pixel along the mirror direction spread by roughness (shared rt_refl.hlsli), hit light from the frame or the light
+memory, into the lamp output's spare zw (no new D3D12 / D3D11 sharing); rt_refl_cs.hlsl turns it into the change to the game's
+own reflection (its material factor, as voxel_refl_cs) into the combine's t23, with the position match of rt_resolve and a
+roughness blur over neighbours. `[lighting] ray_reflections` (NOW TESTING, on), `ray_refl_strength`, `ray_refl_max_rough`,
+`ray_refl_blur`. Offline: tests/rt/run_rt_refl.bat (synthetic scene through the shared ray code).
+
+**Amendment 2026-10-20, RTGI v2 (human: "Can we focus on vastly improving/remaking our rtgi first or maybe rtao if makes
+sense?"; then G0 + G2, G1, G3 offline, then "Port RTGI v2 into the game ... behind a NOW TESTING switch with RTGI v1 archived.
+Build it, don't deploy yet").** Scored against a path-traced truth on three snapshots (G0, `tools/rtgi_score.py`), the v1
+gather had the right brightness but misplaced, blotchy light indoors (shed: 45 % within 25 %) and grey bounce where the truth
+is warm, because its hits bring the game's own flat ambient. Decision: the ray-traced GI is gathered by **screen probes** (G2:
+one per 8 x 8 half-res tile, 256 rays around the shading normal, shared with same-surface neighbours, adaptive probes, no
+placement jitter), fed by the **light memory v2** (G1: cells keep the visible pixels' albedo and direct light and OUR indirect
+light, relit by their own short gathers: multi-bounce from our light), with **contact rays** per pixel (G3: far light from the
+probes x the pixel's open share, its own near light). A per-probe direction term was tried and dropped (dark outdoors on grass,
+kept off in the offline code). In game (`src/plugin/mgsvcs_rtgi2.h`, `rtgi_v2_cs.hlsl`) it writes v1's output format, so the
+resolve, sky model, S3 / S6 and the takeover are unchanged; `[lighting] rtgi2 = 1` NOW TESTING, v1 archived (developer tools).
+Checked offline with the game's own shaders: shed 96 % (v1 44 %), outdoors 98-100 %, less flicker, 7-9 ms GPU. Deployed 2026-10-20 for the in-game A/B.
+Details, scores and what was tried: `analysis/rtgi_v2.md`.
+
+**Amendment 2026-10-21, Lighting v1 frozen (A4; human after the freeze card and its re-tests: "It seems fixed", then "go").**
+The look is every switch in the developer tools' LIGHTING V1 block as ticked, with the code defaults equal to `src/ini/mgsvcs.ini`
+and to the human's tested install (checked for all ~50 keys on 2026-10-21): S1 anchor + visible sun (4 deg floor), S2 rain combine copy +
+fog hand-back, S3 sky light from our sky (night hand-back), S4 clouds (scale v3, formation v2, clear sky behind them, the
+game's weather fade), S5 distant sun copy (cloud shadows past ~100 m), S6 shade from our clouds' sky at the game's level (also
+without the rays), S7 one curve (the sky takes the land's eye adaptation); RT: RTGI v2 (steady rays, strict hits, lamps for
+unseen surfaces, leaf share 0.6, relief lift, turn-edge fill from the same surface), R2a far sun shadows (from 50 m, far leaf
+share 0.5 with steady world-keyed rays), R1 reflections; the freeze card fixes: the game's night sky behind our clouds
+(`sky_night_game`), our deck at the game's sky level in overcast and at night (`cloud_game_level`, lift up to x16), and the
+game's far mountain backdrop darkened with the land (`backdrop_exposure`: our eye adaptation x, at night, the sunbeams' haze
+dimming at ~4 km; `mgsvcs_backdrop.h`). Player menu: the ENHANCED preset (Volumetric clouds ON, Sky PHYSICAL, Sunlight colour
+PHYSICAL, Fog SUNBEAMS, Eye adaptation NATURAL); Global illumination stays SCREEN-SPACE in ENHANCED, RAY TRACED is the opt-in
+for DXR cards until the performance pass. Archived at the freeze (developer tools > ARCHIVED, off): the physical cloud level.
+Dropped before shipping: the game's fog volume over our clouds (offline it erased every cloud below ~30 deg). Open after the
+freeze: the dawn colour seam (our peach dawn sky behind the game's near-white haze, 06:54), R2b exact leaf cut-outs, casters
+behind the camera, the near ray-traced shadow hybrid, reflections from the light memory, the performance pass. Evidence and
+measurements: `analysis/lighting_v1_progress.md` (freeze card round and re-tests 1-3), `tests/human/lighting_v1_freeze_card.md`.
+
 ---
 
 ## ADR-0041 — Sun shadow range and resolution set natively (in memory), not by editing gr_init_dx11.lua

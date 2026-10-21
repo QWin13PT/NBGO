@@ -2,7 +2,8 @@
 //   0 AMBIENT 64 threads: the sky light the clouds receive, from the sky view LUT -> u0 [0] mean radiance of the upper hemisphere,
 //                         [1] mean radiance from below (ground, albedo 0.3, lit by the sun through the air + the sky),
 //                         [2] the clouds' mean underside light (rgb, model units), w the open sky's share (cosine-weighted),
-//                         [3] the sky light under our clouds / the clear sky's (rgb, cosine-weighted, from the camera; w valid)
+//                         [3] the sky light under our clouds / the clear sky's (rgb, cosine-weighted, from the camera; w valid),
+//                         [4] x the clear sky's share that passes them, y the clear sky's cosine-weighted mean luminance, w valid
 //   1 MARCH   8x8 tiles : the cloud layer along view rays -> float4: rgb light the clouds send to the camera (premultiplied, the
 //                         air in front applied), a = transmittance (how much of what lies behind shows through); then the cirrus
 //                         sheet behind. Preview: every pixel. Game (CLOUD_GAME): one pixel of every 2x2 block of the half-
@@ -126,7 +127,9 @@ void main(uint gi : SV_GroupIndex)
         float3 lrel = clrLum > 1e-9 ? gs_cb[0].rgb / clrLum : 0.0;
         bool ok = all(lrel == lrel) && tbar == tbar && clrLum > 1e-9;
         g_ambOut[3] = ok ? float4(clamp(lrel, 0.0, 8.0), 1.0) : float4(0.0, 0.0, 0.0, 0.0);
-        g_ambOut[4] = ok ? float4(saturate(tbar), 0.0, 0.0, 1.0) : float4(1.0, 0.0, 0.0, 0.0);
+        // [4].y: the clear sky's cosine-weighted mean luminance (model units), so [3].rgb x [4].y is the clouds' own mean light
+        // (sky_dome_ps.hlsl, the deck at the game's sky level)
+        g_ambOut[4] = ok ? float4(saturate(tbar), clrLum / cosSum, 0.0, 1.0) : float4(1.0, 0.0, 0.0, 0.0);
     }
 }
 #else

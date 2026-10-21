@@ -681,20 +681,36 @@ static DWORD WINAPI snap_write_thread(LPVOID p)
     CreateDirectoryA("mgsvcs_snapshots", NULL);
     CreateDirectoryA(job->dir.c_str(), NULL);
     size_t total = 0;
+    unsigned shortFiles = 0;   // not opened, or fewer bytes on disk than written (disk full: 2026-10-20, three snapshots)
     for (size_t i = 0; i < job->files.size(); ++i)
     {
         std::string path = job->dir + "\\" + job->files[i].first;
         FILE* f = NULL;
         if (fopen_s(&f, path.c_str(), "wb") == 0 && f != NULL)
         {
-            fwrite(job->files[i].second.data(), 1, job->files[i].second.size(), f);
-            fclose(f);
-            total += job->files[i].second.size();
+            const size_t n = job->files[i].second.size();
+            const size_t put = fwrite(job->files[i].second.data(), 1, n, f);
+            const int closed = fclose(f);
+            total += put;
+            shortFiles += (put != n || closed != 0) ? 1u : 0u;
+        }
+        else
+        {
+            ++shortFiles;
         }
     }
-    char line[256];
-    sprintf_s(line, sizeof(line), "mgsvcs_core: snapshot written %s (%u files, %.0f MB)", job->dir.c_str(), (unsigned)job->files.size(),
-        total / 1048576.0);
+    char line[320];
+    if (shortFiles == 0)
+    {
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: snapshot written %s (%u files, %.0f MB)", job->dir.c_str(),
+            (unsigned)job->files.size(), total / 1048576.0);
+    }
+    else
+    {
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: snapshot INCOMPLETE %s: %u of %u files short or not written "
+            "(%.0f MB on disk; the drive is probably full)", job->dir.c_str(), shortFiles, (unsigned)job->files.size(),
+            total / 1048576.0);
+    }
     log_core(line);
     delete job;
     return 0;
@@ -1028,11 +1044,13 @@ static DWORD WINAPI snap_bmp_thread(LPVOID p)
     FILE* f = NULL;
     if (fopen_s(&f, job->path.c_str(), "wb") == 0 && f != NULL)
     {
-        fwrite(hdr, 1, sizeof(hdr), f);
-        fwrite(job->bgr.data(), 1, job->bgr.size(), f);
-        fclose(f);
+        const size_t a = fwrite(hdr, 1, sizeof(hdr), f);
+        const size_t b = fwrite(job->bgr.data(), 1, job->bgr.size(), f);
+        const int closed = fclose(f);
+        const int whole = a == sizeof(hdr) && b == job->bgr.size() && closed == 0;
         char line[300];
-        sprintf_s(line, sizeof(line), "mgsvcs_core: snapshot screen image written %s", job->path.c_str());
+        _snprintf_s(line, sizeof(line), _TRUNCATE, whole ? "mgsvcs_core: snapshot screen image written %s" :
+            "mgsvcs_core: snapshot screen image INCOMPLETE %s (the drive is probably full)", job->path.c_str());
         log_core(line);
     }
     delete job;
@@ -1195,6 +1213,27 @@ static void snap_after_execute(ID3D11DeviceContext* ctx)
     }
 }
 
+// Room for one snapshot pair (ours + the game's: ~0.5 GB, up to ~0.6 GB) on the game folder's drive, with a margin. 2026-10-20:
+// three snapshots were cut short by a full drive while the log said "written". Logs the reason when there is not.
+static int snap_disk_ok(const char* why)
+{
+    ULARGE_INTEGER freeBytes = {};
+    if (!GetDiskFreeSpaceExA(NULL, &freeBytes, NULL, NULL))
+    {
+        return 1;   // unknown: try (the writer logs short files)
+    }
+    const double gb = (double)freeBytes.QuadPart / (1024.0 * 1024.0 * 1024.0);
+    if (gb >= 1.5)
+    {
+        return 1;
+    }
+    char line[200];
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: snapshot NOT taken (%s): only %.2f GB free on the game drive (needs "
+        "1.5 GB; old snapshots in mgsvcs_snapshots take ~0.5 GB a pair)", why, gb);
+    log_core(line);
+    return 0;
+}
+
 // Feature thread: hotkey and the automatic timer.
 static void snap_tick(void)
 {
@@ -1205,9 +1244,16 @@ static void snap_tick(void)
         int down = (GetAsyncKeyState(g_snapHotkey) & 0x8000) != 0;
         if (down && !prev && !g_snapBusy)
         {
-            InterlockedExchange(&g_snapRequest, 1);
-            MessageBeep(MB_ICONASTERISK);
-            log_core("mgsvcs_core: snapshot requested (hotkey)");
+            if (snap_disk_ok("hotkey"))
+            {
+                InterlockedExchange(&g_snapRequest, 1);
+                MessageBeep(MB_ICONASTERISK);
+                log_core("mgsvcs_core: snapshot requested (hotkey)");
+            }
+            else
+            {
+                MessageBeep(MB_ICONHAND);   // a different sound: nothing was taken
+            }
         }
         prev = down;
     }
@@ -1221,8 +1267,11 @@ static void snap_tick(void)
         else if (now - lastAuto >= (DWORD)g_snapAutoMin * 60000u)
         {
             lastAuto = now;
-            InterlockedExchange(&g_snapRequest, 1);
-            log_core("mgsvcs_core: snapshot requested (auto)");
+            if (snap_disk_ok("auto"))
+            {
+                InterlockedExchange(&g_snapRequest, 1);
+                log_core("mgsvcs_core: snapshot requested (auto)");
+            }
         }
     }
 }

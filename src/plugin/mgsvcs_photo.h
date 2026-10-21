@@ -16,8 +16,10 @@ static const int kPhClockSeconds = 0xED0;    // float on the clock object (rbp a
                                              // seconds; Fox adds dt * [+ED4] to it each frame (exe+537f70..53801f)
 static const int kPhCamQuat = 0xF0;          // float4 rotation (x y z w), camera to world
 static const int kPhCamPos = 0x100;          // float3 position, metres
-static const int kPhWeather = 0x10;          // int[3]: current, transition, target (0 clear .. 4 fog)
-static const int kPhWeatherBlend = 0x20;     // float 0..1
+static const int kPhWeather = 0x10;          // int[3]: current, next (the one being faded to), requested (0 clear .. 4 fog)
+static const int kPhWeatherBlend = 0x1C;     // float 0..1: the fade current -> next (~20 s real time), 1 when none runs.
+                                             // Not IGCS's 0x20: on 1.0.15.4 +0x20 is always -1 (probe run 2026-10-18,
+                                             // analysis/ghidra_recon.md section 9)
 static const int kPhTimestop = 0x38;         // byte, 1 = frozen
 static const int kPhDofFocus = 0x108;        // float, metres
 static const int kPhDofFocal = 0x110;        // float, mm
@@ -1768,7 +1770,9 @@ static void ph_controls(void)
         int cur = ids != NULL && ids[0] >= 0 && ids[0] < 5 ? ids[0] : 0;
         if (ImGui::Combo("Weather##ph", &cur, kWeatherNames) && ids != NULL)
         {
-            ids[0] = cur;  // IGCS order: current, target, then the transition one last
+            // an instant switch: current, requested, then next last, all the same id, so no fade starts and the
+            // blend (whatever its value) mixes the new weather with itself; the blend is left alone
+            ids[0] = cur;
             ids[2] = cur;
             ids[1] = cur;
         }

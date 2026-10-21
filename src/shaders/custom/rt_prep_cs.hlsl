@@ -29,6 +29,8 @@ Texture2D<float4> g_normal : register(t1);
 RWTexture2D<float4> g_outPos : register(u0);
 RWTexture2D<float4> g_outNrm : register(u1);
 RWStructuredBuffer<float4> g_state : register(u2);   // [0..2] camera rows 8..10 of the previous frame, [3].x = 1 when set
+// RTGI v2 (mgsvcs_rtgi2.h): the resolve's sky light as order-2 SH ([0..8] rgb, [9].x = 1 valid), last frame's; unbound = zeros
+StructuredBuffer<float4> g_skySh : register(t2);
 
 float2 OctEncode(float3 n)
 {
@@ -82,6 +84,17 @@ void main(uint3 id : SV_DispatchThreadID)
         g_outPos[uint2(4, hr)] = g_scene[21];
         g_outPos[uint2(5, hr)] = float4(g_scene[28].xy, g_size.zw);
         g_outPos[uint2(6, hr)] = float4(float3(g_scene[8].w, g_scene[9].w, g_scene[10].w) - E, 1.0);
+        // RTGI v2: 7 = the sun's (moon's) colour as Fox's sun pass lights with it (exposure x cPSLight[1]; our true sun may
+        // differ: only surfaces no pixel has shown use it), 8..16 = the sky light SH, 17.x = 1 when that is valid
+        g_outPos[uint2(7, hr)] = g_misc.x > 0.5 ? float4(g_scene[23].z * g_light[1].xyz, 1.0) : 0.0;
+        [unroll]
+        for (uint k = 0; k < 10; ++k)
+        {
+            g_outPos[uint2(8 + k, hr)] = g_skySh[k];
+        }
+        // 18 = Fox's exposure (cPSScene[23].z), w 1: RTGI v2's lamp light for unseen cells (the lamp memory keeps Fox's raw lamp
+        // colour and diffuse rate, voxel_lamps_cs.hlsl)
+        g_outPos[uint2(18, hr)] = float4(g_scene[23].z, 0.0, 0.0, 1.0);
         g_state[0] = g_scene[8];
         g_state[1] = g_scene[9];
         g_state[2] = g_scene[10];

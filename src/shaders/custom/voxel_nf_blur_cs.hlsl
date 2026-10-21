@@ -67,6 +67,61 @@ float3 Nrm(int2 fpx)
     return normalize(float3(n2, nz));
 }
 
+#ifdef FILL_SURFACE
+// FILL_SURFACE (with FILL_PYRAMID; [lighting] rt_fill_surface): before the pyramid, the nearest pixels with a ray result on
+// the same surface (on this pixel's plane, facing the same way), along rings out to 64 half-res pixels, nearest ring first.
+// A surface a moving camera uncovers behind a pole, a TV or a character is filled from its own visible part instead of the
+// pyramid's mean, which carried the foreground's light into it and dragged it along with the camera (the RTGI v2 "geometry
+// trail", 2026-10-20; tools/rtgi_fill_test.py: shed, 0.4 m sideways, uncovered pixels 2.1x too bright -> 1.24x). Returns C
+// (the rays' correction, the pyramid's mip 0), or -1 when no ring has one (a face nothing showed yet): then the pyramid.
+static const int kFillRings[10] = { 3, 4, 6, 8, 11, 16, 23, 32, 45, 64 };
+
+float3 ViewPos(int2 fp, float d)
+{
+    float vz = ViewZ(d);
+    float2 clip = float2((fp.x + 0.5) / g_size.z * 2.0 - 1.0, 1.0 - (fp.y + 0.5) / g_size.w * 2.0);
+    return float3((clip - g_scene[28].xy) * g_scene[21].xy * vz, vz);
+}
+
+float3 SurfaceC(int2 hp0, int2 hs, int2 fmax, float3 pc, float3 nc)
+{
+    const float tol = 0.02 * length(pc) + 0.05;
+    [loop]
+    for (int i = 0; i < 10; ++i)
+    {
+        const float r = (float)kFillRings[i];
+        const float a0 = (i & 1) != 0 ? 0.3926991 : 0.0;
+        float3 s = 0.0;
+        float ws = 0.0;
+        [loop]
+        for (int k = 0; k < 8; ++k)
+        {
+            float a = 0.7853982 * (float)k + a0;
+            int2 hp = clamp(hp0 + int2(round(float2(cos(a), sin(a)) * r)), int2(0, 0), hs - 1);
+            float4 c = g_pyr.Load(int3(hp, 0));
+            if (c.a <= 0.0)
+            {
+                continue;
+            }
+            int2 fp = clamp(hp * 2 + 1, int2(0, 0), fmax);
+            float d = g_depth.Load(int3(fp, 0));
+            if (d <= 0.0)
+            {
+                continue;
+            }
+            float w = exp(-abs(dot(ViewPos(fp, d) - pc, nc)) / tol) * pow(saturate(dot(Nrm(fp), nc)), 8.0) * c.a;
+            s += w * c.rgb / c.a;
+            ws += w;
+        }
+        if (ws > 0.05)
+        {
+            return s / ws;
+        }
+    }
+    return float3(-1.0, -1.0, -1.0);
+}
+#endif
+
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
@@ -114,7 +169,12 @@ void main(uint3 id : SV_DispatchThreadID)
 #ifdef FILL_PYRAMID
         if (wsum <= 1e-4 && r.a < 0.0)
         {
-            r = float4(clamp(r.rgb * PyrC(int2(id.xy), hs), 0.0, 8.0), -r.a);   // 8: the resolve's own limit
+            float3 C = float3(-1.0, -1.0, -1.0);
+#ifdef FILL_SURFACE
+            C = SurfaceC(int2(id.xy), hs, fmax, ViewPos(cpx, dc), nc);
+#endif
+            C = C.x >= 0.0 ? C : PyrC(int2(id.xy), hs);
+            r = float4(clamp(r.rgb * C, 0.0, 8.0), -r.a);   // 8: the resolve's own limit
         }
 #elif defined(FILL_HOLES)
         if (wsum <= 1e-4 && saturate(r.a) <= 0.0)

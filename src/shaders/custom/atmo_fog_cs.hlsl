@@ -317,11 +317,22 @@ void main(uint3 id : SV_DispatchThreadID)
             {
                 E0[c] = g_atmo[8 + c].rgb;
             }
+            // the level (g_f5.w = 2, [lighting] cloud_shade_level, 2026-10-20): the GAME's, as the shade's (rt_resolve_cs SkyLight):
+            // straight up the sky under our clouds equals the match to Fox's sky map; the physical level was ~20x darker at dusk
+            // and uncalibrated in a fresh session (dark haze, faint sunbeams)
+            float lvl = phys.x;
+            if (g_f5.w > 1.5 && g_atmo[4].w > 0.5)
+            {
+                const float3 kL = float3(0.2126, 0.7152, 0.0722);
+                const float upClouds = dot(AtmoSkyUnderClouds(E0, float3(0.0, 1.0, 0.0), rc, rc4), kL);
+                const float upGame = dot(AtmoSkyMatched(g_atmo, float3(0.0, 1.0, 0.0)), kL);
+                lvl = upClouds > 1e-12 && upGame > 0.0 ? upGame / upClouds : phys.x;
+            }
             float3 own = (AtmoSkyUnderClouds(E0, float3(0.0, 1.0, 0.0), rc, rc4) +
-                AtmoSkyUnderClouds(E0, normalize(float3(Ew.x, 0.0, Ew.z) + 1e-4), rc, rc4)) * 0.5 * phys.x * g_f2.w * 0.25 * kPi;
+                AtmoSkyUnderClouds(E0, normalize(float3(Ew.x, 0.0, Ew.z) + 1e-4), rc, rc4)) * 0.5 * lvl * g_f2.w * 0.25 * kPi;
             sky = lerp(sky, own, wOwn);
             float3 ownClear = (AtmoShEval(E0, float3(0.0, 1.0, 0.0)) + AtmoShEval(E0, normalize(float3(Ew.x, 0.0, Ew.z) + 1e-4))) *
-                0.5 * phys.x * g_f2.w * 0.25 * kPi;
+                0.5 * lvl * g_f2.w * 0.25 * kPi;
             skyRef = lerp(skyRef, ownClear, wOwn);
         }
     }

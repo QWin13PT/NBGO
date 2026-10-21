@@ -31,6 +31,8 @@ cbuffer cClouds : register(b4)
     float4 g_cHaze;    // our fog's air on the clouds (0 = the model's air only): x haze extinction near the ground (1/m, x the
                        // fog's strength), y 1 = the haze is ours (its colour from the sky light under the clouds, [3]),
                        // z ground fog extinction (1/m), w its scale height (m)
+    float4 g_cScale;   // cloud scale v3 ([clouds] scale): x 1 = on, y convective cell spacing (m: 2.5 x the base above the
+                       // ground), z test override of its weight (0 = none, 1 = everywhere, -1 = nowhere), w unused
 };
 
 #ifdef CLOUD_GAME
@@ -173,6 +175,37 @@ bool CloudV2()
     return g_cCamF.w > 0.5;
 }
 
+// cloud scale v3 (2026-10-19, human: "the clouds seem too close ... the sense of scale is wrong"): fair-weather cumulus at real
+// dimensions. Measured before: round puffs ~0.5-1 km wide and nearly as deep (the shape noise is isotropic and only its peaks
+// pass a low cover), a soft base (10-20 % fade-in), one every 1-2 km. Real fair-weather cumulus (humilis / mediocris) are
+// 0.5-2 km wide and 0.2-0.6 km deep (mediocris to 1.5 km), with one hard flat base at the condensation level, and convective
+// cells ~2.5 x the base height apart. Decks (overcast, rain) keep the old shapes (CloudDeckW).
+bool CloudV3()
+{
+    return g_cScale.x > 0.5;
+}
+
+// how much the weather is a deck (overcast / rain / fog: cover near 1); v3 changes only the rest
+float CloudDeckW()
+{
+    return smoothstep(0.7, 0.9, g_cWeather.x);
+}
+
+// how much of v3 applies to a cloud of this type: fair-weather cumulus only (not decks, not stratus, not cumulonimbus: the
+// fog weather's low stratus, congestus towers and cumulonimbus with their anvils keep their shapes; preview 2026-10-19: a
+// tower type through the cell geometry came out a streaky pillar)
+float CloudV3W(float type, float cover)
+{
+    if (CloudV3() && abs(g_cScale.z) > 0.5)
+    {
+        return g_cScale.z > 0.0 ? 1.0 : 0.0;   // test override (preview argv[9]: 1 = v3 everywhere, -1 = nowhere)
+    }
+    // ... and sparse fields only (local cover under ~0.3-0.5): a denser field keeps its puffy shapes (with v3 a thinner slab of
+    // them came out as loaves with vertical walls and flat tops, preview Africa 2026-10-19); it still gets the base height
+    return CloudV3() ? (1.0 - CloudDeckW()) * smoothstep(0.25, 0.4, type) * (1.0 - smoothstep(0.5, 0.65, type)) *
+        (1.0 - smoothstep(0.3, 0.5, cover)) : 0.0;
+}
+
 CloudWx CloudWeatherAt(float2 xz)
 {
     float4 w = g_cloudWeather.SampleLevel(g_cloudWrap, (xz - g_cWind.xy) / g_cLayer.z, 0);
@@ -222,14 +255,26 @@ CloudWx CloudWeatherAt(float2 xz)
 float CloudTopOf(float type, float cover)
 {
     float thick = type < 0.5 ? lerp(500.0, 1600.0, type * 2.0) : lerp(1600.0, g_cLayer.y - g_cLayer.x, (type - 0.5) * 2.0);
-    return g_cLayer.x + thick * lerp(0.6, 1.0, saturate(cover));
+    float k = lerp(0.6, 1.0, saturate(cover));
+    if (CloudV3())
+    {
+        // v3: fair-weather cumulus are shallow (humilis 0.2-0.6 km at the clear cover, mediocris as convection grows in the
+        // afternoon); decks keep their depth
+        float thick3 = type < 0.5 ? lerp(250.0, 1400.0, type * 2.0) : lerp(1400.0, g_cLayer.y - g_cLayer.x, (type - 0.5) * 2.0);
+        float k3 = lerp(0.45, 1.0, saturate(cover));
+        float w = CloudV3W(type, cover);
+        thick = lerp(thick, thick3, w);
+        k = lerp(k, k3, w);
+    }
+    return g_cLayer.x + thick * k;
 }
 
 // vertical profile 0..1 at height fraction h within the cloud's own thickness: a quick fade-in at the flat base, full through the
 // body, a rounded (circular) fall-off at the top; stratus fades over more of its thickness
-float CloudProfile(float h, float type)
+float CloudProfile(float h, float type, float w3)
 {
     float fadeIn = lerp(0.2, 0.1, saturate(type * 2.0));
+    fadeIn = lerp(fadeIn, 0.03, w3);   // v3 (CloudV3W): a hard flat base (the condensation level), ~10-20 m
     float topStart = lerp(0.35, 0.65, saturate(type * 2.0));
     float x = saturate((h - topStart) / (1.0 - topStart));
     float top = sqrt(saturate(1.0 - x * x));
@@ -242,6 +287,41 @@ float CloudProfile(float h, float type)
         top = lerp(top, saturate(1.0 - x8 * x8), anvil);
     }
     return saturate(h / fadeIn) * top;
+}
+
+// v3 convective cells: a jittered grid, one centre per cell (in a 0.25..0.75 square, so two centres are >= 0.5 cells apart)
+uint CloudHash2(int2 c)
+{
+    uint h = (uint)c.x * 1597334677u ^ (uint)c.y * 3812015801u;
+    h = (h ^ (h >> 16)) * 2246822519u;
+    h = (h ^ (h >> 13)) * 3266489917u;
+    return h ^ (h >> 16);
+}
+
+// v3: the union of the cumulus domes of the 3 x 3 nearest cells at x (cell units): each a dome of radius R x its own size
+// (0.45..1.3: clouds of every size) x hfac (sqrt(1 - h^2): the half-dome on the flat base), round about its centre and pushed
+// in and out by the billows (lump, cell units). A true distance, so no flat tops or walls: the base noise's cellular channel
+// (three octaves mixed) is nearly flat round its centres and fell steeply after, which made loaves (preview Africa 2026-10-19).
+float CloudCells(float2 x, float R, float hfac, float lump)
+{
+    float2 i = floor(x);
+    float2 f = x - i;
+    float b = 0.0;
+    [unroll]
+    for (int dy = -1; dy <= 1; ++dy)
+    {
+        [unroll]
+        for (int dx = -1; dx <= 1; ++dx)
+        {
+            uint hh = CloudHash2(int2(i) + int2(dx, dy));
+            float2 o = float2(hh & 0xffffu, hh >> 16) * (1.0 / 65535.0);
+            float2 v = float2(dx, dy) + 0.25 + 0.5 * o - f;
+            float size = 0.45 + 0.85 * frac(o.x * 7.31 + o.y * 3.17);
+            float r = R * size * hfac;
+            b = max(b, saturate((r - (length(v) + lump)) / max(0.35 * R, 1e-3)));
+        }
+    }
+    return b;
 }
 
 // density 0..1 (x g_cShape.w = extinction). detail = 0 skips the erosion (light rays far from the sample, shadows)
@@ -269,7 +349,10 @@ float CloudDensity(float3 p, float alt, CloudWx wx, float detail)
     }
     // turned 23 degrees off the world axes and stretched slightly: the noise tile's repeats do not line up in rows far away
     q.xz = float2(0.9205 * q.x - 0.3907 * q.z, 0.3907 * q.x + 0.9205 * q.z) * float2(1.0, 0.83);
-    float4 n = g_cloudBase.SampleLevel(g_cloudWrap, q / g_cShape.x, 0);
+    const float w3 = CloudV3W(wx.type, wx.cover);
+    float3 qs = q;
+    qs.y *= lerp(1.0, 1.6, w3);   // v3: billows flatter than tall (cumulus are wider than deep)
+    float4 n = g_cloudBase.SampleLevel(g_cloudWrap, qs / g_cShape.x, 0);
     float wfbm = n.g * 0.625 + n.b * 0.25 + n.a * 0.125;
     // shape noise (stretched 0..1 at generation), its Worley fbm adds the billows
     float shape = n.r * lerp(0.7, 1.0, wfbm);
@@ -281,12 +364,28 @@ float CloudDensity(float3 p, float alt, CloudWx wx, float detail)
         // an anvil spreads out again under its flat top (cumulonimbus): wider than the tower below it
         thr -= wx.cover * 0.75 * smoothstep(0.82, 0.97, wx.type) * smoothstep(0.7, 0.92, h);
     }
-    float base = saturate(CloudRemap(shape, thr, min(thr + 0.35, 1.0), 0.0, 1.0)) * CloudProfile(h, wx.type);
+    float base = saturate(CloudRemap(shape, thr, min(thr + 0.35, 1.0), 0.0, 1.0)) * CloudProfile(h, wx.type, w3);
+    // v3: fair-weather cumulus by geometry, one per convective cell (the Worley cells of the base noise on a horizontal slice,
+    // the same from base to top, spaced g_cScale.y = 2.5 x the base above the ground): the radius from the local cover (cloud
+    // area share = pi R^2 per cell), narrowing into a dome toward the top; the base noise's billows (~440 m, ~1.75 km) push the
+    // outline in and out. Thresholding the noise (above) gave crumbs at a clear sky's low cover. Not for decks, not for
+    // cumulonimbus (towers and anvils keep the shapes above).
+    // (CloudV3W also stops at ~0.3-0.5 local cover: a bigger cloud would reach the cell borders, where the distance field has
+    // straight creases; the radius is capped inside its cell as well)
+    if (w3 > 0.0)
+    {
+        float spacing = max(g_cScale.y, 1000.0);
+        float R = min(sqrt(saturate(wx.cover) / 3.14159) * 1.15, 0.33);
+        // billows in proportion to the cloud (a big cumulus is lumpier in metres), so large ones are not loaves
+        float lump = ((n.a - 0.5) * 0.7 + (shape - 0.5) * 0.4) * R;
+        float b3 = CloudCells(q.xz / spacing, R, sqrt(saturate(1.0 - h * h)), lump) * CloudProfile(h, wx.type, w3);
+        base = lerp(base, b3, w3);
+    }
     if (v2)
     {
         // a deck (rain, fog: the weather near full cover) is continuous: a density floor through its whole depth, the noise
         // only textures it (thin spots opened sunlit holes in the rain deck, preview 2026-10-18)
-        base = max(base, 0.3 * smoothstep(0.85, 0.97, g_cWeather.x) * CloudProfile(h, wx.type));
+        base = max(base, 0.3 * smoothstep(0.85, 0.97, g_cWeather.x) * CloudProfile(h, wx.type, w3));
     }
     if (base <= 0.0)
     {
@@ -301,7 +400,9 @@ float CloudDensity(float3 p, float alt, CloudWx wx, float detail)
         float dfbm = dn.r * 0.625 + dn.g * 0.25 + dn.b * 0.125;
         // wispy (inverted) near the base, billowy near the top
         float dmod = lerp(dfbm, 1.0 - dfbm, saturate(h * 6.0));
-        base = saturate(CloudRemap(base, dmod * g_cShape.z * detail, 1.0, 0.0, 1.0));
+        // v3: less erosion in the bottom fifth, so the base stays flat and crisp
+        float erodeBase = lerp(1.0, lerp(0.35, 1.0, saturate(h / 0.2)), w3);
+        base = saturate(CloudRemap(base, dmod * g_cShape.z * detail * erodeBase, 1.0, 0.0, 1.0));
     }
     // rain clouds are denser
     return base * (1.0 + wx.wet * 1.5);

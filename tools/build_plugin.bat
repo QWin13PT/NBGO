@@ -113,6 +113,9 @@ copy /Y "%ROOT%\src\shaders\custom\rt_fill_pyr_cs.hlsl" "%ROOT%\dist\mgsvcs_shad
 copy /Y "%ROOT%\src\shaders\custom\cloud_alpha.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\rt_so_gs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\rt_rad_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+REM RT stage R1 (ray-traced reflections): the resolve (compiled in game) and the include rt_vis_cs.hlsl shares with the offline test
+copy /Y "%ROOT%\src\shaders\custom\rt_refl_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\rt_refl.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\atmo_sky_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\atmo_view.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\hitmarker_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
@@ -131,10 +134,18 @@ copy /Y "%ROOT%\src\shaders\custom\film_hal_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders
 copy /Y "%ROOT%\src\shaders\custom\film_grain_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 dxc -nologo -T cs_6_5 -E main -O3 "%ROOT%\src\shaders\custom\rt_vis_cs.hlsl" -Fo "%ROOT%\dist\mgsvcs_shaders\rt_vis_cs.cso" >nul
 if errorlevel 1 echo dxc failed: rt_vis_cs.cso not built (the ray tracing test reports it missing)
+REM relief lift (2026-10-20): ray origins above Fox's flat ground under 3D ground relief (mgsvcs_rt_lift.h)
+dxc -nologo -T cs_6_5 -E main -O3 "%ROOT%\src\shaders\custom\rt_lift_cs.hlsl" -Fo "%ROOT%\dist\mgsvcs_shaders\rt_lift_cs.cso" >nul
+if errorlevel 1 echo dxc failed: rt_lift_cs.cso not built (the relief lift reports it missing)
 dxc -nologo -T cs_6_5 -E main -O3 "%ROOT%\src\shaders\custom\rt_denoise_cs.hlsl" -Fo "%ROOT%\dist\mgsvcs_shaders\rt_denoise_cs.cso" >nul
 if errorlevel 1 echo dxc failed: rt_denoise_cs.cso not built (the ray results stay raw)
 dxc -nologo -T cs_6_5 -E main -O3 "%ROOT%\src\shaders\custom\rt_world_cs.hlsl" -Fo "%ROOT%\dist\mgsvcs_shaders\rt_world_cs.cso" >nul
 if errorlevel 1 echo dxc failed: rt_world_cs.cso not built (rays see this frame's triangles only)
+REM RTGI v2 (ADR-0042 RT stage, mgsvcs_rtgi2.h): one .cso per pass of rtgi_v2_cs.hlsl (includes rtgi_cache.hlsli, rtgi_probe.hlsli)
+for %%e in (RtgiClear RtgiCacheWrite RtgiCacheResolve RtgiProbePlace RtgiProbeCover RtgiProbeTrace RtgiProbeFilter RtgiNear RtgiNearFilter RtgiInterp RtgiRelight) do (
+    dxc -nologo -T cs_6_5 -E %%e -O3 "%ROOT%\src\shaders\custom\rtgi_v2_cs.hlsl" -Fo "%ROOT%\dist\mgsvcs_shaders\rtgi2_%%e.cso" >nul
+    if errorlevel 1 echo dxc failed: rtgi2_%%e.cso not built (RTGI v2 unavailable: v1 runs)
+)
 copy /Y "%ROOT%\src\shaders\custom\voxel_rad_inject_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\voxel_gi_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\voxel_gi_blur_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
