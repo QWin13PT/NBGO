@@ -40,6 +40,7 @@ static void snap_combine(ID3D11DeviceContext* ctx);
 static void snap_geom(ID3D11DeviceContext* ctx, int kind, UINT count, UINT instances, UINT start, INT base, UINT startInst, void* fn);
 static void snap_tick(void);
 static void snap_after_execute(ID3D11DeviceContext* ctx);
+static void ground_after_execute(ID3D11DeviceContext* ctx);   // ground relief read-backs (mgsvcs_ground.h)
 static void snap_after_blit(ID3D11DeviceContext* ctx);   // the snapshot's final screen image (mgsvcs_snapshot.h)
 static void snap_voxel_nf(ID3D11DeviceContext* ctx, ID3D11Buffer* scene, const float* np);
 static int snap_parse_key(const char* section, const char* line, const char* eq);
@@ -5329,6 +5330,7 @@ static void STDMETHODCALLTYPE HookExecuteCommandList(ID3D11DeviceContext* self, 
     }
     water_try_dump_after_execute(self);
     snap_after_execute(self);   // ADR-0040 U2b: snapshot readback on the immediate context
+    ground_after_execute(self);   // ADR-0054: relief sigmas, fingerprints, road mask log (immediate context)
     hair_groom_after_execute(self);   // strand hair test: read-back and groom bake (immediate context)
     bike_icon_after_blit(self);       // motorcycle: vehicle-icon candidate readback (immediate context; the HUD's blit is deferred)
     dog_icon_after_blit(self);        // Ridgeback: dog-icon candidate readback (same place)

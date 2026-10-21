@@ -227,8 +227,23 @@ static float g_gReliefBuiltWith[4] = {};   // slope max, cutoff, top, soft of th
 static int g_gReliefReady = 0;             // shaders + constant buffer
 static int g_gReliefFailed = 0;
 static double g_gReliefT0 = 0.0;
-static ID3D11Buffer* g_gReliefStats = NULL;   // staging copy of the sigmas for the log, read a few frames later
-static int g_gReliefStatsWait = 0;
+// Read-backs (2026-10-21). Fox records the footprint frame on a deferred context, where Map(READ) always fails: no
+// "sigma per layer" line ever reached the log, so the lift stayed 0 (carve only) and the fingerprints never came back.
+// The copy into a staging resource is recorded there; ground_after_execute maps it on the immediate context once the
+// frame's command lists have surely run (GROUND_RB_FRAMES footprint frames later); the data then waits in `cpu`.
+#define GROUND_RB_FRAMES 6
+struct GroundReadback
+{
+    ID3D11Resource* st;      // staging buffer or 2D texture
+    UINT rowBytes, rows;     // bytes kept per row (a buffer: one row)
+    LONG frame;              // footprint frame of the copy
+    volatile LONG state;     // 0 free, 1 copy recorded, 2 due (mapped on the immediate context), 3 data in cpu
+    unsigned char* cpu;
+};
+static GroundReadback g_gRbStats = {};      // the sigmas of a build (log + lift)
+static int g_gReliefGen = 0;                // build number: a late read of an older build is dropped
+static int g_gRbStatsGen = -1;
+static int g_gReliefStatsAgain = 0;         // a finished build waits for the stats slot
 static volatile LONG g_gReliefLive = 0;      // the relief was live in the last latched frame (log / menu): 1 geometry, 2 parallax
 static volatile LONG g_gReliefLiveFrames = 0;   // footprint frames in a row with the relief live (snapshot hold); 0 when idle
 static float g_gReliefSigma[16] = {};        // per layer (texels), read back after a build (0 until then: carve only)
@@ -241,10 +256,9 @@ static UINT g_gReliefDirty = 0;      // bit per layer: changed since its build
 static UINT g_gReliefRebuilt = 0;    // layers rebuilt in the current round (mips + sigmas once it ends)
 struct GroundProbeSlot
 {
-    ID3D11Buffer* st;   // staging copy of the fingerprints
-    int kind;           // 0 free, 1 = reference for `layer`, 2 = check against the references
+    GroundReadback rb;  // the fingerprints of every layer
+    int kind;           // 0 none (or dropped by a new build), 1 = reference for `layer`, 2 = check against the references
     int layer;
-    int wait;           // frames until the read is tried
 };
 static GroundProbeSlot g_gReliefProbe[4] = {};
 static int g_gReliefSigmaOk = 0;
@@ -279,8 +293,7 @@ static float g_gRoadTopOrigin[2] = { 0.0f, 0.0f };
 // road mask log (2026-10-21: the Afghanistan river pebbles get no relief, the rest of the ground does): every 5 s the
 // mask round the camera is read back; which share of the near ground it flattens, and the decal draws by family
 #define GROUND_ROADDIAG_R 120                   // texels: 6 m round the camera
-static ID3D11Texture2D* g_gRoadDiagSt = NULL;
-static int g_gRoadDiagWait = 0;
+static GroundReadback g_gRbRoad = {};
 static double g_gRoadDiagT = 0.0;
 static volatile LONG g_gRoadTopFam[2] = {};     // replays since the mask was cleared: NewTerrain_Decal, _DecalOrthogonal
 static LONG g_gRoadDiagFam[2] = {};
@@ -1134,6 +1147,102 @@ static int ground_relief_built(void)
     return g_gReliefReady && g_gReliefFrom != NULL && g_gReliefFrom == g_gReliefAtlas && g_gReliefLayer > RELIEF_BUILT_LAYERS;
 }
 
+// Read-back slots (see GroundReadback): staging made on first use, the copy recorded on the footprint frame's context,
+// the Map on the immediate context (ground_after_execute), the data used on a later footprint frame.
+static int ground_rb_buffer(ID3D11Device* dev, GroundReadback& r, UINT bytes)
+{
+    if (r.st != NULL) return 1;
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = bytes;
+    bd.Usage = D3D11_USAGE_STAGING;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ID3D11Buffer* b = NULL;
+    if (FAILED(dev->CreateBuffer(&bd, NULL, &b))) return 0;
+    r.rowBytes = bytes;
+    r.rows = 1;
+    r.st = b;
+    return 1;
+}
+
+static int ground_rb_texture(ID3D11Device* dev, GroundReadback& r, UINT w, UINT h, DXGI_FORMAT fmt, UINT texelBytes)
+{
+    if (r.st != NULL) return 1;
+    D3D11_TEXTURE2D_DESC sd = {};
+    sd.Width = w;
+    sd.Height = h;
+    sd.MipLevels = sd.ArraySize = 1;
+    sd.Format = fmt;
+    sd.SampleDesc.Count = 1;
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ID3D11Texture2D* t = NULL;
+    if (FAILED(dev->CreateTexture2D(&sd, NULL, &t))) return 0;
+    r.rowBytes = w * texelBytes;
+    r.rows = h;
+    r.st = t;
+    return 1;
+}
+
+static void ground_rb_copied(GroundReadback& r)
+{
+    r.frame = g_gFrames;
+    InterlockedExchange(&r.state, 1);
+}
+
+static void ground_rb_tick(GroundReadback& r)
+{
+    if (r.state == 1 && g_gFrames - r.frame >= GROUND_RB_FRAMES)
+    {
+        InterlockedExchange(&r.state, 2);
+    }
+}
+
+static const unsigned char* ground_rb_data(const GroundReadback& r)
+{
+    return r.state == 3 ? r.cpu : NULL;
+}
+
+static void ground_rb_release(GroundReadback& r)
+{
+    InterlockedExchange(&r.state, 0);
+}
+
+static void ground_rb_map(ID3D11DeviceContext* imm, GroundReadback& r)
+{
+    if (r.state != 2 || r.st == NULL)
+    {
+        return;
+    }
+    if (r.cpu == NULL)
+    {
+        r.cpu = (unsigned char*)malloc((size_t)r.rowBytes * r.rows);
+        if (r.cpu == NULL) return;
+    }
+    D3D11_MAPPED_SUBRESOURCE m = {};
+    if (FAILED(imm->Map(r.st, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)))
+    {
+        return;   // still drawing: the next ExecuteCommandList tries again
+    }
+    for (UINT y = 0; y < r.rows; ++y)
+    {
+        memcpy(r.cpu + (size_t)y * r.rowBytes, (const unsigned char*)m.pData + (size_t)y * m.RowPitch, r.rowBytes);
+    }
+    imm->Unmap(r.st, 0);
+    InterlockedExchange(&r.state, 3);
+}
+
+// From HookExecuteCommandList: the due read-backs, on the immediate context only.
+static void ground_after_execute(ID3D11DeviceContext* ctx)
+{
+    if (ctx == NULL || ctx->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE)
+    {
+        return;
+    }
+    ground_rb_map(ctx, g_gRbStats);
+    for (int k = 0; k < 4; ++k) ground_rb_map(ctx, g_gReliefProbe[k].rb);
+    ground_rb_map(ctx, g_gRbRoad);
+}
+
 // One step of the build per footprint frame (inside ground_save / ground_restore: CS slots 0..2 are the saved ones; b0
 // is put back by relief_build_layer): a new atlas (map, texture setting) or new build parameters start over; then one
 // layer per frame (~2 ms on an RTX 4060 Laptop, tests/emu/run_relief_emu.bat), then the mips; the sigmas go to the log.
@@ -1179,31 +1288,27 @@ static void ground_relief_step(ID3D11DeviceContext* ctx, ID3D11Device* dev)
         g_gReliefRefOk = 0;
         g_gReliefDirty = 0;
         g_gReliefRebuilt = 0;
-        for (int k = 0; k < 4; ++k) g_gReliefProbe[k].kind = 0;
+        for (int k = 0; k < 4; ++k) g_gReliefProbe[k].kind = 0;   // reads in flight land and are dropped
+        ++g_gReliefGen;
         g_gReliefLayer = ok ? 0 : RELIEF_BUILT_LAYERS + 1000;   // a bad atlas: never built (live stays off)
         g_gReliefT0 = water_now();
     }
-    // fingerprints read back (a few frames after their probe)
+    // fingerprints read back (GROUND_RB_FRAMES after their probe, mapped on the immediate context)
     for (int k = 0; k < 4; ++k)
     {
         GroundProbeSlot& sl = g_gReliefProbe[k];
-        if (sl.kind == 0 || --sl.wait > 0)
+        ground_rb_tick(sl.rb);
+        const float* v = (const float*)ground_rb_data(sl.rb);
+        if (v == NULL)
         {
             continue;
         }
-        D3D11_MAPPED_SUBRESOURCE m = {};
-        if (FAILED(ctx->Map(sl.st, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)))
-        {
-            sl.wait = 1;   // not ready yet
-            continue;
-        }
-        const float* v = (const float*)m.pData;
         if (sl.kind == 1)
         {
             g_gReliefRef[sl.layer] = v[sl.layer];
             g_gReliefRefOk |= 1u << sl.layer;
         }
-        else
+        else if (sl.kind == 2)
         {
             UINT changed = 0;
             for (int L = 0; L < RELIEF_BUILT_LAYERS; ++L)
@@ -1229,28 +1334,21 @@ static void ground_relief_step(ID3D11DeviceContext* ctx, ID3D11Device* dev)
                 log_core(line);
             }
         }
-        ctx->Unmap(sl.st, 0);
         sl.kind = 0;
+        ground_rb_release(sl.rb);
     }
-    // a probe now, its fingerprints read a few frames later (kind 1 = the reference of a layer just built, 2 = a check)
+    // a probe now, its fingerprints read later (kind 1 = the reference of a layer just built, 2 = a check)
     auto probe = [&](int kind, int layer) {
         int k = 0;
-        while (k < 4 && g_gReliefProbe[k].kind != 0) ++k;
+        while (k < 4 && g_gReliefProbe[k].rb.state != 0) ++k;
         if (k == 4 || g_gReliefGpu.probe == NULL) return;
         GroundProbeSlot& sl = g_gReliefProbe[k];
-        if (sl.st == NULL)
-        {
-            D3D11_BUFFER_DESC bd = {};
-            bd.ByteWidth = RELIEF_LAYERS * 4;
-            bd.Usage = D3D11_USAGE_STAGING;
-            bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-            if (FAILED(dev->CreateBuffer(&bd, NULL, &sl.st))) return;
-        }
+        if (!ground_rb_buffer(dev, sl.rb, RELIEF_LAYERS * 4)) return;
         relief_probe(ctx, g_gReliefGpu, atlas);
-        ctx->CopyResource(sl.st, g_gReliefGpu.probe);
+        ctx->CopyResource(sl.rb.st, g_gReliefGpu.probe);
         sl.kind = kind;
         sl.layer = layer;
-        sl.wait = 3;
+        ground_rb_copied(sl.rb);
     };
     ReliefParams rp = { g_gReliefSlope, g_gReliefCutoff, g_gReliefTop, g_gReliefSoft };
     int finishNow = 0;
@@ -1294,26 +1392,15 @@ static void ground_relief_step(ID3D11DeviceContext* ctx, ID3D11Device* dev)
     if (finishNow)
     {
         relief_finish(ctx, g_gReliefGpu);
-        if (g_gReliefStats == NULL)
-        {
-            D3D11_BUFFER_DESC bd = {};
-            bd.ByteWidth = (RELIEF_MAXN + RELIEF_LAYERS) * 4;
-            bd.Usage = D3D11_USAGE_STAGING;
-            bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-            dev->CreateBuffer(&bd, NULL, &g_gReliefStats);
-        }
-        if (g_gReliefStats != NULL)
-        {
-            ctx->CopyResource(g_gReliefStats, g_gReliefGpu.part);
-            g_gReliefStatsWait = 4;
-        }
+        g_gReliefStatsAgain = 1;
     }
-    if (g_gReliefStatsWait > 0 && --g_gReliefStatsWait == 0 && g_gReliefStats != NULL)
+    // the sigmas (lift + log): used once read back, if they belong to the current build
+    ground_rb_tick(g_gRbStats);
+    if (const unsigned char* sd = ground_rb_data(g_gRbStats))
     {
-        D3D11_MAPPED_SUBRESOURCE m = {};
-        if (SUCCEEDED(ctx->Map(g_gReliefStats, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)))
+        if (g_gRbStatsGen == g_gReliefGen)
         {
-            const float* s = (const float*)m.pData + RELIEF_MAXN;
+            const float* s = (const float*)sd + RELIEF_MAXN;
             for (int k = 0; k < RELIEF_LAYERS; ++k) g_gReliefSigma[k] = k < RELIEF_BUILT_LAYERS ? s[k] : 0.0f;
             g_gReliefSigmaOk = 1;
             char line[400];
@@ -1323,13 +1410,17 @@ static void ground_relief_step(ID3D11DeviceContext* ctx, ID3D11Device* dev)
             {
                 n += _snprintf_s(line + n, sizeof(line) - n, _TRUNCATE, " %.2f", s[k]);
             }
-            ctx->Unmap(g_gReliefStats, 0);
             log_core(line);
         }
-        else
-        {
-            g_gReliefStatsWait = 2;   // not ready yet: try again
-        }
+        ground_rb_release(g_gRbStats);
+    }
+    // a copy not yet due is recorded again (the later copy wins); a slot being mapped waits a frame
+    if (g_gReliefStatsAgain && g_gRbStats.state != 2 && ground_rb_buffer(dev, g_gRbStats, (RELIEF_MAXN + RELIEF_LAYERS) * 4))
+    {
+        ctx->CopyResource(g_gRbStats.st, g_gReliefGpu.part);
+        g_gRbStatsGen = g_gReliefGen;
+        ground_rb_copied(g_gRbStats);
+        g_gReliefStatsAgain = 0;
     }
     atlas->Release();
 }
@@ -2418,66 +2509,47 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
             }
             ctx->UpdateSubresource(g_gReliefCb, 0, NULL, &rp, 0, 0);
         }
-        // road mask log: a copy of the mask round the camera every 5 s, counted a few frames later
-        if (reliefLive == 1 && g_gRoadTopTex != NULL && g_gRoadDiagWait == 0 && now - g_gRoadDiagT > 5.0 && !roadsNow)
+        // road mask log: a copy of the mask round the camera every 5 s, counted once it is read back
+        ground_rb_tick(g_gRbRoad);
+        if (const unsigned char* md = ground_rb_data(g_gRbRoad))
+        {
+            long disc = 0, flat = 0, touched = 0;
+            for (int y = 0; y < 2 * GROUND_ROADDIAG_R; ++y)
+            {
+                const unsigned char* row = md + (size_t)y * g_gRbRoad.rowBytes;
+                for (int x = 0; x < 2 * GROUND_ROADDIAG_R; ++x)
+                {
+                    const int dx = x - GROUND_ROADDIAG_R, dy = y - GROUND_ROADDIAG_R;
+                    if (dx * dx + dy * dy > GROUND_ROADDIAG_R * GROUND_ROADDIAG_R) continue;
+                    const unsigned char a = row[x * 4 + 3];
+                    ++disc;
+                    flat += a >= 13;      // the shader flattens fully from 5 % opacity
+                    touched += a > 0;
+                }
+            }
+            ground_rb_release(g_gRbRoad);
+            char line[240];
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ground relief road mask: %ld + %ld decal draws "
+                "(NewTerrain_Decal + _DecalOrthogonal); ground within 6 m of the camera: %.0f %% flattened (decal >= 5 %%), "
+                "%.0f %% under any decal", g_gRoadDiagFam[0], g_gRoadDiagFam[1], disc ? 100.0 * flat / disc : 0.0,
+                disc ? 100.0 * touched / disc : 0.0);
+            log_core(line);
+        }
+        if (reliefLive == 1 && g_gRoadTopTex != NULL && g_gRbRoad.state == 0 && now - g_gRoadDiagT > 5.0)
         {
             g_gRoadDiagT = now;
-            log_core("mgsvcs_core: ground relief road mask: no Fox road decal drawn this frame, nothing flattened");
-        }
-        else if (roadsNow && reliefLive == 1 && g_gRoadDiagWait == 0 && now - g_gRoadDiagT > 5.0)
-        {
-            if (g_gRoadDiagSt == NULL)
+            if (!roadsNow)
             {
-                D3D11_TEXTURE2D_DESC sd = {};
-                sd.Width = sd.Height = 2 * GROUND_ROADDIAG_R;
-                sd.MipLevels = sd.ArraySize = 1;
-                sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-                sd.SampleDesc.Count = 1;
-                sd.Usage = D3D11_USAGE_STAGING;
-                sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-                dev->CreateTexture2D(&sd, NULL, &g_gRoadDiagSt);
+                log_core("mgsvcs_core: ground relief road mask: no Fox road decal drawn this frame, nothing flattened");
             }
-            if (g_gRoadDiagSt != NULL)
+            else if (ground_rb_texture(dev, g_gRbRoad, 2 * GROUND_ROADDIAG_R, 2 * GROUND_ROADDIAG_R, DXGI_FORMAT_R8G8B8A8_UNORM, 4))
             {
                 const UINT c = GROUND_ROADTOP_N / 2;
                 D3D11_BOX box = { c - GROUND_ROADDIAG_R, c - GROUND_ROADDIAG_R, 0, c + GROUND_ROADDIAG_R, c + GROUND_ROADDIAG_R, 1 };
-                ctx->CopySubresourceRegion(g_gRoadDiagSt, 0, 0, 0, 0, g_gRoadTopTex, 0, &box);
+                ctx->CopySubresourceRegion(g_gRbRoad.st, 0, 0, 0, 0, g_gRoadTopTex, 0, &box);
                 g_gRoadDiagFam[0] = g_gRoadTopFam[0];
                 g_gRoadDiagFam[1] = g_gRoadTopFam[1];
-                g_gRoadDiagWait = 3;
-                g_gRoadDiagT = now;
-            }
-        }
-        else if (g_gRoadDiagWait > 0 && --g_gRoadDiagWait == 0)
-        {
-            D3D11_MAPPED_SUBRESOURCE m = {};
-            if (FAILED(ctx->Map(g_gRoadDiagSt, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)))
-            {
-                g_gRoadDiagWait = 1;   // not ready yet
-            }
-            else
-            {
-                long disc = 0, flat = 0, touched = 0;
-                for (int y = 0; y < 2 * GROUND_ROADDIAG_R; ++y)
-                {
-                    const unsigned char* row = (const unsigned char*)m.pData + (size_t)y * m.RowPitch;
-                    for (int x = 0; x < 2 * GROUND_ROADDIAG_R; ++x)
-                    {
-                        const int dx = x - GROUND_ROADDIAG_R, dy = y - GROUND_ROADDIAG_R;
-                        if (dx * dx + dy * dy > GROUND_ROADDIAG_R * GROUND_ROADDIAG_R) continue;
-                        const unsigned char a = row[x * 4 + 3];
-                        ++disc;
-                        flat += a >= 13;      // the shader flattens fully from 5 % opacity
-                        touched += a > 0;
-                    }
-                }
-                ctx->Unmap(g_gRoadDiagSt, 0);
-                char line[240];
-                _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ground relief road mask: %ld + %ld decal draws "
-                    "(NewTerrain_Decal + _DecalOrthogonal); ground within 6 m of the camera: %.0f %% flattened (decal >= 5 %%), "
-                    "%.0f %% under any decal", g_gRoadDiagFam[0], g_gRoadDiagFam[1], disc ? 100.0 * flat / disc : 0.0,
-                    disc ? 100.0 * touched / disc : 0.0);
-                log_core(line);
+                ground_rb_copied(g_gRbRoad);
             }
         }
         if (reliefLive != (int)g_gReliefLive)
