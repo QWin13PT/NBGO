@@ -229,6 +229,7 @@ static double g_gReliefT0 = 0.0;
 static ID3D11Buffer* g_gReliefStats = NULL;   // staging copy of the sigmas for the log, read a few frames later
 static int g_gReliefStatsWait = 0;
 static volatile LONG g_gReliefLive = 0;      // the relief was live in the last latched frame (log / menu): 1 geometry, 2 parallax
+static volatile LONG g_gReliefLiveFrames = 0;   // footprint frames in a row with the relief live (snapshot hold); 0 when idle
 static float g_gReliefSigma[16] = {};        // per layer (texels), read back after a build (0 until then: carve only)
 // Amendment 3 (2026-10-20, human at an Afghanistan river: its cobbles are terrain layer 14, which in the field capture's
 // atlas is dark soil): Fox can rewrite atlas layers in place, so each layer's fingerprint (cs_probe) is kept from its
@@ -1101,6 +1102,14 @@ static int ground_pom_prepare(ID3D11Device* dev)
     if (ok) g_gPomReady = 1;
     else g_gPomFailed = 1;
     return g_gPomReady;
+}
+
+// Snapshot hold (mgsvcs_snapshot.h): the Fox frame switches the relief off, the ground goes idle and the build restarts
+// (~0.4 s, longer than the 30 frames each mode runs: the 2026-10-21 09:45:40 ours frame still had Fox's flat ground,
+// depth bit-identical on 97 % of the bank). With the relief on, the ours frame waits until it has been drawn a few frames.
+static int ground_relief_settling(void)
+{
+    return g_gRelief != 0 && !g_gReliefFailed && g_gReliefLiveFrames < 3;
 }
 
 static int ground_relief_built(void)
@@ -2220,6 +2229,7 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
     if (idle)
     {
         ground_rel(scene);
+        InterlockedExchange(&g_gReliefLiveFrames, 0);
         InterlockedExchange(&g_gTessLive, 0);
         InterlockedExchange(&g_gPomLive, 0);
         InterlockedExchange(&g_gGrassLive, 0);
@@ -2399,6 +2409,8 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
             log_core(line);
         }
         InterlockedExchange(&g_gReliefLive, reliefLive);
+        if (reliefLive) InterlockedIncrement(&g_gReliefLiveFrames);
+        else InterlockedExchange(&g_gReliefLiveFrames, 0);
         nextPom = reliefLive == 2;
         nextLive = nextLive || reliefLive == 1;
         // grass bend (ADR-0051): our grass VS compiled once the switch is on; latched for the next frame

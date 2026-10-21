@@ -93,6 +93,7 @@ static int g_snapPendingWait = 0;
 static volatile LONG g_snapReady = 0;          // the pending frame may be read back (set at a later combine)
 static int g_snapPhase = -1;                   // 0 Fox, 1 Legacy, 2 Unified; -1 idle
 static int g_snapWait = 0;
+static int g_snapHold = 0;                      // extra frames the ours frame waited for the ground relief (ADR-0054)
 static int g_snapArmNext = 0;
 static int g_snapSavedModel = 1;
 static int g_snapSavedAllOff = 0;
@@ -951,12 +952,26 @@ static void snap_combine(ID3D11DeviceContext* ctx)
             return;
         }
         g_snapWait = g_snapFrames;
+        g_snapHold = 0;
         snap_set_mode(g_snapPhase);
         return;
     }
     if (--g_snapWait > 0 || g_snapPending != NULL)
     {
         return;
+    }
+    // ADR-0054: the ours frame waits for the ground relief rebuilt after the Fox frame (at most 300 frames)
+    if (g_snapPhase == 2 && ground_relief_settling() && ++g_snapHold < 300)
+    {
+        return;
+    }
+    if (g_snapPhase == 2 && g_snapHold > 0)
+    {
+        char line[120];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: snapshot ours frame waited %d frames for the ground relief%s",
+            g_snapHold, g_snapHold >= 300 ? " (gave up: relief not live)" : "");
+        log_core(line);
+        g_snapHold = 0;
     }
     // arm the next frame: everything from its sky pass to its combine is recorded
     SnapFrame* fr = new SnapFrame();
