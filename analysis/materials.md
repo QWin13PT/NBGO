@@ -141,3 +141,41 @@ analysis/hair_strands_plan.md.) All three share one texture set: diffuse + alpha
 512x1024 BC3, srm 512x1024 BC1, translucency 128x256 BC1, shift 256x512 BC1. In the close-up the hair covers a few hundred
 pixels across at 1080p, so the texture is already near 1:1; there is no finer strand detail to bring out by shading. The hair
 lab (ADR-0049 amendment) shows shading changes stay subtle on this content.
+
+## Fox vs modern PBR: gap analysis (2026-10-22)
+Fox is an early PBR engine (normalized specular, Fresnel, per-pixel roughness, deferred). Sources: our copies of Fox's passes
+(`sun_light_ps.hlsl`, `local_light_ps.hlsl`, emulator-verified = Fox's formulas), the sections above, `reference/prior_art/cgworld_2015.md`.
+
+| Part | Fox | Modern (UE5 / Frostbite / Decima style) | Where it shows |
+|---|---|---|---|
+| Inputs | albedo + roughness + spec map + 1 material byte -> 256-entry table (spec colour, F0, translucency, aniso) | per pixel base colour, metalness, roughness (+ AO, cavity) | metals are table entries (164 gold arm), not per pixel; cannot change without assets |
+| Specular lobe | normalized Blinn LUT, no visibility term | GGX + height-correlated Smith | small: tail on wet rock, skin, leather, metal. **Ours on by default** (`[sun_brdf] ggx = 1`, skin dual lobe 1) |
+| Fresnel | Schlick-like LUT, scalar F0, x spec colour | Schlick, RGB F0 (metals go white at grazing) | tiny |
+| Diffuse | Lambert + wrap translucency; not reduced by the specular | Lambert or Burley, x (1 - F) | tiny (Burley knob exists, 0) |
+| Reflections (indirect specular) | sky map only (2 blur levels), weight `specMap * F(N.V) * (1 - r) / 2`, then x `max(sunShadow, cPSLight[2].x)`; SSR on top | prefiltered probes + **environment BRDF** (split sum) + specular occlusion + SSR / RT | **largest gap**, see below |
+| Special | skin SSS (`SubSurfaceScattering_ps`, never seen bound in our captures), hair Kajiya-Kay, wet mask (darker albedo, more spec) | multi-lobe skin, cloth sheen, clearcoat, porosity wetness, puddles | characters (1-3 % of a frame); rain |
+
+### Reflection strength: Fox's weight vs a split-sum environment BRDF  VERIFIED (arithmetic, `python tools/env_brdf_vs_fox.py`)
+Same reflected light, F0 0.04, alpha from Fox's roughness through the lobe match in `sun_brdf.hlsli`:
+
+| Surface (r, spec map) | N.V 1.0 | N.V 0.5 | N.V 0.2 (grazing) |
+|---|---|---|---|
+| terrain (0.96, 0.9) | 0.03 x | 0.04 x | 0.13 x |
+| rock (0.82, 0.9) | 0.11 x | 0.14 x | 0.41 x |
+| skin (0.66, 0.66) | 0.12 x | 0.15 x | 0.34 x |
+| rifle (0.55, 0.9) | 0.21 x | 0.22 x | 0.44 x |
+
+Fox keeps 3-44 % of a modern reflection, least on the rough surfaces that fill a field frame, and it scales the rest down
+again in shade (sun shadow) where the sky is still visible. Our RT R1 reflections (`rt_refl_cs`) reuse Fox's weight, so they
+inherit it. Unchecked: the absolute scale of Fox's sky map (`x 4`, `cPSLight[3]`) against a physical sky, so the on-screen
+size is a HYPOTHESIS (estimate: shaded rough ground +5-15 %, sky-tinted, more toward the horizon; measure with `tools/ref_run.py`
+before promising it).
+
+### Options, by visual gain per effort (impact HYPOTHESIS until A/B)
+1. A/B the lobe layer already on (developer tools "Sun materials (BRDF)", Snake's face + wet rock in sun): never judged on its own.
+2. Reflection weights: environment BRDF + diffuse x (1 - F) + specular occlusion from our ray visibility instead of the sun
+   shadow, in the sun pass ES, the distant copy and `rt_refl_cs` together (one formula, `common/` include). Needs ADR-0056's
+   visibility; after it. **Proposed as ADR-0057** (2026-10-22): layers E0 (offline go / no-go) .. E3.
+3. Wet surfaces (rain): porosity darkening + roughness drop on Fox's wet mask, puddles; ties to the world state (rain).
+4. Our own per-index parameter table (sheen for cloth 109 / 140, aniso 155, skin lobes) read by every pass: characters only.
+5. Not worth it: a metallic workflow (G-buffer has no metalness), Burley diffuse, multi-scatter energy compensation (rough metals are rare).

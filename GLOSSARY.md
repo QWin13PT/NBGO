@@ -248,7 +248,35 @@ The list of function pointers inside a DirectX/COM object. Changing one slot mea
 
 ## Blinn-Phong
 
-An older formula for the bright spot on a surface. “Normalized” means that spot cannot reflect more light than arrived. The 2015 Fox interview describes MGSV’s specular this way. GGX is the newer shape we may swap in later. Still a HYPOTHESIS until we read the lighting shader.
+An older formula for the bright spot on a surface. “Normalized” means that spot cannot reflect more light than arrived. The 2015 Fox interview describes MGSV’s specular this way. VERIFIED 2026-10-09: the sun pass's lookup table is a normalized Blinn-like lobe (`analysis/materials.md`). GGX is the newer shape; ours is the `[sun_brdf] ggx` switch.
+
+## BRDF
+
+The rule a lighting shader uses to decide how much light a surface sends toward your eye, given where the light comes from and where you look from. It has a matte part (diffuse) and a shiny part (specular, the highlight and the reflections).
+
+## PBR (physically based rendering)
+
+Shading that follows real light rules: a surface never sends out more light than it receives, everything mirrors more at grazing angles (Fresnel), and a rough surface spreads the same highlight wider and dimmer. The point is that one set of materials looks right under any light. MGSV (2015) is an early PBR engine.
+
+## GGX
+
+The highlight shape most engines use today. Same bright centre as Blinn-Phong, but a longer soft tail around it, which reads as a glow on wet, oily or polished surfaces.
+
+## Environment BRDF (split sum)
+
+How strongly a surface mirrors its surroundings (sky, other objects) for its roughness and viewing angle, precomputed into a small table. Modern engines weight every reflection with it. Fox uses a simpler hand-made weight, `(1 - roughness) / 2 x Fresnel`, which keeps only 3-44 % of it (`analysis/materials.md`).
+
+## Specular occlusion
+
+Dimming reflections where something blocks the surroundings (under a roof, in a crevice). Fox approximates it with the sun shadow, which also dims reflections in open shade where the sky is still in view.
+
+## Metallic workflow
+
+The modern material inputs: per pixel a base colour, "is this metal?" and roughness; a metal takes its reflection colour from its base colour. Fox instead looks the reflection colour and strength up in a 256-entry material table by the material ID, so which surfaces are metal is fixed per material, not per pixel.
+
+## Bent normal / visibility cone
+
+For a point on a surface: the average direction in which it can still see the sky (the bent normal), and how wide that open patch of sky is (the cone). A spot at the foot of a wall sees sky only away from the wall, so its bent normal leans away and its cone is narrow. Our RTGI rays measure both. ADR-0057 compares that cone with the cone a reflection looks along: where they overlap little, the reflection is blocked.
 
 ## Material ID
 

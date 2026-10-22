@@ -4,6 +4,59 @@ Architecture Decision Records. Newest first.
 
 ---
 
+## ADR-0057 — Reflection strength: one environment-BRDF weight for every reflection, specular occlusion from ray visibility, diffuse energy balance
+
+**Status:** proposed 2026-10-22, **queued after ADR-0056**; nothing built. Human: "Draft the reflection-strength upgrade (environment BRDF + specular occlusion + diffuse energy) as a proposed ADR, queued after ADR-0056. No code yet." (ADR-0053 stays reserved by the world-state proposal.)
+**Date:** 2026-10-22
+**Phase:** 5 (lighting & PBR): the "Indirect specular" owner of ADR-0044's light budget; materials thread (`analysis/materials.md` "Fox vs modern PBR").
+
+### Context
+
+- **Fox's reflection weight** (VERIFIED: DXBC of `SunLight_DL_CS_ES_ps` / `SunLight_DL_ES_ps`, our emulator-matched copies in `sun_light_ps.hlsl`; `analysis/rain_combine_distant_sun_recon.md` rows 13-14): `env = skyMap(R, rough) x cPSLight[3] x specColour x specMap x lut1(N.V, max(F0, cPSLight[2].z)) x (1 - r) / 2`, added to the specular light as `max(sunShadow, cPSLight[2].x) x cPSLight[2].y x env`.
+- Against a split-sum environment BRDF (Karis 2013) on the same reflected light, that weight keeps **3-44 %** (`tools/env_brdf_vs_fox.py`: terrain 3-13 %, rock 11-41 %, skin 12-34 %, rifle 21-44 %, straight-on to grazing). The `(1 - r) / 2` goes to 0 at r = 1, where a real rough surface still reflects ~2-5 % of a blurred sky. Least is kept on the rough surfaces that fill a field frame (66 % of pixels above r 0.75).
+- **Occlusion is the sun shadow:** open shade (sky in view) loses its reflection, a covered spot in sun keeps it. The combine copy (`b94d5406d4afc98b-ps_replace.hlsl`, `hdr = aoUse * spec + ...`) also multiplies all specular by the AO, the sun's highlight included.
+- **The same weight is copied in three places:** the sun pass ES (near) and its distant copy (`MGSVCS_SUN_DISTANT`, ADR-0044 S5); R1 `rt_refl_cs.hlsl` (change = reflectance x (L - sky) x hit share; only roughness <= `ray_refl_max_rough` = 0.6, so terrain never gets ray reflections); the archived `voxel_refl_cs.hlsl`. A stronger weight must move them together, or R1's change no longer matches the sky it replaces.
+- **Diffuse is not reduced** by what the surface reflects. Raising the reflection without that counts the light twice, most at grazing views.
+- **Unknown (blocks the on-screen size):** the absolute scale of Fox's sky map (`x 4`, `cPSLight[3]`) against the drawn sky / the RTGI sky SH; the values of `cPSLight[2]`; how Fox's SSR (`bdfd4a5c326018e2`, after the combine, reads the material target 2183) weights its result. If it adds on top of the sky reflection instead of replacing it, a stronger sky term double counts there.
+- **Why after ADR-0056:** occlusion and hit lighting must come from view-independent sources. RTGI's bent normal + sky visibility (v1 ray-output format, `analysis/rtgi_v2.md`) are stable once G1 traces W1 (off-screen occluders kept), and R1's hit light needs V1's sun visibility. Built on today's per-frame scene, this would inherit the view dependence ADR-0056 removes.
+
+### Decision
+
+One reflection weight in a new `src/shaders/common/env_brdf.hlsli`, used by every pass that weights a reflection. Layers behind NOW TESTING switches, default off (= Fox's weight), A/B one at a time; Fox's weight stays selectable in developer tools (keep old work).
+
+- **E0 — measurement (offline, no game change).** Read Fox's SSR PS weight; read `cPSLight[2]` / `[3]` from captures; compare Fox's sky map in the mirror direction with the RTGI sky SH and the drawn sky; with `tools/ref_run.py` on the reference snapshots, predict what E1-E3 change (mean and p95 luminance per material class, sun and shade). **Go / no-go:** continue only if the predicted change is visible (proposal: > 2 % mean on shaded ground or > 5 % on characters). Otherwise this ADR closes as "not worth it" with the numbers recorded.
+- **E1 — environment-BRDF weight.** `reflectance = specColour x specMap x (F0 x A + B)`. (A, B) come from a small table over (N.V, alpha), baked offline (32 x 32) or Karis' 2014 analytic fit. Alpha comes from Fox's roughness as in `sun_brdf.hlsli` (alpha^2 = 2 / (n + 2), n = 2 exp(7.6 (1 - r))). Fox's `(1 - r) / 2` is dropped. The spec map stays as the per-pixel multiplier: artists use it to switch reflection off (foliage 0.08-0.15; hair writes its strand term into it). HYPOTHESIS that it should stay; E0 checks per class. A `strength` blend 0..1 from Fox's weight to E1's lets the human stop in between. The same function goes in the near sun pass, the distant copy and `rt_refl_cs` (R1's `L - sky` uses the same reflectance). Hair (aniso >= 0.02) keeps Fox's weight, as the lobe swap does.
+- **E2 — specular occlusion.** `max(sunShadow, floor)` is replaced by the sky visibility inside the reflection cone. That is the cone-cone intersection of RTGI's visibility cone (bent normal, aperture from sky visibility) with the specular cone (mirror direction, aperture from alpha) (Jimenez et al. 2016, GTSO). Where R1 traced, R1's own hit share is used, since R1 already swaps the blocked part for the hit's light. On rough surfaces the blocked share is filled with the RTGI bounce / light memory instead of black (HYPOTHESIS: needed against dark crevices; E0 scores both). The AO stops multiplying the sun's direct highlight, which is already shadowed (A/B).
+- **E3 — diffuse energy.** In the combine, the non-sun diffuse (Fox ambient + RTGI bounce) is multiplied by `(1 - E_spec)`, with E_spec = the same `F0 x A + B`, so the added reflection comes out of the diffuse at the same pixel. Sun and lamp diffuse stay untouched (their share would be ~1-4 % and belongs with their lobes).
+- **Out of scope:** the lobe (`[sun_brdf]`, done); a metallic workflow (the G-buffer has no metalness); rain's wet sheen (Fox's cube-map term in the rain combine; goes with the wet-surface work / world state); water (own Fresnel and reflections, ADR-0037); multi-scatter energy compensation.
+
+### Build order and gates
+
+0. Starts after ADR-0056 V1 + G1 pass their gates. E0 is offline only and may run earlier if the human asks.
+1. **E0.** Go / no-go above.
+2. **E1.** Emulator: strength 0 = Fox bit for bit (`tests/emu/sun_emu.cpp`, near + distant, the S5 day / night captures). Strength 1: per-material mean change within ±10 % of E0's prediction. `tools/rt_stability.py` unchanged. Human A/B in photo mode: shaded rock, grazing ground, Snake's face; noon and 18:00.
+3. **E2.** `tools/rt_stability.py` <= 0.5 % (ADR-0056's gate) with the new occlusion; no dark halos at contacts (reference score). A/B under a roof edge and in open shade.
+4. **E3.** Total light per material within ±5 % of the path-traced truth (`tools/ref_run.py`); A/B.
+
+Budgets (proposed, measured into `bench_report.md`, never assumed): E1 arithmetic + one small lookup <= 0.05 ms; E2 reads the RTGI resolve output already in memory <= 0.1 ms; E3 in the combine <= 0.05 ms.
+
+### Alternatives
+
+- **Keep Fox's weight** (today). Consistent with the art, but rough surfaces reflect almost nothing and shade removes reflections, so the RT reflections can never show on most of a frame.
+- **Only raise `ray_refl_max_rough`** (rays on terrain). At r 0.8-1, one ray per pixel is noisy and still goes through Fox's <= 4 % weight: cost without a visible gain.
+- **Scale Fox's weight by a constant.** Wrong shape: the gap is 3 % on terrain but 44 % on a grazing rifle, so smooth surfaces over-brighten before rough ones change.
+- **Local reflection probes** (cube maps captured in the world): what engines use without rays. R1 and the light memory already see the real scene; probes would be a third reflection source to keep consistent. Rejected for now.
+- **Build before ADR-0056.** Possible on today's RTGI visibility, but it inherits the view dependence (off-screen occluders missing) that ADR-0056 exists to remove.
+
+### Consequences
+
+- Every reflection (sky map, R1 rays) goes through one weight. Later sources (S1-lit hits, wet surfaces) plug into the same function.
+- Expected look (HYPOTHESIS until E0): rough ground in shade and at grazing angles gets a faint sky-tinted sheen; characters and gear reflect more; open shade keeps its reflections.
+- It changes Fox's authored balance. Where artists tuned around `(1 - r) / 2`, some materials may read too glossy. The guards are the strength blend, the per-class E0 numbers, and Fox's weight as the default.
+- Touches files the lighting session owns (sun pass, combine, `rt_refl_cs`): stage own hunks only (shared tree).
+
+---
+
 ## ADR-0055 — Photo mode lens blur: our own depth of field in place of Fox's DOF_0_ImageBlend
 
 Date: 2026-10-21. Status: built, off by default ("Lens blur: GAME'S"), untested in game. Human 2026-10-16: "we can build a specific one just for that, no need to be the same"; 2026-10-21: "yes, build the photo mode dof pass". Design and evidence: `analysis/dof_recon.md` sections 4, 7 and 10.
