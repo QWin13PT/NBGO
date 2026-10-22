@@ -531,7 +531,7 @@ Human: separate filters (the 80s one and the E3 2013 demo look), an Intensity op
 
 ## ADR-0046 — Hitmarker: game hit messages via a Lua listener injected at runtime (lua_load call sites)
 
-Date: 2026-10-13. Status: accepted; **VERIFIED in game 2026-10-14** (bridge: 24 messages logged; overlay: human "Works great!").
+Date: 2026-10-13. Status: accepted; **VERIFIED in game 2026-10-14** (bridge: 24 messages logged; overlay: human "Works great!"). **Closed 2026-10-22** (human: tested, works well, done).
 (Number picked as the next free one on 2026-10-13; parallel sessions also add ADRs, so renumber if it collides.)
 
 **Context.** The human wants a modern crosshair hitmarker (no sound). Recon (`analysis/hitmarker_recon.md`): the
