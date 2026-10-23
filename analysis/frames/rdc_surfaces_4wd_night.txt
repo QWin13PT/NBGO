@@ -1,0 +1,355 @@
+rdc_find_surfaces capture=C:\Users\Miguel\Desktop\MGSV Modding\captures\inbox\4wd_night.rdc
+G-buffer draws=1104 targets=[2332, 2335, 2338] size=1920x1080
+runs=110
+
+=== FAMILIES (pixel shader), by the share of the frame they own (opaque) / touch (blended) ===
+NewTerrain_PackedMaterial_Near_ps.hlsl       opaq  draws=    9 idx=   55296 owns= 28.2% touched= 28.2%  VS=NewTerrain_PackedMaterial_Near_vs.hlsl
+      inAlbedoTexture                      1 textures, e.g. 2048x2048 mips 10 BC1_UNORM
+      inMaterialIndicesTexture             1 textures, e.g. 16x1 mips 1 B8G8R8A8_UNORM
+      inMaterialSelectMapTexture           1 textures, e.g. 128x128 mips 1 B8G8R8A8_UNORM
+      inMaterialWeightMapTexture           1 textures, e.g. 1024x2048 mips 1 B8G8R8A8_UNORM
+      inNormalTexture                      1 textures, e.g. 2048x2048 mips 10 BC3_UNORM
+      inSrmTexture                         1 textures, e.g. 2048x2048 mips 10 BC1_UNORM
+      inTileMapTexture                     1 textures, e.g. 128x128 mips 1 B8G8R8A8_UNORM
+fox3ddf_blin_ly_sbl_2snm_nu_ps.hlsl          opaq  draws=   29 idx=   57795 owns= 25.9% touched= 29.2%  VS=fox3ddf_blin_ly_sbl_2snm_nu_vs.hlsl
+      g_tex_diffuse                        3 textures, e.g. 512x512 mips 8 BC1_UNORM
+      g_tex_layer                          3 textures, e.g. 128x128 mips 6 BC1_UNORM
+      g_tex_layerMask                      5 textures, e.g. 256x256 mips 7 BC1_UNORM
+      g_tex_mesh                           2 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         5 textures, e.g. 256x256 mips 7 BC3_UNORM
+      g_tex_srm                            3 textures, e.g. 128x128 mips 6 BC1_UNORM
+      g_tex_subNormal                      3 textures, e.g. 256x256 mips 7 BC3_UNORM
+      g_tex_subNormal_Small                3 textures, e.g. 128x128 mips 6 BC3_UNORM
+fox3ddf_fast_wave2_clone_ps.hlsl             opaq  draws=   76 idx=    2955 owns= 14.1% touched= 16.2%  VS=fox3ddf_fast_wave2_clone_vs.hlsl
+      g_tex_diffuse                       10 textures, e.g. 256x128 mips 7 BC3_UNORM
+      g_tex_mesh                           2 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+tpp3ddf_blin_lym_rustdirty_fvr_ps.hlsl       opaq  draws=   14 idx=   16791 owns= 13.8% touched= 20.7%  VS=tpp3ddf_blin_lym_rustdirty_fvr_vs.hlsl
+      g_MaterialTexture                    1 textures, e.g. 256x2 mips 1 B8G8R8A8_UNORM
+      g_ReflectionTexture                  1 textures, e.g. 64x64 mips 5 BC1_SRGB
+      g_tex_Dirty                          2 textures, e.g. 1024x1024 mips 9 BC1_UNORM
+      g_tex_diffuse                        3 textures, e.g. 512x512 mips 8 BC1_UNORM
+      g_tex_layer                          2 textures, e.g. 64x64 mips 5 BC1_UNORM
+      g_tex_layerMask                      3 textures, e.g. 512x512 mips 8 BC1_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         3 textures, e.g. 512x512 mips 8 BC3_UNORM
+      g_tex_srm                            3 textures, e.g. 512x512 mips 8 BC1_UNORM
+fox3ddf_translucent_nc_ps.hlsl               opaq  draws=   48 idx=  171177 owns=  3.7% touched=  3.8%  VS=fox3ddf_translucent_nc_vs.hlsl
+      g_tex_diffuse                        1 textures, e.g. 2048x2048 mips 10 BC3_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         1 textures, e.g. 2048x2048 mips 10 BC3_UNORM
+      g_tex_srm                            1 textures, e.g. 128x128 mips 6 BC1_UNORM
+      g_tex_translucent                    1 textures, e.g. 2048x2048 mips 10 BC1_UNORM
+tpp3ddf_blin_rustdirty_fvr_ps.hlsl           opaq  draws=    6 idx=    1878 owns=  3.1% touched=  3.8%  VS=tpp3ddf_blin_rustdirty_fvr_vs.hlsl
+      g_MaterialTexture                    1 textures, e.g. 256x2 mips 1 B8G8R8A8_UNORM
+      g_ReflectionTexture                  1 textures, e.g. 64x64 mips 5 BC1_SRGB
+      g_tex_Dirty                          1 textures, e.g. 512x512 mips 8 BC1_UNORM
+      g_tex_diffuse                        1 textures, e.g. 256x256 mips 7 BC1_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         1 textures, e.g. 256x256 mips 7 BC3_UNORM
+      g_tex_srm                            1 textures, e.g. 256x256 mips 7 BC1_UNORM
+NewTerrain_PackedMaterial_ps.hlsl            opaq  draws=  233 idx=  153264 owns=  1.9% touched=  1.9%  VS=NewTerrain_PackedMaterial_vs.hlsl
+      inAlbedoTexture                      1 textures, e.g. 2048x2048 mips 10 BC1_UNORM
+      inMaterialIndicesTexture             1 textures, e.g. 16x1 mips 1 B8G8R8A8_UNORM
+      inMaterialSelectMapTexture           1 textures, e.g. 128x128 mips 1 B8G8R8A8_UNORM
+      inMaterialWeightMapTexture           1 textures, e.g. 1024x2048 mips 1 B8G8R8A8_UNORM
+      inNormalTexture                      1 textures, e.g. 2048x2048 mips 10 BC3_UNORM
+      inSrmTexture                         1 textures, e.g. 2048x2048 mips 10 BC1_UNORM
+      inTileMapTexture                     1 textures, e.g. 128x128 mips 1 B8G8R8A8_UNORM
+      inWorldTexture                      17 textures, e.g. 512x512 mips 8 BC1_UNORM
+fox3ddf_blin_layerb_subnm_mu_ps.hlsl         opaq  draws=   14 idx=   14865 owns=  1.1% touched=  1.2%  VS=fox3ddf_blin_layerb_subnm_mu_vs.hlsl
+      g_tex_diffuse                        1 textures, e.g. 512x512 mips 8 BC1_UNORM
+      g_tex_layer                          1 textures, e.g. 512x512 mips 8 BC1_UNORM
+      g_tex_layerMask                      1 textures, e.g. 512x512 mips 8 BC1_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         1 textures, e.g. 512x512 mips 8 BC3_UNORM
+      g_tex_srm                            1 textures, e.g. 512x512 mips 8 BC1_UNORM
+      g_tex_subNormal                      1 textures, e.g. 512x512 mips 8 BC3_UNORM
+fox3ddf_blin_lym_subnm_nu_ps.hlsl            opaq  draws=   98 idx=   53694 owns=  0.9% touched=  3.4%  VS=fox3ddf_blin_lym_subnm_nu_vs.hlsl
+      g_tex_diffuse                        2 textures, e.g. 512x512 mips 8 BC1_UNORM
+      g_tex_layer                          7 textures, e.g. 512x512 mips 8 BC1_UNORM
+      g_tex_layerMask                      7 textures, e.g. 512x512 mips 8 BC1_UNORM
+      g_tex_mesh                           2 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         7 textures, e.g. 512x512 mips 8 BC3_UNORM
+      g_tex_srm                            2 textures, e.g. 128x128 mips 6 BC1_UNORM
+      g_tex_subNormal                      1 textures, e.g. 256x256 mips 7 BC3_UNORM
+fox3ddf_skin_tension_dirty_ps.hlsl           opaq  draws=   23 idx=   20367 owns=  0.7% touched=  2.1%  VS=fox3ddf_skin_tension_dirty_vs.hlsl
+      g_tex_Dirty                          3 textures, e.g. 128x256 mips 7 BC1_UNORM
+      g_tex_diffuse                        3 textures, e.g. 256x512 mips 8 BC1_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         3 textures, e.g. 256x512 mips 8 BC3_UNORM
+      g_tex_srm                            3 textures, e.g. 256x512 mips 8 BC1_UNORM
+      g_tex_subNormal                      3 textures, e.g. 256x256 mips 7 BC3_UNORM
+      g_tex_translucent                    3 textures, e.g. 128x128 mips 6 BC1_UNORM
+fox3ddf_blin_subnorm_ps.hlsl                 opaq  draws=   31 idx=    7032 owns=  0.3% touched=  1.0%  VS=fox3ddf_blin_subnorm_vs.hlsl
+      g_tex_diffuse                        2 textures, e.g. 512x512 mips 8 BC1_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         2 textures, e.g. 512x512 mips 8 BC3_UNORM
+      g_tex_srm                            2 textures, e.g. 512x512 mips 8 BC1_UNORM
+      g_tex_subNormal                      2 textures, e.g. 128x128 mips 6 BC3_UNORM
+      g_tex_subNormalMask                  2 textures, e.g. 512x512 mips 8 BC1_UNORM
+fox3ddf_blin_clone_ps.hlsl                   opaq  draws=   19 idx=    8166 owns=  0.2% touched=  0.9%  VS=fox3ddf_blin_clone_vs.hlsl
+      g_tex_diffuse                        4 textures, e.g. 256x256 mips 7 BC1_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         4 textures, e.g. 128x128 mips 6 BC3_UNORM
+      g_tex_srm                            4 textures, e.g. 256x256 mips 7 BC1_UNORM
+fox3ddf_hair_ps.hlsl                         opaq  draws=    3 idx=    3438 owns=  0.1% touched=  0.2%  VS=fox3ddf_hair_vs.hlsl
+      g_MaterialTexture                    1 textures, e.g. 256x2 mips 1 B8G8R8A8_UNORM
+      g_tex_diffuse                        1 textures, e.g. 512x1024 mips 9 BC3_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_shift                          1 textures, e.g. 256x512 mips 8 BC1_UNORM
+      g_tex_srm_hair                       1 textures, e.g. 512x1024 mips 9 BC1_UNORM
+      g_tex_translucent                    1 textures, e.g. 128x256 mips 7 BC1_UNORM
+fox3ddf_skin_dirty_ps.hlsl                   opaq  draws=    7 idx=    6747 owns=  0.1% touched=  0.5%  VS=fox3ddf_skin_dirty_vs.hlsl
+      g_tex_Dirty                          1 textures, e.g. 512x512 mips 8 BC1_UNORM
+      g_tex_diffuse                        1 textures, e.g. 1024x1024 mips 9 BC1_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         1 textures, e.g. 1024x1024 mips 9 BC3_UNORM
+      g_tex_srm                            1 textures, e.g. 1024x1024 mips 9 BC1_UNORM
+      g_tex_translucent                    1 textures, e.g. 128x128 mips 6 BC1_UNORM
+tpp3ddf_lightcover_rustdirty_vr_ps.hlsl      opaq  draws=    8 idx=     438 owns=  0.1% touched=  0.2%  VS=tpp3ddf_lightcover_rustdirty_vr_vs.hlsl
+      g_MaterialTexture                    1 textures, e.g. 256x2 mips 1 B8G8R8A8_UNORM
+      g_ReflectionTexture                  1 textures, e.g. 64x64 mips 5 BC1_SRGB
+      g_tex_Dirty                          1 textures, e.g. 256x256 mips 7 BC1_UNORM
+      g_tex_coverMask                      1 textures, e.g. 128x128 mips 6 BC1_UNORM
+      g_tex_diffuse                        1 textures, e.g. 128x128 mips 6 BC1_UNORM
+      g_tex_internalNormalMap              1 textures, e.g. 256x128 mips 7 BC3_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         1 textures, e.g. 256x128 mips 7 BC3_UNORM
+      g_tex_srm                            1 textures, e.g. 128x128 mips 6 BC1_UNORM
+fox3ddf_blin_dirty_ps.hlsl                   opaq  draws=    3 idx=    2019 owns=  0.1% touched=  0.1%  VS=fox3ddf_blin_dirty_vs.hlsl
+      g_tex_Dirty                          1 textures, e.g. 256x256 mips 7 BC1_UNORM
+      g_tex_diffuse                        1 textures, e.g. 256x256 mips 7 BC1_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         1 textures, e.g. 256x256 mips 7 BC3_UNORM
+      g_tex_srm                            1 textures, e.g. 256x256 mips 7 BC1_UNORM
+fox3ddf_blin_ps.hlsl                         opaq  draws=   55 idx=   40683 owns=  0.0% touched=  0.2%  VS=fox3ddf_blin_vs.hlsl
+      g_tex_diffuse                        5 textures, e.g. 1024x1024 mips 9 BC1_UNORM
+      g_tex_mesh                           2 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         5 textures, e.g. 1024x1024 mips 9 BC3_UNORM
+      g_tex_srm                            5 textures, e.g. 256x256 mips 7 BC1_UNORM
+fox3ddf_translucent_clone_ps.hlsl            opaq  draws=   10 idx=     243 owns=  0.0% touched=  0.1%  VS=fox3ddf_translucent_clone_vs.hlsl
+      g_tex_diffuse                        5 textures, e.g. 128x256 mips 7 BC3_UNORM
+      g_tex_mesh                           2 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         5 textures, e.g. 128x256 mips 7 BC3_UNORM
+      g_tex_srm                            3 textures, e.g. 128x128 mips 6 BC1_UNORM
+      g_tex_translucent                    3 textures, e.g. 128x128 mips 6 BC1_UNORM
+fox3ddf_normal_wave_diralp_clone_ps.hlsl     opaq  draws=    5 idx=     855 owns=  0.0% touched=  0.1%  VS=fox3ddf_normal_wave_diralp_clone_vs.hlsl
+      g_tex_diffuse                        1 textures, e.g. 256x256 mips 7 BC3_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         1 textures, e.g. 512x512 mips 8 BC3_UNORM
+fox3ddf_skin_vr_ps.hlsl                      opaq  draws=    1 idx=     144 owns=  0.0% touched=  0.0%  VS=fox3ddf_skin_vr_vs.hlsl
+      g_MaterialTexture                    1 textures, e.g. 256x2 mips 1 B8G8R8A8_UNORM
+      g_ReflectionTexture                  1 textures, e.g. 64x64 mips 5 BC1_SRGB
+      g_tex_diffuse                        1 textures, e.g. 256x256 mips 7 BC1_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         1 textures, e.g. 128x128 mips 6 BC3_UNORM
+      g_tex_srm                            1 textures, e.g. 256x256 mips 7 BC1_UNORM
+      g_tex_translucent                    1 textures, e.g. 128x128 mips 6 BC1_UNORM
+NewTerrain_Depth_ps.hlsl                     opaq  draws=  242 idx=  208560 owns=  0.0% touched= 94.3%  VS=NewTerrain_Depth_vs.hlsl
+fox3ddf_blin_layer_bl_2snm_nu_ps.hlsl        opaq  draws=    8 idx=    4152 owns=  0.0% touched=  0.1%  VS=fox3ddf_blin_layer_bl_2snm_nu_vs.hlsl
+      g_tex_diffuse                        2 textures, e.g. 256x256 mips 7 BC1_UNORM
+      g_tex_layer                          1 textures, e.g. 512x512 mips 8 BC1_UNORM
+      g_tex_layerMask                      2 textures, e.g. 256x256 mips 7 BC1_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         2 textures, e.g. 256x256 mips 7 BC3_UNORM
+      g_tex_srm                            2 textures, e.g. 128x128 mips 6 BC1_UNORM
+      g_tex_subNormal                      1 textures, e.g. 256x256 mips 7 BC3_UNORM
+      g_tex_subNormal_Small                1 textures, e.g. 512x512 mips 8 BC3_UNORM
+fox3ddf_skin_dirty_vr_ps.hlsl                opaq  draws=    1 idx=      12 owns=  0.0% touched=  0.0%  VS=fox3ddf_skin_dirty_vr_vs.hlsl
+      g_MaterialTexture                    1 textures, e.g. 256x2 mips 1 B8G8R8A8_UNORM
+      g_ReflectionTexture                  1 textures, e.g. 64x64 mips 5 BC1_SRGB
+      g_tex_Dirty                          1 textures, e.g. 256x256 mips 7 BC1_UNORM
+      g_tex_diffuse                        1 textures, e.g. 256x256 mips 7 BC3_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         1 textures, e.g. 256x256 mips 7 BC3_UNORM
+      g_tex_srm                            1 textures, e.g. 256x256 mips 7 BC1_UNORM
+      g_tex_translucent                    1 textures, e.g. 128x128 mips 6 BC1_UNORM
+tpp3ddf_MetalicBacteria_vr_ps.hlsl           opaq  draws=    1 idx=   10128 owns=  0.0% touched=  0.1%  VS=tpp3ddf_MetalicBacteria_vr_vs.hlsl
+      g_MaterialTexture                    1 textures, e.g. 256x2 mips 1 B8G8R8A8_UNORM
+      g_ReflectionTexture                  1 textures, e.g. 64x64 mips 5 BC1_SRGB
+      g_tex_Dirty                          1 textures, e.g. 256x256 mips 7 BC1_UNORM
+      g_tex_diffuse                        1 textures, e.g. 128x128 mips 6 BC1_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_metalicBacteria                1 textures, e.g. 256x256 mips 7 BC1_UNORM
+      g_tex_metalicLayer                   1 textures, e.g. 128x128 mips 6 BC1_UNORM
+      g_tex_normal                         1 textures, e.g. 1024x1024 mips 9 BC3_UNORM
+      g_tex_srm                            1 textures, e.g. 512x512 mips 8 BC1_UNORM
+      g_tex_subNormal                      1 textures, e.g. 128x128 mips 6 BC3_UNORM
+      g_tex_translucent                    1 textures, e.g. 128x128 mips 6 BC1_UNORM
+fox3ddf_blin_2mt_dirty_vr_ps.hlsl            opaq  draws=    1 idx=     321 owns=  0.0% touched=  0.0%  VS=fox3ddf_blin_2mt_dirty_vr_vs.hlsl
+      g_MaterialTexture                    1 textures, e.g. 256x2 mips 1 B8G8R8A8_UNORM
+      g_ReflectionTexture                  1 textures, e.g. 64x64 mips 5 BC1_SRGB
+      g_tex_Dirty                          1 textures, e.g. 512x512 mips 8 BC1_UNORM
+      g_tex_diffuse                        1 textures, e.g. 512x512 mips 8 BC1_UNORM
+      g_tex_materialmap                    1 textures, e.g. 512x512 mips 8 BC1_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         1 textures, e.g. 512x512 mips 8 BC3_UNORM
+      g_tex_srm                            1 textures, e.g. 512x512 mips 8 BC1_UNORM
+fox3ddf_skin_ps.hlsl                         opaq  draws=    2 idx=    1686 owns=  0.0% touched=  0.1%  VS=fox3ddf_skin_vs.hlsl
+      g_tex_diffuse                        1 textures, e.g. 256x256 mips 7 BC1_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         1 textures, e.g. 256x256 mips 7 BC3_UNORM
+      g_tex_srm                            1 textures, e.g. 256x256 mips 7 BC1_UNORM
+      g_tex_translucent                    1 textures, e.g. 256x256 mips 7 BC1_UNORM
+fox3ddf_eye_vr_ps.hlsl                       opaq  draws=    1 idx=     540 owns=  0.0% touched=  0.0%  VS=fox3ddf_eye_vr_vs.hlsl
+      g_MaterialTexture                    1 textures, e.g. 256x2 mips 1 B8G8R8A8_UNORM
+      g_ReflectionTexture                  1 textures, e.g. 64x64 mips 5 BC1_SRGB
+      g_tex_base2                          1 textures, e.g. 256x256 mips 7 BC1_UNORM
+      g_tex_diffuse                        1 textures, e.g. 256x256 mips 7 BC1_UNORM
+      g_tex_height                         1 textures, e.g. 256x256 mips 7 BC1_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         1 textures, e.g. 128x128 mips 6 BC3_UNORM
+      g_tex_srm                            1 textures, e.g. 128x128 mips 6 BC1_UNORM
+      g_tex_translucent                    1 textures, e.g. 256x256 mips 7 BC1_UNORM
+      g_tex_viewReflection                 1 textures, e.g. 256x256 mips 7 BC1_UNORM
+fox3ddf_blin_incidence_ps.hlsl               opaq  draws=    1 idx=     312 owns=  0.0% touched=  0.0%  VS=fox3ddf_blin_incidence_vs.hlsl
+      g_tex_diffuse                        1 textures, e.g. 256x256 mips 7 BC1_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         1 textures, e.g. 128x128 mips 6 BC3_UNORM
+      g_tex_srm                            1 textures, e.g. 256x256 mips 7 BC1_UNORM
+fox3ddf_eye_ps.hlsl                          opaq  draws=    1 idx=     150 owns=  0.0% touched=  0.0%  VS=fox3ddf_eye_vs.hlsl
+      g_tex_base2                          1 textures, e.g. 128x128 mips 6 BC1_UNORM
+      g_tex_diffuse                        1 textures, e.g. 128x128 mips 6 BC1_UNORM
+      g_tex_height                         1 textures, e.g. 128x128 mips 6 BC1_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         1 textures, e.g. 128x128 mips 6 BC3_UNORM
+      g_tex_srm                            1 textures, e.g. 128x128 mips 6 BC1_UNORM
+      g_tex_translucent                    1 textures, e.g. 128x128 mips 6 BC1_UNORM
+      g_tex_viewReflection                 1 textures, e.g. 128x128 mips 6 BC1_UNORM
+tpp3ddf_blin_rustdirty_ps.hlsl               opaq  draws=    2 idx=    1320 owns=  0.0% touched=  0.0%  VS=tpp3ddf_blin_rustdirty_vs.hlsl
+      g_tex_Dirty                          1 textures, e.g. 1024x1024 mips 9 BC1_UNORM
+      g_tex_diffuse                        1 textures, e.g. 512x256 mips 8 BC1_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         1 textures, e.g. 512x256 mips 8 BC3_UNORM
+      g_tex_srm                            1 textures, e.g. 512x256 mips 8 BC1_UNORM
+fox3ddf_blin_subnorm_nu_ps.hlsl              opaq  draws=    6 idx=     774 owns=  0.0% touched=  0.1%  VS=fox3ddf_blin_subnorm_nu_vs.hlsl
+      g_tex_diffuse                        2 textures, e.g. 512x512 mips 8 BC1_UNORM
+      g_tex_mesh                           2 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         2 textures, e.g. 256x128 mips 7 BC3_UNORM
+      g_tex_srm                            2 textures, e.g. 512x512 mips 8 BC1_UNORM
+      g_tex_subNormal                      2 textures, e.g. 256x256 mips 7 BC3_UNORM
+      g_tex_subNormalMask                  1 textures, e.g. 128x128 mips 6 BC1_UNORM
+fox3ddf_blin_layer_bl_2snm_ps.hlsl           opaq  draws=    6 idx=    1368 owns=  0.0% touched=  0.0%  VS=fox3ddf_blin_layer_bl_2snm_vs.hlsl
+      g_tex_diffuse                        2 textures, e.g. 512x512 mips 8 BC1_UNORM
+      g_tex_layer                          2 textures, e.g. 256x256 mips 7 BC1_UNORM
+      g_tex_layerMask                      2 textures, e.g. 512x512 mips 8 BC1_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         2 textures, e.g. 512x512 mips 8 BC3_UNORM
+      g_tex_srm                            2 textures, e.g. 512x512 mips 8 BC1_UNORM
+      g_tex_subNormal                      2 textures, e.g. 256x256 mips 7 BC3_UNORM
+      g_tex_subNormal_Small                2 textures, e.g. 128x128 mips 6 BC3_UNORM
+fox3ddf_blin_subnorm_nmu_ps.hlsl             opaq  draws=   30 idx=   11520 owns=  0.0% touched=  0.0%  VS=fox3ddf_blin_subnorm_nmu_vs.hlsl
+      g_tex_diffuse                        1 textures, e.g. 1024x1024 mips 9 BC1_UNORM
+      g_tex_mesh                           2 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         1 textures, e.g. 1024x512 mips 9 BC3_UNORM
+      g_tex_srm                            1 textures, e.g. 512x512 mips 8 BC1_UNORM
+      g_tex_subNormal                      1 textures, e.g. 256x256 mips 7 BC3_UNORM
+      g_tex_subNormalMask                  1 textures, e.g. 512x256 mips 8 BC1_UNORM
+fox3ddf_normal_wave_diralp_ps.hlsl           opaq  draws=    2 idx=     162 owns=  0.0% touched=  0.0%  VS=fox3ddf_normal_wave_diralp_vs.hlsl
+      g_tex_diffuse                        1 textures, e.g. 256x256 mips 7 BC3_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         1 textures, e.g. 256x256 mips 7 BC3_UNORM
+fox3ddf_translucent_nc_clone_ps.hlsl         opaq  draws=    1 idx=      12 owns=  0.0% touched=  0.0%  VS=fox3ddf_translucent_nc_clone_vs.hlsl
+      g_tex_diffuse                        1 textures, e.g. 512x512 mips 8 BC3_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         1 textures, e.g. 128x128 mips 6 BC3_UNORM
+      g_tex_srm                            1 textures, e.g. 128x128 mips 6 BC1_UNORM
+      g_tex_translucent                    1 textures, e.g. 128x128 mips 6 BC1_UNORM
+tpp3ddc_blin_rustdirty_nu_ps.hlsl            BLEND draws=    1 idx=      15 owns=  0.0% touched=  0.0%  VS=tpp3ddc_blin_rustdirty_nu_vs.hlsl
+      g_tex_Dirty                          1 textures, e.g. 256x256 mips 7 BC1_UNORM
+      g_tex_diffuse                        1 textures, e.g. 1024x1024 mips 8 BC3_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         1 textures, e.g. 256x256 mips 7 BC3_UNORM
+      g_tex_srm                            1 textures, e.g. 256x256 mips 7 BC1_UNORM
+fox3ddf_blin_decal_ps.hlsl                   BLEND draws=    9 idx=    1242 owns=  0.0% touched=  0.0%  VS=fox3ddf_blin_decal_vs.hlsl
+      g_tex_diffuse                        3 textures, e.g. 128x128 mips 6 BC3_UNORM
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      g_tex_normal                         3 textures, e.g. 128x128 mips 6 BC3_UNORM
+      g_tex_srm                            3 textures, e.g. 128x128 mips 6 BC1_UNORM
+NewTerrain_Decal_ps.hlsl                     BLEND draws=   97 idx=    5439 owns=  0.0% touched=  0.0%  VS=NewTerrain_Decal_vs.hlsl
+      g_tex_mesh                           1 textures, e.g. 8x8 mips 1 B8G8R8A8_UNORM
+      inAlbedoTexture                      2 textures, e.g. 512x512 mips 8 BC3_UNORM
+      inNormalTexture                      2 textures, e.g. 512x512 mips 8 BC3_UNORM
+      inSrmTexture                         2 textures, e.g. 512x512 mips 8 BC1_UNORM
+
+=== NORMAL MAPS AND UV RANGES of the 10 largest opaque model families ===
+fox3ddf_blin_ly_sbl_2snm_nu_ps.hlsl: 11 normal maps, 3 albedo maps
+   n0 res 20261 256x256 BC3_UNORM saved mip 0
+   n1 res 20269 256x256 BC3_UNORM saved mip 0
+   n2 res 110387 128x128 BC3_UNORM saved mip 0
+   n3 res 110504 128x128 BC3_UNORM saved mip 0
+   n4 res 110536 256x256 BC3_UNORM saved mip 0
+   n5 res 110897 1024x1024 BC3_UNORM saved mip 1
+   n6 res 111639 512x512 BC3_UNORM saved mip 0
+   n7 res 112233 512x512 BC3_UNORM saved mip 0
+   EID 2118: 47 verts, stride 92 (signature 92), TEXCOORD0 u 0.00..20.00 v -18.75..0.71
+   EID 2124: 47 verts, stride 92 (signature 92), TEXCOORD0 u 0.00..20.00 v -18.75..0.71
+   EID 2364: 214 verts, stride 92 (signature 92), TEXCOORD0 u 0.26..17.73 v -16.45..0.67
+fox3ddf_fast_wave2_clone_ps.hlsl: 0 normal maps, 10 albedo maps
+   EID 4725: 18 verts, stride 76 (signature 76), TEXCOORD0 u 0.00..0.99 v 0.04..1.00
+   EID 4738: 54 verts, stride 76 (signature 76), TEXCOORD0 u 0.12..1.00 v 0.01..0.99
+   EID 4793: 84 verts, stride 76 (signature 76), TEXCOORD0 u 0.00..0.96 v 0.12..1.00
+tpp3ddf_blin_lym_rustdirty_fvr_ps.hlsl: 3 normal maps, 3 albedo maps
+   n0 res 108949 512x512 BC3_UNORM saved mip 0
+   n1 res 120467 1024x1024 BC3_UNORM saved mip 1
+   n2 res 237663 256x256 BC3_UNORM saved mip 0
+   EID 1451: 2049 verts, stride 96 (signature 96), TEXCOORD0 u 0.00..1.00 v 0.00..1.00
+   EID 1577: 1232 verts, stride 96 (signature 96), TEXCOORD0 u 0.01..1.00 v 0.00..1.00
+   EID 1585: 500 verts, stride 96 (signature 96), TEXCOORD0 u 0.16..0.99 v 0.03..1.00
+fox3ddf_translucent_nc_ps.hlsl: 1 normal maps, 1 albedo maps
+   n0 res 110164 2048x2048 BC3_UNORM saved mip 2
+   EID 3989: 88 verts, stride 76 (signature 76), TEXCOORD0 u 0.38..0.87 v 0.63..0.75
+   EID 3996: 806 verts, stride 76 (signature 76), TEXCOORD0 u 0.00..1.00 v 0.00..1.00
+   EID 4003: 181 verts, stride 76 (signature 76), TEXCOORD0 u 0.25..1.00 v 0.02..0.87
+tpp3ddf_blin_rustdirty_fvr_ps.hlsl: 1 normal maps, 1 albedo maps
+   n0 res 120166 256x256 BC3_UNORM saved mip 0
+   EID 1483: 108 verts, stride 88 (signature 88), TEXCOORD0 u 0.00..0.99 v 0.00..1.00
+   EID 1523: 108 verts, stride 88 (signature 88), TEXCOORD0 u 0.00..0.99 v 0.00..1.00
+   EID 1535: 108 verts, stride 88 (signature 88), TEXCOORD0 u 0.00..0.99 v 0.00..1.00
+fox3ddf_blin_layerb_subnm_mu_ps.hlsl: 2 normal maps, 1 albedo maps
+   n0 res 110391 512x512 BC3_UNORM saved mip 0
+   n1 res 110399 512x512 BC3_UNORM saved mip 0
+   EID 2616: 76 verts, stride 92 (signature 92), TEXCOORD0 u 0.03..0.98 v 0.01..0.97
+   EID 2622: 76 verts, stride 92 (signature 92), TEXCOORD0 u 0.03..0.98 v 0.01..0.97
+   EID 2628: 76 verts, stride 92 (signature 92), TEXCOORD0 u 0.03..0.98 v 0.01..0.97
+fox3ddf_blin_lym_subnm_nu_ps.hlsl: 8 normal maps, 2 albedo maps
+   n0 res 110515 256x256 BC3_UNORM saved mip 0
+   n1 res 111835 512x512 BC3_UNORM saved mip 0
+   n2 res 111976 512x512 BC3_UNORM saved mip 0
+   n3 res 112113 512x512 BC3_UNORM saved mip 0
+   n4 res 163899 512x512 BC3_UNORM saved mip 0
+   n5 res 167109 512x512 BC3_UNORM saved mip 0
+   n6 res 173357 512x512 BC3_UNORM saved mip 0
+   n7 res 180444 256x256 BC3_UNORM saved mip 0
+   EID 2161: 276 verts, stride 92 (signature 92), TEXCOORD0 u -6.00..31.80 v -12.49..4.27
+   EID 2726: 109 verts, stride 92 (signature 92), TEXCOORD0 u -2.09..4.36 v -4.29..1.89
+   EID 2732: 109 verts, stride 92 (signature 92), TEXCOORD0 u -2.09..4.36 v -4.29..1.89
+fox3ddf_skin_tension_dirty_ps.hlsl: 6 normal maps, 3 albedo maps
+   n0 res 44987 256x256 BC3_UNORM saved mip 0
+   n1 res 44997 256x512 BC3_UNORM saved mip 0
+   n2 res 45353 1024x1024 BC3_UNORM saved mip 1
+   n3 res 45357 1024x512 BC3_UNORM saved mip 1
+   n4 res 47204 1024x1024 BC3_UNORM saved mip 1
+   n5 res 47487 1024x512 BC3_UNORM saved mip 1
+   EID 1195: 43 verts, stride 88 (signature 88), TEXCOORD0 u 0.63..0.74 v 0.24..0.31
+   EID 1205: 356 verts, stride 88 (signature 88), TEXCOORD0 u 0.54..1.00 v 0.00..0.49
+   EID 1215: 415 verts, stride 88 (signature 88), TEXCOORD0 u 0.51..0.96 v 0.00..0.49
+fox3ddf_blin_subnorm_ps.hlsl: 6 normal maps, 2 albedo maps
+   n0 res 110387 128x128 BC3_UNORM saved mip 0
+   n1 res 110467 512x512 BC1_UNORM saved mip 0
+   n2 res 110475 512x512 BC3_UNORM saved mip 0
+   n3 res 110515 256x256 BC3_UNORM saved mip 0
+   n4 res 110557 512x512 BC1_UNORM saved mip 0
+   n5 res 110561 512x512 BC3_UNORM saved mip 0
+   EID 2296: 131 verts, stride 76 (signature 76), TEXCOORD0 u 0.01..0.99 v 0.02..0.99
+   EID 2302: 53 verts, stride 76 (signature 76), TEXCOORD0 u 0.02..0.99 v 0.02..0.99
+   EID 2308: 53 verts, stride 76 (signature 76), TEXCOORD0 u 0.02..0.99 v 0.02..0.99
+fox3ddf_blin_clone_ps.hlsl: 4 normal maps, 4 albedo maps
+   n0 res 110373 128x128 BC3_UNORM saved mip 0
+   n1 res 110457 256x256 BC3_UNORM saved mip 0
+   n2 res 110519 512x512 BC3_UNORM saved mip 0
+   n3 res 110578 256x256 BC3_UNORM saved mip 0
+   EID 4993: 444 verts, stride 76 (signature 76), TEXCOORD0 u 0.01..0.98 v 0.02..0.98
+   EID 5002: 552 verts, stride 76 (signature 76), TEXCOORD0 u 0.01..0.98 v 0.02..0.98
+   EID 5007: 552 verts, stride 76 (signature 76), TEXCOORD0 u 0.01..0.98 v 0.02..0.98
+DONE_FIND_SURFACES

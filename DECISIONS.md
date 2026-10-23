@@ -4,6 +4,27 @@ Architecture Decision Records. Newest first.
 
 ---
 
+## ADR-0062 — Wall relief: parallax on Fox's brick, stone and plaster walls, chosen from the game's own textures
+
+**Status:** ACCEPTED 2026-10-23 (human: "Approve ADR-0062. Start W1 and W2 now"). W1 and W2 built, offline tests PASS, not deployed yet. Asked for: "I want mostly houses that have solid brick walls, and that type of stuff that looks good with POM"; "isn't there a better way, more automatic, that checks MGSV texture data".
+**Built (2026-10-23):** W1 `src/plugin/mgsvcs_wall_relief.h` + `src/ini/mgsvcs_wall_relief.txt` (74 fingerprints from `tools/tex_fingerprints.py --allowlist`): recognition in HookCreateTexture2D from the texture's initial data, a table texture object -> list index (`wall_relief_lookup` for W4), log lines per recognised name and the counts of compressed textures created with / without their data (`[wall_relief] enable = 1`, `log = 1`: no visual change). `tests/emu/run_wall_relief_emu.bat`: 3 picked textures recognised (rows padded, 512 x 1024 included), a rock not, a reused address forgotten: PASS. W2 texture mode of the relief build (`relief_create_pool`, `relief_build_texture`; `cs_slopes` samples the texture at the grid's centres, y slopes x height / width): `tests/emu/run_wall_height_emu.bat` GPU vs `tools/relief_reference.py --texture` on wall071 held at 1024 / 512 / 256, wall023_a2 (512 x 1024) and tnwl003: max 0.0035 sigma, PASS; the atlas build unchanged (`run_relief_emu.bat` PASS, 0.0047 sigma).
+**Date:** 2026-10-23
+**Phase:** follow-up of ADR-0054 (ground relief), same height build and march
+
+**Context.** Recon in `analysis/surface_relief_scan.md`. A read-only scan of the Afghanistan / Africa environment data (967 normal maps, 2,843 models, 6,767 material instances) scored every normal map for POM (repeats, depth, crisp edges, brick grid); the human ticked 74 in a gallery (`analysis/surface_relief/picks_20261023.txt`): brick, coursed and stacked stone, mud plaster, tin, a few floors and roads. All 74 repeat (one height per texture, the ground's periodic integration works unchanged); 61 are 512 x 512. They are used 540 times; three Fox techniques draw 85 % of their triangles: an unresolved Blinn-slot technique (hash `18ecaba1dbcf`, 37 %), `fox3DDF_Blin_SubNorm_LNM` (28 %), `fox3DDF_Blin_LNM` (20 %). VERIFIED (`tools/rdc_tex_fingerprints.py` on `4wd_night`): the game uploads the files' BC blocks unchanged: 51 of 319 textures in the frame match the unpacked files by the FNV-1a 64 of their 16-texel-wide mip, even where the game holds them at half or a quarter of the file size (texture setting / streaming).
+
+**Decision (proposed).** One system, data-driven, off by default:
+1. **Allow-list by fingerprint.** `tools/tex_fingerprints.py` turns the picks into a small data file (fingerprint, depth scale): numbers only, no game data. In game, the first time a model draw binds an unknown normal map, its 16-wide mip is copied and read back on the immediate context (the 7b19461 path), hashed and looked up once.
+2. **Heights on the GPU** from the bound texture, at the size the game holds: the ADR-0054 build chain generalised from 16 atlas layers to single textures (cached per texture, R16F + mips, ~0.7 MB at 512; evicted when unused).
+3. **Our copies of the three Fox pixel shaders** (and their runtime variants: `_nu`, `_nmu`, two-sided), each matched to Fox in an emulator before anything is added, as the terrain PS was; then the march (ADR-0054's, in the material's UV space, per-draw on/off and depth from step 1, faded with distance).
+4. WORLD menu row "Wall detail" OFF / ON + intensity; developer tools A/B.
+
+**Steps.** W0 (human): one RenderDoc capture, mods off, close to brick / stone walls in an Afghan village: names the runtime shader of `18ecaba1dbcf` and is the offline test frame. W1 allow-list file + in-game recognition (small). W2 single-texture height build + emulator vs the numpy reference (small, reuses the chain). W3 the three shader ports, matched to Fox (largest; ~6-9 pixel shaders with variants). W4 the march in the ports + offline check of sign and scale (medium). W5 in game: menu, A/B, frame time.
+**Later:** shadows inside the relief (horizon from the march: mortar lines in shade, the biggest gain on walls); the layered cliff / rock shaders (`blin_ly_sbl_2snm`, `blin_lym_subnm`); more picks (the scan and gallery rerun in minutes).
+**Not covered:** outlines stay flat (POM); Mother Base (its structures use trim sheets and atlases, poor fit).
+
+---
+
 ## ADR-0057 — Reflection strength: one environment-BRDF weight for every reflection, specular occlusion from ray visibility, diffuse energy balance
 
 **Status:** proposed 2026-10-22; amended 2026-10-23 (no rays, ADR-0060: amendment 1; the reflection in the combine, AO-based occlusion, optional own SSR: amendment 2); nothing built. The title predates ADR-0060: occlusion is screen space since amendment 1. Human: "Draft the reflection-strength upgrade (environment BRDF + specular occlusion + diffuse energy) as a proposed ADR, queued after ADR-0056. No code yet." (ADR-0053 stays reserved by the world-state proposal.)

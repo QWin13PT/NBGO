@@ -32,16 +32,20 @@ struct ReliefCb   // cRelief (b0)
     INT dir;
     UINT pad;
     float slopeMax, cutoff, top, soft;
+    float srcLod, aspect;   // texture mode (tile 0, ADR-0062): mip sampled, height / width of the texture
+    UINT xRed, pad2;        // texture mode: 1 = x in R (BC1), 0 = x in A (BC3)
 };
 
 struct ReliefGpu
 {
     ID3D11ComputeShader* cs[RELIEF_CS_COUNT];   // set by the caller (compiled its own way)
-    UINT atlasW, n, tile, border, decim;
+    UINT atlasW, n, tile, border, decim;        // tile 0 = texture mode (a pool of whole textures, ADR-0062)
+    UINT slots;                                 // slices of the relief array (atlas: RELIEF_LAYERS)
+    ID3D11SamplerState* smp;                    // texture mode: linear, wrap
     ID3D11Buffer* buf[2];                       // complex fields, ping-pong
     ID3D11ShaderResourceView* bufS[2];
     ID3D11UnorderedAccessView* bufU[2];
-    ID3D11Buffer* part;                         // RELIEF_MAXN row sums + RELIEF_LAYERS sigmas (texels)
+    ID3D11Buffer* part;                         // RELIEF_MAXN row sums + one sigma per slice (texels)
     ID3D11UnorderedAccessView* partU;
     ID3D11Buffer* cb;
     ID3D11Texture2D* tex;                       // the relief array
@@ -96,7 +100,8 @@ static void relief_release(ReliefGpu& r)
     relief_rel(r.tex);
     relief_rel(r.probeU);
     relief_rel(r.probe);
-    r.atlasW = r.n = 0;
+    relief_rel(r.smp);
+    r.atlasW = r.n = r.slots = 0;
 }
 
 // Buffers and the relief array for an atlas of this size (shaders are the caller's). Returns 0 on failure.
@@ -179,6 +184,88 @@ static int relief_create(ID3D11Device* dev, ReliefGpu& r, UINT atlasW, UINT atla
     r.tile = tile;
     r.border = border;
     r.decim = decim;
+    r.slots = RELIEF_LAYERS;
+    return 1;
+}
+
+// Texture mode (ADR-0062 wall relief): a pool of `slots` heights, n x n each (n <= RELIEF_MAXN), for whole textures
+// that repeat. Same buffers as an atlas build, plus the sampler cs_slopes reads the texture with. Returns 0 on failure.
+static int relief_create_pool(ID3D11Device* dev, ReliefGpu& r, UINT n, UINT slots)
+{
+    relief_release(r);
+    if (n == 0 || n > RELIEF_MAXN || slots == 0 || slots > 2048)
+    {
+        return 0;
+    }
+    int ok = 1;
+    for (int i = 0; i < 2 && ok; ++i)
+    {
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = n * n * 8;
+        bd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        bd.StructureByteStride = 8;
+        ok = SUCCEEDED(dev->CreateBuffer(&bd, NULL, &r.buf[i])) &&
+             SUCCEEDED(dev->CreateShaderResourceView(r.buf[i], NULL, &r.bufS[i])) &&
+             SUCCEEDED(dev->CreateUnorderedAccessView(r.buf[i], NULL, &r.bufU[i]));
+    }
+    if (ok)
+    {
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = (RELIEF_MAXN + slots) * 4;
+        bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        bd.StructureByteStride = 4;
+        ok = SUCCEEDED(dev->CreateBuffer(&bd, NULL, &r.part)) && SUCCEEDED(dev->CreateUnorderedAccessView(r.part, NULL, &r.partU));
+    }
+    if (ok)
+    {
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = sizeof(ReliefCb);
+        bd.Usage = D3D11_USAGE_DEFAULT;
+        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        ok = SUCCEEDED(dev->CreateBuffer(&bd, NULL, &r.cb));
+    }
+    if (ok)
+    {
+        D3D11_SAMPLER_DESC sd = {};
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+        sd.MaxLOD = D3D11_FLOAT32_MAX;
+        ok = SUCCEEDED(dev->CreateSamplerState(&sd, &r.smp));
+    }
+    if (ok)
+    {
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = n;
+        td.Height = n;
+        td.MipLevels = 0;
+        td.ArraySize = slots;
+        td.Format = DXGI_FORMAT_R16_FLOAT;
+        td.SampleDesc.Count = 1;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS;
+        td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+        ok = SUCCEEDED(dev->CreateTexture2D(&td, NULL, &r.tex)) && SUCCEEDED(dev->CreateShaderResourceView(r.tex, NULL, &r.texS));
+        if (ok)
+        {
+            D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+            ud.Format = DXGI_FORMAT_R16_FLOAT;
+            ud.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY;
+            ud.Texture2DArray.ArraySize = slots;
+            ok = SUCCEEDED(dev->CreateUnorderedAccessView(r.tex, &ud, &r.texU));
+        }
+    }
+    if (!ok)
+    {
+        relief_release(r);
+        return 0;
+    }
+    r.atlasW = 0;
+    r.n = n;
+    r.tile = 0;
+    r.border = 0;
+    r.decim = 1;
+    r.slots = slots;
     return 1;
 }
 
@@ -188,23 +275,12 @@ static void relief_clear(ID3D11DeviceContext* ctx, ReliefGpu& r)
     ctx->ClearUnorderedAccessViewFloat(r.texU, zero);
 }
 
-// One layer: 9 dispatches (CS b0, t0..t1, u0..u2; CS b0 is put back, the other slots are left empty: the caller saves
-// and restores them).
-static void relief_build_layer(ID3D11DeviceContext* ctx, ReliefGpu& r, ID3D11ShaderResourceView* atlas, UINT layer,
-    const ReliefParams& p)
+// The passes of one build (slice c.layer from `atlas`): 8 dispatches (CS b0, t0..t1, u0..u2; CS b0 is put back, the
+// other slots are left empty: the caller saves and restores them).
+static void relief_run(ID3D11DeviceContext* ctx, ReliefGpu& r, ID3D11ShaderResourceView* atlas, ReliefCb& c)
 {
     ID3D11Buffer* oCb = NULL;
     ctx->CSGetConstantBuffers(0, 1, &oCb);
-    ReliefCb c = {};
-    c.n = r.n;
-    c.tile = r.tile;
-    c.border = r.border;
-    c.decim = r.decim;
-    c.layer = layer;
-    c.slopeMax = p.slopeMax;
-    c.cutoff = p.cutoff;
-    c.top = p.top;
-    c.soft = p.soft;
     ctx->CSSetConstantBuffers(0, 1, &r.cb);
     ID3D11ShaderResourceView* noS[2] = { NULL, NULL };
     ID3D11UnorderedAccessView* noU[3] = { NULL, NULL, NULL };
@@ -248,6 +324,53 @@ static void relief_build_layer(ID3D11DeviceContext* ctx, ReliefGpu& r, ID3D11Sha
     ctx->CSSetUnorderedAccessViews(0, 3, noU, NULL);
     ctx->CSSetConstantBuffers(0, 1, &oCb);
     relief_rel(oCb);
+}
+
+// One atlas layer into its slice.
+static void relief_build_layer(ID3D11DeviceContext* ctx, ReliefGpu& r, ID3D11ShaderResourceView* atlas, UINT layer,
+    const ReliefParams& p)
+{
+    ReliefCb c = {};
+    c.n = r.n;
+    c.tile = r.tile;
+    c.border = r.border;
+    c.decim = r.decim;
+    c.layer = layer;
+    c.slopeMax = p.slopeMax;
+    c.cutoff = p.cutoff;
+    c.top = p.top;
+    c.soft = p.soft;
+    relief_run(ctx, r, atlas, c);
+}
+
+// Texture mode (ADR-0062): one whole texture of srcW x srcH texels as the game holds it into pool slot `slot`. It is
+// sampled from the mip nearest to n wide (never below mip 0); the y slopes are scaled by srcH / srcW. CS s0 is put back.
+static void relief_build_texture(ID3D11DeviceContext* ctx, ReliefGpu& r, ID3D11ShaderResourceView* tex, UINT srcW, UINT srcH,
+    int xRed, UINT slot, const ReliefParams& p)
+{
+    if (r.tile != 0 || slot >= r.slots || srcW == 0 || srcH == 0)
+    {
+        return;
+    }
+    ReliefCb c = {};
+    c.n = r.n;
+    c.decim = 1;
+    c.layer = slot;
+    c.slopeMax = p.slopeMax;
+    c.cutoff = p.cutoff;
+    c.top = p.top;
+    c.soft = p.soft;
+    UINT lod = 0;
+    while ((srcW >> (lod + 1)) >= r.n) ++lod;
+    c.srcLod = (float)lod;
+    c.aspect = (float)srcH / (float)srcW;
+    c.xRed = xRed ? 1u : 0u;
+    ID3D11SamplerState* oS = NULL;
+    ctx->CSGetSamplers(0, 1, &oS);
+    ctx->CSSetSamplers(0, 1, &r.smp);
+    relief_run(ctx, r, tex, c);
+    ctx->CSSetSamplers(0, 1, &oS);
+    relief_rel(oS);
 }
 
 // Fingerprints of every atlas layer into r.probe (one dispatch; CS b0, t0, u4 used and cleared, b0 put back). Copy

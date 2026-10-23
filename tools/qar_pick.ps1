@@ -2,7 +2,8 @@
 # Usage: powershell -File tools/qar_pick.ps1 -Pattern <regex on the file path> -OutDir <dir> [-Only <dat name regex>] [-ListOnly]
 #        [-ExtraNames "/Assets/a/b,/Assets/c/d"]  (paths without extension that the dictionary lacks)
 # After SnakeBite setup the game's patched files live in a_chunk7.dat; older copies stay in chunk0..4 (use -Only).
-param([string]$Pattern, [string]$OutDir, [switch]$ListOnly, [string]$Only = "", [string]$ExtraNames = "")
+# -Textures: also the texture*.dat archives (the .ftexs pixel data of the textures; slow, 11 GB).
+param([string]$Pattern, [string]$OutDir, [switch]$ListOnly, [string]$Only = "", [string]$ExtraNames = "", [switch]$Textures)
 $tools = (Resolve-Path (Join-Path $PSScriptRoot "..\game_dumps\tools\GzsTool")).Path
 [Reflection.Assembly]::LoadFrom("$tools\GzsTool.Core.dll") | Out-Null
 [GzsTool.Core.Utility.Hashing]::ReadDictionary("$tools\qar_dictionary.txt")
@@ -10,7 +11,7 @@ if ($ExtraNames -ne "") {   # comma-separated paths (no extension) missing from 
   $tmp = [IO.Path]::GetTempFileName(); Set-Content -Encoding ascii $tmp ($ExtraNames -split ","); [GzsTool.Core.Utility.Hashing]::ReadDictionary($tmp); Remove-Item $tmp
 }
 $m = "C:\Program Files (x86)\Steam\steamapps\common\MGS_TPP\master"
-$dats = Get-ChildItem $m -Recurse -Filter *.dat | Where-Object { $_.Name -notmatch '^texture' -and $_.Name -notmatch '^e2f' -and ($Only -eq '' -or $_.Name -match $Only) }
+$dats = Get-ChildItem $m -Recurse -Filter *.dat | Where-Object { ($Textures -or $_.Name -notmatch '^texture') -and $_.Name -notmatch '^e2f' -and ($Only -eq '' -or $_.Name -match $Only) }
 foreach ($d in $dats) {
   $fs = [IO.File]::Open($d.FullName, 'Open', 'Read', 'Read')
   try {

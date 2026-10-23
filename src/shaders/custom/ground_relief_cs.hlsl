@@ -11,6 +11,10 @@
 //   cs_rowsq   sum of h^2 per row (h = Re / N^2 after the inverse), for sigma
 //   cs_final   carve: smooth-min(h - top x sigma, 0), in texels, into the layer's slice
 // The maths is tools/relief_reference.py's (numpy); relief_emu compares the two on the exported atlas.
+// Texture mode (r_tile = 0, ADR-0062 wall relief): one whole texture that repeats (a wall's normal map) into slice
+// r_layer of a pool, on an n x n grid whatever size the game holds it at: cs_slopes samples it (linear, wrap) at the
+// grid's texel centres from mip r_srcLod, x in A (BC3) or R (r_xRed, BC1), and scales the y slope by r_aspect (height /
+// width of the texture, square texels on the model), so heights are in grid texels along u. tests/emu/wall_height_emu.cpp.
 
 #define RELIEF_MAXN 512
 #define TWO_PI 6.28318531
@@ -29,9 +33,14 @@ cbuffer cRelief : register(b0)
     float r_cutoff;    // high-pass: wavelengths above cutoff x period are removed
     float r_top;       // carve: heights above top x sigma are the plateau at 0
     float r_soft;      // carve: smooth-min width in sigma
+    float r_srcLod;    // texture mode: the mip sampled
+    float r_aspect;    // texture mode: height / width of the texture (y slopes x this)
+    uint r_xRed;       // texture mode: 1 = x in R (BC1), 0 = x in A (BC3, Fox's normal maps)
+    uint r_pad2;
 };
 
-Texture2D<float4> t_nrm : register(t0);            // Fox's terrain normal atlas
+SamplerState s_src : register(s0);                 // texture mode: linear, wrap
+Texture2D<float4> t_nrm : register(t0);            // Fox's terrain normal atlas (texture mode: the wall's normal map)
 StructuredBuffer<float2> t_src : register(t1);     // complex field, row-major N x N
 RWStructuredBuffer<float2> u_dst : register(u0);
 RWStructuredBuffer<float> u_part : register(u1);   // per row sum of h^2 (N), then [RELIEF_MAXN + layer] = sigma
@@ -43,6 +52,18 @@ void cs_slopes(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= r_n || id.y >= r_n)
     {
+        return;
+    }
+    if (r_tile == 0u)
+    {
+        float4 t = t_nrm.SampleLevel(s_src, ((float2)id.xy + 0.5) / (float)r_n, r_srcLod);
+        float tx = (r_xRed != 0u ? t.r : t.a) * 2.0 - 1.0;
+        float ty = t.g * 2.0 - 1.0;
+        float tz = sqrt(saturate(1.0 - tx * tx - ty * ty));
+        float2 ts = float2(-tx, ty) / max(tz, 1e-3);
+        float tm = length(ts);
+        ts = tm > r_slopeMax ? ts * (r_slopeMax / tm) : ts;
+        u_dst[id.y * r_n + id.x] = float2(ts.x, ts.y * r_aspect);
         return;
     }
     uint2 origin = uint2((r_layer & 3u) * r_tile + r_border, (r_layer >> 2) * r_tile + r_border);

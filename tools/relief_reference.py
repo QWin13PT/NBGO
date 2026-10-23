@@ -4,6 +4,10 @@ Input is Fox's decoded terrain normal atlas, either
   --decoded <file> <period>   float32 (A, G) pairs of each layer's period, layer-major (written by tests/emu/relief_emu.cpp
                               from the GPU's own BC3 decode, so both sides start from identical numbers), or
   --png <file>                the atlas saved by RenderDoc (scratch analysis only; game data, never commit).
+  --texture <file> <w> <h> <n> <aspect> <xred>   texture mode (ADR-0062 wall relief): float32 RGBA of the sampled
+                              mip (w x h, written by tests/emu/wall_height_emu.cpp from the GPU's own decode), sampled
+                              bilinear (wrap) at the n x n grid's texel centres, y slopes x aspect; --compare is then one
+                              n x n slice
 --compare <file>  float32 [15][n][n] carved heights from the GPU (relief_emu): prints per-layer error, RESULT PASS / FAIL.
 --out <file>      writes the reference heights in the same layout.
 Parameters as the [ground] relief_* INI keys: --slope-max 2 --cutoff 0.25 --top 2 --soft 0.5.
@@ -44,7 +48,7 @@ def layers_from_decoded(path: str, period: int):
     return [d[L] for L in range(LAYERS)]
 
 
-def build(ag: np.ndarray, decim: int, slope_max: float, cutoff: float, top: float, soft: float):
+def slopes(ag: np.ndarray, slope_max: float):
     nx = ag[..., 0] * 2 - 1
     ny = ag[..., 1] * 2 - 1
     nz = np.sqrt(np.clip(1 - nx * nx - ny * ny, 0, 1))
@@ -52,11 +56,38 @@ def build(ag: np.ndarray, decim: int, slope_max: float, cutoff: float, top: floa
     gy = ny / np.maximum(nz, 1e-3)
     m = np.sqrt(gx * gx + gy * gy)
     s = np.where(m > slope_max, slope_max / np.maximum(m, 1e-12), 1.0)
-    gx, gy = gx * s, gy * s
+    return gx * s, gy * s
+
+
+def build(ag: np.ndarray, decim: int, slope_max: float, cutoff: float, top: float, soft: float):
+    gx, gy = slopes(ag, slope_max)
     if decim > 1:
         p = gx.shape[0] // decim
         gx = gx.reshape(p, decim, p, decim).mean((1, 3))
         gy = gy.reshape(p, decim, p, decim).mean((1, 3))
+    return integrate(gx, gy, cutoff, top, soft)
+
+
+def texture_build(rgba: np.ndarray, n: int, aspect: float, xred: bool, slope_max: float, cutoff: float, top: float,
+                  soft: float):
+    """Texture mode: bilinear (wrap) samples of the decoded mip at the n x n grid's texel centres, as cs_slopes."""
+    h, w = rgba.shape[:2]
+    c = (np.arange(n) + 0.5) / n
+    fx, fy = c * w - 0.5, c * h - 0.5
+    x0, y0 = np.floor(fx).astype(int), np.floor(fy).astype(int)
+    ax, ay = fx - x0, fy - y0
+    xs = [x0 % w, (x0 + 1) % w]
+    ys = [y0 % h, (y0 + 1) % h]
+    ch = rgba[..., [0 if xred else 3, 1]]
+    s = (ch[ys[0]][:, xs[0]] * ((1 - ay)[:, None, None] * (1 - ax)[None, :, None]) +
+         ch[ys[0]][:, xs[1]] * ((1 - ay)[:, None, None] * ax[None, :, None]) +
+         ch[ys[1]][:, xs[0]] * (ay[:, None, None] * (1 - ax)[None, :, None]) +
+         ch[ys[1]][:, xs[1]] * (ay[:, None, None] * ax[None, :, None]))
+    gx, gy = slopes(s, slope_max)
+    return integrate(gx, gy * aspect, cutoff, top, soft)
+
+
+def integrate(gx: np.ndarray, gy: np.ndarray, cutoff: float, top: float, soft: float):
     n = gx.shape[0]
     w = 2 * np.pi * np.fft.fftfreq(n)
     wx, wy = np.meshgrid(w, w)
@@ -81,6 +112,7 @@ def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("--decoded", nargs=2, metavar=("FILE", "PERIOD"))
     ap.add_argument("--png")
+    ap.add_argument("--texture", nargs=6, metavar=("FILE", "W", "H", "N", "ASPECT", "XRED"))
     ap.add_argument("--decim", type=int, default=1)
     ap.add_argument("--slope-max", type=float, default=2.0)
     ap.add_argument("--cutoff", type=float, default=0.25)
@@ -90,6 +122,21 @@ def main(argv):
     ap.add_argument("--out")
     ap.add_argument("--repeat-m", type=float, default=4.0, help="metres per texture repeat, for the cm columns")
     a = ap.parse_args(argv)
+    if a.texture:
+        f, w, h, n, aspect, xred = a.texture
+        w, h, n = int(w), int(h), int(n)
+        rgba = np.fromfile(f, dtype=np.float32).astype(np.float64).reshape(h, w, 4)
+        ref, sig = texture_build(rgba, n, float(aspect), xred == "1", a.slope_max, a.cutoff, a.top, a.soft)
+        print("texture %dx%d -> %d x %d grid, aspect %s: sigma %.3f texels, deepest %.2f" % (w, h, n, n, aspect, sig, -ref.min()))
+        if not a.compare:
+            return 0
+        gpu = np.fromfile(a.compare, dtype=np.float32).reshape(n, n).astype(np.float64)
+        d = np.abs(gpu - ref)
+        rel = d.max() / max(sig, 1e-6)
+        print("GPU vs numpy: max %.4f texels (%.4f sigma), rms %.5f" % (d.max(), rel, np.sqrt((d * d).mean())))
+        ok = rel < 0.03
+        print("RESULT %s (%.4f sigma)" % ("PASS" if ok else "FAIL", rel))
+        return 0 if ok else 1
     if a.decoded:
         layers = layers_from_decoded(a.decoded[0], int(a.decoded[1]))
     elif a.png:

@@ -44,6 +44,7 @@ static void snap_geom(ID3D11DeviceContext* ctx, int kind, UINT count, UINT insta
 static void snap_tick(void);
 static void snap_after_execute(ID3D11DeviceContext* ctx);
 static void ground_after_execute(ID3D11DeviceContext* ctx);   // ground relief read-backs (mgsvcs_ground.h)
+static void wall_relief_on_create(const D3D11_TEXTURE2D_DESC* d, const D3D11_SUBRESOURCE_DATA* init, ID3D11Texture2D* tex);   // ADR-0062
 static void snap_after_blit(ID3D11DeviceContext* ctx);   // the snapshot's final screen image (mgsvcs_snapshot.h)
 static void snap_voxel_nf(ID3D11DeviceContext* ctx, ID3D11Buffer* scene, const float* np);
 static int snap_parse_key(const char* section, const char* line, const char* eq);
@@ -3638,6 +3639,7 @@ static HRESULT STDMETHODCALLTYPE HookCreateTexture2D(
         record_texture2d(desc);
         bind_texture_candidate(number, desc, out_tex != NULL ? *out_tex : NULL);
         bike_icon_on_create(self, desc, initial, out_tex != NULL ? *out_tex : NULL);   // motorcycle: the HUD icon atlas
+        wall_relief_on_create(desc, initial, out_tex != NULL ? *out_tex : NULL);   // ADR-0062: picked wall textures
     }
     return hr;
 }
@@ -9751,6 +9753,7 @@ static int parse_hotkey(const char* s);
 static int ll_readable(const void* p, size_t n);
 #include "imgui.h"
 #include "mgsvcs_ground.h"   // ADR-0043 footprints and tracks
+#include "mgsvcs_wall_relief.h"   // ADR-0062 wall relief (W1: recognition of the picked wall textures)
 #include "mgsvcs_bike.h"     // motorcycle side project: lean layer
 #include "mgsvcs_photo.h"   // ADR-0045 photo mode P1
 #include "mgsvcs_photodof.h"   // ADR-0055 photo mode lens blur (after mgsvcs_photo.h)
@@ -13156,6 +13159,11 @@ static void read_ini(void)
             if (_stricmp(section, "ground") == 0)
             {
                 ground_ini_line(line, eq + 1);
+                continue;
+            }
+            if (_stricmp(section, "wall_relief") == 0)
+            {
+                wall_relief_ini_line(line, eq + 1);
                 continue;
             }
             if (_stricmp(section, "bike") == 0)
