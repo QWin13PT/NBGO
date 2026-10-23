@@ -22,6 +22,20 @@ Architecture Decision Records. Newest first.
 **Steps.** W0 (human): one RenderDoc capture, mods off, close to brick / stone walls in an Afghan village: names the runtime shader of `18ecaba1dbcf` and is the offline test frame. W1 allow-list file + in-game recognition (small). W2 single-texture height build + emulator vs the numpy reference (small, reuses the chain). W3 the three shader ports, matched to Fox (largest; ~6-9 pixel shaders with variants). W4 the march in the ports + offline check of sign and scale (medium). W5 in game: menu, A/B, frame time.
 **Later:** shadows inside the relief (horizon from the march: mortar lines in shade, the biggest gain on walls); the layered cliff / rock shaders (`blin_ly_sbl_2snm`, `blin_lym_subnm`); more picks (the scan and gallery rerun in minutes).
 **Not covered:** outlines stay flat (POM); Mother Base (its structures use trim sheets and atlases, poor fit).
+**Amendment 1 (2026-10-23, human: "isn't there a better way, since you already know the textures to use?"):** W0 dropped:
+the existing captures answer it (`analysis/surface_relief_scan.md` "Offline answers"). `18ecaba1dbcf` = `fox3ddf_blin_decal`
+(the model decal layers, blended over the wall); the three shaders are `fox3ddf_blin`, `fox3ddf_blin_subnorm`,
+`fox3ddf_blin_decal` with their variants, all present in captures already on disk (W3 needs no new frame: a port is
+checked against Fox's maths on any draw of that shader). Fox creates compressed textures empty and uploads later (320 of
+321), so W1 recognition moves from texture creation to the first draw of those shaders: the bound normal map's 16-wide
+mip is copied and read back once (W1b); creation only marks an address as unknown again.
+**Amendment 2 (2026-10-23, W3 done differently):** no hand port. Fox's pixel shaders carry their whole HLSL in the SDBG
+debug chunk; the plugin takes it from the bytecode at CreatePixelShader (`mgsvcs_fox_source.h`), changes only Fox's own
+parallax node `NGetParallaxUV` (every texture read of these shaders goes through it) and the call site's view vector,
+and compiles it (~0.04 s a shader). Nothing of Fox's is kept in the repository. VERIFIED (`run_blinn_ps_emu.bat`): the
+six shaders compiled again unchanged match Fox bit for bit on the three targets, with Fox's compile-line macros per shader
+(none; `_subnorm_nmu` USE_NRMMASKUV; `_decal` USE_DECAL): the plugin rebuilds only hashes in that verified table
+(`_nc` not yet). The same patch can later serve every Fox model shader that has the node (rocks, cliffs).
 
 ---
 

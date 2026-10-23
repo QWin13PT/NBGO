@@ -45,6 +45,9 @@ static void snap_tick(void);
 static void snap_after_execute(ID3D11DeviceContext* ctx);
 static void ground_after_execute(ID3D11DeviceContext* ctx);   // ground relief read-backs (mgsvcs_ground.h)
 static void wall_relief_on_create(const D3D11_TEXTURE2D_DESC* d, const D3D11_SUBRESOURCE_DATA* init, ID3D11Texture2D* tex);   // ADR-0062
+static void wall_relief_on_create_ps(const void* bytecode, SIZE_T length, ID3D11PixelShader* ps);   // ADR-0062 W1b
+static void wall_relief_note_draw(ID3D11DeviceContext* ctx);   // ADR-0062 W1b
+static void wall_relief_after_execute(ID3D11DeviceContext* ctx);   // ADR-0062 W1b
 static void snap_after_blit(ID3D11DeviceContext* ctx);   // the snapshot's final screen image (mgsvcs_snapshot.h)
 static void snap_voxel_nf(ID3D11DeviceContext* ctx, ID3D11Buffer* scene, const float* np);
 static int snap_parse_key(const char* section, const char* line, const char* eq);
@@ -2706,6 +2709,7 @@ static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
         if (!g_inCreateMagenta && out_shader != NULL && *out_shader != NULL)
         {
             water_on_create_ps(bytecode, length, *out_shader);
+            wall_relief_on_create_ps(bytecode, length, *out_shader);   // ADR-0062 W1b: the Blinn families
         }
         if (g_logCombine && bytecode != NULL && length != 0 && out_shader != NULL && *out_shader != NULL)
         {
@@ -5341,6 +5345,7 @@ static void STDMETHODCALLTYPE HookExecuteCommandList(ID3D11DeviceContext* self, 
     water_try_dump_after_execute(self);
     snap_after_execute(self);   // ADR-0040 U2b: snapshot readback on the immediate context
     ground_after_execute(self);   // ADR-0054: relief sigmas, fingerprints, road mask log (immediate context)
+    wall_relief_after_execute(self);   // ADR-0062 W1b: the walls' normal-map read-backs (immediate context)
     hair_groom_after_execute(self);   // strand hair test: read-back and groom bake (immediate context)
     bike_icon_after_blit(self);       // motorcycle: vehicle-icon candidate readback (immediate context; the HUD's blit is deferred)
     dog_icon_after_blit(self);        // Ridgeback: dog-icon candidate readback (same place)
@@ -5777,6 +5782,7 @@ static void STDMETHODCALLTYPE HookDrawIndexedInstanced(ID3D11DeviceContext* self
 {
     DrawIndexedInstancedFn orig = reinterpret_cast<DrawIndexedInstancedFn>(find_vtable_orig(g_diiOrig, self));
     ground_note_gbuffer(self);   // ADR-0043: terrain may be drawn instanced
+    wall_relief_note_draw(self);   // ADR-0062 W1b: the walls' normal maps recognised at their first draw
     {
         JitterScope jitter(self);
         HairEdgeScope hair(self);   // hair: soft edges t15, our hair shader's b12
@@ -11855,6 +11861,7 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
     }
     gi_note_sun_draw(self);
     ground_note_gbuffer(self);   // ADR-0043: Fox's G-buffer targets at its terrain draws
+    wall_relief_note_draw(self);   // ADR-0062 W1b: the walls' normal maps recognised at their first draw
     bike_note_draw(self, count, start, base);   // motorcycle layer: the bike body draw latches the bike's world
     if (water_draw(self, cs_issue_draw_indexed, reinterpret_cast<void*>(orig), count, start, base, 1))
     {

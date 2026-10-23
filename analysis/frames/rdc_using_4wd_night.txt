@@ -1,0 +1,11 @@
+rdc_draws_using capture=C:\Users\Miguel\Desktop\MGSV Modding\captures/inbox/4wd_night.rdc rids=[111013]
+EID 7256 PS f35dbee02ba20683 fox3ddf_blin_decal_ps.hlsl VS b1e09acf1af0d60e fox3ddf_blin_decal_vs.hlsl | 111013 in g_tex_normal | PS slots: g_tex_diffuse, g_tex_normal, g_tex_srm, g_tex_mesh
+EID 7262 PS f35dbee02ba20683 fox3ddf_blin_decal_ps.hlsl VS b1e09acf1af0d60e fox3ddf_blin_decal_vs.hlsl | 111013 in g_tex_normal | PS slots: g_tex_diffuse, g_tex_normal, g_tex_srm, g_tex_mesh
+EID 7272 PS f35dbee02ba20683 fox3ddf_blin_decal_ps.hlsl VS b1e09acf1af0d60e fox3ddf_blin_decal_vs.hlsl | 111013 in g_tex_normal | PS slots: g_tex_diffuse, g_tex_normal, g_tex_srm, g_tex_mesh
+draws by shader pair: f35dbee02ba20683/b1e09acf1af0d60e x5
+BC textures created with initial data 1, without 320
+  ID3D11Device::CreateTexture2D: DXGI_FORMAT_BC1_UNORM usage D3D11_USAGE_DEFAULT initial data False (texture 2798)
+  ID3D11Device::CreateTexture2D: DXGI_FORMAT_BC1_UNORM usage D3D11_USAGE_DEFAULT initial data False (texture 2802)
+  ID3D11Device::CreateTexture2D: DXGI_FORMAT_BC3_UNORM usage D3D11_USAGE_DEFAULT initial data False (texture 3264)
+  ID3D11Device::CreateTexture2D: DXGI_FORMAT_BC3_UNORM usage D3D11_USAGE_DEFAULT initial data False (texture 111013)
+DONE_USING

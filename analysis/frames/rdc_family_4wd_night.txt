@@ -1,0 +1,266 @@
+rdc_dump_family_shaders capture=C:\Users\Miguel\Desktop\MGSV Modding\captures/inbox/4wd_night.rdc
+PS 47a3710029508468 fox3ddf_blin_subnorm_nu_ps.hlsl (first EID 2139) with VS d3e3ba8a427317b8 fox3ddf_blin_subnorm_nu_vs.hlsl; debug source files: 1
+  PS cb4 cPSMaterial 128 bytes: g_psMaterial@0
+  PS cb0 cPSSystem 64 bytes: g_psSystem@0
+  PS t0 g_tex_diffuse
+  PS t1 g_tex_normal
+  PS t2 g_tex_srm
+  PS t3 g_tex_subNormal
+  PS t4 g_tex_subNormalMask
+  PS t15 g_tex_mesh
+  PS s0 g_sampler_diffuse
+  PS s1 g_sampler_normal
+  PS s2 g_sampler_srm
+  PS s3 g_sampler_subNormal
+  PS s4 g_sampler_subNormalMask
+  PS s8 g_samplerPoint_Wrap
+  PS in SV_Position0 reg 0 comps 4
+  PS in COLOR0 reg 1 comps 4
+  PS in TEXCOORD0 reg 2 comps 4
+  PS in TEXCOORD5 reg 3 comps 3
+  PS in TEXCOORD6 reg 4 comps 3
+  PS in TEXCOORD7 reg 5 comps 3
+  PS out SV_Target0 reg 0 comps 4
+  PS out SV_Target1 reg 1 comps 4
+  PS out SV_Target2 reg 2 comps 4
+  VS cb2 cVSScene 480 bytes: g_vsScene@0
+  VS cb5 cVSObject 208 bytes: g_vsObject@0
+  VS cb6 VSBones 3072 bytes: g_vsBone@0 g_vsPrevBone@1536
+  VS in POSITION0 reg 0 comps 4
+  VS in NORMAL0 reg 1 comps 4
+  VS in TANGENT0 reg 2 comps 4
+  VS in BLENDINDICES0 reg 3 comps 4
+  VS in BLENDWEIGHT0 reg 4 comps 4
+  VS in TEXCOORD0 reg 5 comps 2
+  VS in TEXCOORD1 reg 6 comps 2
+  VS in TEXCOORD2 reg 7 comps 2
+  VS in TEXCOORD3 reg 8 comps 2
+  VS out SV_Position0 reg 0 comps 4
+  VS out COLOR0 reg 1 comps 4
+  VS out TEXCOORD0 reg 2 comps 4
+  VS out TEXCOORD5 reg 3 comps 3
+  VS out TEXCOORD6 reg 4 comps 3
+  VS out TEXCOORD7 reg 5 comps 3
+  (dumping ps)
+  (dumping vs)
+  (dumped)
+PS 216ecb4da0982682 fox3ddf_blin_ps.hlsl (first EID 2177) with VS a2e70cc2c615ba22 fox3ddf_blin_vs.hlsl; debug source files: 1
+  PS cb4 cPSMaterial 128 bytes: g_psMaterial@0
+  PS cb0 cPSSystem 64 bytes: g_psSystem@0
+  PS t0 g_tex_diffuse
+  PS t1 g_tex_normal
+  PS t2 g_tex_srm
+  PS t15 g_tex_mesh
+  PS s0 g_sampler_diffuse
+  PS s1 g_sampler_normal
+  PS s2 g_sampler_srm
+  PS s8 g_samplerPoint_Wrap
+  PS in SV_Position0 reg 0 comps 4
+  PS in COLOR0 reg 1 comps 4
+  PS in TEXCOORD0 reg 2 comps 2
+  PS in TEXCOORD5 reg 3 comps 3
+  PS in TEXCOORD6 reg 4 comps 3
+  PS in TEXCOORD7 reg 5 comps 3
+  PS out SV_Target0 reg 0 comps 4
+  PS out SV_Target1 reg 1 comps 4
+  PS out SV_Target2 reg 2 comps 4
+  VS cb2 cVSScene 480 bytes: g_vsScene@0
+  VS cb5 cVSObject 208 bytes: g_vsObject@0
+  VS cb6 VSBones 3072 bytes: g_vsBone@0 g_vsPrevBone@1536
+  VS in POSITION0 reg 0 comps 4
+  VS in NORMAL0 reg 1 comps 4
+  VS in TANGENT0 reg 2 comps 4
+  VS in BLENDINDICES0 reg 3 comps 4
+  VS in BLENDWEIGHT0 reg 4 comps 4
+  VS in TEXCOORD0 reg 5 comps 2
+  VS in TEXCOORD1 reg 6 comps 2
+  VS in TEXCOORD2 reg 7 comps 2
+  VS in TEXCOORD3 reg 8 comps 2
+  VS out SV_Position0 reg 0 comps 4
+  VS out COLOR0 reg 1 comps 4
+  VS out TEXCOORD0 reg 2 comps 2
+  VS out TEXCOORD5 reg 3 comps 3
+  VS out TEXCOORD6 reg 4 comps 3
+  VS out TEXCOORD7 reg 5 comps 3
+  (dumping ps)
+  (dumping vs)
+  (dumped)
+PS 3e68e4739c410e76 fox3ddf_blin_subnorm_ps.hlsl (first EID 2296) with VS 137b180ce1d232e3 fox3ddf_blin_subnorm_vs.hlsl; debug source files: 1
+  PS cb4 cPSMaterial 128 bytes: g_psMaterial@0
+  PS cb0 cPSSystem 64 bytes: g_psSystem@0
+  PS t0 g_tex_diffuse
+  PS t1 g_tex_normal
+  PS t2 g_tex_srm
+  PS t3 g_tex_subNormal
+  PS t4 g_tex_subNormalMask
+  PS t15 g_tex_mesh
+  PS s0 g_sampler_diffuse
+  PS s1 g_sampler_normal
+  PS s2 g_sampler_srm
+  PS s3 g_sampler_subNormal
+  PS s4 g_sampler_subNormalMask
+  PS s8 g_samplerPoint_Wrap
+  PS in SV_Position0 reg 0 comps 4
+  PS in COLOR0 reg 1 comps 4
+  PS in TEXCOORD0 reg 2 comps 2
+  PS in TEXCOORD5 reg 3 comps 3
+  PS in TEXCOORD6 reg 4 comps 3
+  PS in TEXCOORD7 reg 5 comps 3
+  PS out SV_Target0 reg 0 comps 4
+  PS out SV_Target1 reg 1 comps 4
+  PS out SV_Target2 reg 2 comps 4
+  VS cb2 cVSScene 480 bytes: g_vsScene@0
+  VS cb5 cVSObject 208 bytes: g_vsObject@0
+  VS cb6 VSBones 3072 bytes: g_vsBone@0 g_vsPrevBone@1536
+  VS in POSITION0 reg 0 comps 4
+  VS in NORMAL0 reg 1 comps 4
+  VS in TANGENT0 reg 2 comps 4
+  VS in BLENDINDICES0 reg 3 comps 4
+  VS in BLENDWEIGHT0 reg 4 comps 4
+  VS in TEXCOORD0 reg 5 comps 2
+  VS in TEXCOORD1 reg 6 comps 2
+  VS in TEXCOORD2 reg 7 comps 2
+  VS in TEXCOORD3 reg 8 comps 2
+  VS out SV_Position0 reg 0 comps 4
+  VS out COLOR0 reg 1 comps 4
+  VS out TEXCOORD0 reg 2 comps 2
+  VS out TEXCOORD5 reg 3 comps 3
+  VS out TEXCOORD6 reg 4 comps 3
+  VS out TEXCOORD7 reg 5 comps 3
+  (dumping ps)
+  (dumping vs)
+  (dumped)
+PS 25d6456f87b7799f fox3ddf_blin_subnorm_nmu_ps.hlsl (first EID 3272) with VS 8563cee2f2564647 fox3ddf_blin_subnorm_nmu_vs.hlsl; debug source files: 1
+  PS cb4 cPSMaterial 128 bytes: g_psMaterial@0
+  PS cb0 cPSSystem 64 bytes: g_psSystem@0
+  PS t0 g_tex_diffuse
+  PS t1 g_tex_normal
+  PS t2 g_tex_srm
+  PS t3 g_tex_subNormal
+  PS t4 g_tex_subNormalMask
+  PS t15 g_tex_mesh
+  PS s0 g_sampler_diffuse
+  PS s1 g_sampler_normal
+  PS s2 g_sampler_srm
+  PS s3 g_sampler_subNormal
+  PS s4 g_sampler_subNormalMask
+  PS s8 g_samplerPoint_Wrap
+  PS in SV_Position0 reg 0 comps 4
+  PS in COLOR0 reg 1 comps 4
+  PS in TEXCOORD0 reg 2 comps 4
+  PS in TEXCOORD5 reg 3 comps 3
+  PS in TEXCOORD6 reg 4 comps 3
+  PS in TEXCOORD7 reg 5 comps 3
+  PS out SV_Target0 reg 0 comps 4
+  PS out SV_Target1 reg 1 comps 4
+  PS out SV_Target2 reg 2 comps 4
+  VS cb2 cVSScene 480 bytes: g_vsScene@0
+  VS cb5 cVSObject 208 bytes: g_vsObject@0
+  VS cb6 VSBones 3072 bytes: g_vsBone@0 g_vsPrevBone@1536
+  VS in POSITION0 reg 0 comps 4
+  VS in NORMAL0 reg 1 comps 4
+  VS in TANGENT0 reg 2 comps 4
+  VS in BLENDINDICES0 reg 3 comps 4
+  VS in BLENDWEIGHT0 reg 4 comps 4
+  VS in TEXCOORD0 reg 5 comps 2
+  VS in TEXCOORD1 reg 6 comps 2
+  VS in TEXCOORD2 reg 7 comps 2
+  VS in TEXCOORD3 reg 8 comps 2
+  VS out SV_Position0 reg 0 comps 4
+  VS out COLOR0 reg 1 comps 4
+  VS out TEXCOORD0 reg 2 comps 4
+  VS out TEXCOORD5 reg 3 comps 3
+  VS out TEXCOORD6 reg 4 comps 3
+  VS out TEXCOORD7 reg 5 comps 3
+  (dumping ps)
+  (dumping vs)
+  (dumped)
+PS 221ccccf39f95d84 fox3ddf_blin_clone_ps.hlsl (first EID 4993) with VS f04c2b66085063ad fox3ddf_blin_clone_vs.hlsl; debug source files: 1
+  PS cb4 cPSMaterial 128 bytes: g_psMaterial@0
+  PS cb0 cPSSystem 64 bytes: g_psSystem@0
+  PS t0 g_tex_diffuse
+  PS t1 g_tex_normal
+  PS t2 g_tex_srm
+  PS t15 g_tex_mesh
+  PS s0 g_sampler_diffuse
+  PS s1 g_sampler_normal
+  PS s2 g_sampler_srm
+  PS s8 g_samplerPoint_Wrap
+  PS in SV_Position0 reg 0 comps 4
+  PS in COLOR0 reg 1 comps 4
+  PS in TEXCOORD0 reg 2 comps 2
+  PS in TEXCOORD5 reg 3 comps 3
+  PS in TEXCOORD6 reg 4 comps 3
+  PS in TEXCOORD7 reg 5 comps 3
+  PS out SV_Target0 reg 0 comps 4
+  PS out SV_Target1 reg 1 comps 4
+  PS out SV_Target2 reg 2 comps 4
+  VS cb2 cVSScene 480 bytes: g_vsScene@0
+  VS in POSITION0 reg 0 comps 4
+  VS in NORMAL0 reg 1 comps 4
+  VS in TANGENT0 reg 2 comps 4
+  VS in BLENDINDICES0 reg 3 comps 4
+  VS in BLENDWEIGHT0 reg 4 comps 4
+  VS in TEXCOORD0 reg 5 comps 2
+  VS in TEXCOORD1 reg 6 comps 2
+  VS in TEXCOORD2 reg 7 comps 4
+  VS in TEXCOORD3 reg 8 comps 4
+  VS in TEXCOORD4 reg 9 comps 4
+  VS in TEXCOORD5 reg 10 comps 4
+  VS out SV_Position0 reg 0 comps 4
+  VS out COLOR0 reg 1 comps 4
+  VS out TEXCOORD0 reg 2 comps 2
+  VS out TEXCOORD5 reg 3 comps 3
+  VS out TEXCOORD6 reg 4 comps 3
+  VS out TEXCOORD7 reg 5 comps 3
+  (dumping ps)
+  (dumping vs)
+  (dumped)
+PS f35dbee02ba20683 fox3ddf_blin_decal_ps.hlsl (first EID 7228) with VS b1e09acf1af0d60e fox3ddf_blin_decal_vs.hlsl; debug source files: 1
+  PS cb0 cPSSystem 64 bytes: g_psSystem@0
+  PS t0 g_tex_diffuse
+  PS t1 g_tex_normal
+  PS t2 g_tex_srm
+  PS t15 g_tex_mesh
+  PS s0 g_sampler_diffuse
+  PS s1 g_sampler_normal
+  PS s2 g_sampler_srm
+  PS s8 g_samplerPoint_Wrap
+  PS in SV_Position0 reg 0 comps 4
+  PS in COLOR0 reg 1 comps 4
+  PS in TEXCOORD0 reg 2 comps 2
+  PS in TEXCOORD5 reg 3 comps 3
+  PS in TEXCOORD6 reg 4 comps 3
+  PS in TEXCOORD7 reg 5 comps 3
+  PS out SV_Target0 reg 0 comps 4
+  PS out SV_Target1 reg 1 comps 4
+  PS out SV_Target2 reg 2 comps 4
+  VS cb2 cVSScene 480 bytes: g_vsScene@0
+  VS cb5 cVSObject 208 bytes: g_vsObject@0
+  VS cb6 VSBones 3072 bytes: g_vsBone@0 g_vsPrevBone@1536
+  VS in POSITION0 reg 0 comps 4
+  VS in NORMAL0 reg 1 comps 4
+  VS in TANGENT0 reg 2 comps 4
+  VS in BLENDINDICES0 reg 3 comps 4
+  VS in BLENDWEIGHT0 reg 4 comps 4
+  VS in TEXCOORD0 reg 5 comps 2
+  VS in TEXCOORD1 reg 6 comps 2
+  VS in TEXCOORD2 reg 7 comps 2
+  VS in TEXCOORD3 reg 8 comps 2
+  VS out SV_Position0 reg 0 comps 4
+  VS out COLOR0 reg 1 comps 4
+  VS out TEXCOORD0 reg 2 comps 2
+  VS out TEXCOORD5 reg 3 comps 3
+  VS out TEXCOORD6 reg 4 comps 3
+  VS out TEXCOORD7 reg 5 comps 3
+  (dumping ps)
+  (dumping vs)
+  (dumped)
+EIDS 216ecb4da0982682 2177,2183,2189,2195,2201,2207
+EIDS 221ccccf39f95d84 4993,5002,5007,5016,5048,5060
+EIDS 3e68e4739c410e76 2296,2302,2308,2392,2398,2404
+EIDS 47a3710029508468 2139,2145,3871,3877,4664,4670
+EIDS 25d6456f87b7799f 3272,3278,3284,3290,3296,3302
+EIDS f35dbee02ba20683 7228,7239,7256,7262,7272,7278
+EIDS dcf053eddda7772b none
+DONE_FAMILY

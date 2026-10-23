@@ -52,3 +52,28 @@ captures. Names and numbers only here; the textures and previews stay in scratch
   e.g. `cm_afgh_rock001_nrm`, `afgh_clff007_nrm`); 1,943 unpacked textures give 1,940 distinct fingerprints. The frame
   held them at 512 where the files are 1024 (and 256 for one 1024 file): heights must be built from the GPU copy.
 - Plan: ADR-0062 (PROPOSED).
+
+## Offline answers instead of the village capture (2026-10-23, `tools/rdc_draws_using.py` on `4wd_night`)
+
+- VERIFIED: technique `18ecaba1dbcf` = Fox's model decal shader `fox3ddf_blin_decal_ps` (PS f35dbee02ba20683, VS
+  b1e09acf1af0d60e; slots g_tex_diffuse, g_tex_normal, g_tex_srm, g_tex_mesh): every draw that binds
+  `cm_afgh_grnd002_d1_nrm` (resource 111013, only 18ecaba1dbcf materials name it) runs it. The `_d1` / `_d5` / `_d7` picks
+  are such decal layers (blended over the wall). The three shaders behind 85 % of the picks: `fox3ddf_blin`
+  (216ecb4da0982682; `_clone` 221ccccf39f95d84, two-sided `_nc` dcf053eddda7772b), `fox3ddf_blin_subnorm` (3e68e4739c410e76;
+  `_nu` 47a3710029508468, `_nmu` 25d6456f87b7799f), `fox3ddf_blin_decal` (f35dbee02ba20683).
+- VERIFIED (capture creation records): Fox creates block-compressed textures EMPTY (D3D11_USAGE_DEFAULT, no initial
+  data: 320 of 321) and uploads the pixels later. W1's recognition at creation therefore misses them: recognition has to
+  read the texture once it is filled (the 16-wide mip copied and read back, the ground relief's read-back path).
+
+## W3: Fox's wall shaders rebuilt from their own source (2026-10-23)
+
+- Fox ships every pixel shader with SDBG debug info holding its whole preprocessed HLSL (`tools/dxbc_source.py`;
+  `src/plugin/mgsvcs_fox_source.h` takes it out of the bytecode the game hands to CreatePixelShader). All texture reads of
+  the Blinn families go through Fox's own parallax node `NGetParallaxUV` (an identity here): the march goes there.
+- VERIFIED (`tests/emu/run_blinn_ps_emu.bat 4wd_night_blinn`, 9 exported draws, three G-buffer targets): every one of
+  the six shaders compiled again from its own source matches Fox's bytecode output bit for bit, with the macros Fox
+  passed on its compile line (found by trying every subset of the USE_* macros the source tests but never defines):
+  `fox3ddf_blin` 216ecb4da0982682 none; `_clone` 221ccccf39f95d84 none; `_subnorm` 3e68e4739c410e76 none; `_subnorm_nu`
+  47a3710029508468 none; `_subnorm_nmu` 25d6456f87b7799f USE_NRMMASKUV; `_decal` f35dbee02ba20683 USE_DECAL. Compile
+  mode does not matter (skip optimisation, IEEE strict and O3 all exact); one shader compiles in ~0.04 s.
+- `_nc` dcf053eddda7772b (two-sided) not verified: the Mother Base export draws 0 pixels in the emulator (to look at).
