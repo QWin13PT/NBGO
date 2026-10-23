@@ -6,7 +6,7 @@ Architecture Decision Records. Newest first.
 
 ## ADR-0057 — Reflection strength: one environment-BRDF weight for every reflection, specular occlusion from ray visibility, diffuse energy balance
 
-**Status:** proposed 2026-10-22, **queued after ADR-0056**; nothing built. Human: "Draft the reflection-strength upgrade (environment BRDF + specular occlusion + diffuse energy) as a proposed ADR, queued after ADR-0056. No code yet." (ADR-0053 stays reserved by the world-state proposal.)
+**Status:** proposed 2026-10-22; amended 2026-10-23 (no rays, ADR-0060: amendment 1; the reflection in the combine, AO-based occlusion, optional own SSR: amendment 2); nothing built. The title predates ADR-0060: occlusion is screen space since amendment 1. Human: "Draft the reflection-strength upgrade (environment BRDF + specular occlusion + diffuse energy) as a proposed ADR, queued after ADR-0056. No code yet." (ADR-0053 stays reserved by the world-state proposal.)
 **Date:** 2026-10-22
 **Phase:** 5 (lighting & PBR): the "Indirect specular" owner of ADR-0044's light budget; materials thread (`analysis/materials.md` "Fox vs modern PBR").
 
@@ -54,6 +54,74 @@ Budgets (proposed, measured into `bench_report.md`, never assumed): E1 arithmeti
 - Expected look (HYPOTHESIS until E0): rough ground in shade and at grazing angles gets a faint sky-tinted sheen; characters and gear reflect more; open shade keeps its reflections.
 - It changes Fox's authored balance. Where artists tuned around `(1 - r) / 2`, some materials may read too glossy. The guards are the strength blend, the per-class E0 numbers, and Fox's weight as the default.
 - Touches files the lighting session owns (sun pass, combine, `rt_refl_cs`): stage own hunks only (shared tree).
+
+### Amendment 2 (2026-10-23): the reflection moves into the combine; occlusion from the AO we have; optional own SSR
+
+Human: "Write amendment 2 to ADR-0057: environment reflection moved into the combine, E2a Frostbite occlusion from the AO
+we have, E2b bitmask cone only if needed, optional E4 own SSR after E0. No code."
+
+**Why amendment 1's E2 source does not hold (VERIFIED, code + game log):**
+- Our GTAO makes no bent normal. It writes one occlusion value into the game's SSAO slot, and the game's blur / upsample
+  chain carries nothing else (`5d24a5d512d7ed88-ps_replace.hlsl` header).
+- Since 2026-10-23 the game has not bound its SSAO PS in any session (FINDINGS "GTAO missing..."). The combine then uses the
+  stand-in: the bitmask AO from the screen-space GI pass (ADR-0014 amendment, untested in game).
+- The sun pass sums the sun's highlight and the sky reflection into one specular light buffer (o1). The combine cannot tell
+  them apart, so today it multiplies both by the AO (`hdr = aoUse * spec + ...`), on top of the sun-shadow scale the sky
+  term already carries.
+
+**Decision changes:**
+
+1. **The environment reflection moves into the combine** (`b94d5406d4afc98b-ps_replace.hlsl`, our copy).
+   - With the switch on, the sun pass skips its ES term, near and distant. The combine adds the reflection for every
+     distance from one formula (E1's `env_brdf.hlsli`). With the switch off, the sun pass keeps Fox's term unchanged:
+     Fox bit for bit.
+   - The combine then has everything in one place: the AO (GTAO or the stand-in, whichever ran), the screen-space bounce,
+     and the sun-split targets the contact-shadow path already gives it (t15 sun-only diffuse, t16 applied darkness).
+   - It needs the sky reflection map, the material table and the Fresnel LUT bound at the combine, plus the sun
+     `cPSLight` rows 2-3. The archived R1 (`rt_refl_cs`) captured and bound exactly these, so the plumbing exists.
+   - **The combine adds the reflection only where the game drew a sun variant with it** (`SunLight_DL_CS_ES_ps`
+     `94ebfbaef8847e35`, `SunLight_DL_ES_ps` `ed19abbea3709f3e`). Fox draws versions without it (`88bb7688e2536007`,
+     `5be2263f291b5ed3` in rain); the plugin already knows which hash drew.
+   - E1's interim occlusion, before E2a: Fox's `max(sun visibility, cPSLight[2].x)`. The sun visibility reaches the combine
+     through the sun-split path (a value added there); where there is no split (contact shadows off), visibility = 1.
+     The exact channel is a build detail. HYPOTHESIS that it fits the existing R8G8 darkness target or its sibling.
+2. **E2a: specular occlusion from the scalar AO** (Lagarde & de Rousiers 2014, "Moving Frostbite to PBR",
+   `computeSpecOcclusion`):
+   - `SO = saturate(pow(N.V + AO, exp2(-16 alpha - 1)) - 1 + AO)`, with alpha from Fox's roughness as in E1 and AO =
+     `aoUse` (GTAO, the bitmask AO, or both, per `[gi] ao_source`).
+   - It replaces the sun-shadow scale for the reflection only, and the reflection is no longer multiplied by the AO a
+     second time.
+   - No bent normal, no new pass, a few instructions.
+   - The direct highlights left in the light buffer (sun, lamps) keep today's AO multiply. Dropping it for the sun's
+     highlight stays a separate A/B, as in the decision.
+3. **E2b: the bitmask cone, only if E2a fails its gate** (A/B or the reference score shows wrong reflections beside walls
+   or under overhangs: scalar AO has no direction).
+   - Inside `ssilvb_cs.hlsl`, each slice projects the reflection direction and the specular cone (aperture from alpha)
+     into its plane, and counts the free sectors of its `globalOccludedBitfield` inside that range. Averaged over the
+     slices, written as one extra half-res value, upsampled like the bounce.
+   - This is our extension, not part of the SSILVB paper. Its constant thickness should halo less behind a character than a
+     horizon method (HYPOTHESIS).
+   - It only exists while the GI pass runs (GI SCREEN-SPACE, or the AO stand-in). Otherwise E2a is used.
+4. **E4 (optional): our own screen-space reflections, decided after E0.**
+   - Built only if E0 shows the game's SSR (`bdfd4a5c326018e2`) is the weak point: it adds on top of the sky reflection,
+     its artifacts dominate once E1 is on, or its roughness cutoff hides E1.
+   - River v3's verified march (`WSsrTrace`) on solid surfaces, weighted by E1's reflectance, with amendment 1's
+     hidden-hit test and the sky map filling misses. In the game's SSR slot; the game's SSR stays selectable.
+   - It matters most for wet surfaces (rain, the wet-surface work).
+
+**Order and gates (replacing the amendment 1 queue):** E0 -> E1 -> E2a -> (E2b if needed) -> E3 -> (E4 if E0 says).
+Nothing waits on another ADR; it starts when the human picks it.
+- E1 with strength 0 in the combine matches the sun-pass term to rounding, offline on captures. Today `sun_emu.cpp`
+  covers only the sun pass, so the combine needs an emulator first.
+- E2a / E2b: stability as ADR-0061's X0 (`tools/sss_score.py --stability`, a 1-pixel depth move): <= 0.5 % of pixels
+  change by more than 0.25. A/B with Snake in front of a wall (halo), under a roof edge and in open shade.
+- Ray-based checks (`tools/rt_stability.py`, RTGI comparisons) are dropped.
+
+**Budgets (proposed, measured into `bench_report.md`):**
+- E1 in the combine <= 0.1 ms (a sky map, material table and LUT read per full-res pixel).
+- E2a ~0.
+- E2b <= 0.2 ms.
+- E4 <= 1.5 ms (the SSR budget in `.cursor/rules/40-testing.mdc`).
 
 ---
 

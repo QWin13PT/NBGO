@@ -276,7 +276,15 @@ The modern material inputs: per pixel a base colour, "is this metal?" and roughn
 
 ## Bent normal / visibility cone
 
-For a point on a surface: the average direction in which it can still see the sky (the bent normal), and how wide that open patch of sky is (the cone). A spot at the foot of a wall sees sky only away from the wall, so its bent normal leans away and its cone is narrow. Our RTGI rays measure both. ADR-0057 compares that cone with the cone a reflection looks along: where they overlap little, the reflection is blocked.
+For a point on a surface: the average direction in which it can still see the sky (the bent normal), and how wide that open patch of sky is (the cone). A spot at the foot of a wall sees sky only away from the wall, so its bent normal leans away and its cone is narrow. The archived RTGI rays measured both; our GTAO does not. ADR-0057 E2b would get the same answer from the visibility bitmask, by checking how open the directions a reflection looks along are.
+
+## Lighting combine
+
+The game pass that turns the lighting into a picture: per pixel it adds the specular light, multiplies the diffuse light by the surface colour, and applies the AO. We draw our own copy of it (`b94d5406d4afc98b`). It is the one place where the AO, the screen-space bounce and the sun's own share are all available, which is why ADR-0057 computes the sky reflection there.
+
+## Visibility bitmask (SSILVB)
+
+Our screen-space GI pass splits the half circle around each pixel into 32 slots, along a few directions, and marks each slot that nearby geometry blocks. Counting the free slots gives the AO; the slots that are open toward a lit surface give its bounce light. Because each blocker is given a thickness, a thin object in front of a wall does not darken everything behind it.
 
 ## Material ID
 
