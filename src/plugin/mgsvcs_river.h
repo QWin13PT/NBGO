@@ -1691,8 +1691,13 @@ static int river3_surface_active(void)
 // depth test: a splash hidden behind a rock marks nothing). Returns 0 (Fox draws as usual) when hits are off or no river is near.
 static int river3_hits_after_splash(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c)
 {
+    // Not while it rains (ADR-0037 amendment 38; human 2026-10-24, screenshot: the whole river clouded brown in rain): Fox draws
+    // its raindrop splashes with the same Liquid2Final shader as a shot's, so every drop was marked as a bullet (log: ~900 splash
+    // draws a second in rain, ~20 from shooting): waves and craters everywhere, and the waves stirred the mud up over the whole
+    // river. The rain rings dot the water then anyway.
     if (!g_river3BulletHits || g_r3HitPs == NULL || g_r3NoColourBs == NULL || g_r3HitWave.u == NULL || !g_river3Ready ||
-        g_waterRiverFlowSrv == NULL || g_waterLastRiver3d < 0.0 || (water_now() - g_waterLastRiver3d) > 1.0)
+        g_waterRiverFlowSrv == NULL || g_waterLastRiver3d < 0.0 || (water_now() - g_waterLastRiver3d) > 1.0 ||
+        g_river3RainLevel > 0.02f)
     {
         return 0;
     }

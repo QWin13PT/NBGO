@@ -2164,7 +2164,8 @@ static void menu_draw_ui(void)
                                     g_river3BulletHits = bh ? 1 : 0;
                                 }
                                 menu_help("Where a shot or an explosion splashes into a river, a small round crater rings out thin waves "
-                                    "from the exact impact point (with Fox's own splash). Needs Fine ripples on. Off = Fox's splash only.");
+                                    "from the exact impact point (with Fox's own splash). Needs Fine ripples on. Paused while it rains (the game "
+                                    "draws raindrop splashes like a shot's). Off = Fox's splash only.");
                             }
                             ImGui::SliderFloat("Splash droplets round moving legs##water", &g_river3Splash, 0.0f, 4.0f, "%.2f");
                             menu_help("Water thrown up by a moving leg falls back as drops: small sharp rings beside Snake while he wades. "
