@@ -70,6 +70,7 @@ copy /Y "%ROOT%\src\shaders\custom\ground_terrain_vs.hlsl" "%ROOT%\dist\mgsvcs_s
 copy /Y "%ROOT%\src\shaders\custom\ground_grass_vs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\ground_relief_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\ground_terrain_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\wall_relief_march.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\replacements\47d41359f6b415ce-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\replacements\b94d5406d4afc98b-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 REM S2: the rain combine wrappers (the plugin inlines the normal copy above into them before compiling)

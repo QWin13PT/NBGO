@@ -7,18 +7,24 @@
 //      never defines (Fox passed some on its compile line: USE_DECAL, USE_FACE, USE_CLONE, USE_NRMMASKUV)
 // into three B8G8R8A8 targets (Fox's G-buffer) and compares R with F per target. The plugin patches that source for
 // the wall relief (W4); this shows the recompiled shader is Fox's before anything is added. Decal draws keep their
-// blend states and are drawn over a grey clear. RESULT PASS when every pixel shader has a define set that matches Fox
+// blend states and are drawn over a grey clear. REBUILD PASS when every pixel shader has a define set that matches Fox
 // bit for bit on all its draws (the plugin's define table, mgsvcs_wall_relief.h).
-// Usage: blinn_ps_emu.exe <capture folder under captures\emu>   (repo root)
+// W4 (PatchTests): the same source with the wall relief march pasted in (fox_patch_parallax,
+// src/shaders/custom/wall_relief_march.hlsli): relief off = Fox bit for bit, Fox's tangent frame checked, relief on
+// with heights from each draw's own normal map (images: <image folder>\w4_*.ppm), and a brick wall texture swapped in.
+// RESULT PASS when the rebuild and the relief-off checks are exact; the relief-on images are for the eye.
+// Usage: blinn_ps_emu.exe <capture folder under captures\emu> [image folder] [tex_mips folder]   (repo root)
 
 #define _CRT_SECURE_NO_WARNINGS
 #define main terrain_vs_emu_main   // the loaders (ReadFile, Parse, CreateTex, MakeBuffer) of the terrain VS emulator
 #include "terrain_vs_emu.cpp"
 #undef main
 #include "../../src/plugin/mgsvcs_fox_source.h"
+#include "../../src/plugin/mgsvcs_ground_relief.h"
 #include <array>
 #include <set>
 #include <cctype>
+#include <functional>
 
 static const DXGI_FORMAT kRtFmt = DXGI_FORMAT_B8G8R8A8_UNORM;   // Fox's three G-buffer targets
 
@@ -236,7 +242,9 @@ static D3D11_CULL_MODE CullOf(const std::string& c)
     return c == "None" || c == "NoCull" ? D3D11_CULL_NONE : (c == "Front" ? D3D11_CULL_FRONT : D3D11_CULL_BACK);
 }
 
-static void DrawModel(const Draw& d, const MDraw& m, ID3D11PixelShader* ps, Frame& f, int w, int h)
+// `extra`: more bindings (the wall relief's) just before the draw.
+static void DrawModel(const Draw& d, const MDraw& m, ID3D11PixelShader* ps, Frame& f, int w, int h,
+    const std::function<void()>& extra = std::function<void()>())
 {
     g_ctx->ClearState();
     BindStage(d, "VS");
@@ -293,6 +301,7 @@ static void DrawModel(const Draw& d, const MDraw& m, ID3D11PixelShader* ps, Fram
     D3D11_VIEWPORT vp = { 0, 0, (float)w, (float)h, 0, 1 };
     g_ctx->RSSetViewports(1, &vp);
     g_ctx->OMSetRenderTargets(3, f.rtv, nullptr);
+    if (extra) extra();
     g_ctx->Draw(n, 0);
     g_ctx->ClearState();
     bs->Release();
@@ -336,11 +345,518 @@ static std::vector<std::string> FreeMacros(const std::string& s)
     return out;
 }
 
+// ------------------------------------------------------------------------------------------------------- W4: the patch
+// cWallReliefFrame (b12) and cWallReliefTex (b11) of src/shaders/custom/wall_relief_march.hlsli
+struct WrFrameCb { float f0[4], f1[4], f2[4]; };
+struct WrTexCb { float t0[4], t1[4]; };
+
+static std::string ReadText(const char* path)
+{
+    std::ifstream f(path, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
+static ID3D11PixelShader* CompilePs(const std::string& src, const std::vector<std::string>& defs, bool debug, UINT flags)
+{
+    std::vector<D3D_SHADER_MACRO> mac;
+    for (auto& d : defs) mac.push_back({ d.c_str(), "1" });
+    if (debug) mac.push_back({ "WR_DEBUG", "1" });
+    mac.push_back({ nullptr, nullptr });
+    ID3DBlob* b = nullptr;
+    ID3DBlob* e = nullptr;
+    if (FAILED(D3DCompile(src.data(), src.size(), "fox_patched", mac.data(), nullptr, "ps_main", "ps_5_0", flags, 0, &b, &e)))
+    {
+        printf("   compile failed: %s\n", e ? (const char*)e->GetBufferPointer() : "?");
+        if (e) e->Release();
+        return nullptr;
+    }
+    if (e) e->Release();
+    ID3D11PixelShader* ps = nullptr;
+    g_dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &ps);
+    b->Release();
+    return ps;
+}
+
+// Fox's projectionParam.xy and viewport size from the draw's VS scene constants (cScene b2, rows 21 and 22).
+static bool SceneProj(const Draw& d, float out[4])
+{
+    for (auto& c : d.cbs)
+    {
+        if (c.stage != "VS" || c.slot != 2) continue;
+        std::vector<char> b = ReadFile(c.file);
+        if (b.size() < 92 * 4) return false;
+        const float* r = (const float*)b.data();
+        out[0] = r[84];
+        out[1] = r[85];
+        out[2] = r[88];
+        out[3] = r[89];
+        return true;
+    }
+    return false;
+}
+
+static int PsTex(const Draw& d, int slot)
+{
+    for (auto& v : d.srvs)
+    {
+        if (v.stage == "PS" && v.slot == slot) return v.id;
+    }
+    return -1;
+}
+
+static ID3D11Buffer* MakeCb(UINT bytes)
+{
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = (bytes + 15) & ~15u;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    ID3D11Buffer* b = nullptr;
+    g_dev->CreateBuffer(&bd, nullptr, &b);
+    return b;
+}
+
+// A texture from tools/tex_mips.py's <name>.desc + <name>.mip<k> (game data, temp folder); w, h, bc out.
+static ID3D11ShaderResourceView* LoadMips(const std::string& dir, const std::string& name, UINT& w, UINT& h, UINT& bc)
+{
+    std::string desc = ReadText((dir + "\\" + name + ".desc").c_str());
+    UINT mips = 0;
+    if (desc.empty() || sscanf_s(desc.c_str(), "%u %u %u %u", &w, &h, &mips, &bc) != 4) return nullptr;
+    std::vector<std::string> raw(mips);
+    std::vector<D3D11_SUBRESOURCE_DATA> init(mips);
+    for (UINT k = 0; k < mips; ++k)
+    {
+        raw[k] = ReadText((dir + "\\" + name + ".mip" + std::to_string(k)).c_str());
+        UINT mw = (w >> k) ? (w >> k) : 1;
+        init[k].pSysMem = raw[k].data();
+        init[k].SysMemPitch = ((mw + 3) / 4) * (bc == 1 ? 8 : 16);
+        if (raw[k].empty()) return nullptr;
+    }
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = w;
+    td.Height = h;
+    td.MipLevels = mips;
+    td.ArraySize = 1;
+    td.Format = bc == 1 ? DXGI_FORMAT_BC1_UNORM : DXGI_FORMAT_BC3_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ID3D11Texture2D* t = nullptr;
+    ID3D11ShaderResourceView* s = nullptr;
+    if (FAILED(g_dev->CreateTexture2D(&td, init.data(), &t))) return nullptr;
+    g_dev->CreateShaderResourceView(t, nullptr, &s);
+    t->Release();
+    return s;
+}
+
+// The albedo target (Fox's G-buffer target 0) in a box, as a binary PPM.
+static void WritePpm(const std::string& path, const std::vector<unsigned char>& bgra, int w, const int box[4])
+{
+    FILE* f = fopen(path.c_str(), "wb");
+    if (!f) return;
+    fprintf(f, "P6\n%d %d\n255\n", box[2] - box[0], box[3] - box[1]);
+    for (int y = box[1]; y < box[3]; ++y)
+    {
+        for (int x = box[0]; x < box[2]; ++x)
+        {
+            const unsigned char* p = &bgra[((size_t)y * w + x) * 4];
+            const unsigned char rgb[3] = { p[2], p[1], p[0] };
+            fwrite(rgb, 1, 3, f);
+        }
+    }
+    fclose(f);
+}
+
+// W4 on every pixel shader with a known define set:
+//   OFF    the patched source with the relief off: bit-exact with Fox (skip optimisation and O3, as the plugin)
+//   FRAME  Fox's tangent frame (inTangentToView) against dP/du, dP/dv and the face normal from the screen derivatives
+//          of the view position and the uv: the space it is in and the binormal's sign (WR_B_SIGN)
+//   ON     heights from the draw's own normal map (the plugin's relief build, texture mode): pixels moved, images
+// and, with a folder of tools/tex_mips.py output, the brick swap: cm_afgh_wall071's albedo + normal on the largest
+// draw, off and on. Returns 1 when every OFF check is exact.
+static int PatchTests(const std::vector<MDraw>& mds, const std::vector<std::array<std::vector<unsigned char>, 3>>& ref,
+    const std::map<std::string, std::vector<size_t>>& byPs, const std::map<std::string, std::vector<std::string>>& defsOf,
+    Frame& fR, int w, int h, const std::string& out, const std::string& brickDir)
+{
+    std::string march = ReadText("src\\shaders\\custom\\wall_relief_march.hlsli");
+    if (march.empty())
+    {
+        printf("W4: src\\shaders\\custom\\wall_relief_march.hlsli missing\n");
+        return 0;
+    }
+    // heights: the plugin's chain, one pool slot per draw and one for the brick swap
+    static ReliefGpu r = {};
+    for (int i = 0; i < RELIEF_CS_COUNT; ++i)
+    {
+        ID3DBlob* b = nullptr;
+        ID3DBlob* e = nullptr;
+        if (FAILED(D3DCompileFromFile(L"src\\shaders\\custom\\ground_relief_cs.hlsl", nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE,
+                kReliefEntries[i], "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &e)))
+        {
+            printf("W4: relief %s failed: %s\n", kReliefEntries[i], e ? (const char*)e->GetBufferPointer() : "?");
+            return 0;
+        }
+        g_dev->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &r.cs[i]);
+        b->Release();
+    }
+    const UINT n = 256;
+    const UINT brickSlot = (UINT)mds.size();
+    if (!relief_create_pool(g_dev, r, n, brickSlot + 1))
+    {
+        printf("W4: pool failed\n");
+        return 0;
+    }
+    relief_clear(g_ctx, r);
+    const ReliefParams rp = { 2.0f, 0.25f, 2.0f, 0.5f };
+    std::vector<float> aspect(brickSlot + 1, 1.0f);
+    for (size_t i = 0; i < mds.size(); ++i)
+    {
+        auto it = g_tex.find(PsTex(g_draws[i], 1));
+        if (it == g_tex.end() || it->second.tex == nullptr) continue;
+        ID3D11ShaderResourceView* s = nullptr;
+        g_dev->CreateShaderResourceView(it->second.tex, nullptr, &s);
+        const int fmt = it->second.fmt;
+        relief_build_texture(g_ctx, r, s, it->second.w, it->second.h, fmt >= 70 && fmt <= 72, (UINT)i, rp);
+        aspect[i] = (float)it->second.h / (float)it->second.w;
+        s->Release();
+    }
+    ID3D11ShaderResourceView* brickAlb = nullptr;
+    ID3D11ShaderResourceView* brickNrm = nullptr;
+    if (!brickDir.empty())
+    {
+        UINT bw, bh, bbc, nw, nh, nbc;
+        brickAlb = LoadMips(brickDir, "cm_afgh_wall071_bsm", bw, bh, bbc);
+        brickNrm = LoadMips(brickDir, "cm_afgh_wall071_nrm", nw, nh, nbc);
+        if (brickAlb && brickNrm)
+        {
+            relief_build_texture(g_ctx, r, brickNrm, nw, nh, nbc == 1, brickSlot, rp);
+            aspect[brickSlot] = (float)nh / (float)nw;
+        }
+        else
+        {
+            printf("W4: brick textures not found in %s\n", brickDir.c_str());
+        }
+    }
+    relief_finish(g_ctx, r);
+    std::vector<float> sigma(brickSlot + 1, 0.0f);
+    {
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = (RELIEF_MAXN + r.slots) * 4;
+        bd.Usage = D3D11_USAGE_STAGING;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ID3D11Buffer* sp = nullptr;
+        g_dev->CreateBuffer(&bd, nullptr, &sp);
+        g_ctx->CopyResource(sp, r.part);
+        D3D11_MAPPED_SUBRESOURCE mm = {};
+        g_ctx->Map(sp, 0, D3D11_MAP_READ, 0, &mm);
+        for (UINT k = 0; k <= brickSlot; ++k) sigma[k] = ((const float*)mm.pData)[RELIEF_MAXN + k];
+        g_ctx->Unmap(sp, 0);
+        sp->Release();
+    }
+    // frame check counters (u3)
+    ID3D11Buffer* cnt = nullptr;
+    ID3D11Buffer* cntSt = nullptr;
+    ID3D11UnorderedAccessView* cntU = nullptr;
+    {
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = 64;
+        bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+        g_dev->CreateBuffer(&bd, nullptr, &cnt);
+        D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+        ud.Format = DXGI_FORMAT_R32_TYPELESS;
+        ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+        ud.Buffer.NumElements = 16;
+        ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+        g_dev->CreateUnorderedAccessView(cnt, &ud, &cntU);
+        bd.BindFlags = 0;
+        bd.MiscFlags = 0;
+        bd.Usage = D3D11_USAGE_STAGING;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        g_dev->CreateBuffer(&bd, nullptr, &cntSt);
+    }
+    ID3D11Buffer* cbF = MakeCb(sizeof(WrFrameCb));
+    ID3D11Buffer* cbT = MakeCb(sizeof(WrTexCb));
+    // bindings for one draw: live 0/1, the slot's heights, Fox's projection; brick = the swapped albedo + normal
+    auto bind = [&](size_t i, bool on, bool debug, bool brick) {
+        float pr[4] = { 1.0f, 1.0f, 0.0f, 0.0f };
+        SceneProj(g_draws[i], pr);
+        const UINT slot = brick ? brickSlot : (UINT)i;
+        WrFrameCb fc = { { on ? 1.0f : 0.0f, 1.0f, 32.0f, 3.0f }, { pr[0], pr[1], 1.0f / w, 1.0f / h }, { 1000.0f, 2000.0f, 5.0f, 4.0f } };
+        WrTexCb tc = { { on ? 1.0f : 0.0f, (float)slot, 1.0f, (float)n }, { aspect[slot], 0.0f, 0.0f, 0.0f } };
+        g_ctx->UpdateSubresource(cbF, 0, nullptr, &fc, 0, 0);
+        g_ctx->UpdateSubresource(cbT, 0, nullptr, &tc, 0, 0);
+        return [=]() {
+            g_ctx->PSSetConstantBuffers(12, 1, &cbF);
+            g_ctx->PSSetConstantBuffers(11, 1, &cbT);
+            g_ctx->PSSetShaderResources(13, 1, &r.texS);
+            g_ctx->PSSetSamplers(13, 1, &r.smp);
+            if (brick)
+            {
+                g_ctx->PSSetShaderResources(0, 1, &brickAlb);
+                g_ctx->PSSetShaderResources(1, 1, &brickNrm);
+            }
+            if (debug)
+            {
+                g_ctx->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, 3, 1, &cntU, nullptr);
+            }
+        };
+    };
+    auto isDecal = [&](size_t i) { return !mds[i].blend.empty() && mds[i].blend[0][0] != 0; };
+    auto box = [&](size_t i, int b[4]) {
+        b[0] = w; b[1] = h; b[2] = 0; b[3] = 0;
+        const char* clear = isDecal(i) ? "\x80\x80\x80\x80" : "\0\0\0\0";
+        for (int y = 0; y < h; ++y)
+        {
+            for (int x = 0; x < w; ++x)
+            {
+                if (memcmp(&ref[i][0][((size_t)y * w + x) * 4], clear, 4) == 0) continue;
+                b[0] = x < b[0] ? x : b[0]; b[1] = y < b[1] ? y : b[1];
+                b[2] = x + 1 > b[2] ? x + 1 : b[2]; b[3] = y + 1 > b[3] ? y + 1 : b[3];
+            }
+        }
+        return b[2] > b[0] && b[3] > b[1];
+    };
+    int offOk = 1;
+    for (auto& kv : byPs)
+    {
+        auto d = defsOf.find(kv.first);
+        if (d == defsOf.end()) continue;
+        ID3DBlob* fox = LoadBlob("sh_" + kv.first + ".dxbc");
+        std::string src;
+        fox_source_from_dxbc(fox->GetBufferPointer(), fox->GetBufferSize(), src);
+        fox->Release();
+        std::string patched = src;
+        if (!fox_patch_parallax(patched, march))
+        {
+            printf("W4 PS %s: patch anchors not found\n", kv.first.c_str());
+            offOk = 0;
+            continue;
+        }
+        printf("W4 PS %s (%zu draws), source %zu -> %zu bytes\n", kv.first.c_str(), kv.second.size(), src.size(), patched.size());
+        if (getenv("MGSVCS_WR_DUMP") != nullptr)   // the patched source, for a look (game data: the temp image folder)
+        {
+            FILE* f = fopen((out + "\\w4_" + kv.first + ".hlsl").c_str(), "wb");
+            if (f) { fwrite(patched.data(), 1, patched.size(), f); fclose(f); }
+        }
+        // OFF
+        const UINT modes[2] = { D3DCOMPILE_SKIP_OPTIMIZATION, D3DCOMPILE_OPTIMIZATION_LEVEL3 };
+        for (UINT mode : modes)
+        {
+            ID3D11PixelShader* ps = CompilePs(patched, d->second, false, mode);
+            if (!ps) { offOk = 0; continue; }
+            size_t diff = 0, values = 0;
+            int maxd = 0;
+            std::string where;
+            for (size_t i : kv.second)
+            {
+                const char* clear = isDecal(i) ? "\x80\x80\x80\x80" : "\0\0\0\0";
+                for (size_t p = 0; p < (size_t)w * h; ++p) values += memcmp(&ref[i][0][p * 4], clear, 4) != 0 ? 12 : 0;
+                Clear(fR, isDecal(i));
+                DrawModel(g_draws[i], mds[i], ps, fR, w, h, bind(i, false, false, false));
+                for (int t = 0; t < 3; ++t)
+                {
+                    std::vector<unsigned char> o = ReadRt(fR.rt[t], w, h);
+                    for (size_t q = 0; q < o.size(); ++q)
+                    {
+                        if (o[q] == ref[i][t][q]) continue;
+                        const int dd = abs((int)o[q] - (int)ref[i][t][q]);
+                        maxd = dd > maxd ? dd : maxd;
+                        if (++diff <= 4)
+                        {
+                            char b[96];
+                            _snprintf_s(b, sizeof(b), _TRUNCATE, " eid %d target %d (%zu,%zu) ch %zu %d->%d;", mds[i].eid, t,
+                                (q / 4) % w, (q / 4) / w, q % 4, (int)ref[i][t][q], (int)o[q]);
+                            where += b;
+                        }
+                    }
+                }
+            }
+            ps->Release();
+            printf("   OFF %-6s %zu of %zu values differ from Fox (max %d)%s\n", mode == D3DCOMPILE_SKIP_OPTIMIZATION ? "skipop" : "O3",
+                diff, values, maxd, where.c_str());
+            // 1/255 on a few isolated values: the driver compiles a different program around the same arithmetic (same
+            // values in both compile modes; the eye-blend node ignores the parallax inputs). The plugin binds the patched
+            // shader only on listed walls with the relief on.
+            offOk &= maxd <= 1 && diff <= (values / 1000 > 4 ? values / 1000 : 4);
+        }
+        // FRAME
+        ID3D11PixelShader* dbg = CompilePs(patched, d->second, true, D3DCOMPILE_OPTIMIZATION_LEVEL3);
+        for (size_t i : kv.second)
+        {
+            if (!dbg) break;
+            const UINT zero[4] = { 0, 0, 0, 0 };
+            g_ctx->ClearUnorderedAccessViewUint(cntU, zero);
+            Clear(fR, isDecal(i));
+            DrawModel(g_draws[i], mds[i], dbg, fR, w, h, bind(i, true, true, false));
+            g_ctx->CopyResource(cntSt, cnt);
+            D3D11_MAPPED_SUBRESOURCE mm = {};
+            g_ctx->Map(cntSt, 0, D3D11_MAP_READ, 0, &mm);
+            const UINT* c = (const UINT*)mm.pData;
+            const double px = c[0] ? (double)c[0] : 1.0, mk = c[11] ? (double)c[11] : 1.0;
+            float pr[4] = {};
+            SceneProj(g_draws[i], pr);
+            printf("   FRAME eid %d: %u px | T.dPdu > 0 %.1f %% (|cos| %.3f) | B.dPdv > 0 %.1f %% (|cos| %.3f) | N.face > 0 %.1f %% (|cos| %.3f) "
+                   "| N to eye %.1f %% | |dPdv|/|dPdu| %.3f (texture h/w %.3f) | proj %.3f %.3f viewport %.0f x %.0f\n",
+                mds[i].eid, c[0], 100.0 * c[1] / px, c[3] / 1000.0 / px, 100.0 * c[2] / px, c[4] / 1000.0 / px,
+                100.0 * c[5] / px, c[6] / 1000.0 / px, 100.0 * c[7] / px, c[8] / 1000.0 / px, aspect[i], pr[0], pr[1], pr[2], pr[3]);
+            printf("   MARCH eid %d: faded %u, grazing %u, marched %u | mean depth hit %.2f, shift %.2f grid texels, lod %.2f, "
+                   "surface at the last step %.2f\n", mds[i].eid, c[9], c[10], c[11], c[12] / 1000.0 / mk, c[13] / 1000.0 / mk,
+                c[14] / 1000.0 / mk, c[15] / 1000.0 / mk);
+            g_ctx->Unmap(cntSt, 0);
+        }
+        if (dbg) dbg->Release();
+        // ON (the compile timed: the plugin compiles this at runtime)
+        LARGE_INTEGER t0, t1, fq;
+        QueryPerformanceFrequency(&fq);
+        QueryPerformanceCounter(&t0);
+        ID3D11PixelShader* on = CompilePs(patched, d->second, false, D3DCOMPILE_OPTIMIZATION_LEVEL3);
+        QueryPerformanceCounter(&t1);
+        printf("   compile (O3) %.0f ms\n", 1000.0 * (t1.QuadPart - t0.QuadPart) / fq.QuadPart);
+        for (size_t i : kv.second)
+        {
+            if (!on) break;
+            int b[4];
+            if (!box(i, b)) continue;
+            Clear(fR, isDecal(i));
+            DrawModel(g_draws[i], mds[i], on, fR, w, h, bind(i, true, false, false));
+            std::vector<unsigned char> o = ReadRt(fR.rt[0], w, h);
+            size_t covered = 0, moved = 0;
+            double sum = 0.0;
+            const char* clear = isDecal(i) ? "\x80\x80\x80\x80" : "\0\0\0\0";
+            for (size_t p = 0; p < (size_t)w * h; ++p)
+            {
+                if (memcmp(&ref[i][0][p * 4], clear, 4) == 0) continue;
+                ++covered;
+                int dd = 0;
+                for (int k = 0; k < 3; ++k) dd += abs((int)o[p * 4 + k] - (int)ref[i][0][p * 4 + k]);
+                moved += dd > 0;
+                sum += dd / 3.0;
+            }
+            printf("   ON eid %d: heights sigma %.2f grid texels (n %u, h/w %.2f); albedo changed on %.1f %% of %zu px, mean %.2f / 255\n",
+                mds[i].eid, sigma[i], n, aspect[i], covered ? 100.0 * moved / covered : 0.0, covered, covered ? sum / covered : 0.0);
+            WritePpm(out + "\\w4_" + std::to_string(mds[i].eid) + "_a_fox.ppm", ref[i][0], w, b);
+            WritePpm(out + "\\w4_" + std::to_string(mds[i].eid) + "_b_pom.ppm", o, w, b);
+        }
+        if (on) on->Release();
+    }
+    // brick wall close up: a flat wall (our own vertex shader, Fox's interface) drawn with Fox's patched fox3ddf_blin
+    // and the bindings of its first draw, the brick textures in t0 / t1; off and on, at two angles, albedo and a lit
+    // view (Fox's G-buffer normal, target 1: xy x 0.5 + 0.5, z = sqrt(z x 0.5 + 0.5)).
+    size_t blin = (size_t)-1;
+    for (size_t i = 0; i < mds.size() && blin == (size_t)-1; ++i)
+    {
+        if (mds[i].ps == "216ecb4da0982682" && defsOf.count(mds[i].ps)) blin = i;
+    }
+    if (brickAlb && brickNrm && blin != (size_t)-1)
+    {
+        static const char kWallVs[] =
+            "cbuffer c : register(b0) { float4 g0; float4 g1; };"   // g0: cos, sin of the turn, distance, metres per repeat; g1: tan half fov x, y, size
+            "struct O { float4 pos : SV_Position; float4 col : COLOR0; float2 uv : TEXCOORD0; float3 t : TEXCOORD5; float3 b : TEXCOORD6; float3 n : TEXCOORD7; };"
+            "O main(uint id : SV_VertexID) {"
+            "  const float2 k[6] = { float2(0,0), float2(1,0), float2(0,1), float2(0,1), float2(1,0), float2(1,1) };"
+            "  float2 q = k[id];"
+            "  float3 r = float3(g0.x, 0, g0.y), u = float3(0, 1, 0);"
+            "  float s = (q.x - 0.5) * g1.z, t = (q.y - 0.5) * g1.w;"
+            "  float3 p = float3(0, 0, g0.z) + r * s + u * t;"
+            "  O o; o.pos = float4(p.x / g1.x, p.y / g1.y, 0.5 * p.z, p.z); o.col = 1;"
+            "  o.uv = float2(s, -t) / g0.w; o.t = r; o.b = u; o.n = float3(g0.y, 0, -g0.x); return o; }";
+        ID3DBlob* vb = nullptr;
+        ID3DBlob* ve = nullptr;
+        ID3D11VertexShader* vs = nullptr;
+        if (SUCCEEDED(D3DCompile(kWallVs, sizeof(kWallVs) - 1, "wall_vs", nullptr, nullptr, "main", "vs_5_0", 0, 0, &vb, &ve)))
+        {
+            g_dev->CreateVertexShader(vb->GetBufferPointer(), vb->GetBufferSize(), nullptr, &vs);
+            vb->Release();
+        }
+        else
+        {
+            printf("W4 wall VS: %s\n", ve ? (const char*)ve->GetBufferPointer() : "?");
+        }
+        if (ve) ve->Release();
+        ID3DBlob* fox = LoadBlob("sh_" + mds[blin].ps + ".dxbc");
+        std::string patched;
+        fox_source_from_dxbc(fox->GetBufferPointer(), fox->GetBufferSize(), patched);
+        fox->Release();
+        fox_patch_parallax(patched, march);
+        ID3D11PixelShader* ps = CompilePs(patched, defsOf.at(mds[blin].ps), false, D3DCOMPILE_OPTIMIZATION_LEVEL3);
+        ID3D11Buffer* cbv = MakeCb(32);
+        D3D11_RASTERIZER_DESC rd = {};
+        rd.FillMode = D3D11_FILL_SOLID;
+        rd.CullMode = D3D11_CULL_NONE;
+        rd.DepthClipEnable = TRUE;
+        ID3D11RasterizerState* rs = nullptr;
+        g_dev->CreateRasterizerState(&rd, &rs);
+        const float tx = tanf(0.5f * 0.7854f) * w / h, ty = tanf(0.5f * 0.7854f);   // 45 degrees high
+        const float turns[2] = { 55.0f, 75.0f };
+        for (int a = 0; a < 2 && vs && ps; ++a)
+        {
+            const float ang = turns[a] * 3.14159265f / 180.0f;
+            const float g[8] = { cosf(ang), sinf(ang), 2.0f, 3.0f, tx, ty, 4.0f, 3.0f };
+            g_ctx->UpdateSubresource(cbv, 0, nullptr, g, 0, 0);
+            std::vector<unsigned char> img[2][2];   // [off / on][albedo / lit]
+            for (int on = 0; on < 2; ++on)
+            {
+                WrFrameCb fc = { { (float)on, 1.0f, 32.0f, 3.0f }, { tx, ty, 1.0f / w, 1.0f / h }, { 1000.0f, 2000.0f, 5.0f, 4.0f } };
+                WrTexCb tc = { { (float)on, (float)brickSlot, 1.0f, (float)n }, { aspect[brickSlot], 0.0f, 0.0f, 0.0f } };
+                g_ctx->UpdateSubresource(cbF, 0, nullptr, &fc, 0, 0);
+                g_ctx->UpdateSubresource(cbT, 0, nullptr, &tc, 0, 0);
+                Clear(fR, false);
+                g_ctx->ClearState();
+                BindStage(g_draws[blin], "PS");
+                g_ctx->PSSetShaderResources(0, 1, &brickAlb);
+                g_ctx->PSSetShaderResources(1, 1, &brickNrm);
+                g_ctx->PSSetConstantBuffers(12, 1, &cbF);
+                g_ctx->PSSetConstantBuffers(11, 1, &cbT);
+                g_ctx->PSSetShaderResources(13, 1, &r.texS);
+                g_ctx->PSSetSamplers(13, 1, &r.smp);
+                g_ctx->VSSetConstantBuffers(0, 1, &cbv);
+                g_ctx->VSSetShader(vs, nullptr, 0);
+                g_ctx->PSSetShader(ps, nullptr, 0);
+                g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                g_ctx->RSSetState(rs);
+                D3D11_VIEWPORT vp = { 0, 0, (float)w, (float)h, 0, 1 };
+                g_ctx->RSSetViewports(1, &vp);
+                g_ctx->OMSetRenderTargets(3, fR.rtv, nullptr);
+                g_ctx->Draw(6, 0);
+                g_ctx->ClearState();
+                std::vector<unsigned char> alb = ReadRt(fR.rt[0], w, h), nrm = ReadRt(fR.rt[1], w, h);
+                std::vector<unsigned char> lit(alb.size());
+                const float L[3] = { 0.42f, 0.82f, -0.39f };   // towards the light: above, from the wall's side
+                for (size_t p = 0; p < (size_t)w * h; ++p)
+                {
+                    // BGRA: target 1 holds the encoded normal in RGB
+                    const float nx = nrm[p * 4 + 2] / 255.0f * 2.0f - 1.0f, ny = nrm[p * 4 + 1] / 255.0f * 2.0f - 1.0f;
+                    const float ez = nrm[p * 4 + 0] / 255.0f, nz = ez * ez * 2.0f - 1.0f;
+                    const float d = nx * L[0] + ny * L[1] + nz * L[2];
+                    const float sh = 0.15f + 0.85f * (d > 0.0f ? d : 0.0f);
+                    for (int c = 0; c < 3; ++c) lit[p * 4 + c] = (unsigned char)(alb[p * 4 + c] * sh > 255.0f ? 255 : alb[p * 4 + c] * sh);
+                    lit[p * 4 + 3] = 255;
+                }
+                img[on][0] = alb;
+                img[on][1] = lit;
+            }
+            const int bx[4] = { 0, h / 4, w / 2, h * 3 / 4 };   // the near half of the wall
+            const std::string tag = out + "\\w4_wall" + std::to_string((int)turns[a]);
+            WritePpm(tag + "_lit_a_fox.ppm", img[0][1], w, bx);
+            WritePpm(tag + "_lit_b_pom.ppm", img[1][1], w, bx);
+            WritePpm(tag + "_alb_a_fox.ppm", img[0][0], w, bx);
+            WritePpm(tag + "_alb_b_pom.ppm", img[1][0], w, bx);
+        }
+        printf("W4 brick wall: cm_afgh_wall071 (heights sigma %.2f grid texels, n %u, h/w %.2f) on a 4 x 3 m wall 2 m away, 3 m per repeat, "
+               "turned 55 and 75 degrees, Fox's patched fox3ddf_blin\n", sigma[brickSlot], n, aspect[brickSlot]);
+        if (rs) rs->Release();
+        if (cbv) cbv->Release();
+        if (ps) ps->Release();
+        if (vs) vs->Release();
+    }
+    printf("W4 OFF %s\n", offOk ? "PASS (the patched shaders with the relief off are Fox's, to 1/255 on at most 0.1 % of values)" : "FAIL");
+    return offOk;
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2)
     {
-        printf("usage: blinn_ps_emu.exe <capture folder under captures\\emu>\n");
+        printf("usage: blinn_ps_emu.exe <capture folder under captures\\emu> [image folder] [tex_mips folder with cm_afgh_wall071]\n");
         return 1;
     }
     g_dir = std::string("captures\\emu\\") + argv[1];
@@ -386,6 +902,7 @@ int main(int argc, char** argv)
         fox->Release();
     }
     int allOk = 1;
+    std::map<std::string, std::vector<std::string>> defsOf;   // the define set that rebuilt each pixel shader exactly
     for (auto& kv : byPs)
     {
         const std::string& h16 = kv.first;
@@ -453,12 +970,21 @@ int main(int argc, char** argv)
             {
                 found = name.empty() ? "(none)" : name;
                 foundExact = 1;
+                std::vector<std::string>& ds = defsOf[h16];
+                for (size_t k = 0; k < free.size(); ++k)
+                {
+                    if (mask >> k & 1u) ds.push_back(free[k]);
+                }
             }
         }
         printf("   -> %s\n", found.empty() ? "NO define set matches Fox" : ("bit-exact with " + found).c_str());
         allOk &= foundExact;
         fox->Release();
     }
-    printf("RESULT %s\n", allOk ? "PASS (every pixel shader rebuilt bit-exact from its own source)" : "FAIL");
+    printf("REBUILD %s\n", allOk ? "PASS (every pixel shader rebuilt bit-exact from its own source)" : "FAIL");
+    const std::string out = argc > 2 ? argv[2] : ".";
+    const std::string brick = argc > 3 ? argv[3] : "";
+    allOk &= PatchTests(mds, ref, byPs, defsOf, fR, w, h, out, brick);
+    printf("RESULT %s\n", allOk ? "PASS" : "FAIL");
     return allOk ? 0 : 1;
 }

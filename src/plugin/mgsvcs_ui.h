@@ -601,6 +601,46 @@ static UiRow g_uiWorldRows[] = {
         },
         [](int v) { g_gReliefStrength = kUiReliefIntensity[v < 0 ? 1 : (v > 2 ? 2 : v)]; },
         NULL, NULL, NULL, 1, NULL, [](void) -> int { return g_gRelief ? 1 : 0; }, 24.0f },
+    // ADR-0062 W5 (2026-10-24, human: "Add that to the menu, with a wip tag/note"): the wall relief, work in progress. Off
+    // by default, the ENHANCED preset leaves it alone. Saved as [ui] keys; [wall_relief] visual / strength kept in step
+    // for the developer tools (NOW TESTING > Wall relief).
+    { "wall_detail", "3D Walls (WIP)",
+        "WORK IN PROGRESS. The brick, stone and mud-plaster walls of villages and outposts get depth: the bricks stand out "
+        "and hide the mortar as you walk past, rebuilt from the shapes the walls' own textures describe (no texture is "
+        "changed). Not finished yet: 74 wall textures are covered so far, the mortar can smear when you look along a wall, "
+        "and the cost on the graphics card is not measured.", "medium",
+        kUiOffOn, 2, -1,
+        [](void) -> int { return g_wrEnable && g_wrLoaded != -1; },
+        [](void) -> int { return g_wrVisual ? 1 : 0; },
+        [](int v) {
+            g_wrVisual = v ? 1 : 0;
+            ini_set_int("wall_relief", "visual", g_wrVisual);
+        },
+        [](void) -> const char* {
+            for (int k = 0; k < (int)WR_PS_KINDS; ++k)
+            {
+                if (g_wrPatchState[k] == -1) return "A wall shader could not be rebuilt (see mgsvcs_core.log): those walls stay flat.";
+            }
+            return g_wrGpuState == -1 ? "The wall heights could not be made (see mgsvcs_core.log)." : nullptr;
+        },
+        NULL, NULL, 0, "3D WALLS (WIP)" },
+    { "wall_detail_intensity", "Intensity",
+        "How deep the bricks and stones are. Medium is the depth the walls' textures describe; Low is half of that, High "
+        "about one and a half times.", "none",
+        kUiIntensity, 3, -1,
+        [](void) -> int { return g_wrEnable && g_wrLoaded != -1; },
+        [](void) -> int {
+            for (int k = 0; k < 3; ++k)
+            {
+                if (fabsf(g_wrStrength - kUiReliefIntensity[k]) < 0.05f) return k;
+            }
+            return -1;   // set in the developer tools: CUSTOM
+        },
+        [](int v) {
+            g_wrStrength = kUiReliefIntensity[v < 0 ? 1 : (v > 2 ? 2 : v)];
+            ini_set_float("wall_relief", "strength", g_wrStrength);
+        },
+        NULL, NULL, NULL, 1, NULL, [](void) -> int { return g_wrVisual ? 1 : 0; }, 24.0f },
 };
 
 static UiPage g_uiPages[] = {

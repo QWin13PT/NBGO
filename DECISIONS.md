@@ -36,6 +36,38 @@ and compiles it (~0.04 s a shader). Nothing of Fox's is kept in the repository. 
 six shaders compiled again unchanged match Fox bit for bit on the three targets, with Fox's compile-line macros per shader
 (none; `_subnorm_nmu` USE_NRMMASKUV; `_decal` USE_DECAL): the plugin rebuilds only hashes in that verified table
 (`_nc` not yet). The same patch can later serve every Fox model shader that has the node (rocks, cliffs).
+**Amendment 3 (2026-10-23, W4 built; human: "Start W4: patch Fox's parallax node with the march, offline test first"):**
+`src/shaders/custom/wall_relief_march.hlsli` is pasted in front of Fox's node by `fox_patch_parallax`
+(`mgsvcs_fox_source.h`): the node's body becomes the march, and its two inputs Fox sets to 0 carry the tangent-space
+view ray and the distance fade (view ray from VPOS + Fox's projectionParam, as the ground relief). Heights = W2's
+texture mode (carved <= 0, grid texels along u, square texels assumed). Fades: distance (20 -> 50 m) and the height mip
+(full to lod 2, gone at 4: past that the march would only slide the texture by the mean depth, seen on the far draws of
+the test frame). VERIFIED offline (`run_blinn_ps_emu.bat`, 4wd_night, 9 draws, 6 shaders): relief off = Fox to 1/255 on
+at most 4 isolated values per draw (fox3ddf_blin: 0), the same in skip-optimisation and O3, so the driver's compile of
+a different program, not the patch (the eye-blend node ignores the parallax inputs); the plugin binds the patched
+shader only on listed walls with the relief on. Fox's tangent frame (TEXCOORD5-7) is view space with the tangent along
++dP/du and the binormal along -dP/dv (as the terrain's; |cos| 0.90-0.99 against the screen derivatives) on every pixel
+except mirrored uv islands (eid 3272: 26 %, both flipped), so the march takes the two signs per pixel from the
+derivatives. A test wall (our vertex shader, Fox's patched fox3ddf_blin, cm_afgh_wall071) at 55 and 75 degrees: bricks
+stand out and hide the mortar; at grazing angles the mortar smears (the usual parallax stretch: side_max, deepest).
+The patched compile is about 35 ms a shader (cached on disk after). Plugin (`mgsvcs_wall_relief.h`, `WallReliefScope`
+in the two indexed-draw hooks): at a draw whose t1 is listed, the entry's heights are built on that draw's context
+(one pool, a slice per list entry, one build per 50 ms), the patched shader is bound past the PSSetShader hook (the
+draw's other hooks still see Fox's), with b11 (the texture's constants), b12 (the frame's, from Fox's VS scene
+constants), t13 / s13 (heights); Fox's bindings back after the draw. `[wall_relief] visual = 0` (Developer tools >
+Wall relief (testing)); the snapshot's Fox pass turns it off. Not yet seen in game; `_nc` still not patched; scale per
+texture (metres per repeat) is the artist's mapping, unknown: depth is in texels of the texture, like the ground.
+**Amendment 4 (2026-10-24, in game; human: "It worked", then "Add that to the menu, with a wip tag/note"):** the first
+launch with W1b froze on the Konami screen: a deadlock, not the server stall (log silent, no frames; thread dump: two game
+workers on the wall relief's SRW lock). `wall_relief_note_draw` held the lock while `wall_relief_request` created the
+read-back's staging texture, and that creation came back through our `HookCreateTexture2D` into `wall_relief_on_create`,
+which took the lock again. Fixed: the creation is marked (`t_wrCreating`) and `wall_relief_on_create` skips textures a
+shader cannot read. `run_wall_relief_emu.bat` now hooks the device's CreateTexture2D as the plugin does, with a 30 s
+watchdog (it fails without the fix). VERIFIED in game after the fix (log): 26 listed textures found, heights built for 10,
+about 860,000 wall draws with the march, none skipped for want of Fox's projection. W5 (first part): the end-user menu's
+WORLD page has "3D Walls (WIP)" (on / off, with a work-in-progress note; Intensity LOW / MEDIUM / HIGH = strength 0.5 / 1
+/ 1.6), saved to `[wall_relief] visual` / `strength` (kept by deploys); the developer controls are a collapsed
+"WALL RELIEF (WIP, ADR-0062)" header above LIGHTING V1. Still open: the human's verdict on the look and the slider values, the frame time, `_nc`.
 
 ---
 

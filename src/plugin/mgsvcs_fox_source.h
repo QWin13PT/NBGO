@@ -2,7 +2,8 @@
 // its shaders with SDBG debug info: the chunk holds the whole preprocessed HLSL as plain text (Shift-JIS comments),
 // preceded by the file's path and followed by a symbol table (one line, no newline). Nothing of Fox's is kept in this
 // repository: the plugin reads it from the player's own game, patches it, compiles it (mgsvcs_wall_relief.h).
-// Shared by the plugin and tests/emu/blinn_ps_emu.cpp. Needs only <string> and <string.h>.
+// fox_patch_parallax puts the wall relief march into it (W4). Shared by the plugin and tests/emu/blinn_ps_emu.cpp.
+// Needs only <string> and <string.h>.
 #pragma once
 #include <string.h>
 #include <string>
@@ -65,4 +66,59 @@ static int fox_source_from_dxbc(const void* blob, size_t n, std::string& out)
         return 1;
     }
     return 0;
+}
+
+// The one place of `what` in s (0 when it is missing or there twice).
+static int fox_source_once(const std::string& s, const char* what, size_t& at)
+{
+    at = s.find(what);
+    return at != std::string::npos && s.find(what, at + 1) == std::string::npos;
+}
+
+// Wall relief (ADR-0062 W4): Fox's parallax node, a stub in its model shaders, becomes the march of
+// src/shaders/custom/wall_relief_march.hlsli (`march`, pasted in front of the node). Three edits, each on text that
+// must be there exactly once (else 0 and src unchanged):
+//   the node's body       outUV = inTexcoord;  ->  outUV = WrParallaxUV(inTexcoord, inParallaxVec, inViewTS);
+//   its call in ps_main   inParallaxVec = 0    ->  the tangent-space view ray (WrRay)
+//                         inViewTS = 0         ->  the distance fade (WrFade)
+// The call site's uv is assigned before both; ps_main has inVPos (VPOS) and inTangentToView.
+static int fox_patch_parallax(std::string& src, const std::string& march)
+{
+    static const char kNode[] = "inline void NGetParallaxUV(";
+    static const char kBody[] = "outUV = inTexcoord;";
+    static const char kUv[] = "NGetParallaxUV_getParallaxUV_inTexcoord = ";
+    static const char kVec[] = "NGetParallaxUV_getParallaxUV_inParallaxVec = 0 ;";
+    static const char kTs[] = "NGetParallaxUV_getParallaxUV_inViewTS = 0 ;";
+    size_t node, uv, vec, ts, a, b;
+    if (!fox_source_once(src, kNode, node) || !fox_source_once(src, kUv, uv) || !fox_source_once(src, kVec, vec) ||
+        !fox_source_once(src, kTs, ts) || !fox_source_once(src, "in\tfloat4\tinVPos\t: VPOS", a) ||
+        !fox_source_once(src, "in\tHTANGENT2VIEW\tinTangentToView\t: TEXCOORD5", b) || uv > vec || uv > ts)
+    {
+        return 0;
+    }
+    size_t body = src.find(kBody, node);
+    size_t close = src.find('}', node);
+    if (body == std::string::npos || close == std::string::npos || body > close || body > vec || body > ts)
+    {
+        return 0;
+    }
+    static const char kTsNew[] = "NGetParallaxUV_getParallaxUV_inViewTS = WrFade(inVPos) ;";
+    static const char kVecNew[] =
+        "NGetParallaxUV_getParallaxUV_inParallaxVec = WrRay(inVPos, inTangentToView, NGetParallaxUV_getParallaxUV_inTexcoord) ;";
+    std::string s = src;
+    // back to front, so the earlier offsets stay good
+    if (ts > vec)
+    {
+        s.replace(ts, strlen(kTs), kTsNew);
+        s.replace(vec, strlen(kVec), kVecNew);
+    }
+    else
+    {
+        s.replace(vec, strlen(kVec), kVecNew);
+        s.replace(ts, strlen(kTs), kTsNew);
+    }
+    s.replace(body, strlen(kBody), "outUV = WrParallaxUV(inTexcoord, inParallaxVec, inViewTS);");
+    s.insert(node, march + "\n");
+    src.swap(s);
+    return 1;
 }

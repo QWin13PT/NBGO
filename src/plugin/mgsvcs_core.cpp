@@ -46,7 +46,7 @@ static void snap_after_execute(ID3D11DeviceContext* ctx);
 static void ground_after_execute(ID3D11DeviceContext* ctx);   // ground relief read-backs (mgsvcs_ground.h)
 static void wall_relief_on_create(const D3D11_TEXTURE2D_DESC* d, const D3D11_SUBRESOURCE_DATA* init, ID3D11Texture2D* tex);   // ADR-0062
 static void wall_relief_on_create_ps(const void* bytecode, SIZE_T length, ID3D11PixelShader* ps);   // ADR-0062 W1b
-static void wall_relief_note_draw(ID3D11DeviceContext* ctx);   // ADR-0062 W1b
+#include "mgsvcs_wall_relief_scope.h"   // ADR-0062 W1b + W4: WallReliefScope at Fox's draws
 static void wall_relief_after_execute(ID3D11DeviceContext* ctx);   // ADR-0062 W1b
 static void snap_after_blit(ID3D11DeviceContext* ctx);   // the snapshot's final screen image (mgsvcs_snapshot.h)
 static void snap_voxel_nf(ID3D11DeviceContext* ctx, ID3D11Buffer* scene, const float* np);
@@ -5782,7 +5782,7 @@ static void STDMETHODCALLTYPE HookDrawIndexedInstanced(ID3D11DeviceContext* self
 {
     DrawIndexedInstancedFn orig = reinterpret_cast<DrawIndexedInstancedFn>(find_vtable_orig(g_diiOrig, self));
     ground_note_gbuffer(self);   // ADR-0043: terrain may be drawn instanced
-    wall_relief_note_draw(self);   // ADR-0062 W1b: the walls' normal maps recognised at their first draw
+    WallReliefScope wallRelief(self);   // ADR-0062: walls' normal maps recognised (W1b), listed walls with the march (W4)
     {
         JitterScope jitter(self);
         HairEdgeScope hair(self);   // hair: soft edges t15, our hair shader's b12
@@ -11861,7 +11861,7 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
     }
     gi_note_sun_draw(self);
     ground_note_gbuffer(self);   // ADR-0043: Fox's G-buffer targets at its terrain draws
-    wall_relief_note_draw(self);   // ADR-0062 W1b: the walls' normal maps recognised at their first draw
+    WallReliefScope wallRelief(self);   // ADR-0062: walls' normal maps recognised (W1b), listed walls with the march (W4)
     bike_note_draw(self, count, start, base);   // motorcycle layer: the bike body draw latches the bike's world
     if (water_draw(self, cs_issue_draw_indexed, reinterpret_cast<void*>(orig), count, start, base, 1))
     {

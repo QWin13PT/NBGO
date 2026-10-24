@@ -695,7 +695,8 @@ static void menu_reset_button(const char* section)
 // (its 0 / 1 / 2 mode is saved and put back as is; the build is kept unless the ground goes idle, then ~17 frames to rebuild)
 static volatile int* const g_menuLiveSwitches[] = { &g_aoLive, &g_csLive, &g_giLive, &g_waterLive, &g_toneLive,
     &g_gradeLive, &g_smaaLive, &g_dlaaLive, &g_bloomLive, &g_sunLive, &g_shaftLive, &g_llsLive, &g_rcLive, &g_svLive, &g_vxLive, &g_vxAoLive, &g_vxGiLive, &g_vxLightLive, &g_vxReflLive,
-    &g_rtLive, &g_atmoOn, &g_atmoFogOn, &g_cloudsOn, &g_expEnable, &g_groundOn, &g_gRelief, &g_filmOn, &g_e3On };
+    &g_rtLive, &g_atmoOn, &g_atmoFogOn, &g_cloudsOn, &g_expEnable, &g_groundOn, &g_gRelief, &g_filmOn, &g_e3On,
+    &g_wrVisual };
 static int g_menuAllOff = 0;
 static int g_menuSavedLive[sizeof(g_menuLiveSwitches) / sizeof(g_menuLiveSwitches[0])];
 
@@ -868,6 +869,13 @@ static void menu_draw_ui(void)
         }
     }
     ImGui::Separator();
+
+    // ADR-0062 (2026-10-24): wall relief, work in progress, off by default (mgsvcs_wall_relief.h); near the top (it was
+    // missed under SIDE PROJECTS); the end-user menu has it as WORLD > 3D Walls (WIP)
+    if (ImGui::CollapsingHeader("WALL RELIEF (WIP, ADR-0062): depth on the picked brick / stone walls"))
+    {
+        wall_relief_menu_section();
+    }
 
     // Lighting v1, frozen 2026-10-21 (ADR-0044 amendment): every switch here as ticked is the frozen look (code defaults = INI).
     // The next step's switches under test go in a new NOW TESTING block above this one; everything else stays collapsed.

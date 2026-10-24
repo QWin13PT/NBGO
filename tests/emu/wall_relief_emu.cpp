@@ -6,6 +6,9 @@
 //   W1b  as Fox does it: the texture created empty and filled with UpdateSubresource, its view bound at PS t1 on a
 //        DEFERRED context during a Blinn-family draw; the command list executed on the immediate context; 200 ms later
 //        the read-back: picked -> listed, other -> unlisted; a creation at the address makes it unknown again.
+//        The device's CreateTexture2D is hooked as the plugin hooks it (it calls wall_relief_on_create), so the
+//        read-back's own staging texture comes back into the wall relief from inside its lock, as in game (the first
+//        launch with W1b deadlocked there, 2026-10-24); a watchdog fails the test after 30 s.
 // RESULT PASS / FAIL.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -41,7 +44,50 @@ static uint64_t fnv1a64(const void* data, size_t n)
 static __declspec(thread) ID3D11PixelShader* t_lastPs = NULL;
 static __declspec(thread) ID3D11DeviceContext* t_lastPsCtx = NULL;
 
+#define WR_NO_MARCH   // recognition only (the march needs the rest of the plugin)
+#include "../../src/plugin/mgsvcs_wall_relief_scope.h"
 #include "../../src/plugin/mgsvcs_wall_relief.h"
+
+// ID3D11Device::CreateTexture2D (vtable slot 5) hooked as mgsvcs_core.cpp's HookCreateTexture2D does it
+typedef HRESULT(STDMETHODCALLTYPE* CreateTex2DFn)(ID3D11Device*, const D3D11_TEXTURE2D_DESC*, const D3D11_SUBRESOURCE_DATA*,
+    ID3D11Texture2D**);
+static CreateTex2DFn g_origCreateTex2D = NULL;
+
+static HRESULT STDMETHODCALLTYPE HookCreateTex2D(ID3D11Device* self, const D3D11_TEXTURE2D_DESC* d, const D3D11_SUBRESOURCE_DATA* init,
+    ID3D11Texture2D** out)
+{
+    HRESULT hr = g_origCreateTex2D(self, d, init, out);
+    if (SUCCEEDED(hr) && out != NULL && *out != NULL)
+    {
+        wall_relief_on_create(d, init, *out);
+    }
+    return hr;
+}
+
+static void hook_create_tex2d(ID3D11Device* dev, bool on)
+{
+    void** vt = *(void***)dev;
+    DWORD old = 0;
+    VirtualProtect(&vt[5], sizeof(void*), PAGE_EXECUTE_READWRITE, &old);
+    if (on)
+    {
+        g_origCreateTex2D = (CreateTex2DFn)vt[5];
+        vt[5] = (void*)HookCreateTex2D;
+    }
+    else if (g_origCreateTex2D != NULL)
+    {
+        vt[5] = (void*)g_origCreateTex2D;
+    }
+    VirtualProtect(&vt[5], sizeof(void*), old, &old);
+}
+
+static DWORD WINAPI watchdog(LPVOID)
+{
+    Sleep(30000);
+    printf("RESULT FAIL (no end after 30 s: a deadlock in the draw-time read-back)\n");
+    fflush(stdout);
+    ExitProcess(1);
+}
 
 static std::vector<unsigned char> slurp(const std::string& p)
 {
@@ -169,13 +215,14 @@ int main(int argc, char** argv)
     g_wrPsKind[0] = 0;
     g_wrPsCount = 1;
     std::vector<ID3D11Texture2D*> texs;
+    CreateThread(NULL, 0, watchdog, NULL, 0, NULL);
+    hook_create_tex2d(dev, true);
     for (auto& name : all)
     {
         Tex t;
         load(dir, name, t);
         ID3D11Texture2D* tex = NULL;
-        dev->CreateTexture2D(&t.d, NULL, &tex);
-        wall_relief_on_create(&t.d, NULL, tex);   // what the hook sees: no data
+        dev->CreateTexture2D(&t.d, NULL, &tex);   // the hook: wall_relief_on_create sees no data
         for (unsigned m = 0; m < t.d.MipLevels; ++m)
         {
             imm->UpdateSubresource(tex, D3D11CalcSubresource(m, 0, t.d.MipLevels), NULL, t.mips[m].data(), row_bytes(t, m), 0);
@@ -187,10 +234,13 @@ int main(int argc, char** argv)
         def->PSSetShaderResources(1, 1, &srv);
         t_lastPs = ps;
         t_lastPsCtx = def;
-        wall_relief_note_draw(def);
+        {
+            WallReliefScope scope(def);   // as the draw hooks: the read-back's staging texture goes through the hook
+        }
         srv->Release();
         texs.push_back(tex);
     }
+    hook_create_tex2d(dev, false);
     ID3D11CommandList* cl = NULL;
     def->FinishCommandList(FALSE, &cl);
     imm->ExecuteCommandList(cl, FALSE);

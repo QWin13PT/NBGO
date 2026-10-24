@@ -463,6 +463,8 @@ MENU_SAVED_KEYS = {
     ("water", "preset"),
     ("ground", "relief"),   # ADR-0054: the WORLD menu's Ground detail switch
     ("ground", "relief_tech"),   # ADR-0054 amendment 2: its Technique (kept while Ground detail is off)
+    ("wall_relief", "visual"),   # ADR-0062 W5: the WORLD menu's 3D Walls (WIP) switch
+    ("wall_relief", "strength"),   # ... and its Intensity
 }
 
 
