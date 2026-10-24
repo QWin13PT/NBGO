@@ -67,7 +67,7 @@ static int g_r3RaftWasOn = 0;              // the rafts ran last frame (0: clear
 static int g_r3RaftDrawLogged = 0;
 // River mud (ADR-0037 amendment 34, river_mud_cs.hlsl / river_mud.hlsli): silt stirred up from the bed where something moves through
 // shallow water, carried by the current, settling back; the surface shader clouds the water with it. Off by default (a new layer).
-static float g_river3Mud = 0.0f;            // [water] river3_mud: how much mud is stirred up (0 = off; 1 = designed)
+static float g_river3Mud = 0.10f;           // [water] river3_mud: how much mud is stirred up (0 = off; human 2026-10-24: 0.10)
 static float g_river3MudSettle = 30.0f;     // [water] river3_mud_settle: s for the silt to settle (in 0.4 m of water; deeper is slower)
 static int g_r3MudWasOn = 0;
 static int g_r3MudDrawLogged = 0;
@@ -95,8 +95,10 @@ static int g_river3RegionLook = 0;          // 0 = Fox's look everywhere; 1 = ea
 static float g_river3RegionStrength[3] = { 0.0f, 1.0f, 1.0f };   // [1] Afghanistan, [2] Africa: how much of the look (0..2)
 static int g_river3Region = 0;              // 0 unknown (Mother Base, no terrain), 1 Afghanistan, 2 Africa: from Fox's terrain constants
 // absorption (1/m, RGB) and the colour of the light scattered back + turbidity (1/m), per region
-static const float kRiverRegionAbsorb[3][3] = { { 0.0f, 0.0f, 0.0f }, { 0.35f, 0.09f, 0.06f }, { 0.25f, 0.35f, 0.60f } };
-static const float kRiverRegionScatter[3][4] = { { 0.0f, 0.0f, 0.0f, 0.0f }, { 0.03f, 0.08f, 0.09f, 0.12f }, { 0.20f, 0.15f, 0.08f, 0.80f } };
+// Africa (amendment 37; human 2026-10-24: "on africa lakes, the still water is mostly transparent, does it make sense?" - no:
+// savanna ponds and slow rivers are silty / tannic, seeing 0.3-0.6 m deep): 1.4 -> ~3.5 per metre (0.25 / 0.35 / 0.60 + 0.8 before)
+static const float kRiverRegionAbsorb[3][3] = { { 0.0f, 0.0f, 0.0f }, { 0.35f, 0.09f, 0.06f }, { 0.60f, 0.90f, 1.60f } };
+static const float kRiverRegionScatter[3][4] = { { 0.0f, 0.0f, 0.0f, 0.0f }, { 0.03f, 0.08f, 0.09f, 0.12f }, { 0.20f, 0.15f, 0.08f, 2.50f } };
 // Reflection chain (ADR-0037 amendment 24, water_reflect.hlsli; water review item R): the river reflects through the chain shared
 // with the sea - its SSR march, the voxel world, the REAL sky (the sky map, fed from the river's own scene copy) over Fox's sky
 // picture, and rays the sun's shadow map says are blocked mirror the shaded underside. Drawn by the MGSVCS_R3_CHAIN variant of the
@@ -109,6 +111,7 @@ static int g_river3ChainTried = 0;
 static int g_river3ChainLogged = 0;
 static int g_river3BulletHits = 0;          // bullets / grenades hitting the river make waves and rings (amendment 21; 0 = off)
 static float g_river3RainRipples = 0.0f;    // raindrops ring on the river while it rains (amendment 21; 0 = off, 1 = 25 drops / m^2 / s)
+static int g_river3RainSim = 0;             // 1 = the drops also fall into the ripple simulation (the 40 cm rings of before amendment 37)
 static float g_river3RainLevel = 0.0f;      // 0..1: follows Fox's rain (its rain lighting combine drawn in the last second), ~3 s fades
 static ID3D11PixelShader* g_r3HitPs = NULL;        // water_hit_ps.hlsl: marks splash pixels over the river
 static ID3D11ComputeShader* g_r3HitsCs = NULL;     // river_hits_cs.hlsl: folds the marks into the contact maps
@@ -230,7 +233,7 @@ static ID3D11ComputeShader* g_r3Cs[R3_CS_COUNT] = {};
 static ID3D11ComputeShader* g_r3ScrollCs = NULL;            // river_scroll_cs.hlsl: filtered scroll rate per river material
 static ID3D11Texture2D* g_r3FlowMapStage = NULL;            // river map copy for the world-flow statistics in the log
 #define R3_SCROLL_SLOT 28
-#define R3_CB_FLOATS 84
+#define R3_CB_FLOATS 88
 static ID3D11DomainShader* g_river3Ds = NULL;
 static ID3D11PixelShader* g_river3OverlayPs = NULL;         // per-pixel pass over Fox's surface (debug views today)
 static int g_river3Ready = 0;
@@ -965,7 +968,7 @@ static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
     c[51] = g_river3VWakeSpeed;          // r12.w: wakes, speed of the short waves (m/s)
     c[52] = (g_river3SoftPlants && g_r3Plant.u != NULL && g_sunMatSrv[0] != NULL) ? 1.0f : 0.0f;   // r13.x: plants are soft
     c[53] = c[52] > 0.5f ? g_river3PlantFoam : 0.0f;   // r13.y: foam where the current runs through plants
-    c[54] = 25.0f * g_river3RainRipples * g_river3RainLevel;   // r13.z: raindrops per m^2 per second now (river_ripple_cs)
+    c[54] = g_river3RainSim ? 25.0f * g_river3RainRipples * g_river3RainLevel : 0.0f;   // r13.z: drops into the ripple simulation
     c[55] = 0.004f;                     // r13.w: the dip one drop makes (m)
     {
         // r14 / r15: region look (amendment 22): this map's water absorption x strength, its scatter colour and turbidity. Our look
@@ -1006,6 +1009,10 @@ static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
         c[81] = g_river3MudSettle;              // r20.y: settling time (s)
         c[82] = 1.0f;                           // r20.z: mixing
         c[83] = kMudColour[mrg][3];             // r20.w: this map's bed (1 mud, 0.5 gravel)
+    }
+    {
+        c[84] = 25.0f * g_river3RainRipples * g_river3RainLevel;   // r21.x: rain rings per m^2 per second now (river3_surface_ps)
+        c[85] = 0.35f;                          // r21.y: their slope
     }
 }
 
@@ -2437,6 +2444,7 @@ static int river3_ini_line(const char* line, const char* val)
     else if (strstr(line, "river3_region_africa")) g_river3RegionStrength[2] = water_clampf(val, 0.0f, 2.0f);
     else if (strstr(line, "river3_bullet_hits")) g_river3BulletHits = atoi(val) != 0;
     else if (strstr(line, "river3_rain_ripples")) g_river3RainRipples = water_clampf(val, 0.0f, 4.0f);
+    else if (strstr(line, "river3_rain_sim")) g_river3RainSim = atoi(val) != 0;
     else if (strstr(line, "river3_soft_plants")) g_river3SoftPlants = atoi(val) != 0;
     else if (strstr(line, "river3_plant_foam")) g_river3PlantFoam = water_clampf(val, 0.0f, 1.0f);
     else if (strstr(line, "river3_model_rivers")) g_waterRiverModels = atoi(val) != 0;

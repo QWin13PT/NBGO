@@ -235,6 +235,68 @@ float4 R3Ssr(float3 wp, float3 r, float jitter)
     return float4(0.0, 0.0, 0.0, 0.0);
 }
 
+// Rain rings (ADR-0037 amendment 37; human 2026-10-24: "the ripples from rain should be way smaller and can be seen from further
+// away"). The ripple grids made every drop a 5 x 5-cell crater: ~40 cm rings on the 8 cm far grid and none past ~18 m. They are drawn
+// here per pixel instead, at any distance. The water is cut into 25 cm cells (two layers half a cell apart); in each 0.5 s period a
+// cell holds a drop with probability rate x area x period (per layer: half), at a random spot and moment; its ring runs out at
+// 0.26 m/s to ~12 cm in 0.45 s, three crests 1.5 cm apart, fading as it widens. Where a pixel covers more than ~6 mm the crests
+// merge into one ring as wide as ~2.5 pixels (thin rings still read far away) until the whole ring is under ~1.5 pixels, where it
+// fades out. Returns the tilt of the surface (x slope r21.y).
+float2 R3RainRings(float2 xz, float t, float rate, float px)
+{
+    const float C = 0.25;
+    const float P = 0.5;
+    const float life = 0.45;
+    const float speed = 0.26;
+    const float lam = 0.015;
+    float far = saturate(0.12 / max(1.5 * px, 1e-5) - 1.0);   // the whole ring under ~1.5 px: gone
+    if (far <= 0.0)
+    {
+        return 0.0;
+    }
+    float lamE = max(lam, 2.5 * px);              // crest width the pixels can draw
+    float crests = lamE > lam * 1.5 ? 0.0 : 1.0;  // 1: three crests, 0: one ring
+    float amp = sqrt(sqrt(lam / lamE)) * far;   // a wider ring is drawn a little fainter (it still has to read far away)
+    float p = saturate(rate * C * C * P * 0.5);
+    float2 tilt = 0.0;
+    [loop]
+    for (int layer = 0; layer < 2; ++layer)
+    {
+        float off = layer == 1 ? 0.5 : 0.0;
+        float2 q = xz / C + off;
+        int2 c0 = int2(floor(q));
+        [loop]
+        for (int j = -1; j <= 1; ++j)
+        {
+            [loop]
+            for (int i = -1; i <= 1; ++i)
+            {
+                float2 cf = float2(c0 + int2(i, j));
+                float tt = t / P + WHash12(cf * 0.7311 + float(layer) * 17.13);
+                float n = floor(tt);
+                float age = (tt - n) * P;
+                if (age > life || WHash12(cf * 2.173 + n * 1.131 + float(layer) * 7.7) > p)
+                {
+                    continue;
+                }
+                float2 hs = float2(WHash12(cf + n * 0.371 + float(layer) * 3.1), WHash12(cf.yx * 1.37 + n * 0.713 + float(layer) * 5.3));
+                float2 d = q - (cf + hs);
+                float r = length(d) * C;
+                float x = (r - (0.005 + speed * age)) / lamE;
+                if (abs(x) > 3.0)
+                {
+                    continue;
+                }
+                float fade = 1.0 - age / life;
+                float env = exp(-x * x * lerp(1.2, 0.35, crests)) * fade * fade;
+                float s = lerp(-x * 1.6, cos(6.2832 * x), crests) * env;   // one ring: the slope of a Gaussian bump; three: a wave
+                tilt += d / max(length(d), 1e-4) * s;
+            }
+        }
+    }
+    return tilt * (r21.y * amp);
+}
+
 // The fine surface map (0.25 m texels) through a cubic B-spline (four bilinear fetches): the tilt changes smoothly across texels
 // instead of in bilinear facets, so the outline of the water around a rock or a leg is round, not drawn by the grid.
 float4 R3SurfSmooth(float2 xz)
@@ -521,6 +583,14 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
 #endif
         }
     }
+    if (r21.x > 0.0 && waterFrac > 0.0)
+    {
+        // rain rings, per pixel at any distance (amendment 37); they bend the refraction too
+        float2 rt = R3RainRings(xzw, r4.w, r21.x, max(length(dPdx.xz), length(dPdy.xz))) * waterFrac;
+        ripTilt += rt;
+        N.xz -= rt;
+        N = normalize(N);
+    }
 #endif
 
 #if MGSVCS_RIVER_MODEL
@@ -748,7 +818,19 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
             sigS = kR3ClearTurbidity;
             scatC = tinted.rgb;       // Fox's own colour for this water
         }
-        float3 inLight = ambient + shadow * saturate(L.y) * sunColor;   // the light in the water: sky and sun through the surface
+        // the light in the water: sky, and the sun through the surface, shadowed along the view path and not only at the surface.
+        // A body's shadow is a volume between the surface and the bed: taken at the surface alone it drew a sharp copy of the
+        // shadow on top of the bed's own (seen through the water, shifted along the sun) - a double shadow (human 2026-10-24).
+        // Four taps of Fox's map from the surface to the bed, with Fox's distance correction and the terrain's shadow as at the
+        // surface (amendment 37).
+        float shVol = 0.0;
+        [loop]
+        for (int k = 0; k < 4; ++k)
+        {
+            shVol += WFoxSunShadow(g_fxShadow, WShadowPosOfWorld(lerp(i.world, bedR, (float(k) + 0.5) * 0.25)), viewZ);
+        }
+        float shIn = (correction + 0.25 * shVol * (1.0 - correction)) * terrainVis;
+        float3 inLight = ambient + shIn * saturate(L.y) * sunColor;
         // the mud stirred up from the bed (amendment 34) scatters too, in its own colour: it clouds the bed under the reflection
         float sigM = r19.w > 0.0 ? r19.w * R3MudAt(xzw, eyeW.xz, r4.w) * winFade : 0.0;
         float3 below = refr * exp(-(sigA + sigS + sigM) * path) +
