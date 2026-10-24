@@ -329,7 +329,45 @@ float ImpactDip(float2 xz)
             {
                 continue;   // the same splash as the frame before: its crater is already in the water
             }
-            float2 centre = (float2(bc) + float2(now.xy) / (4095.0 * float(now.z))) * kRipBucket;
+            // One splash, one crater (amendment 37; human 2026-10-24: "a single shot shows several ripples"): a shot's splash covers
+            // several 1 m buckets and drifts into new ones over the next frames, and each rang. A bucket rings only if it leads its
+            // splash (no bucket within 2 has more pixels; equal: the lower index) and nothing within 2 was splashing the frame
+            // before; its crater sits at the centre of all the splash's pixels within 1 bucket.
+            bool lead = true;
+            float2 sum = float2(bc) * float(now.z) + float2(now.xy) / 4095.0;
+            float cnt = float(now.z);
+            [loop]
+            for (int nj = -2; nj <= 2 && lead; ++nj)
+            {
+                [loop]
+                for (int ni = -2; ni <= 2 && lead; ++ni)
+                {
+                    if (ni == 0 && nj == 0)
+                    {
+                        continue;
+                    }
+                    int2 nb = bc + int2(ni, nj);
+                    uint nbi = RipBucketIndex(nb);
+                    uint nst = RipBucketStamp(nb);
+                    uint4 np = g_bucketPrev[nbi];
+                    uint4 nn = g_bucketNow[nbi];
+                    bool nNow = nn.w == nst && nn.z >= kImpactPixels;
+                    if ((np.w == nst && np.z >= kImpactPixels) || (nNow && (nn.z > now.z || (nn.z == now.z && nbi < bi))))
+                    {
+                        lead = false;
+                    }
+                    else if (nn.w == nst && nn.z > 0u && abs(ni) <= 1 && abs(nj) <= 1)
+                    {
+                        sum += float2(nb) * float(nn.z) + float2(nn.xy) / 4095.0;
+                        cnt += float(nn.z);
+                    }
+                }
+            }
+            if (!lead)
+            {
+                continue;
+            }
+            float2 centre = sum / cnt * kRipBucket;
             float2 d = xz - centre;
             float r2 = dot(d, d) / (sigma * sigma);
             if (r2 < 25.0)

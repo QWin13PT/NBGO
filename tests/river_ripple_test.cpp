@@ -260,6 +260,25 @@ struct Ripples
         g_ctx->UpdateSubresource(bucket[1], 0, nullptr, e.data(), 0, 0);
     }
 
+    // one splash spread over several buckets (pixels: world x, z, count), in "now"; "prev" holds the given list (or nothing)
+    struct Splash { float x, z; uint32_t n; };
+    void SetSplash(const std::vector<Splash>& now, const std::vector<Splash>& prev)
+    {
+        std::vector<uint32_t> b[2] = { std::vector<uint32_t>(64 * 64 * 4, 0), std::vector<uint32_t>(64 * 64 * 4, 0) };
+        for (int k = 0; k < 2; ++k)
+            for (const Splash& p : (k == 0 ? now : prev))
+            {
+                int bx = (int)floorf(p.x), bz = (int)floorf(p.z);
+                int i = ((bz & 63) * 64 + (bx & 63)) * 4;
+                b[k][i + 0] += (uint32_t)((p.x - bx) * 4095.0f) * p.n;
+                b[k][i + 1] += (uint32_t)((p.z - bz) * 4095.0f) * p.n;
+                b[k][i + 2] += p.n;
+                b[k][i + 3] = (((uint32_t)bx & 0x7FFFu) << 16 | ((uint32_t)bz & 0xFFFFu)) + 1u;
+            }
+        g_ctx->UpdateSubresource(bucket[0], 0, nullptr, b[0].data(), 0, 0);
+        g_ctx->UpdateSubresource(bucket[1], 0, nullptr, b[1].data(), 0, 0);
+    }
+
     void SetFlow(float fx)
     {
         std::vector<float> f(256 * 256 * 4, 0.0f);
@@ -536,6 +555,46 @@ int main(int argc, char** argv)
                 ok ? "PASS" : "FAIL");
             fails += ok ? 0 : 1;
             dump("impact");
+        }
+
+        // ---- G: one shot whose splash spreads over three 1 m buckets and drifts into a fourth the next frame (amendment 37;
+        //        human 2026-10-24: "a single shot shows several ripples"): one ring, round about the splash's centre
+        {
+            R.SetFlow(0.0f);
+            g_ctx->UpdateSubresource(R.contact.t, 0, nullptr, noContact.data(), 512 * 4, 0);
+            R.Reset(nullptr);
+            float bx = floorf(g_centre[0]), bz = floorf(g_centre[1]);
+            std::vector<Ripples::Splash> f1 = { { bx + 0.85f, bz + 0.5f, 300 }, { bx + 1.15f, bz + 0.45f, 200 }, { bx + 0.9f, bz + 1.1f, 120 } };
+            std::vector<Ripples::Splash> f2 = { { bx + 1.2f, bz + 0.5f, 250 }, { bx + 2.05f, bz + 0.5f, 60 } };
+            float cx = 0.0f, cz = 0.0f, cn = 0.0f;
+            for (auto& p : f1) { cx += p.x * p.n; cz += p.z * p.n; cn += (float)p.n; }
+            cx /= cn;
+            cz /= cn;
+            R.SetSplash(f1, {});
+            R.Step();
+            R.SetSplash(f2, f1);
+            R.Step();
+            R.SetSplash({}, f2);
+            R.Step();
+            R.SetImpact(false, 0, 0);
+            for (int f = 3; f < 36; ++f) R.Step();
+            bool finite = R.Read(h);
+            float lo = 1e9f, hi = 0.0f;
+            for (int a = 0; a < 16; ++a)
+            {
+                float ang = a * 6.2831853f / 16.0f;
+                float m = 0.0f;
+                for (float r = 0.05f; r < 0.6f; r += 0.5f * kCell)
+                    m = fmaxf(m, fabsf(HAt(h, cx + r * cosf(ang), cz + r * sinf(ang))));
+                lo = fminf(lo, m);
+                hi = fmaxf(hi, m);
+            }
+            float round = hi > 0.0f ? lo / hi : 0.0f;
+            bool ok = finite && hi > 0.0005f && hi < 0.02f && round > 0.6f;
+            printf("splash over 3 buckets: finite %s, ring peak %.4f m, round about the splash centre %.2f -> %s\n", finite ? "yes" : "NO",
+                hi, round, ok ? "PASS" : "FAIL");
+            fails += ok ? 0 : 1;
+            dump("splash");
         }
 
         // ---- A walk, B current

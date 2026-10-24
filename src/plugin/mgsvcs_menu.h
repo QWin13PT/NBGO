@@ -819,7 +819,6 @@ static void water_new_layers_off(void)
     g_river3Splash = 0.0f;
     g_river3Swirl = 0.0f;
     g_river3Rafts = 0.0f;
-    g_river3Mud = 0.0f;
     g_river3Look = 0;
     g_waterUnderwater = 0;
     g_waterRtRefl = 0;
@@ -2115,6 +2114,14 @@ static void menu_draw_ui(void)
                             g_river3FoxWhitewater = ww ? 1 : 0;
                         }
                         ImGui::SliderFloat("Foam##water", &g_river3Foam, 0.0f, 1.0f, "%.2f");
+                        ImGui::SliderFloat("Mud stirred up when wading##water", &g_river3Mud, 0.0f, 3.0f, "%.2f");
+                        menu_help("Walking, a horse or a vehicle through shallow water stirs silt up from the bed: a brown cloud that "
+                            "hangs round you in calm water and is drawn out into a plume by a current, then settles. More in Africa's "
+                            "muddy rivers than on Afghanistan's gravel. 0.10 = the amount you chose (2026-10-24), 0 = off.");
+                        if (g_river3Mud > 0.0f)
+                        {
+                            ImGui::SliderFloat("Mud: settles in (s)##water", &g_river3MudSettle, 5.0f, 120.0f, "%.0f");
+                        }
                         if (ImGui::TreeNodeEx("New layers: try them one at a time##water", ImGuiTreeNodeFlags_DefaultOpen))
                         {
                             ImGui::TextWrapped("Not yet confirmed in the game. Turn one on, look at the same spot with it on and off, then go "
@@ -2136,8 +2143,8 @@ static void menu_draw_ui(void)
                             menu_help("Water thrown up by a moving leg falls back as drops: small sharp rings beside Snake while he wades. "
                                 "1 = natural, more = a messier wade, 0 = off. Needs Fine ripples on.");
                             ImGui::SliderFloat("Raindrops ring on the river##water", &g_river3RainRipples, 0.0f, 4.0f, "%.2f");
-                            menu_help("While it rains, drops ring on the river near you (fine ripples, ~18 m round the camera). 1 = steady "
-                                "rain, more = a downpour. 0 = off.");
+                            menu_help("While it rains, small rings (up to ~12 cm) dot the river, drawn per pixel so they show far away "
+                                "too. 1 = steady rain, more = a downpour. 0 = off.");
                             ImGui::SliderFloat("Swirling flow: eddies behind rocks##water", &g_river3Swirl, 0.0f, 3.0f, "%.2f");
                             menu_help("Rocks in a current shed eddies from alternate sides, and the current carries and mixes them "
                                 "downstream: the ripples, foam and wakes swirl with them. 1 = natural, 0 = off (the steady current).");
@@ -2149,14 +2156,6 @@ static void menu_draw_ui(void)
                             {
                                 ImGui::SliderFloat("Travelling foam: lasts (s)##water", &g_river3RaftLife, 3.0f, 120.0f, "%.0f");
                                 ImGui::SliderFloat("Travelling foam: patch size##water", &g_river3RaftSize, 0.3f, 3.0f, "%.2f");
-                            }
-                            ImGui::SliderFloat("Mud stirred up when wading##water", &g_river3Mud, 0.0f, 3.0f, "%.2f");
-                            menu_help("Walking, a horse or a vehicle through shallow water stirs silt up from the bed: a brown cloud that "
-                                "hangs round you in calm water and is drawn out into a plume by a current, then settles. More in Africa's "
-                                "muddy rivers than on Afghanistan's gravel. 1 = natural, 0 = off.");
-                            if (g_river3Mud > 0.0f)
-                            {
-                                ImGui::SliderFloat("Mud: settles in (s)##water", &g_river3MudSettle, 5.0f, 120.0f, "%.0f");
                             }
                             ImGui::SliderFloat("Wet banks and rocks##water", &g_river3Wet, 0.0f, 2.0f, "%.2f");
                             menu_help("Ground, rocks and roots above the river are soaked dark and glossy where the water reaches, drying "

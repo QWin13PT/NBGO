@@ -489,7 +489,7 @@ int main(int argc, char** argv)
                 g_dev->CreateShaderResourceView(t, nullptr, &r3Srv[i]);
             }
             float foamAmt = getenv("EMU_R3_FOAM_AMT") ? (float)atof(getenv("EMU_R3_FOAM_AMT")) : 0.8f;
-            float rc[84] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
+            float rc[88] = { 0.5f, 9.81f, 0.08f, 0.0f,  1.6f, 0.004f, 0, 1,  0.30f, 3.0f, 4.0f, 1.0f,  0.8f, 4.0f, 3600.0f, 0,
                 1.0f, getenv("EMU_R3_CHOP") ? (float)atof(getenv("EMU_R3_CHOP")) : 0.12f,
                 getenv("EMU_R3_DEBUG") ? (float)atof(getenv("EMU_R3_DEBUG")) : 0.0f, tessTime,
                 0, 1.0f / 60.0f, getenv("EMU_R3_DISP") ? (float)atof(getenv("EMU_R3_DISP")) : 1.0f, 1.0f,   // r5.z displacement scale: 0 must equal Fox
@@ -525,6 +525,12 @@ int main(int argc, char** argv)
                 // EMU_R3_R16=debug,realsky,occlusion: the reflection chain's settings (river3_surface_ps.hlsl with MGSVCS_R3_CHAIN=1)
                 sscanf_s(getenv("EMU_R3_R16"), "%f,%f,%f", &rc[64], &rc[65], &rc[66]);
                 printf("EMU_R3_R16: chain debug %.0f, real sky %.2f, occlusion %.0f\n", rc[64], rc[65], rc[66]);
+            }
+            if (getenv("EMU_R3_R21"))
+            {
+                // EMU_R3_R21=rate,slope: rain rings drawn per pixel (amendment 37): drops per m^2 per second, ring slope
+                sscanf_s(getenv("EMU_R3_R21"), "%f,%f", &rc[84], &rc[85]);
+                printf("EMU_R3_R21: rain rings %.1f / m^2 / s, slope %.2f\n", rc[84], rc[85]);
             }
             if (getenv("EMU_R3_R17"))
             {
