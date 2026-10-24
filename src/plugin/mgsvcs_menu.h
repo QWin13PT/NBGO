@@ -2190,23 +2190,6 @@ static void menu_draw_ui(void)
                                 }
                                 menu_help("The sun shadow on the river is filtered like the ground beside it. Off = Fox's single-tap shadow.");
                             }
-                            if (!g_river3Look)
-                            {
-                                bool rl = g_river3RegionLook != 0;
-                                if (ImGui::Checkbox("Region look: each map's own water (Fox's look)##water", &rl))
-                                {
-                                    g_river3RegionLook = rl ? 1 : 0;
-                                }
-                                menu_help("The bed seen through the water's depth with each map's water, on Fox's look (our look always "
-                                    "does this).");
-                                bool rc = g_river3Chain != 0;
-                                if (ImGui::Checkbox("Reflection chain: the real sky, blocked rays (Fox's look)##water", &rc))
-                                {
-                                    g_river3Chain = rc ? 1 : 0;
-                                }
-                                menu_help("Fox's look reflecting through the chain shared with the sea (screen, voxel world, real sky); "
-                                    "our look always does. The first time: ~2 s pause (two shaders compile).");
-                            }
                             ImGui::TreePop();
                         }
                     }
@@ -2228,15 +2211,6 @@ static void menu_draw_ui(void)
                             ImGui::SliderFloat("Africa water: amount##water", &g_river3RegionStrength[2], 0.0f, 2.0f, "%.2f");
                             ImGui::Text("This map: %s", g_river3Region == 1 ? "Afghanistan" : (g_river3Region == 2 ? "Africa" : "not known yet"));
                         }
-                        if (g_river3Chain && !g_river3Look)
-                        {
-                            ImGui::SliderFloat("Real sky in the reflection##water", &g_river3RealSky, 0.0f, 1.0f, "%.2f");
-                            bool ro = g_river3ReflOcclusion != 0;
-                            if (ImGui::Checkbox("Blocked rays mirror the underside##water", &ro))
-                            {
-                                g_river3ReflOcclusion = ro ? 1 : 0;
-                            }
-                        }
                         ImGui::SliderFloat("Fine ripples: how strongly legs make them##water", &g_river3FineSource, 0.0f, 4.0f, "%.2f");
                         ImGui::SliderFloat("Wake from bodies in the water##water", &g_river3WaveSource, 0.0f, 0.6f, "%.2f");
                         ImGui::SliderFloat("Wave damping##water", &g_river3WaveDamp, 0.3f, 4.0f, "%.2f");
@@ -2246,22 +2220,10 @@ static void menu_draw_ui(void)
                         ImGui::SliderFloat("Dead water behind rocks##water", &g_river3Wake, 0.0f, 1.0f, "%.2f");
                         ImGui::SliderFloat("Bank friction##water", &g_river3Bank, 0.0f, 1.0f, "%.2f");
                         ImGui::SliderFloat("Flow speed x##water", &g_river3Speed, 0.0f, 4.0f, "%.2f");
-                        ImGui::SliderFloat("Spray at rocks and legs##water", &g_river3Spray, 0.0f, 3.0f, "%.2f");
-                        bool sfl = g_river3SprayFoxLook != 0;
-                        if (ImGui::Checkbox("Spray drawn with Fox's own liquid look##water", &sfl))
-                        {
-                            g_river3SprayFoxLook = sfl ? 1 : 0;
-                        }
-                        bool hfs = g_river3HideFoxSpray != 0;
-                        if (ImGui::Checkbox("Hide Fox's spray (painted at a few rocks; also its waterfall mist)##water", &hfs))
-                        {
-                            g_river3HideFoxSpray = hfs ? 1 : 0;
-                        }
                         ImGui::SliderInt("Solver iterations per frame##water", &g_river3Iter, 1, 32);
                         ImGui::SliderFloat("Flow smoothing (s)##water", &g_river3Smooth, 0.1f, 5.0f, "%.1f");
                         ImGui::SliderFloat("Speed limit (m/s)##water", &g_river3Cap, 0.5f, 10.0f, "%.1f");
                         ImGui::Combo("Flow follows Fox's normal map##water", &g_river3Layer, "First layer\0Second layer\0Mean of both\0");
-                        ImGui::SliderFloat("Vertex displacement (experimental)##water", &g_river3Disp, 0.0f, 3.0f, "%.2f");
                         ImGui::TreePop();
                     }
                 }
@@ -2450,23 +2412,6 @@ static void menu_draw_ui(void)
                     "of the world above (Snell's window) with the surface mirroring the water around it. Photo mode only (new, off).");
             }
 
-            // ---------------------------------------------------------------- ray-traced reflections from the water (NOW TESTING)
-            {
-                bool rr = g_waterRtRefl != 0;
-                if (ImGui::Checkbox("NOW TESTING: the water takes part in RT stage R1 (ray-traced reflections)##water", &rr))
-                {
-                    g_waterRtRefl = rr ? 1 : 0;
-                }
-                menu_help("The sea and the rivers send their own reflection rays through the ray pass: what the screen cannot show - "
-                    "the far bank behind the camera, a cliff off screen, the open sky - comes from the rays, after the screen-space "
-                    "reflection. On by itself whenever Lighting > RT STAGE R1 'Ray-traced reflections' is on (it needs Global "
-                    "illumination: RAY TRACED); untick to keep the water on screen space only. Limits: what is reflected shows its "
-                    "diffuse light only (no highlights in it), surfaces never seen give no answer (the old reflection stays there), "
-                    "the answer is about 2 frames old.");
-                ImGui::Text("Water rays: %s", water_rt_on() ? (g_rtLive ? "on (with R1)" : "waiting (needs Global illumination: RAY "
-                    "TRACED)") : (g_waterRtRefl ? "off (R1 is off)" : "off (unticked)"));
-            }
-
             // ---------------------------------------------------------------- debug views
             if (ImGui::TreeNodeEx("Debug views##water", 0))
             {
@@ -2478,10 +2423,73 @@ static void menu_draw_ui(void)
                 ImGui::TreePop();
             }
 
-            // ---------------------------------------------------------------- archived
-            if (ImGui::TreeNodeEx("Archived (off, kept for reference)##water", 0))
+            // ---------------------------------------------------------------- archived (hidden unless asked for)
+            // Menu cleanup 2026-10-24 (human: "a lot of older stuff that we no longer need there, it only complicates things"): what was
+            // superseded or switched off after testing is drawn only while this tick is on (off at every launch). Code and INI keys stay
+            // (feedback "keep old work").
+            static bool s_waterShowArchived = false;
+            ImGui::Separator();
+            ImGui::Checkbox("Show archived water settings##water", &s_waterShowArchived);
+            menu_help("Older water experiments and rows that no longer apply (the v1 / v2 rivers, standing waves, river spray, the "
+                "ray-traced water rays, Fox's-look extras). Kept so they can be compared; hidden so they do not crowd the menu.");
+            if (s_waterShowArchived)
             {
                 ImGui::TextWrapped("Superseded or switched off after testing. Kept so they can be compared; leave them off.");
+                ImGui::SeparatorText("Moved here 2026-10-24 (menu cleanup)");
+                if (!g_river3Look)
+                {
+                    bool rl = g_river3RegionLook != 0;
+                    if (ImGui::Checkbox("Region look: each map's own water (Fox's look)##water", &rl))
+                    {
+                        g_river3RegionLook = rl ? 1 : 0;
+                    }
+                    menu_help("The bed seen through the water's depth with each map's water, on Fox's look (our look always "
+                        "does this).");
+                    bool rc = g_river3Chain != 0;
+                    if (ImGui::Checkbox("Reflection chain: the real sky, blocked rays (Fox's look)##water", &rc))
+                    {
+                        g_river3Chain = rc ? 1 : 0;
+                    }
+                    menu_help("Fox's look reflecting through the chain shared with the sea (screen, voxel world, real sky); "
+                        "our look always does. The first time: ~2 s pause (two shaders compile).");
+                }
+                if (g_river3Chain && !g_river3Look)
+                {
+                    ImGui::SliderFloat("Real sky in the reflection##water", &g_river3RealSky, 0.0f, 1.0f, "%.2f");
+                    bool ro = g_river3ReflOcclusion != 0;
+                    if (ImGui::Checkbox("Blocked rays mirror the underside##water", &ro))
+                    {
+                        g_river3ReflOcclusion = ro ? 1 : 0;
+                    }
+                }
+                ImGui::SliderFloat("Spray at rocks and legs##water", &g_river3Spray, 0.0f, 3.0f, "%.2f");
+                bool sfl = g_river3SprayFoxLook != 0;
+                if (ImGui::Checkbox("Spray drawn with Fox's own liquid look##water", &sfl))
+                {
+                    g_river3SprayFoxLook = sfl ? 1 : 0;
+                }
+                bool hfs = g_river3HideFoxSpray != 0;
+                if (ImGui::Checkbox("Hide Fox's spray (painted at a few rocks; also its waterfall mist)##water", &hfs))
+                {
+                    g_river3HideFoxSpray = hfs ? 1 : 0;
+                }
+                ImGui::SliderFloat("Vertex displacement (experimental)##water", &g_river3Disp, 0.0f, 3.0f, "%.2f");
+                ImGui::TextWrapped("Ray-traced lighting was archived on 2026-10-23 (ADR-0060): the row below does nothing until it comes back.");
+                {
+                    bool rr = g_waterRtRefl != 0;
+                    if (ImGui::Checkbox("The water takes part in RT stage R1 (ray-traced reflections)##water", &rr))
+                    {
+                        g_waterRtRefl = rr ? 1 : 0;
+                    }
+                    menu_help("The sea and the rivers send their own reflection rays through the ray pass: what the screen cannot show - "
+                        "the far bank behind the camera, a cliff off screen, the open sky - comes from the rays, after the screen-space "
+                        "reflection. On by itself whenever Lighting > RT STAGE R1 'Ray-traced reflections' is on (it needs Global "
+                        "illumination: RAY TRACED); untick to keep the water on screen space only. Limits: what is reflected shows its "
+                        "diffuse light only (no highlights in it), surfaces never seen give no answer (the old reflection stays there), "
+                        "the answer is about 2 frames old.");
+                    ImGui::Text("Water rays: %s", water_rt_on() ? (g_rtLive ? "on (with R1)" : "waiting (needs Global illumination: RAY "
+                        "TRACED)") : (g_waterRtRefl ? "off (R1 is off)" : "off (unticked)"));
+                }
                 ImGui::SeparatorText("River layers you preferred without");
                 ImGui::SliderFloat("Standing waves at rocks##water", &g_river3Standing, 0.0f, 6.0f, "%.2f");
                 ImGui::SliderFloat("Ripples stretched along fast water##water", &g_river3FlowStretch, 0.0f, 3.0f, "%.2f");
@@ -2537,7 +2545,6 @@ static void menu_draw_ui(void)
                     ImGui::SliderFloat("v1b standing waves##water", &g_waterSweWaves, 0.0f, 3.0f, "%.2f");
                     ImGui::SliderFloat("v1b simulated white water##water", &g_waterSweFoam, 0.0f, 3.0f, "%.2f");
                 }
-                ImGui::TreePop();
             }
         }
         else
