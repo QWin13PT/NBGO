@@ -90,6 +90,12 @@ Texture2D<float4> g_r3SkyRows : register(t28); // its mean per elevation row
 // ADR-0037 amendment 10, back after the 9 October restore (amendment 17); switch [water] river3_soft_shadow (the plugin binds b9 or not).
 #define WSHADOW_TEX g_fxShadow
 #include "water_shadow.hlsli"
+// ADR-0056 V1 (2026-10-22): the one sun-visibility answer, so the water lies in the same terrain shadow as its banks (Fox's shadow
+// map holds no terrain); bound round every river draw by mgsvcs_river.h (sunvis_bind_at, zeros = off). b11: free here (b6 / b7
+// river_terrain.hlsli, b8 cRiverSim, b9 the sun copy, b10 the water rays, b12 cMgsvcsWater)
+#define SUNVIS_CB b11
+#define SUNVIS_TEX t31
+#include "sunvis.hlsli"
 #endif
 #ifndef MGSVCS_R3_SHADOW_DEBUG
 #define MGSVCS_R3_SHADOW_DEBUG 0   // 1 = the sun shadow term as grey (emulator shadow runs)
@@ -563,6 +569,15 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
 #endif
     float correction = saturate(1.0 - shadowRate + (viewZ - 30.0) / 40.0);
     float shadow = correction + shadowTerm * (1.0 - correction);
+    // ADR-0056 V1: the terrain's own shadow, after Fox's distance correction (that fades its map's shadows, not the terrain's);
+    // the raw term too, so our look's sun glint and the foam's sparks stay out of a hill's shade
+#if MGSVCS_RIVER_V3
+    const float terrainVis = TerrainSunVis(i.world, length(i.world - FoxEye()));
+#else
+    const float terrainVis = 1.0;   // the exact port of Fox's shader (port check): no terrain shadow, sunvis.hlsli not included
+#endif
+    shadow *= terrainVis;
+    shadowTerm *= terrainVis;
 
     // ---- scene depth (two layers) and the transparency depth blend
     float2 suvRaw = (pixel + 0.496094) * g_renderBuffer.zw;

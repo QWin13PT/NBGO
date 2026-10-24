@@ -1873,6 +1873,11 @@ static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* 
     g_origPSSet(ctx, look ? g_river3LookPs[model ? 1 : 0] :
         (chain ? g_river3ChainPs[model ? 1 : 0] : (model ? g_river3ModelPs : g_river3SurfacePs)), NULL, 0);
     ctx->PSSetShaderResources(16, 7, srv);
+    // ADR-0056 V1 (2026-10-22): the one sun-visibility answer at b11 / t31, so the water lies in the same terrain shadow as its
+    // banks (river3_surface_ps.hlsl; every variant reads it, zeros = off)
+    ID3D11Buffer* svOldCb = NULL;
+    ID3D11ShaderResourceView* svOldSrv = NULL;
+    sunvis_bind_at(ctx, 11, 31, &svOldCb, &svOldSrv);
     // water rays (amendment 35): the chain variants read the ray results (t29, t30, b10) and leave their surface for the next ray
     // pass (u6; this draw is the main view)
     WaterRtBind rtb = {};
@@ -1947,6 +1952,7 @@ static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* 
         water_rt_unbind(ctx, &rtb);
     }
     ctx->PSSetConstantBuffers(8, 1, &oCb8);
+    sunvis_unbind_at(ctx, 11, 31, &svOldCb, &svOldSrv);
     if (chain)
     {
         ctx->PSSetShaderResources(27, 2, oSky);

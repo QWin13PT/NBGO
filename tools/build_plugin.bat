@@ -117,6 +117,8 @@ copy /Y "%ROOT%\src\shaders\custom\rt_so_gs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" 
 copy /Y "%ROOT%\src\shaders\custom\rt_rad_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 REM RT stage R1 (ray-traced reflections): the resolve (compiled in game) and the include rt_vis_cs.hlsl shares with the offline test
 copy /Y "%ROOT%\src\shaders\custom\rt_refl_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+REM ADR-0056 T1 terrain sun visibility (mgsvcs_sunvis.h): heights + shadow tops (compiled in game)
+copy /Y "%ROOT%\src\shaders\custom\sunvis_terrain_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\rt_refl.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\atmo_sky_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\atmo_view.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
@@ -164,6 +166,8 @@ copy /Y "%ROOT%\src\shaders\custom\ssilvb_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\"
 copy /Y "%ROOT%\src\shaders\custom\ssilvb_blur_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\water_common.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\water_shadow.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
+REM ADR-0056: the one sun-visibility lookup every consumer includes (sun_light_ps.hlsl, river3_surface_ps.hlsl)
+copy /Y "%ROOT%\src\shaders\common\sunvis.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\water_reflect.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\water_ocean.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\water_river.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul

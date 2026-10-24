@@ -67,6 +67,12 @@ static void rt_after_execute(ID3D11DeviceContext* ctx);
 static void atmo_update(void);
 static void probe_update(void);   // mgsvcs_probe.h ([probe] enable)
 static void atmo_readback(ID3D11DeviceContext* ctx);
+static void sunvis_tick(ID3D11DeviceContext* ctx);     // ADR-0056 T1 (mgsvcs_sunvis.h): terrain sun visibility, once a frame
+static void sunvis_bind(ID3D11DeviceContext* ctx);     // ... b10 / t17 round our sun draws
+static void sunvis_unbind(ID3D11DeviceContext* ctx);
+static int sunvis_terrain_live(void);
+static void sunvis_bind_at(ID3D11DeviceContext* ctx, UINT cbSlot, UINT srvSlot, ID3D11Buffer** oldCb, ID3D11ShaderResourceView** oldSrv);
+static void sunvis_unbind_at(ID3D11DeviceContext* ctx, UINT cbSlot, UINT srvSlot, ID3D11Buffer** oldCb, ID3D11ShaderResourceView** oldSrv);
 static void atmo_after_blit(ID3D11DeviceContext* ctx);
 static void skydome_classify(ID3D11Device* device, const void* bytes, SIZE_T size, void* ps);
 static ID3D11PixelShader* skydome_bind(ID3D11DeviceContext* ctx, ID3D11PixelShader* shader);
@@ -5334,6 +5340,7 @@ static void STDMETHODCALLTYPE HookExecuteCommandList(ID3D11DeviceContext* self, 
     {
         atmo_update();   // ADR-0030 extended: the game's weather -> the atmosphere state (20 times a second)
         atmo_readback(self);
+        sunvis_tick(self);   // ADR-0056 T1: one terrain sun visibility job (bake or a quarter level of shadow tops)
         tone_source_log();   // [tonemap] source_log: Fox's tonemap slots, read only, every 2 s
         probe_update();      // [probe] enable: read-only log lines of the Ghidra recon (mgsvcs_probe.h)
     }
@@ -7062,6 +7069,7 @@ static int sun_bind(ID3D11DeviceContext* ctx, ID3D11PixelShader* ours)
     ctx->PSSetConstantBuffers(12, 1, &cb);
     cb->Release();
     rt_sun_bind(ctx);   // ADR-0042: ray-traced sun shadow inputs (b13, t13, t14)
+    sunvis_bind(ctx);   // ADR-0056 T1: terrain sun visibility (b10, t17)
     g_origPSSet(ctx, ours, NULL, 0);
     return 1;
 }
@@ -7456,6 +7464,7 @@ static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
                     g_origPSSet(ctx, fox, NULL, 0);
                     ctx->PSSetConstantBuffers(12, 1, &old12);
                     rt_sun_unbind(ctx);
+                    sunvis_unbind(ctx);
                     cs_release((IUnknown**)&old12);
                     return 1;
                 }
@@ -7570,6 +7579,7 @@ static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
             {
                 ctx->PSSetConstantBuffers(12, 1, &old12);
                 rt_sun_unbind(ctx);
+                sunvis_unbind(ctx);
             }
             cs_release((IUnknown**)&old12);
         }
@@ -9776,6 +9786,7 @@ static const int g_waterAtmoTransReg = (g_waterAtmoTransFn = water_atmo_trans_sr
 #include "mgsvcs_clouds.h"  // atmosphere stage 5: volumetric clouds at Fox's sky draw
 #include "mgsvcs_backdrop.h"   // Lighting v1: Fox's far mountain backdrop takes the land's eye adaptation
 #include "mgsvcs_cloudlight.h"   // ADR-0044 B2: the volumetric clouds in the lighting (cloud shadow map for the sun pass)
+#include "mgsvcs_sunvis.h"   // ADR-0056 T1: terrain sun visibility at every distance (uses the river terrain capture, g_atmoFox)
 #include "mgsvcs_film.h"   // ADR-0047 film print ("80s movie filter") at Fox's grade
 // photo mode filter "80s MOVIE" switches the film print (mgsvcs_photo.h forward-declares these)
 // Photo mode's filter choice (mgsvcs_photo.h) = the Image page's filters (ADR-0047)

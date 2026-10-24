@@ -76,6 +76,13 @@ static int g_rtSun = 0;                 // ray-traced sun / moon shadows (static
 static int g_rtSunFar = 1;              // RT stage R2a: ray-traced sun shadows only past the cascades ([lighting] rt_sun_far)
 static float g_rtSunFarStart = 50.0f;   // ... sun rays traced from this distance (m; Fox's maps fade out from ~55 m ahead)
 static float g_rtSunFarLeaf = 0.5f;     // ... leaf cards stop this share of them, steady samples (1 = solid; [lighting] rt_sun_far_leaf)
+// ADR-0056 T1 (mgsvcs_sunvis.h): terrain sun visibility at every distance, world-anchored and cached
+static int g_svtTerrain = 1;             // [lighting] sunvis_terrain
+static float g_svtSoft = 1.0f;           // [lighting] sunvis_softness: penumbra = the sun disc (0.53 deg) x this
+static float g_svtBias = 0.2f;           // [lighting] sunvis_bias: metres a point may sit below the shadow top and stay lit
+static float g_svtBiasPerM = 0.002f;     // [lighting] sunvis_bias_per_m: ... more per metre of view distance (Fox's far terrain LOD)
+static int g_svtOk = 0;                  // its resources and shaders exist (menu)
+static volatile LONG g_svtBuilds = 0;    // levels of shadow tops swapped in (menu)
 static int g_rtSunRays = 4;             // sun rays per half-res pixel
 static float g_rtSunCone = 0.01f;       // half angle of the sun cone (radians): larger = softer edges
 static int g_rtViewSun = 0;             // test view: 0 sky visibility, 1 sun visibility, 2 ambient factor (Fox -> ours)
@@ -640,6 +647,25 @@ static int lm_parse_key(const char* section, const char* line, const char* eq)
         g_rtSunFarStart = (float)atof(eq + 1);
         g_rtSunFarStart = g_rtSunFarStart < 0.0f ? 0.0f : (g_rtSunFarStart > 500.0f ? 500.0f : g_rtSunFarStart);
     }
+    else if (strstr(line, "sunvis_terrain"))
+    {
+        g_svtTerrain = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "sunvis_softness"))
+    {
+        const float v = (float)atof(eq + 1);
+        g_svtSoft = v < 0.1f ? 0.1f : (v > 10.0f ? 10.0f : v);
+    }
+    else if (strstr(line, "sunvis_bias_per_m"))   // before sunvis_bias (its prefix)
+    {
+        const float v = (float)atof(eq + 1);
+        g_svtBiasPerM = v < 0.0f ? 0.0f : (v > 0.05f ? 0.05f : v);
+    }
+    else if (strstr(line, "sunvis_bias"))
+    {
+        const float v = (float)atof(eq + 1);
+        g_svtBias = v < 0.0f ? 0.0f : (v > 5.0f ? 5.0f : v);
+    }
     else if (strstr(line, "rt_sun_far_leaf"))   // before rt_sun_far (its prefix)
     {
         float v = (float)atof(eq + 1);
@@ -719,6 +745,7 @@ static void lm_safe_defaults(void)
     g_rtSun = 0;
     g_rtSunFar = 0;
     g_rtSunFarLeaf = 1.0f;
+    g_svtTerrain = 0;
     g_rtBounce = 0;
     g_rtRefl = 0;
     g_rtLamp = 0;

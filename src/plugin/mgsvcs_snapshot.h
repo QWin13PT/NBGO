@@ -109,6 +109,7 @@ static const char* snap_fmt_name(DXGI_FORMAT f)
     case DXGI_FORMAT_R16G16B16A16_FLOAT: return "R16G16B16A16_FLOAT";
     case DXGI_FORMAT_R32G32B32A32_TYPELESS: return "R32G32B32A32_TYPELESS";
     case DXGI_FORMAT_R32G32B32A32_FLOAT: return "R32G32B32A32_FLOAT";
+    case DXGI_FORMAT_R32G32_FLOAT: return "R32G32_FLOAT";   // ADR-0056 T1 tops (SUNVISTEX)
     case DXGI_FORMAT_R16G16_TYPELESS: return "R16G16_TYPELESS";
     case DXGI_FORMAT_R16G16_FLOAT: return "R16G16_FLOAT";
     case DXGI_FORMAT_R16_FLOAT: return "R16_FLOAT";
@@ -144,6 +145,7 @@ static UINT snap_fmt_bytes(DXGI_FORMAT f)
     case DXGI_FORMAT_R32G32B32A32_FLOAT: return 16;
     case DXGI_FORMAT_R16G16B16A16_TYPELESS:
     case DXGI_FORMAT_R16G16B16A16_FLOAT:
+    case DXGI_FORMAT_R32G32_FLOAT:
     case DXGI_FORMAT_R32G8X24_TYPELESS:
     case DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS:
     case DXGI_FORMAT_D32_FLOAT_S8X24_UINT: return 8;
@@ -902,6 +904,23 @@ static void snap_combine(ID3D11DeviceContext* ctx)
         snap_copy_srv(ctx, fr, e, 14, "g_gi");
         snap_copy_srv(ctx, fr, e, 15, "g_sunDiffuse");
         snap_copy_srv(ctx, fr, e, 16, "g_csDarkness");
+        // ADR-0056 T1: the terrain sun visibility tops in use (mgsvcs_sunvis.h): levels stacked, 512 x 1536 (top, width)
+        {
+            char sl[600];
+            ID3D11Texture2D* svt = sunvis_snap_prepare(ctx, sl, sizeof(sl));
+            if (svt != NULL)
+            {
+                const UINT sid = snap_copy_tex(ctx, fr, svt, 1);
+                if (sid != 0)
+                {
+                    char tl[64];
+                    _snprintf_s(tl, sizeof(tl), _TRUNCATE, "SUNVISTEX tex_%u.bin 512 1536 R32G32_FLOAT\n", sid);
+                    fr->text += tl;
+                    fr->text += sl;
+                    fr->text += "\n";
+                }
+            }
+        }
         g_snapFrame = NULL;
         ReleaseSRWLockExclusive(&g_snapLock);
         g_snapPending = fr;   // read back after a later ExecuteCommandList on the immediate context

@@ -878,6 +878,33 @@ static void menu_draw_ui(void)
 
     // Lighting v1, frozen 2026-10-21 (ADR-0044 amendment): every switch here as ticked is the frozen look (code defaults = INI).
     // The next step's switches under test go in a new NOW TESTING block above this one; everything else stays collapsed.
+    if (ImGui::CollapsingHeader("NOW TESTING (after the Lighting v1 freeze): the recommended state ticked",
+            ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        bool svt = g_svtTerrain != 0;
+        if (ImGui::Checkbox("Terrain shadows at every distance (ADR-0056 T1)##svt", &svt))
+        {
+            g_svtTerrain = svt ? 1 : 0;
+        }
+        ImGui::SliderFloat("Terrain shadow softness (1 = the real sun)##svt", &g_svtSoft, 0.25f, 4.0f, "%.2f");
+        menu_help("NOW TESTING 2026-10-22 (ADR-0056, human: terrain shadows seen from afar \"flicker\", appear and vanish when "
+            "aiming or zooming). The game's own shadow map holds no terrain, so no hill ever shaded the land inside its range, "
+            "and past it only the per-frame rays did, which moved with the view. On: the terrain shades by itself at every "
+            "distance from a world-anchored map round the camera (2 m detail within 0.5 km, 8 m within 2 km, 16 m within 4 km), "
+            "rebuilt in the background as the sun moves: the same shadows from any view, zoom or aim, on the ground and on "
+            "everything standing in them. The far sun rays then leave terrain to it. Needs the water on (it reads the game's "
+            "terrain through the river code); off by itself where no terrain is drawn (Mother Base), rebuilt after a load, and "
+            "off for the moment it takes to rebuild when the light jumps (the moon taking over, the photo-mode time slider). "
+            "Off: as before.");
+        static const char* const kSvtState[5] = { "waiting for the sun pass", "no terrain here (or the water is off)",
+            "building", "in the light", "the light moved: rebuilding" };
+        const LONG svtSt = g_svtState;
+        ImGui::TextDisabled("Terrain shadows: %s, %ld level builds, %ld height bakes, %ld resets", !g_svtOk ? (g_svtTerrain ?
+            "starting (or see the log)" : "off") : (!g_svtTerrain ? "off" : (sunvis_terrain_live() ? "in the light" :
+            kSvtState[svtSt >= 0 && svtSt < 5 ? (svtSt == 3 ? 0 : svtSt) : 0])), (long)g_svtBuilds, (long)g_svtBakes,
+            (long)g_svtResets);
+    }
+
     if (ImGui::CollapsingHeader("LIGHTING V1 (frozen 2026-10-21): every switch as ticked here is the frozen look",
             ImGuiTreeNodeFlags_DefaultOpen))
     {

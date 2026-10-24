@@ -83,6 +83,8 @@ Texture2D<float4> g_rtPos : register(t14);   // ray pass: world - E of each half
 Texture2D g_SkyReflectTexture : register(t15);
 Texture2D<float> g_cloudShadow : register(t16);   // ADR-0044 B2 (atmo_cloudshadow_cs.hlsl): transmittance toward the sun
 
+// ADR-0056 T1: terrain sun visibility at every distance (the shared lookup; b10 / t17 bound round our sun draws)
+#include "sunvis.hlsli"
 // Fox's cascade pick for a view-space position (shadow_pos = cascade 0 clip position). Returns the cascade
 // level (0..3) in .x, the cascade-local clip xy in .yz and the comparison depth in .w. Instruction for
 // instruction from the disassembly (CalcCascadeShadowUVWithCascadeBlend).
@@ -340,6 +342,15 @@ Output main(float4 position : SV_Position, float4 clipPos : TEXCOORD0, float4 sa
     cs = cs * cs * (3.0 - 2.0 * cs);
     float cloudMask = saturate(g_obj[12].w * cs);
 #endif
+    // ADR-0056 T1: the terrain's own shadow at every distance (Fox's maps hold no terrain, so nothing is counted twice; the far
+    // sun rays skip terrain casters while this is on). Before the clouds and the specular share, so both follow it
+    if (g_svP.x > 0.5)
+    {
+        float3 svPw = float3(dot(g_scene[8].xyz, viewPos), dot(g_scene[9].xyz, viewPos), dot(g_scene[10].xyz, viewPos)) +
+            float3(g_scene[8].w, g_scene[9].w, g_scene[10].w);
+        const float tv = TerrainSunVis(svPw, length(viewPos));
+        outShadow *= lerp(tv, 1.0, saturate(g_sunP3.x));   // the weather fades it as the rest
+    }
     float3 dbgCloud = float3(-1.0, -1.0, -1.0);   // g_sunP3.w = 2 (developer debug): the lookup's u, v and the mask
     if (g_sunP3.w > 0.5)
     {
