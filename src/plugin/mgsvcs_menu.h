@@ -2042,6 +2042,27 @@ static void menu_draw_ui(void)
         // (what you use), then the sea, caustics and the debug views; everything superseded or switched off is under Archived at the
         // bottom (kept, off by default: feedback "keep old work"). Every control of before is still here.
         menu_reset_button("water");
+        {
+            // the in-game cost test of the river surface (ADR-0037 amendment 39)
+            if (g_r3CostPhase >= 0)
+            {
+                ImGui::Text("Measuring the river: %s (%d of %d) - stand still", kR3CostNames[g_r3CostPhase], g_r3CostPhase + 1, kR3CostPhases);
+            }
+            else if (ImGui::Button("Measure the river's cost (~20 s, stand still at a river)##water"))
+            {
+                river3_cost_start();
+            }
+            menu_help("Times the river surface for 2.5 s with each costly part switched off in turn (voxel reflections, the blocked-ray "
+                "test, the screen-space march, the soft sun shadow, fine ripples, foam rafts and mud), then puts everything back. Close the "
+                "menu and keep the camera still while it runs; the table is written to the log and shown here.");
+            if (g_r3CostDone)
+            {
+                for (int k = 0; k < kR3CostPhases; ++k)
+                {
+                    ImGui::Text("  %-42s %.2f ms", kR3CostNames[k], g_r3CostMs[k]);
+                }
+            }
+        }
         menu_about("Rivers: river v3 (flow round rocks, ripples, foam, wakes) with our own look on Fox's meshes; the sea: FFT waves, "
             "reflections, foam and glitter. F2 = ours / Fox.", "Water that reacts to the current, the weather and you.");
         if (water_armed())

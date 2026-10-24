@@ -43,6 +43,11 @@
 #ifndef MGSVCS_R3_LOOK
 #define MGSVCS_R3_LOOK 0
 #endif
+#ifndef MGSVCS_R3_COST
+#define MGSVCS_R3_COST 0   // cost study (frame emulator only, 0 = nothing changes): each bit compiles one part out - 1 SSR march,
+                           // 2 reflection occlusion, 4 the whole reflection chain, 8 fine ripples, 16 the in-water shadow taps,
+                           // 64 foam lace + rafts, 128 the soft sun shadow (Fox's one tap), 256 the sky map
+#endif
 #if MGSVCS_R3_LOOK && !MGSVCS_R3_CHAIN
 #error "MGSVCS_R3_LOOK needs MGSVCS_R3_CHAIN"
 #endif
@@ -504,7 +509,7 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
     }
     float2 ripTilt = 0.0;   // fine ripples: tilt drawn (also bends the refraction below) and light of their curvature
     float ripLight = 0.0;
-    if (r11.x > 0.0 && waterFrac > 0.0)
+    if (r11.x > 0.0 && waterFrac > 0.0 && !(MGSVCS_R3_COST & 8))
     {
         // fine ripples round the legs, the rings when wading, splash drops, raindrops, bullets, the V of small waves behind a leg in
         // a current, on the ripples' two grids (river_ripple_common.hlsli, amendment 29): NEAR (2 cm) round Snake where it reaches,
@@ -630,7 +635,11 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
     // ---- sun shadow with Fox's distance correction
 #if MGSVCS_RIVER_V3
     // filtered like the ground beside it (water_shadow.hlsli: soft / Fox's 4 taps / Fox's one tap when no settings are bound)
+#if MGSVCS_R3_COST & 128
+    float shadowTerm = WFoxSunShadow(g_fxShadow, i.shadow.xyz, viewZ);
+#else
     float shadowTerm = WSunShadowSoft(i.shadow.xyz, viewZ, pixel);
+#endif
 #if MGSVCS_R3_SHADOW_DEBUG
     return float4(shadowTerm, shadowTerm, shadowTerm, 1.0);
 #endif
@@ -825,7 +834,7 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
         // surface (amendment 37).
         float shVol = 0.0;
         [loop]
-        for (int k = 0; k < 4; ++k)
+        for (int k = 0; k < ((MGSVCS_R3_COST & 16) ? 0 : 4); ++k)
         {
             shVol += WFoxSunShadow(g_fxShadow, WShadowPosOfWorld(lerp(i.world, bedR, (float(k) + 0.5) * 0.25)), viewZ);
         }
@@ -843,13 +852,24 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
         Rr = normalize(float3(Rr.x, max(Rr.y, 0.02), Rr.z));   // a ripple facing away must not mirror the water itself
         WRtWaterWrite(pixel, i.world, Rr, E);   // this water surface for the next ray pass (amendment 35; only with water rays on)
         float seen;
+#if MGSVCS_R3_COST & 256
+        float3 skyPic = cube;
+        seen = 0.0;
+#else
         float3 skyPic = WSkyPanoOver(g_r3SkyPano, g_r3SkyRows, Rr, cube, W_REFL_DISPLAY, 0.0, seen);
+#endif
         WReflIn ri;
         ri.wp = i.world;
         ri.R = Rr;
         ri.space = W_REFL_DISPLAY;
         ri.tm = 0.0;
-        ri.ssrOn = viewZ < 150.0;
+        // Where the water mirrors almost nothing (looking down at it: Fresnel under ~2.5 % on the smooth surface, so the choice does
+        // not flicker with the ripples) the reflection is the sky: the screen march and the blocked-ray test, almost half the
+        // river's cost, are skipped; the march's answer fades in up to 4 % (no edge). Human 2026-10-24: "the river surface costs
+        // ~8 ms, can we optimize it?" (amendment 39)
+        float Fg = kR3F0 + (1.0 - kR3F0) * FxPow5(saturate(dot(V, Ng)));
+        ri.ssrOn = viewZ < 150.0 && Fg > 0.025 && r21.z < 0.5 && !(MGSVCS_R3_COST & 1);   // r21.z: the in-game cost test
+        ri.ssrScale = smoothstep(0.025, 0.04, Fg);
         ri.texScale = texScale;
         ri.jitter = 0.5 + 0.35 * (WIgn(pixel) - 0.5);
         ri.ssrSteps = 24;
@@ -861,14 +881,20 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
         ri.sky = skyPic;
         ri.skyShare = 1.0;            // nothing of Fox's reflection is kept here: the sky answers in full
         ri.skySeen = seen;
-        ri.occlusion = r16.z > 0.5;
+        ri.occlusion = r16.z > 0.5 && Fg > 0.025 && !(MGSVCS_R3_COST & 2);
         ri.occP = i.world;
         ri.occR = normalize(lerp(normalize(float3(E.x, abs(E.y), E.z)), Rr, 0.25));
         ri.L = L;
         ri.blocked = ambient * 0.3;
         float4 links;
         float skyVis;
+#if MGSVCS_R3_COST & 4
+        float4 rc = 0.0;
+        links = 0.0;
+        skyVis = 1.0;
+#else
         float4 rc = WaterReflect(g_fxDepth, g_fxScene, g_fxShadow, ri, links, skyVis);
+#endif
         float3 refl = rc.rgb + (1.0 - rc.a) * skyPic;
         chainDbg = WReflLinksColour(links);
 
@@ -937,13 +963,14 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
             ri.ssrSteps = 24;
             ri.ssrMax = 80.0;
             ri.ssrBlur = 0.0;
+            ri.ssrScale = 1.0;
             ri.rtOn = true;   // the water's own rays (amendment 35)
             ri.voxCone = 0.05;
             ri.voxMax = 60.0;
             ri.sky = skyPic;
             ri.skyShare = lerp(r9.y, r16.y, seen);
             ri.skySeen = seen;
-            ri.occlusion = r16.z > 0.5;
+            ri.occlusion = r16.z > 0.5 && !(MGSVCS_R3_COST & 2);
             ri.occP = i.world;
             ri.occR = normalize(lerp(normalize(float3(E.x, abs(E.y), E.z)), Rr, 0.25));   // mostly the flat mirror ray: steady
             ri.L = L;
@@ -1021,7 +1048,7 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
         }
     }
 #endif
-    if (r6.w > 0.0 && (r9.x < 0.5 || MGSVCS_RIVER_MODEL))   // the model shader has no whitewater material: always the drawn foam
+    if (r6.w > 0.0 && (r9.x < 0.5 || MGSVCS_RIVER_MODEL) && !(MGSVCS_R3_COST & 64))   // the model shader has no whitewater material: always the drawn foam
     {
         // fallback when Fox's whitewater is not used: foam lace and streaks over the water, lit like the water; foam sits right at the contact line, so only a few cm of fade
         float Fa = surf.w * winFade;
@@ -1047,7 +1074,7 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
             outC = float4(foamEnc * fa + outC.rgb * (1.0 - fa), fa + outC.a * (1.0 - fa));
         }
     }
-    if (r18.y > 0.0 && winFade > 0.0)
+    if (r18.y > 0.0 && winFade > 0.0 && !(MGSVCS_R3_COST & 64))
     {
         // the travelling foam (ADR-0037 amendment 33): bubble rafts carried by the current, over the water and the churn at the rocks;
         // lit like the lace (Fox's sun x its shadow, sky light), wrapped (foam scatters light through itself), the bubbles' pinpoints of

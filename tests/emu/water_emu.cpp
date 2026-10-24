@@ -57,6 +57,9 @@ static ID3DBlob* CompileOurs(const wchar_t* file, const char* target, const D3D_
 static ID3D11DeviceContext* g_ctx = nullptr;
 static ID3D11ShaderResourceView* g_emuWakeSrv = nullptr;   // EMU_R3_WAKE: the wake field, also fed to the caustics surface map
 static std::string g_dir;
+static double g_emuGpuMs = 0.0;     // EMU_GPU_TIME
+static UINT64 g_emuGpuPx = 0;
+static int g_emuGpuDraws = 0;
 
 static std::vector<char> ReadFile(const std::string& name)
 {
@@ -1601,10 +1604,78 @@ int main(int argc, char** argv)
         }
         ID3D11RenderTargetView* rtvs[2] = { rtv, rtv1 };
         g_ctx->OMSetRenderTargets(rt1Tex ? 2 : 1, rtvs, dsv);
-        if (dr.indexed)
-            g_ctx->DrawIndexedInstanced(dr.count, dr.inst, dr.start, dr.base, dr.startInst);
+        auto issueDraw = [&]() {
+            if (dr.indexed)
+                g_ctx->DrawIndexedInstanced(dr.count, dr.inst, dr.start, dr.base, dr.startInst);
+            else
+                g_ctx->DrawInstanced(dr.count, dr.inst, dr.start, dr.startInst);
+        };
+        // EMU_GPU_TIME=<repeats>: the swapped (our) river draws are timed on the GPU (mean of <repeats> extra draws, so the image of
+        // such a run is not the frame) and their shaded pixels counted (occlusion query): the cost study of 2026-10-24
+        static int s_timeRep = getenv("EMU_GPU_TIME") ? atoi(getenv("EMU_GPU_TIME")) : 0;
+        if (s_timeRep > 0 && swapPs && dr.ps == swapHash)
+        {
+            D3D11_QUERY_DESC od = { D3D11_QUERY_OCCLUSION, 0 };
+            D3D11_QUERY_DESC dj = { D3D11_QUERY_TIMESTAMP_DISJOINT, 0 };
+            D3D11_QUERY_DESC ts = { D3D11_QUERY_TIMESTAMP, 0 };
+            ID3D11Query* oq = nullptr;
+            ID3D11Query* dq = nullptr;
+            ID3D11Query* t0 = nullptr;
+            ID3D11Query* t1 = nullptr;
+            g_dev->CreateQuery(&od, &oq);
+            g_dev->CreateQuery(&dj, &dq);
+            g_dev->CreateQuery(&ts, &t0);
+            g_dev->CreateQuery(&ts, &t1);
+            static bool s_warm = false;
+            if (!s_warm)
+            {
+                // a laptop GPU idles at a few hundred MHz: keep it busy ~1 s first so every timed draw runs at full clock
+                s_warm = true;
+                D3D11_QUERY_DESC ev = { D3D11_QUERY_EVENT, 0 };
+                ID3D11Query* eq = nullptr;
+                g_dev->CreateQuery(&ev, &eq);
+                ULONGLONG t = GetTickCount64();
+                while (GetTickCount64() - t < 1500)
+                {
+                    for (int r = 0; r < 50; ++r)
+                        issueDraw();
+                    g_ctx->End(eq);
+                    BOOL done = FALSE;
+                    while (g_ctx->GetData(eq, &done, sizeof(done), 0) == S_FALSE) {}
+                }
+                eq->Release();
+            }
+            g_ctx->Begin(oq);
+            issueDraw();
+            g_ctx->End(oq);
+            UINT64 px = 0;
+            while (g_ctx->GetData(oq, &px, sizeof(px), 0) == S_FALSE) {}
+            g_ctx->Begin(dq);
+            g_ctx->End(t0);
+            for (int r = 0; r < s_timeRep; ++r)
+                issueDraw();
+            g_ctx->End(t1);
+            g_ctx->End(dq);
+            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dd = {};
+            while (g_ctx->GetData(dq, &dd, sizeof(dd), 0) == S_FALSE) {}
+            UINT64 a = 0, b = 0;
+            while (g_ctx->GetData(t0, &a, sizeof(a), 0) == S_FALSE) {}
+            while (g_ctx->GetData(t1, &b, sizeof(b), 0) == S_FALSE) {}
+            if (!dd.Disjoint && dd.Frequency > 0)
+            {
+                g_emuGpuMs += (double)(b - a) / (double)dd.Frequency * 1000.0 / (double)s_timeRep;
+            }
+            g_emuGpuPx += px;
+            g_emuGpuDraws += 1;
+            oq->Release();
+            dq->Release();
+            t0->Release();
+            t1->Release();
+        }
         else
-            g_ctx->DrawInstanced(dr.count, dr.inst, dr.start, dr.startInst);
+        {
+            issueDraw();
+        }
         if (r3Overlay && !swapPs && tessThis && dr.vs == "92210d1703fadd70" && dr.indexed)
         {
             // the plugin's second pass: same mesh untessellated, our pixel shader, Fox's blend / depth state
@@ -1618,6 +1689,13 @@ int main(int argc, char** argv)
             g_ctx->PSSetShaderResources(19, 1, &r3FoamSrv);
             g_ctx->DrawIndexedInstanced(dr.count, dr.inst, dr.start, dr.base, dr.startInst);
         }
+    }
+    if (g_emuGpuDraws > 0)
+    {
+        D3D11_TEXTURE2D_DESC rdsc = {};
+        rt.tex->GetDesc(&rdsc);
+        printf("EMU_GPU: %d river draws, %.3f ms (sum of their GPU times), %llu pixels shaded = %.2f x the frame\n", g_emuGpuDraws,
+            g_emuGpuMs, (unsigned long long)g_emuGpuPx, (double)g_emuGpuPx / (double)(rdsc.Width * rdsc.Height));
     }
     std::string tag = getenv("EMU_TAG") ? getenv("EMU_TAG") : "";
     SaveBgra(rt.tex, outDir + "\\emu_" + cap + "_ours" + tag + ".bgra");

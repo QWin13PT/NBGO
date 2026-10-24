@@ -52,7 +52,8 @@ cbuffer cRiverSim : register(b8)
     float4 r20;  // river mud: x how much is stirred up (0 = off), y settling time (s, in 0.4 m of water), z mixing, w this map's bed
                  // (1 mud, 0.5 gravel)
     float4 r21;  // rain rings drawn per pixel (ADR-0037 amendment 37, river3_surface_ps.hlsl R3RainRings): x drops per m^2 per second
-                 // now (0 = off: dry, or the layer off), y ring slope (strength), zw unused
+                 // now (0 = off: dry, or the layer off), y ring slope (strength), z 1 = no screen-space reflection march
+                 // (the in-game cost test, amendment 39), w unused
 };
 
 #endif

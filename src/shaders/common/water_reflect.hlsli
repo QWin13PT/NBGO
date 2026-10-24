@@ -206,6 +206,7 @@ struct WReflIn
     int ssrSteps;
     float ssrMax;       // m
     float ssrBlur;      // uv half-width of the blur at the hit (wave roughness; 0 = sharp)
+    float ssrScale;     // how much of the screen's answer is taken (1; the river fades it out where it mirrors almost nothing)
     // 2. hardware rays (amendment 35): read the water rays where cRtWater has results
     bool rtOn;
     // 3. voxel world
@@ -242,7 +243,7 @@ float4 WaterReflect(Texture2D depthTex, Texture2D sceneTex, Texture2D shadowTex,
             s = float4(WReflDecode(t.rgb, r.space, r.tm) * 0.6, -t.w * 0.8);   // behind something solid to the end: what is in front
         }
     }
-    float As = saturate(s.a);
+    float As = saturate(s.a * r.ssrScale);
     // 2. hardware rays (amendment 35): where the screen did not answer, the water's own rays: a known surface (its light), the open
     // sky (the sky link in full, no voxel world, no occlusion guess), or no answer (the links below as before)
     float Ah = 0.0;
@@ -270,7 +271,7 @@ float4 WaterReflect(Texture2D depthTex, Texture2D sceneTex, Texture2D shadowTex,
     float Av = saturate(v.a);
     // 4. sky, darkened where the ray is blocked
     float vis = 1.0;
-    if (r.occlusion)
+    if (r.occlusion && As < 0.99)   // only the sky behind what the screen did not answer can be blocked (river cost, 2026-10-24)
     {
         vis = WReflectionSkyVisibility(shadowTex, r.occP, r.occR, r.L);
     }

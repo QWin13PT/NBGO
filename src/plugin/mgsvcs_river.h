@@ -112,6 +112,7 @@ static int g_river3ChainLogged = 0;
 static int g_river3BulletHits = 0;          // bullets / grenades hitting the river make waves and rings (amendment 21; 0 = off)
 static float g_river3RainRipples = 0.0f;    // raindrops ring on the river while it rains (amendment 21; 0 = off, 1 = 25 drops / m^2 / s)
 static int g_river3RainSim = 0;             // 1 = the drops also fall into the ripple simulation (the 40 cm rings of before amendment 37)
+static int g_r3CostPhase = -1;              // the in-game cost test's phase (amendment 39; -1 = not running)
 static float g_river3RainLevel = 0.0f;      // 0..1: follows Fox's rain (its rain lighting combine drawn in the last second), ~3 s fades
 static ID3D11PixelShader* g_r3HitPs = NULL;        // water_hit_ps.hlsl: marks splash pixels over the river
 static ID3D11ComputeShader* g_r3HitsCs = NULL;     // river_hits_cs.hlsl: folds the marks into the contact maps
@@ -958,7 +959,7 @@ static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
     c[41] = g_river3Ripples;
     c[42] = g_river3RippleDamp;         // fine ripples: extra damping of short waves (m^2/s, like a viscosity): x k^2
     c[43] = river3_standing_on() ? g_river3Standing : 0.0f;   // r10.w: standing waves at rocks (river_stand_cs, river_surf_cs)
-    c[44] = river3_ripples_on() ? g_river3FineRipples : 0.0f;   // 0: obs_main marks no ripple contact, the surface shader reads none
+    c[44] = river3_ripples_on() && g_r3CostPhase != 5 ? g_river3FineRipples : 0.0f;   // 0: obs_main marks no ripple contact, the surface shader reads none
     c[45] = 0.3f;                       // water depth for the dispersion (m): ripples are deep-water waves at river depths anyway
     c[46] = 0.2f;                       // damping (1/s): rings last a few seconds in calm water
     c[47] = 0.012f * g_river3FineSource;   // water level moved per full change of contact (m)
@@ -986,14 +987,14 @@ static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
     }
     c[64] = g_waterDebug == 10 ? 1.0f : 0.0f;   // r16.x: the reflection chain's debug view (water View "Reflection chain")
     c[65] = g_river3RealSky;                    // r16.y: share of the real sky
-    c[66] = (float)g_river3ReflOcclusion;       // r16.z: blocked rays mirror the underside
+    c[66] = g_r3CostPhase == 2 ? 0.0f : (float)g_river3ReflOcclusion;   // r16.z: blocked rays mirror the underside
     c[67] = river3_ripples_on() ? g_river3Splash : 0.0f;   // r16.w: splash droplets round moving legs (river_ripple_cs)
     c[68] = g_river3LookRough;                  // r17: our river look (MGSVCS_R3_LOOK): sun roughness,
     c[69] = g_river3LookRipRefl;                //      how much the ripples bend the reflection,
     c[70] = g_river3LookFoxWaves;               //      Fox's small-wave maps,
     c[71] = (float)g_river3LookDebug;           //      debug view
     c[72] = g_river3FlowJump ? 1.0f : 0.0f;     // r18.x: a new ripple pattern every flow-map cycle (0 = it repeats every 2 s)
-    c[73] = river3_rafts_on() ? g_river3Rafts : 0.0f;   // r18.y: travelling foam amount (0 = off: the passes do not run)
+    c[73] = river3_rafts_on() && g_r3CostPhase != 6 ? g_river3Rafts : 0.0f;   // r18.y: travelling foam amount (0 = off: the passes do not run)
     c[74] = g_river3RaftLife;                   // r18.z: s for a raft's bubbles to pop
     c[75] = g_river3RaftSize;                   // r18.w: raft size
     {
@@ -1004,7 +1005,7 @@ static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
         c[76] = kMudColour[mrg][0];
         c[77] = kMudColour[mrg][1];
         c[78] = kMudColour[mrg][2];
-        c[79] = mudOn ? 6.0f : 0.0f;            // r19.w: how strongly it clouds the water (per unit and metre of view path)
+        c[79] = mudOn && g_r3CostPhase != 6 ? 6.0f : 0.0f;            // r19.w: how strongly it clouds the water (per unit and metre of view path)
         c[80] = mudOn ? g_river3Mud : 0.0f;     // r20.x: how much is stirred up
         c[81] = g_river3MudSettle;              // r20.y: settling time (s)
         c[82] = 1.0f;                           // r20.z: mixing
@@ -1013,6 +1014,7 @@ static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
     {
         c[84] = 25.0f * g_river3RainRipples * g_river3RainLevel;   // r21.x: rain rings per m^2 per second now (river3_surface_ps)
         c[85] = 0.35f;                          // r21.y: their slope
+        c[86] = g_r3CostPhase == 3 ? 1.0f : 0.0f;   // r21.z: 1 = no screen-space reflection march (cost test)
     }
 }
 
@@ -1084,9 +1086,75 @@ static double g_r3ProfSum[R3_PROF_SLOTS] = {};
 static LONG g_r3ProfCnt[R3_PROF_SLOTS] = {};
 // g_r3ProfMs / g_r3ProfLast (smoothed ms per sample, tick of the last sample) are declared in mgsvcs_water.h
 
+// River cost test (ADR-0037 amendment 39; human 2026-10-24: "the river surface costs ~8 ms, can we optimize it?"). The frame emulator
+// cannot see everything the game runs (the voxel reflections, the game's own shadows, the real coverage), so the plugin measures
+// itself: the menu button runs phases of 2.5 s each; in each one costly part of the river surface is off, its first 0.5 s is let
+// settle and the rest is timed (the surface draws' GPU time per frame, the profiler's slot 1). The table goes to the log and the menu.
+static const int kR3CostPhases = 8;
+static const char* const kR3CostNames[kR3CostPhases] = { "everything", "no voxel reflections", "no blocked-ray test",
+    "no screen-space reflection march", "Fox's one-tap sun shadow (no soft filter)", "no fine ripples", "no foam rafts or mud",
+    "everything (again)" };
+static DWORD g_r3CostT0 = 0;
+static double g_r3CostSum = 0.0;            // surface ms timed in this phase
+static LONG g_r3CostFrames = 0;             // frames timed in this phase (profiler slot 0 samples)
+static float g_r3CostMs[kR3CostPhases] = {};
+static int g_r3CostDone = 0;
+
+static void river3_cost_start(void)
+{
+    g_r3CostPhase = 0;
+    g_r3CostT0 = GetTickCount();
+    g_r3CostSum = 0.0;
+    g_r3CostFrames = 0;
+    g_r3CostDone = 0;
+}
+
+// called per timed sample from river3_prof_poll (slot 0 = one per river frame, slot 1 = the surface draws)
+static void river3_cost_sample(int slot, double ms, DWORD now)
+{
+    if (g_r3CostPhase < 0 || now - g_r3CostT0 < 500)
+    {
+        return;
+    }
+    if (slot == 1)
+    {
+        g_r3CostSum += ms;
+    }
+    else if (slot == 0)
+    {
+        ++g_r3CostFrames;
+    }
+}
+
+static void river3_cost_advance(DWORD now)
+{
+    if (g_r3CostPhase < 0 || now - g_r3CostT0 < 2500)
+    {
+        return;
+    }
+    g_r3CostMs[g_r3CostPhase] = g_r3CostFrames > 0 ? (float)(g_r3CostSum / (double)g_r3CostFrames) : -1.0f;
+    ++g_r3CostPhase;
+    g_r3CostT0 = now;
+    g_r3CostSum = 0.0;
+    g_r3CostFrames = 0;
+    if (g_r3CostPhase >= kR3CostPhases)
+    {
+        g_r3CostPhase = -1;
+        g_r3CostDone = 1;
+        char line[512];
+        int n = _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: river cost test (surface draws, GPU ms per frame):");
+        for (int k = 0; k < kR3CostPhases && n > 0 && n < (int)sizeof(line) - 64; ++k)
+        {
+            int m = _snprintf_s(line + n, sizeof(line) - n, _TRUNCATE, " %s %.2f;", kR3CostNames[k], g_r3CostMs[k]);
+            n = m > 0 ? n + m : (int)sizeof(line);
+        }
+        log_core(line);
+    }
+}
+
 static int water_prof_armed(void)
 {
-    return g_river3Profile || g_profOn;
+    return g_river3Profile || g_profOn || g_r3CostPhase >= 0;
 }
 
 static void river3_prof_begin(ID3D11DeviceContext* ctx, int slot)
@@ -1184,6 +1252,7 @@ static void river3_prof_poll(ID3D11DeviceContext* ic)
                 double ms = (double)(b - a) / (double)dd.Frequency * 1000.0;
                 g_r3ProfSum[q.slot] += ms;
                 ++g_r3ProfCnt[q.slot];
+                river3_cost_sample(q.slot, ms, now);
                 g_r3ProfMs[q.slot] = g_r3ProfLast[q.slot] == 0 ? (float)ms : g_r3ProfMs[q.slot] * 0.9f + (float)ms * 0.1f;
                 g_r3ProfLast[q.slot] = now;
             }
@@ -1929,8 +1998,13 @@ static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* 
         }
     }
     ctx->PSSetConstantBuffers(8, 1, &g_river3Cb);
+    if (g_r3CostPhase == 1)
+    {
+        ID3D11ShaderResourceView* noVx[2] = { NULL, NULL };
+        ctx->PSSetShaderResources(40, 2, noVx);   // cost test: no voxel reflections
+    }
     ID3D11Buffer* sunCb = NULL;
-    if (g_river3SoftShadow)
+    if (g_river3SoftShadow && g_r3CostPhase != 4)
     {
         sunCb = water_sun_cb_bind(ctx, &oldSunCb);   // b9: the sun pass's shadow settings (water_shadow.hlsli)
     }
@@ -2211,6 +2285,7 @@ static void river3_refresh_cb(ID3D11DeviceContext* ctx)
 static void river3_poll(ID3D11DeviceContext* ctx)
 {
     river3_prof_poll(ctx);
+    river3_cost_advance(GetTickCount());
     if (g_river3DiagPending == 0 || ctx == NULL || ctx->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE ||
         (water_now() - g_river3DiagT) < 0.5)
     {

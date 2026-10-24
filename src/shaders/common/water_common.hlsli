@@ -308,16 +308,35 @@ float WReflectionSkyVisibility(Texture2D shadowTex, float3 p, float3 r, float3 L
     float prevD = 0.0;
     float3 prevQ = p;
     bool havePrev = false;
+    // The sun's shadow projection is orthographic (cPSScene shadowProj row 3 = (0, 0, 0, 1), VERIFIED in the africa_water capture), so a
+    // point's shadow position is affine in the world: the ray's and the sun's steps are taken once, then added - not two full
+    // transforms per step (river cost, amendment 39; the same result up to rounding).
+    float3 sp0 = WShadowPosOfWorld(p);
+    float3 spR = WShadowPosOfWorld(p + r) - sp0;
+    float spLz = WShadowPosOfWorld(p + L).z - sp0.z;
     [loop]   // not unrolled: 12 x two shadow-space transforms unrolled doubled the river shader's compile time (reflection chain)
     for (int k = 0; k < 12; ++k)
     {
-        float3 q = p + r * min(h[k] * invUp, 400.0);
-        float m;
-        if (!WShadowSurfaceToSun(shadowTex, q, L, m))
+        float tq = min(h[k] * invUp, 400.0);
+        float3 q = p + r * tq;
+        float m = 0.0;
+        float2 uvS;
+        float zS;
+        float zScale;
+        float3 sp = sp0 + spR * tq;
+        if (!WFoxShadowAtlas(sp, uvS, zS, zScale))
         {
             havePrev = false;
             continue;
         }
+        float zToward = spLz * zScale;   // atlas depth per metre towards the sun
+        if (abs(zToward) < 1e-9)
+        {
+            havePrev = false;
+            continue;
+        }
+        float mapZ = shadowTex.SampleLevel(g_samplerPointClamp, uvS, 0).r;
+        m = (mapZ <= 0.0 || mapZ >= 1.0) ? -1e4 : (mapZ - zS) / zToward;   // cleared texels: no surface on this sun ray
         float d = dot(q, L) + m;   // where that surface is along the sun direction
         if (havePrev && (prevM > 0.0) != (m > 0.0))
         {
