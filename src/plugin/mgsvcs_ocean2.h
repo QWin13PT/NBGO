@@ -34,6 +34,9 @@ static Ocean2Cascade g_o2Cas[4] = {
 };
 static float g_o2Depth = 20.0f;            // the port's DEPTH (shallow-water spectrum)
 static float g_o2WaveHeight = 1.0f;        // x every cascade's displacement scale
+static float g_o2Size = 1.0f;              // x every tile length and height together (bigger waves move slower)
+static float g_o2AntiTile = 1.0f;          // tiling breakup: rotated second lookups + wave groups (0 = the port's exact tiles)
+static int g_o2SkyLight = 1;               // the sun's strength from the game's sky brightness at the demo's sun : sky ratio
 static float g_o2Far = 4000.0f;            // waves to (m); 0 = the port's own 150 m falloff
 static float g_o2FarRough = 0.6f;
 static float g_o2Rough = 0.65f;
@@ -207,7 +210,7 @@ static int ocean2_prepare_locked(ID3D11Device* dev)
             cd.ByteWidth = 80;
             cd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
             dev->CreateBuffer(&cd, NULL, &g_o2CsCb);
-            cd.ByteWidth = 160;
+            cd.ByteWidth = 176;
             dev->CreateBuffer(&cd, NULL, &g_o2Cb);
         }
         ok = g_o2SpecTex && g_o2DispTex && g_o2NormTex && g_o2BflyBuf && g_o2FftBuf && g_o2CsCb && g_o2Cb &&
@@ -294,7 +297,7 @@ static void ocean2_run(ID3D11DeviceContext* ctx, float dt)
     for (int i = 0; i < n; ++i)
     {
         const Ocean2Cascade& k = g_o2Cas[i];
-        g_o2Time[i] += dt;
+        g_o2Time[i] += dt / sqrtf(g_o2Size > 0.05f ? g_o2Size : 0.05f);   // bigger waves move slower (period ~ sqrt(length))
         float wind = k.wind > 0.1f ? k.wind : 0.1f;
         float fetchM = (k.fetch > 1.0f ? k.fetch : 1.0f) * 1000.0f;
         cb.seed[0] = kO2Seeds[i][0];
@@ -372,13 +375,14 @@ static void ocean2_run(ID3D11DeviceContext* ctx, float dt)
 // b11 of the draw (ocean2_game.hlsli cMgsvcsOcean2)
 static void ocean2_fill_cb(ID3D11DeviceContext* ctx)
 {
-    float o[10][4];
+    float o[11][4];
     memset(o, 0, sizeof(o));
+    float size = g_o2Size > 0.05f ? g_o2Size : 0.05f;
     for (int i = 0; i < 4; ++i)
     {
-        float tile = g_o2Cas[i].tile > 1.0f ? g_o2Cas[i].tile : 1.0f;
+        float tile = (g_o2Cas[i].tile > 1.0f ? g_o2Cas[i].tile : 1.0f) * size;
         o[i][0] = o[i][1] = 1.0f / tile;
-        o[i][2] = g_o2Cas[i].disp * g_o2WaveHeight;
+        o[i][2] = g_o2Cas[i].disp * g_o2WaveHeight * size;
         o[i][3] = g_o2Cas[i].normal;
     }
     o[4][0] = (float)(g_o2Cascades < 1 ? 1 : (g_o2Cascades > 4 ? 4 : g_o2Cascades));
@@ -400,6 +404,8 @@ static void ocean2_fill_cb(ID3D11DeviceContext* ctx)
     o[8][1] = 0.0f;          // sea level: Fox's tile
     o[8][2] = (float)g_o2Debug;
     o[8][3] = g_o2Valid ? 1.0f : 0.0f;
+    o[9][0] = g_o2AntiTile;
+    o[9][1] = g_o2SkyLight ? 1.0f : 0.0f;
     ctx->UpdateSubresource(g_o2Cb, 0, NULL, o, 0, 0);
 }
 
@@ -428,6 +434,9 @@ static int ocean2_ini_line(const char* line, const char* val)
     else if (strcmp(k, "map_size") == 0) g_o2MapSize = atoi(val);
     else if (strcmp(k, "depth") == 0) g_o2Depth = water_clampf(val, 1.0f, 500.0f);
     else if (strcmp(k, "wave_height") == 0) g_o2WaveHeight = water_clampf(val, 0.0f, 3.0f);
+    else if (strcmp(k, "wave_size") == 0) g_o2Size = water_clampf(val, 0.25f, 4.0f);
+    else if (strcmp(k, "tiling_breakup") == 0) g_o2AntiTile = water_clampf(val, 0.0f, 1.0f);
+    else if (strcmp(k, "sun_from_sky") == 0) g_o2SkyLight = atoi(val) != 0;
     else if (strcmp(k, "waves_to") == 0) g_o2Far = water_clampf(val, 0.0f, 30000.0f);
     else if (strcmp(k, "far_roughness") == 0) g_o2FarRough = water_clampf(val, 0.0f, 1.0f);
     else if (strcmp(k, "roughness") == 0) g_o2Rough = water_clampf(val, 0.05f, 1.0f);

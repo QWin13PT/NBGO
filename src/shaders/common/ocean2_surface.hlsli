@@ -35,7 +35,53 @@ struct Ocean2Params
     float3 foamColor;                     // linear
     float farEnd;                         // 0 = Godot's 150 m falloff; > 0 = waves to this distance (m), mipmapped maps
     float farRoughness;                   // roughness added at the coarsest mips (far mode)
+    float antiTile;                       // tiling breakup (ours, 0 = off): a rotated second lookup + wave groups, see below
 };
+
+// ---- tiling breakup (ours; human 2026-10-25 at Mother Base: "better tiling"). The port repeats each cascade's tile exactly
+// (88 m / 57 m: visible from the deck). Per cascade a second lookup of the same map, rotated (its own angle) and shifted, is
+// blended in by smooth world-space noise (cells ~2.7 tiles); the blend keeps the wave height (variance-preserving gain), and
+// the rotated lookup's horizontal displacement and slopes are turned back to world axes. A slower noise (~5 tiles) varies
+// the height +-30 % x amount: wave groups. Displacement (VS) and normals / foam (PS) use the same weights.
+float Ocean2Hash(float2 p)
+{
+    float3 p3 = frac(float3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.x + p3.y) * p3.z);
+}
+
+float Ocean2Noise(float2 p)
+{
+    float2 i = floor(p), f = frac(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    return lerp(lerp(Ocean2Hash(i), Ocean2Hash(i + float2(1, 0)), u.x), lerp(Ocean2Hash(i + float2(0, 1)), Ocean2Hash(i + float2(1, 1)), u.x), u.y);
+}
+
+// x: weight of the rotated lookup, y: variance-preserving gain x wave-group factor, zw: (cos, sin) of its rotation
+float4 Ocean2Breakup(float2 xz, float4 sc, uint i, float amount)
+{
+    if (amount <= 0.0)
+    {
+        return float4(0.0, 1.0, 1.0, 0.0);
+    }
+    float tile = 1.0 / max(sc.x, 1e-5);
+    float w = smoothstep(0.25, 0.75, Ocean2Noise(xz / (tile * 2.7) + float(i) * 17.13)) * saturate(amount);
+    float gain = rsqrt((1.0 - w) * (1.0 - w) + w * w);
+    float groups = lerp(1.0 - 0.3 * amount, 1.0 + 0.3 * amount, Ocean2Noise(xz / (tile * 5.3) + float(i) * 41.7 + 7.0));
+    float a = 2.39996 * float(i + 1);
+    return float4(w, gain * groups, cos(a), sin(a));
+}
+
+float2 Ocean2RotatedUv(float2 uv, float4 b, uint i)
+{
+    return float2(b.z * uv.x - b.w * uv.y, b.w * uv.x + b.z * uv.y) + float2(0.37, 0.71) * float(i + 1);
+}
+
+// a vector of the rotated lookup (texture axes) back to world axes: R^T v
+float2 Ocean2Unrotate(float2 v, float4 b)
+{
+    return float2(b.z * v.x + b.w * v.y, -b.w * v.x + b.z * v.y);
+}
 
 // spacing: the grid's vertex spacing there (m), for the far mode's mip choice
 float3 Ocean2Displacement(Texture2DArray disp, SamplerState smp, Ocean2Params p, float2 worldXZ, float2 cameraXZ, float spacing, out float waveHeight)
@@ -49,7 +95,16 @@ float3 Ocean2Displacement(Texture2DArray disp, SamplerState smp, Ocean2Params p,
     {
         float4 s = p.scales[i];
         float lod = p.farEnd > 0.0 ? max(log2(spacing * s.x * p.mapSize), 0.0) : 0.0;   // texels per vertex step
-        displacement += disp.SampleLevel(smp, float3(worldXZ * s.xy, float(i)), lod).xyz * s.z;
+        float2 uv = worldXZ * s.xy;
+        float3 d = disp.SampleLevel(smp, float3(uv, float(i)), lod).xyz;
+        float4 b = Ocean2Breakup(worldXZ, s, i, p.antiTile);
+        if (b.x > 0.0)
+        {
+            float3 d2 = disp.SampleLevel(smp, float3(Ocean2RotatedUv(uv, b, i), float(i)), lod).xyz;
+            d2.xz = Ocean2Unrotate(d2.xz, b);
+            d = lerp(d, d2, b.x);
+        }
+        displacement += d * b.y * s.z;
     }
     waveHeight = displacement.y;
     return displacement * distanceFactor;
@@ -109,6 +164,16 @@ Ocean2Surface Ocean2ReadSurface(Texture2DArray normals, SamplerState smp, Ocean2
         // bicubic when the map is magnified, bilinear when it is not (far mode: the hardware mips + anisotropy)
         float4 flat = far ? normals.Sample(smp, coords) : normals.SampleLevel(smp, coords, 0);
         float4 n = lerp(Ocean2TextureBicubic(normals, smp, coords, p.mapSize), flat, min(1.0, ppm * 0.1));
+        float4 b = Ocean2Breakup(uvWorld, s, i, p.antiTile);
+        if (b.x > 0.0)
+        {
+            float3 c2 = float3(Ocean2RotatedUv(coords.xy, b, i), coords.z);
+            float4 flat2 = far ? normals.Sample(smp, c2) : normals.SampleLevel(smp, c2, 0);
+            float4 n2 = lerp(Ocean2TextureBicubic(normals, smp, c2, p.mapSize), flat2, min(1.0, ppm * 0.1));
+            n2.xy = Ocean2Unrotate(n2.xy, b);
+            n = lerp(n, n2, b.x);
+        }
+        n.xy *= b.y;
         gradient += n.xyw * float3(s.ww, 1.0);
         if (far)
         {

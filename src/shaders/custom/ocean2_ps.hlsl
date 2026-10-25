@@ -1,11 +1,17 @@
 // Ocean v2 sea pixel shader in the game: the GodotOceanWaves port's surface (ocean2_surface.hlsli: normals and foam from
 // the v2 maps, the Atlas light model) lit by the game instead of Godot's environment:
-//   sun        Fox's sun direction (cPSObject) and colour x exposure (cPSMaterial), the sun pass's shadow at the wave's
-//              rest position (water_shadow.hlsli); Godot's light energy (x pi) maps to Fox's sun colour x pi
+//   sun        Fox's sun direction (cPSObject) and colour (cPSMaterial), the sun pass's shadow at the wave's rest position
+//              (water_shadow.hlsli). Its strength (b11 D.y = 1, default): Godot's demo has the sun (energy 1 x pi) ~9.8 x
+//              its sky's mean (0.322, the demo panorama's cosine-weighted upper hemisphere); the game's sun colour is far
+//              weaker than that against its sky, so the crest light, highlights and foam went dim (human 2026-10-25: "react
+//              better to game lighting"). The sun is set to that ratio x the game's own sky brightness here (zenith +
+//              horizon), with Fox's sun colour (hue) and day / night: it follows the game's exposure, time of day and weather.
+//              D.y = 0: Fox's sun colour x pi as is.
 //   sky        the real sky (our sky map from the frame, t27 / t28) over Fox's palette (water_ocean.hlsli SkyRadiance) for
 //              the ambient (Godot: sky irradiance x albedo)
-//   reflection our chain (water_reflect.hlsli: SSR -> voxel world -> sky; the platform and the legs show) x Godot's
-//              environment BRDF at the surface roughness
+//   reflection our chain (water_reflect.hlsli: SSR -> voxel world -> sky; the platform and the legs show) x the mean
+//              Fresnel of the rough surface (Bruneton 2010, as our previous sea): Godot's environment BRDF (<= ~25 % at
+//              grazing, its fog hides the rest) left the game's sea with almost no reflections
 //   contact    foam where the water meets anything in Fox's depth buffer (the legs), rising and falling with each wave
 //   fog / tone Fox's fog (t12), Fox's tone curve and gamma, the soft edge: exactly as our previous sea (water_ocean.hlsli)
 // Bound by mgsvcs_ocean2.h in place of our previous sea PS (same Fox state, same extra slots), plus b11 (v2 settings) and
@@ -82,12 +88,24 @@ OceanOut main(O2In i)
         shadow = WFoxSunShadow(g_foxShadow, WShadowPosOfWorld(i.rest.xyz), viewZ);
     }
 
-    // ---- light: Atlas direct light (Godot's light()) with Fox's sun; Godot's energy x pi -> Fox's sun colour x pi
-    float3 diffuse = 0.0, specular = 0.0;
-    Ocean2DirectLight(srf, p, i.rest.w, L, V, sunColor * 3.14159265 * g_o2B.z, shadow * dayNight, diffuse, specular);
-    specular *= sunColor * g_o2B.z;   // Godot's specular has no light colour (energy 1): Fox's sun colour stands in
-    float3 N = srf.normal;
+    // ---- light: Atlas direct light (Godot's light()) with the game's sun (see the header)
     float skySeen;
+    const float3 lumW = float3(0.2126, 0.7152, 0.0722);
+    float3 sunLight = sunColor * 3.14159265;   // D.y = 0: Fox's sun colour x pi
+    float3 sunSpec = sunColor;                 // Godot's specular has no light colour (energy 1)
+    if (g_o2D.y > 0.5)
+    {
+        float skyLum = 0.5 * (dot(SkyRadiance(float3(0.0, 1.0, 0.0), skyZenith, skyHorizon, tmParam, skySeen), lumW) +
+                              dot(SkyRadiance(normalize(float3(-V.x, 0.25, -V.z)), skyZenith, skyHorizon, tmParam, skySeen), lumW));
+        float3 hue = sunColor / max(dot(sunColor, lumW), 1e-6);
+        float unit = skyLum / 0.322;   // Godot's demo sky mean -> the game's sky
+        sunLight = hue * 3.14159265 * unit;
+        sunSpec = hue * unit;
+    }
+    float3 diffuse = 0.0, specular = 0.0;
+    Ocean2DirectLight(srf, p, i.rest.w, L, V, sunLight * g_o2B.z, shadow * dayNight, diffuse, specular);
+    specular *= sunSpec * g_o2B.z;
+    float3 N = srf.normal;
     float3 ambient = SkyRadiance(normalize(N + float3(0.0, 1.0, 0.0)), skyZenith, skyHorizon, tmParam, skySeen) * g_o2B.w;
 
     // ---- reflection: our chain (SSR -> voxel world -> sky), weighted by Godot's environment BRDF at the roughness
@@ -125,9 +143,14 @@ OceanOut main(O2In i)
     float4 links;
     float skyVis;
     float4 rc = WaterReflect(g_foxDepth, g_sceneCopy, g_foxShadow, ri, links, skyVis);
-    float3 reflection = rc.rgb * Ocean2EnvBrdf(0.04, srf.roughness, nv) * g_o2C.x;
+    // mean Fresnel over the sub-pixel slopes (Bruneton et al. 2010, as water_ocean.hlsli): its roughness grows with the far
+    // field's filtering (the port's surface roughness above its 0.4 base)
+    float sigmaV = 0.06 + max(srf.roughness - 0.4, 0.0) * 0.35;
+    float F = 0.02 + 0.98 * pow(1.0 - nv, 5.0 * exp(-2.69 * sigmaV)) / (1.0 + 22.7 * pow(sigmaV, 1.5));
+    F = saturate(F * g_o2C.x) * (1.0 - srf.foamFactor);
+    float3 reflection = rc.rgb * F;
 
-    float3 col = (diffuse + ambient) * srf.albedo + specular + reflection;
+    float3 col = (diffuse + ambient) * srf.albedo * (1.0 - F) + specular + reflection;
     col *= s.intensity;
 
     int dbg = (int)g_o2C.z;

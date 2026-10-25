@@ -14,6 +14,8 @@ cbuffer cMgsvcsOcean2 : register(b11)
     float4 g_o2Water;                         // rgb water colour (linear), w contact foam width (m)
     float4 g_o2Foam;                          // rgb foam colour (linear), w contact foam strength
     float4 g_o2C;                             // x reflection strength, y sea level (0 = Fox's tile), z debug view, w 1 = on
+    float4 g_o2D;                             // x tiling breakup (0 = off), y light from the sky (1 = the sun's strength follows the
+                                              // game's sky brightness at Godot's sun : sky ratio; 0 = Fox's sun colour x pi)
 };
 
 Ocean2Params Ocean2GameParams()
@@ -29,6 +31,7 @@ Ocean2Params Ocean2GameParams()
     p.normalStrength = g_o2B.y;
     p.waterColor = g_o2Water.rgb;
     p.foamColor = g_o2Foam.rgb;
+    p.antiTile = g_o2D.x;
     return p;
 }
 

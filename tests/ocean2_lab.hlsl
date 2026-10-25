@@ -24,7 +24,7 @@ cbuffer cOcean2Lab : register(b0)
     float4 g_camUp;        // xyz, w 1 / fy
     float4 g_camFwd;       // xyz (view direction), w debug view
     float4 g_scene;        // x platform on, y contact foam width (m), z contact foam strength, w near plane (reversed Z)
-    float4 g_far;          // x waves to (m, 0 = Godot's 150 m falloff), y far roughness
+    float4 g_far;          // x waves to (m, 0 = Godot's 150 m falloff), y far roughness, z tiling breakup
 };
 
 Texture2DArray g_displacements : register(t0);
@@ -47,6 +47,7 @@ Ocean2Params LabParams()
     p.foamColor = g_foam.rgb;
     p.farEnd = g_far.x;
     p.farRoughness = g_far.y;
+    p.antiTile = g_far.z;
     return p;
 }
 

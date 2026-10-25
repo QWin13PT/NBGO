@@ -29,6 +29,9 @@ struct Ocean2Lab
     float roughness = 0.65f, normalStrength = 1.0f;          // mat_water.tres
     float sunEnergy = 1.0f, ambientEnergy = 1.0f;            // DirectionalLight3D energy 1 (x pi in Godot), sky contribution 1
     float waveHeight = 1.0f;                               // x every cascade's displacement scale (the game's "Wave height")
+    float waveSize = 1.0f;                                 // x every tile length and height together (bigger waves move slower)
+    float antiTile = 0.0f;                                 // tiling breakup (0 = the port's exact tiles)
+    bool skyLight = true;                                  // game shaders: the sun's strength from the sky brightness
     float gameSun = 1.0f, gameSky = 1.0f, gameRefl = 1.0f;  // the game shaders' sun / sky ambient / reflection strengths
     float farEnd = 0.0f;                                   // far field: waves to this distance (m); 0 = Godot's 150 m falloff
     float farRoughness = 0.6f;                             // roughness added where the normals are filtered (far mode)
@@ -87,7 +90,7 @@ struct Ocean2Lab
         fog = true; fogBegin = 200; fogEnd = 350; fogCurve = 0.25f; fogDensity = 1.0f; fogAerial = 0.626f; fogSunScatter = 0.05f;
         fogSrgb[0] = 0.272954f; fogSrgb[1] = 0.419272f; fogSrgb[2] = 0.484632f;
         exposure = 1.0f; brightness = 0.85f; contrast = 1.07f; saturation = 1.5f;
-        farEnd = 0.0f; farRoughness = 0.6f;
+        farEnd = 0.0f; farRoughness = 0.6f; antiTile = 0.0f; waveSize = 1.0f; waveHeight = 1.0f;
     }
 
     // a 4th cascade of long swell (1 km tile, a 15 m/s 1000 km sea, scaled down): shapes the far sea, not the near one
@@ -107,6 +110,7 @@ struct Ocean2Lab
         Defaults();
         FarSwell();
         farEnd = 4000.0f;
+        antiTile = 1.0f;
         fog = false;
     }
 
@@ -323,7 +327,7 @@ struct Ocean2Lab
         if (!ok) return;
         UINT N = (UINT)mapSize, stages = 0;
         while ((1u << stages) < N) ++stages;
-        dt *= timeScale;
+        dt *= timeScale / sqrtf(fmaxf(waveSize, 0.05f));   // bigger waves move slower (period ~ sqrt(length))
         for (int i = 0; i < numCascades; ++i)
         {
             Ocean2Cascade& k = c[i];
@@ -399,12 +403,12 @@ struct Ocean2Lab
         cb[14][3] = fogAerial;
         cb[15][0] = exposure; cb[15][1] = brightness; cb[15][2] = contrast; cb[15][3] = saturation;
         cb[16][0] = (float)numCascades; cb[16][1] = (float)mapSize; cb[16][2] = skyRotation * 3.14159265f / 180.0f; cb[16][3] = fogSunScatter;
-        for (int i = 0; i < 4; ++i) { cb[17 + i][0] = cb[17 + i][1] = 1.0f / fmaxf(c[i].tile, 0.1f); cb[17 + i][2] = c[i].dispScale * waveHeight; cb[17 + i][3] = c[i].normalScale; }
+        for (int i = 0; i < 4; ++i) { cb[17 + i][0] = cb[17 + i][1] = 1.0f / fmaxf(c[i].tile * waveSize, 0.1f); cb[17 + i][2] = c[i].dispScale * waveHeight * waveSize; cb[17 + i][3] = c[i].normalScale; }
         cb[21][0] = right.x; cb[21][1] = right.y; cb[21][2] = right.z; cb[21][3] = ifx;
         cb[22][0] = up.x; cb[22][1] = up.y; cb[22][2] = up.z; cb[22][3] = ify;
         cb[23][0] = fwd.x; cb[23][1] = fwd.y; cb[23][2] = fwd.z; cb[23][3] = (float)debugView;
         cb[24][0] = platform ? 1.0f : 0.0f; cb[24][1] = contactWidth; cb[24][2] = platform ? contactStrength : 0.0f; cb[24][3] = zn;
-        cb[25][0] = farEnd; cb[25][1] = farRoughness;
+        cb[25][0] = farEnd; cb[25][1] = farRoughness; cb[25][2] = antiTile;
         g_ctx->UpdateSubresource(drawCb, 0, nullptr, cb, 0, 0);
         D3D11_VIEWPORT vp = { 0, 0, W, H, 0, 1 };
         g_ctx->RSSetViewports(1, &vp);
@@ -557,15 +561,16 @@ struct Ocean2Lab
     }
 
     // the game's b11 (src/shaders/common/ocean2_game.hlsli; the plugin fills the same in mgsvcs_ocean2.h)
-    void GameCb(float o[10][4])
+    void GameCb(float o[11][4])
     {
-        memset(o, 0, sizeof(float) * 40);
-        for (int i = 0; i < 4; ++i) { o[i][0] = o[i][1] = 1.0f / fmaxf(c[i].tile, 0.1f); o[i][2] = c[i].dispScale * waveHeight; o[i][3] = c[i].normalScale; }
+        memset(o, 0, sizeof(float) * 44);
+        for (int i = 0; i < 4; ++i) { o[i][0] = o[i][1] = 1.0f / fmaxf(c[i].tile * waveSize, 0.1f); o[i][2] = c[i].dispScale * waveHeight * waveSize; o[i][3] = c[i].normalScale; }
         o[4][0] = (float)numCascades; o[4][1] = (float)mapSize; o[4][2] = farEnd; o[4][3] = farRoughness;
         o[5][0] = roughness; o[5][1] = normalStrength; o[5][2] = gameSun; o[5][3] = gameSky;
         for (int k = 0; k < 3; ++k) { o[6][k] = SrgbToLinear(waterSrgb[k]); o[7][k] = SrgbToLinear(foamSrgb[k]); }
         o[6][3] = contactWidth; o[7][3] = contactStrength;
         o[8][0] = gameRefl; o[8][2] = (float)debugView; o[8][3] = 1.0f;
+        o[9][0] = antiTile; o[9][1] = skyLight ? 1.0f : 0.0f;
     }
 
     void Ui()
@@ -582,6 +587,8 @@ struct Ocean2Lab
         if (ImGui::Combo("Map size", &si, sizes, 3)) wantMapSize = si == 0 ? 256 : (si == 1 ? 512 : 1024);
         ImGui::SliderFloat("Time speed##o2", &timeScale, 0.0f, 3.0f, "%.2f");
         ImGui::SliderFloat("Wave height (all cascades)", &waveHeight, 0.0f, 2.0f, "%.2f");
+        ImGui::SliderFloat("Wave size (lengths and heights)", &waveSize, 0.25f, 4.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+        ImGui::SliderFloat("Tiling breakup", &antiTile, 0.0f, 1.0f, "%.2f");
         ImGui::SliderFloat("Depth (m)", &depth, 1.0f, 200.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
         if (ImGui::IsItemEdited()) for (auto& k : c) k.dirty = true;
         ImGui::SliderInt("Cascades", &numCascades, 1, 4);
@@ -644,6 +651,7 @@ struct Ocean2Lab
         }
         if (ImGui::CollapsingHeader("In the game (the game shaders model)"))
         {
+            ImGui::Checkbox("Sun strength from the game's sky (Godot's sun : sky ratio)", &skyLight);
             ImGui::SliderFloat("Sun on the water", &gameSun, 0.0f, 3.0f, "%.2f");
             ImGui::SliderFloat("Sky light on the water", &gameSky, 0.0f, 3.0f, "%.2f");
             ImGui::SliderFloat("Reflections (SSR, voxels, sky)", &gameRefl, 0.0f, 3.0f, "%.2f");

@@ -396,6 +396,8 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "ocean2_sky", &g_o2Sky, 1.0f },
     { "water", "ocean2_reflections", &g_o2Refl, 1.0f },
     { "water", "ocean2_contact_foam", &g_o2Contact, 1.0f },
+    { "water", "ocean2_wave_size", &g_o2Size, 1.0f },
+    { "water", "ocean2_tiling_breakup", &g_o2AntiTile, 1.0f },
     { "water", "choppiness", &g_waterChop, 0.0f },
     { "water", "wind_speed", &g_waterWind, 0.0f },
     { "water", "wind_dir", &g_waterWindDir, 0.0f },
@@ -519,6 +521,7 @@ static MenuIntSetting g_menuInts[] = {
     { "water", "ocean_type", &g_waterOcean, 0 },
     { "water", "ocean_model", &g_ocean2On, 1 },
     { "water", "ocean2_debug_view", &g_o2Debug, 0 },
+    { "water", "ocean2_sun_from_sky", &g_o2SkyLight, 1 },
     { "water", "hide_fox_splash", &g_waterHideFoxSplash, 0 },
     { "water", "reflection_occlusion", &g_waterReflOcclusion, 0 },
     { "water", "body_physical", &g_waterPhysBody, 0 },
@@ -2311,10 +2314,23 @@ static void menu_draw_ui(void)
                     ImGui::SliderFloat("Wave height##o2", &g_o2WaveHeight, 0.0f, 2.0f, "%.2f");
                     menu_help("Multiplies every wave layer. 1 = the port's demo sea (a rough sea, waves up to ~6-8 m); Fox's boats and "
                         "swimming do not see these waves.");
+                    ImGui::SliderFloat("Wave size##o2", &g_o2Size, 0.25f, 4.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+                    menu_help("Scales every wave's length and height together (bigger waves also move slower): match the sea to "
+                        "Mother Base's size.");
+                    ImGui::SliderFloat("Tiling breakup##o2", &g_o2AntiTile, 0.0f, 1.0f, "%.2f");
+                    menu_help("Hides the repeating wave tiles: each wave layer is mixed with a turned copy of itself across the sea, "
+                        "with slow swells in height (wave groups). 0 = the port's exact tiles.");
                     ImGui::SliderFloat("Waves to (m)##o2", &g_o2Far, 0.0f, 20000.0f, g_o2Far > 0.0f ? "%.0f" : "150 (the port's own)",
                         ImGuiSliderFlags_Logarithmic);
                     menu_help("How far the waves reach: full height to half this distance, gone at it. The port itself flattens the sea "
                         "past 150 m and hides it in fog; Mother Base has no such fog.");
+                    bool skyLit = g_o2SkyLight != 0;
+                    if (ImGui::Checkbox("Sun strength follows the sky##o2", &skyLit))
+                    {
+                        g_o2SkyLight = skyLit ? 1 : 0;
+                    }
+                    menu_help("On: the sun on the water is set from the game's own sky brightness at the port's sun : sky balance "
+                        "(follows the time of day, weather and exposure). Off: the game's sun colour as is (much dimmer).");
                     ImGui::SliderFloat("Sun on the water##o2", &g_o2Sun, 0.0f, 3.0f, "%.2f");
                     ImGui::SliderFloat("Sky light on the water##o2", &g_o2Sky, 0.0f, 3.0f, "%.2f");
                     ImGui::SliderFloat("Reflections##o2", &g_o2Refl, 0.0f, 3.0f, "%.2f");
