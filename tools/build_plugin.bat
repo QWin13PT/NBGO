@@ -186,6 +186,12 @@ copy /Y "%ROOT%\src\shaders\custom\water_fft_spectrum_cs.hlsl" "%ROOT%\dist\mgsv
 copy /Y "%ROOT%\src\shaders\custom\water_fft_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\water_fft_assemble_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\water_ocean_grid_vs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+REM ocean v2: the GodotOceanWaves port (mgsvcs_ocean2.h)
+copy /Y "%ROOT%\src\shaders\custom\ocean2_waves_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\ocean2_grid_vs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\ocean2_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\common\ocean2_surface.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\common\ocean2_game.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\water_field_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\water_swe_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\water_river_tess.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul

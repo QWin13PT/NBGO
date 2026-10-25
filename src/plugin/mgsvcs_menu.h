@@ -390,6 +390,12 @@ static MenuFloatSetting g_menuFloats[] = {
     { "grade", "contrast", &g_gradeContrast, 0.0f },
     { "grade", "saturation", &g_gradeSaturation, 0.0f },
     { "water", "wave_height", &g_waterHeight, 0.0f },
+    { "water", "ocean2_wave_height", &g_o2WaveHeight, 1.0f },
+    { "water", "ocean2_waves_to", &g_o2Far, 4000.0f },
+    { "water", "ocean2_sun", &g_o2Sun, 1.0f },
+    { "water", "ocean2_sky", &g_o2Sky, 1.0f },
+    { "water", "ocean2_reflections", &g_o2Refl, 1.0f },
+    { "water", "ocean2_contact_foam", &g_o2Contact, 1.0f },
     { "water", "choppiness", &g_waterChop, 0.0f },
     { "water", "wind_speed", &g_waterWind, 0.0f },
     { "water", "wind_dir", &g_waterWindDir, 0.0f },
@@ -511,6 +517,8 @@ static MenuIntSetting g_menuInts[] = {
     { "water", "waves_3d", &g_waterWaves3d, 0 },
     { "water", "follow_game_wind", &g_waterFollowWind, 0 },
     { "water", "ocean_type", &g_waterOcean, 0 },
+    { "water", "ocean_model", &g_ocean2On, 1 },
+    { "water", "ocean2_debug_view", &g_o2Debug, 0 },
     { "water", "hide_fox_splash", &g_waterHideFoxSplash, 0 },
     { "water", "reflection_occlusion", &g_waterReflOcclusion, 0 },
     { "water", "body_physical", &g_waterPhysBody, 0 },
@@ -2283,6 +2291,38 @@ static void menu_draw_ui(void)
             // ---------------------------------------------------------------- sea
             if (ImGui::TreeNodeEx("Sea (Mother Base)##water", 0))
             {
+                // ocean v2 (mgsvcs_ocean2.h): the GodotOceanWaves port; the previous sea's rows below only with it off
+                {
+                    int model = g_ocean2On ? 0 : 1;
+                    if (ImGui::Combo("Sea##water", &model, "Ocean v2 (GodotOceanWaves)\0Previous sea (archived)\0"))
+                    {
+                        g_ocean2On = model == 0 ? 1 : 0;
+                    }
+                    menu_help("Ocean v2 is a port of GodotOceanWaves (MIT): steep, separate waves with whitecaps that build and fade, "
+                        "light through the crests. Its finer settings are ocean2_* in mgsvcs.ini; tune them in the ocean lab "
+                        "(tests\\run_ocean_lab.bat, model 'v2 with the game's shaders') and paste them there.");
+                }
+                if (g_ocean2On)
+                {
+                    if (g_o2Failed)
+                    {
+                        ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "Ocean v2 did not start (see the log): the previous sea is drawn.");
+                    }
+                    ImGui::SliderFloat("Wave height##o2", &g_o2WaveHeight, 0.0f, 2.0f, "%.2f");
+                    menu_help("Multiplies every wave layer. 1 = the port's demo sea (a rough sea, waves up to ~6-8 m); Fox's boats and "
+                        "swimming do not see these waves.");
+                    ImGui::SliderFloat("Waves to (m)##o2", &g_o2Far, 0.0f, 20000.0f, g_o2Far > 0.0f ? "%.0f" : "150 (the port's own)",
+                        ImGuiSliderFlags_Logarithmic);
+                    menu_help("How far the waves reach: full height to half this distance, gone at it. The port itself flattens the sea "
+                        "past 150 m and hides it in fog; Mother Base has no such fog.");
+                    ImGui::SliderFloat("Sun on the water##o2", &g_o2Sun, 0.0f, 3.0f, "%.2f");
+                    ImGui::SliderFloat("Sky light on the water##o2", &g_o2Sky, 0.0f, 3.0f, "%.2f");
+                    ImGui::SliderFloat("Reflections##o2", &g_o2Refl, 0.0f, 3.0f, "%.2f");
+                    ImGui::SliderFloat("Foam at the legs##o2", &g_o2Contact, 0.0f, 2.0f, "%.2f");
+                    ImGui::Combo("View##o2", &g_o2Debug, "Final\0Normals\0Foam\0Height\0Sun shadow\0");
+                }
+                if (!g_ocean2On)
+                {
                 {
                     const char* cur = g_waterOcean < kWaterOceanCount ? kWaterOceans[g_waterOcean].name : "Custom (sliders)";
                     if (ImGui::BeginCombo("Ocean##water", cur))
@@ -2414,6 +2454,7 @@ static void menu_draw_ui(void)
                         "the waves with it, overcast skies a little more, slow gusts; rain drops ring the sea.");
                     ImGui::TreePop();
                 }
+                }   // previous sea (archived)
                 menu_help("Shadows on the sea and on the rivers use the Sun shadows setting (Soft / Fox), so a shadow edge is the same "
                     "on the water as on the bank or the strut beside it.");
                 ImGui::TreePop();

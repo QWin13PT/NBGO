@@ -792,6 +792,16 @@ int main(int argc, char** argv)
     ID3D11Buffer* waterCb = Cb(64 * 4);
     ID3D11Buffer* labCb = Cb(6 * 16);
     ID3D11Buffer* lookCb = Cb(6 * 16);
+    // the game's v2 sea shaders (ocean model 2), compiled as the plugin compiles them
+    ID3D11Buffer* o2Cb = Cb(10 * 16);
+    ID3D11VertexShader* o2Vs = nullptr;
+    ID3D11PixelShader* o2Ps = nullptr;
+    {
+        ID3DBlob* vb = Compile("src\\shaders\\custom\\ocean2_grid_vs.hlsl", "vs_5_0");
+        ID3DBlob* pb = Compile("src\\shaders\\custom\\ocean2_ps.hlsl", "ps_5_0");
+        if (vb) g_dev->CreateVertexShader(vb->GetBufferPointer(), vb->GetBufferSize(), nullptr, &o2Vs);
+        if (pb) g_dev->CreatePixelShader(pb->GetBufferPointer(), pb->GetBufferSize(), nullptr, &o2Ps);
+    }
     { float light[11][4] = {}; g_ctx->UpdateSubresource(lightCb, 0, nullptr, light, 0, 0); }
     { float sys[4][4] = { { 0 }, { (float)W, (float)H, 0, 0 }, { (float)W, (float)H, 1.0f / W, 1.0f / H }, { 0 } }; g_ctx->UpdateSubresource(sysCb, 0, nullptr, sys, 0, 0); }
 
@@ -812,7 +822,7 @@ int main(int argc, char** argv)
     // ocean model: 0 = ours (to be archived), 1 = ocean v2, the GodotOceanWaves port (tests/ocean2_godot.h, built on first use)
     Ocean2Lab godot;
     bool godotInit = false;
-    int model = getenv("OCEAN_LAB_MODEL") && strcmp(getenv("OCEAN_LAB_MODEL"), "godot") == 0 ? 1 : 0;
+    int model = !getenv("OCEAN_LAB_MODEL") ? 0 : (strcmp(getenv("OCEAN_LAB_MODEL"), "godot") == 0 ? 1 : (strcmp(getenv("OCEAN_LAB_MODEL"), "game") == 0 ? 2 : 0));
     // OCEAN_LAB_SET="wind_speed=15;choppiness=1.5": INI keys over the game's values (self-tests)
     if (const char* ov = getenv("OCEAN_LAB_SET"))
     {
@@ -967,15 +977,15 @@ int main(int argc, char** argv)
         ImGui::SliderFloat("Time speed", &timeScale, 0.0f, 3.0f, "%.2f");
         {
             int was = model;
-            ImGui::Combo("Ocean model", &model, "Ours (to be archived)\0GodotOceanWaves port (ocean v2)\0");
-            if (model == 1 && was != 1)
+            ImGui::Combo("Ocean model", &model, "Ours (to be archived)\0GodotOceanWaves port (ocean v2)\0v2 with the game's shaders (Fox stand-in)\0");
+            if (model >= 1 && was == 0)
             {
                 // the demo's camera (main.tscn: 10 m up, looking +z, 10 deg down) and sun (10.5 deg up, ahead)
                 eye = { 0, 10, -25 }; yaw = -0.087f; pitch = -0.1745f;
                 sunEl = 10.5f; sunAz = 19.1f;
             }
         }
-        if (model == 1)
+        if (model >= 1)
         {
             ImGui::TextWrapped("GodotOceanWaves (2Retr0, MIT): its wave sim, water shader, sky, fog and tone curve, ported. FFT ms = its wave sim, sea ms = sky + water.");
             ImGui::SliderFloat("Sun elevation##o2", &sunEl, 1.0f, 89.0f, "%.1f deg");
@@ -1216,7 +1226,7 @@ int main(int argc, char** argv)
         g_ctx->Begin(qDis[qi]);
         g_ctx->End(qT[qi][0]);
 
-        if (model == 1 && !godotInit)
+        if (model >= 1 && !godotInit)
         {
             godotInit = true;
             if (!godot.Init()) status = "ocean v2 did not start: " + godot.status;
@@ -1229,6 +1239,7 @@ int main(int argc, char** argv)
         }
         else
         {
+        if (model == 2 && !paused) godot.Update(dt);   // v2 waves, drawn below by the game's v2 shaders
         // ---- 1. the scene: colour + depth (R32 for the sea shader, D32 for the depth test)
         {
             D3D11_VIEWPORT vp = { 0, 0, (float)W, (float)H, 0, 1 };
@@ -1340,11 +1351,18 @@ int main(int argc, char** argv)
                 { s.tint[0], s.tint[1], s.tint[2], s.tintMix }, { s.tintBright, s.trough, s.crestLight, hsCpu },
                 { s.sparkCells, s.sparkLobe, s.sparkK, s.skew }, { s.reflK, crestLod, crestAmp, 0.0f } };
             g_ctx->UpdateSubresource(lookCb, 0, nullptr, lk, 0, 0);
-            ID3D11Buffer* vsCbs[13] = {}; vsCbs[2] = sceneCb; vsCbs[4] = matCb; vsCbs[5] = objCb; vsCbs[11] = lookCb; vsCbs[12] = waterCb;
+            if (model == 2)
+            {
+                float gc[10][4];
+                godot.GameCb(gc);
+                g_ctx->UpdateSubresource(o2Cb, 0, nullptr, gc, 0, 0);
+            }
+            ID3D11Buffer* b11 = model == 2 ? o2Cb : lookCb;
+            ID3D11Buffer* vsCbs[13] = {}; vsCbs[2] = sceneCb; vsCbs[4] = matCb; vsCbs[5] = objCb; vsCbs[11] = b11; vsCbs[12] = waterCb;
             g_ctx->VSSetConstantBuffers(0, 13, vsCbs);
-            ID3D11Buffer* psCbs[13] = {}; psCbs[0] = sysCb; psCbs[2] = sceneCb; psCbs[3] = lightCb; psCbs[4] = matCb; psCbs[5] = objCb; psCbs[11] = lookCb; psCbs[12] = waterCb;
+            ID3D11Buffer* psCbs[13] = {}; psCbs[0] = sysCb; psCbs[2] = sceneCb; psCbs[3] = lightCb; psCbs[4] = matCb; psCbs[5] = objCb; psCbs[11] = b11; psCbs[12] = waterCb;
             g_ctx->PSSetConstantBuffers(0, 13, psCbs);
-            g_ctx->VSSetShaderResources(21, 1, &disp.srv);
+            g_ctx->VSSetShaderResources(21, 1, model == 2 ? &godot.dispSrv : &disp.srv);
             g_ctx->VSSetSamplers(0, 16, smp);
             g_ctx->PSSetSamplers(0, 16, smp);
             ID3D11ShaderResourceView* srv[29] = {};
@@ -1354,6 +1372,7 @@ int main(int argc, char** argv)
             srv[27] = (s.skyRefl && panoValid) ? panoS[panoCur] : nullptr;
             srv[28] = (s.skyRefl && panoValid) ? rowsS : nullptr;
             g_ctx->PSSetShaderResources(0, 29, srv);
+            if (model == 2) g_ctx->PSSetShaderResources(31, 1, &godot.normSrv);
             g_ctx->RSSetState(wire ? rsWire : rs);
             g_ctx->OMSetRenderTargets(1, &colRtv, dsv);
             float bf[4] = {};
@@ -1361,11 +1380,11 @@ int main(int argc, char** argv)
             g_ctx->OMSetDepthStencilState(seaDepth, 0);
             g_ctx->IASetInputLayout(nullptr);
             g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            g_ctx->VSSetShader(oceanVs, nullptr, 0);
-            g_ctx->PSSetShader(oceanPs, nullptr, 0);
+            g_ctx->VSSetShader(model == 2 && o2Vs ? o2Vs : oceanVs, nullptr, 0);
+            g_ctx->PSSetShader(model == 2 && o2Ps ? o2Ps : oceanPs, nullptr, 0);
             g_ctx->Draw((200u - 1u) * 192u * 6u, 0);
-            ID3D11ShaderResourceView* nsrv[29] = {};
-            g_ctx->PSSetShaderResources(0, 29, nsrv);
+            ID3D11ShaderResourceView* nsrv[32] = {};
+            g_ctx->PSSetShaderResources(0, 32, nsrv);
             ID3D11ShaderResourceView* nv = nullptr;
             g_ctx->VSSetShaderResources(21, 1, &nv);
             g_ctx->RSSetState(rs);

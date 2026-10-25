@@ -2342,6 +2342,8 @@ static void water_spray_draw(ID3D11DeviceContext* ctx, DrawFn drawFn)
     }
 }
 
+#include "mgsvcs_ocean2.h"   // ocean v2: the GodotOceanWaves port (simulation, settings; drawn by water_draw_grid)
+
 static void water_draw_grid(ID3D11DeviceContext* ctx, int nearPs, DrawFn drawFn)
 {
     ID3D11VertexShader* oldVs = NULL;
@@ -2357,6 +2359,10 @@ static void water_draw_grid(ID3D11DeviceContext* ctx, int nearPs, DrawFn drawFn)
     ID3D11PixelShader* foxPs = t_lastPs;
     ID3D11PixelShader* ps = g_waterOurPs[1];
     int bindShadow = 0;
+    int v2 = ocean2_ready();   // ocean v2: its grid VS / sea PS, t21 = its displacement, t31 = its normals, b11 = its settings
+    ID3D11Buffer* oldVsCb11 = NULL;
+    ID3D11Buffer* oldPsCb11 = NULL;
+    ID3D11ShaderResourceView* oldPsT31 = NULL;
 
     if (nearPs)
     {
@@ -2382,16 +2388,37 @@ static void water_draw_grid(ID3D11DeviceContext* ctx, int nearPs, DrawFn drawFn)
         ctx->PSSetShaderResources(14, 1, &g_waterShadowSrv);
         ctx->PSSetConstantBuffers(3, 1, &g_waterLightCb);
     }
-    ctx->VSSetShader(g_waterGridVs, NULL, 0);
+    ctx->VSSetShader(v2 ? g_o2Vs : g_waterGridVs, NULL, 0);
     ctx->IASetInputLayout(NULL);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ctx->RSSetState(g_waterRs);
-    ctx->VSSetShaderResources(21, 1, &g_waterSrv[kWDisp]);
-    ID3D11ShaderResourceView* fieldSrv = (g_waterFieldReady && g_waterInteract) ? g_waterFieldSrv[2] : NULL;
+    ctx->VSSetShaderResources(21, 1, v2 ? &g_o2DispSrv : &g_waterSrv[kWDisp]);
+    ID3D11ShaderResourceView* fieldSrv = (!v2 && g_waterFieldReady && g_waterInteract) ? g_waterFieldSrv[2] : NULL;
     ctx->VSSetShaderResources(24, 1, &fieldSrv);
     ctx->VSSetConstantBuffers(12, 1, &g_waterCb);
+    if (v2)
+    {
+        ocean2_fill_cb(ctx);
+        ctx->VSGetConstantBuffers(11, 1, &oldVsCb11);
+        ctx->PSGetConstantBuffers(11, 1, &oldPsCb11);
+        ctx->PSGetShaderResources(31, 1, &oldPsT31);
+        ctx->VSSetConstantBuffers(11, 1, &g_o2Cb);
+        ctx->PSSetConstantBuffers(11, 1, &g_o2Cb);
+        ctx->PSSetShaderResources(31, 1, &g_o2NormSrv);
+        ps = g_o2Ps;
+    }
 
     water_draw_with_ps(ctx, ps, foxPs, water_issue_grid, reinterpret_cast<void*>(drawFn), 0, 0, 0);
+
+    if (v2)
+    {
+        ctx->VSSetConstantBuffers(11, 1, &oldVsCb11);
+        ctx->PSSetConstantBuffers(11, 1, &oldPsCb11);
+        ctx->PSSetShaderResources(31, 1, &oldPsT31);
+        gi_release((IUnknown**)&oldVsCb11);
+        gi_release((IUnknown**)&oldPsCb11);
+        gi_release((IUnknown**)&oldPsT31);
+    }
 
     ctx->VSSetShader(oldVs, oldInst, oldInstCount);
     ctx->IASetInputLayout(oldIl);
@@ -3742,7 +3769,8 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
                 obj->Release();
             }
         }
-        int oceanObs = slot < 2 && g_waterFieldReady && g_waterInteract && g_waterCsRiverObs != NULL &&
+        int v2 = slot < 2 && ocean2_prepare_locked(dev);   // ocean v2 (the GodotOceanWaves port) replaces the previous sea's surface
+        int oceanObs = !v2 && slot < 2 && g_waterFieldReady && g_waterInteract && g_waterCsRiverObs != NULL &&
             water_river3d_prepare_locked(dev);
         int oceanMain = slot < 2 ? water_is_main_pass(ctx, 0) : 0;
         t_waterRtMain = oceanMain;   // the main view's sea leaves its surface for the ray pass (amendment 35)
@@ -3785,7 +3813,7 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
             gi_release((IUnknown**)&vsScene);
             gi_release((IUnknown**)&depth);
         }
-        else if (!oceanObs && (now - g_waterLastAny) > 0.004 && g_waterFieldReady && g_waterInteract && !g_waterPaused)
+        else if (!oceanObs && !v2 && (now - g_waterLastAny) > 0.004 && g_waterFieldReady && g_waterInteract && !g_waterPaused)
         {
             ID3D11Buffer* sceneCb = NULL;
             ctx->PSGetConstantBuffers(2, 1, &sceneCb);
@@ -3811,6 +3839,10 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
             dt = dt < 0.0f ? 0.0f : (dt > 0.1f ? 0.1f : dt);
             g_waterLastFft = sim;
             water_run_fft(ctx, (float)fmod(sim, 256.0), dt);   // camera-independent: any pass may run it
+            if (v2)
+            {
+                ocean2_run(ctx, dt);   // still the previous sea's FFT above: the caustics on the legs and the spray read it
+            }
         }
         river3_prof_end(ctx);   // closes the ocean compute query (no-op when none is open)
         if (slot < 2 && oceanMain && (now - g_waterLastCopyMain) > 0.004)
@@ -3874,7 +3906,7 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
             handled = 0;   // side pass (map / reflection camera): Fox draws its own sea there
             g_waterOceanFoxDraws++;
         }
-        else if (g_waterWaves3d && g_waterGridVs != NULL && !indexed)
+        else if (((g_waterWaves3d && g_waterGridVs != NULL) || v2) && !indexed)
         {
             if (!g_waterGridDrawnThisFrame)
             {
@@ -3966,6 +3998,10 @@ static float water_clampf(const char* s, float lo, float hi)
 // [water] keys. Called from read_ini for lines in the [water] section.
 static void water_ini_line(const char* line, const char* val)
 {
+    if (ocean2_ini_line(line, val))
+    {
+        return;   // ocean_model, ocean2_* (exact keys: "ocean2_wave_height" must not reach "wave_height" below)
+    }
     if (river3_ini_line(line, val))
     {
         return;   // river3_* keys (must come first: "enable", "debug_view" ... would match inside them)

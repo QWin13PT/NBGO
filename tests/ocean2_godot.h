@@ -28,6 +28,8 @@ struct Ocean2Lab
     float foamSrgb[3] = { 0.73f, 0.67f, 0.62f };            // water.gd foam_color (sRGB)
     float roughness = 0.65f, normalStrength = 1.0f;          // mat_water.tres
     float sunEnergy = 1.0f, ambientEnergy = 1.0f;            // DirectionalLight3D energy 1 (x pi in Godot), sky contribution 1
+    float waveHeight = 1.0f;                               // x every cascade's displacement scale (the game's "Wave height")
+    float gameSun = 1.0f, gameSky = 1.0f, gameRefl = 1.0f;  // the game shaders' sun / sky ambient / reflection strengths
     float farEnd = 0.0f;                                   // far field: waves to this distance (m); 0 = Godot's 150 m falloff
     float farRoughness = 0.6f;                             // roughness added where the normals are filtered (far mode)
     bool platform = true;                                  // the Mother-Base-like deck and legs (ocean2_lab.hlsl platform_ps)
@@ -397,7 +399,7 @@ struct Ocean2Lab
         cb[14][3] = fogAerial;
         cb[15][0] = exposure; cb[15][1] = brightness; cb[15][2] = contrast; cb[15][3] = saturation;
         cb[16][0] = (float)numCascades; cb[16][1] = (float)mapSize; cb[16][2] = skyRotation * 3.14159265f / 180.0f; cb[16][3] = fogSunScatter;
-        for (int i = 0; i < 4; ++i) { cb[17 + i][0] = cb[17 + i][1] = 1.0f / fmaxf(c[i].tile, 0.1f); cb[17 + i][2] = c[i].dispScale; cb[17 + i][3] = c[i].normalScale; }
+        for (int i = 0; i < 4; ++i) { cb[17 + i][0] = cb[17 + i][1] = 1.0f / fmaxf(c[i].tile, 0.1f); cb[17 + i][2] = c[i].dispScale * waveHeight; cb[17 + i][3] = c[i].normalScale; }
         cb[21][0] = right.x; cb[21][1] = right.y; cb[21][2] = right.z; cb[21][3] = ifx;
         cb[22][0] = up.x; cb[22][1] = up.y; cb[22][2] = up.z; cb[22][3] = ify;
         cb[23][0] = fwd.x; cb[23][1] = fwd.y; cb[23][2] = fwd.z; cb[23][3] = (float)debugView;
@@ -554,6 +556,18 @@ struct Ocean2Lab
         st->Release();
     }
 
+    // the game's b11 (src/shaders/common/ocean2_game.hlsli; the plugin fills the same in mgsvcs_ocean2.h)
+    void GameCb(float o[10][4])
+    {
+        memset(o, 0, sizeof(float) * 40);
+        for (int i = 0; i < 4; ++i) { o[i][0] = o[i][1] = 1.0f / fmaxf(c[i].tile, 0.1f); o[i][2] = c[i].dispScale * waveHeight; o[i][3] = c[i].normalScale; }
+        o[4][0] = (float)numCascades; o[4][1] = (float)mapSize; o[4][2] = farEnd; o[4][3] = farRoughness;
+        o[5][0] = roughness; o[5][1] = normalStrength; o[5][2] = gameSun; o[5][3] = gameSky;
+        for (int k = 0; k < 3; ++k) { o[6][k] = SrgbToLinear(waterSrgb[k]); o[7][k] = SrgbToLinear(foamSrgb[k]); }
+        o[6][3] = contactWidth; o[7][3] = contactStrength;
+        o[8][0] = gameRefl; o[8][2] = (float)debugView; o[8][3] = 1.0f;
+    }
+
     void Ui()
     {
         ImGui::Text("Wave height (displaced, Hs): %.2f m", hs);
@@ -567,6 +581,7 @@ struct Ocean2Lab
         ImGui::SetNextItemWidth(80);
         if (ImGui::Combo("Map size", &si, sizes, 3)) wantMapSize = si == 0 ? 256 : (si == 1 ? 512 : 1024);
         ImGui::SliderFloat("Time speed##o2", &timeScale, 0.0f, 3.0f, "%.2f");
+        ImGui::SliderFloat("Wave height (all cascades)", &waveHeight, 0.0f, 2.0f, "%.2f");
         ImGui::SliderFloat("Depth (m)", &depth, 1.0f, 200.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
         if (ImGui::IsItemEdited()) for (auto& k : c) k.dirty = true;
         ImGui::SliderInt("Cascades", &numCascades, 1, 4);
@@ -626,6 +641,13 @@ struct Ocean2Lab
             ImGui::SliderFloat("Contact foam width (m)", &contactWidth, 0.1f, 6.0f, "%.2f");
             ImGui::SliderFloat("Contact foam strength", &contactStrength, 0.0f, 2.0f, "%.2f");
             ImGui::TextDisabled("The waves pass through the legs (no interaction yet):\nthe foam band rises and falls with each wave.");
+        }
+        if (ImGui::CollapsingHeader("In the game (the game shaders model)"))
+        {
+            ImGui::SliderFloat("Sun on the water", &gameSun, 0.0f, 3.0f, "%.2f");
+            ImGui::SliderFloat("Sky light on the water", &gameSky, 0.0f, 3.0f, "%.2f");
+            ImGui::SliderFloat("Reflections (SSR, voxels, sky)", &gameRefl, 0.0f, 3.0f, "%.2f");
+            ImGui::TextDisabled("Used by the game's sea shader (Fox's sun, sky, fog and tone curve).");
         }
         if (ImGui::CollapsingHeader("Fog and tone (Godot environment)"))
         {
