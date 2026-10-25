@@ -181,7 +181,94 @@ struct Settings
     float sss = 1.0f, spec = 1.0f, glitter = 1.0f, caustics = 1.0f, shore = 1.5f;
     float foam = 1.0f, foamBias = 0.65f, foamDecay = 2.5f, foamSharp = 0.7f, foamPersist = 0.5f;
     float absorb[3] = { 0.40f, 0.065f, 0.022f }, scatter[3] = { 0.045f, 0.055f, 0.065f };
+    // wave shape (step 1 of the Crest-style look; lab only until a look is picked): water_fft_init_cs g_band / g_shape2
+    int peakSet = 0;
+    float peakWl = 60.0f;                   // m
+    int bands = 0;
+    float gain[16] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };   // amplitude per octave, node o at 2^(o-4) m
 };
+
+static const char* kBandNames[16] = { "6cm", "12cm", "25cm", "50cm", "1m", "2m", "4m", "8m", "16m", "32m", "64m", "128m", "256m", "512m", "1km", "2km" };
+struct BandPreset { const char* name; float g[16]; };
+static const BandPreset kBandPresets[] = {
+    { "Physical (all 1)", { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 } },
+    // more energy in the 4-64 m waves that read as wave shapes from a deck or the shore, fewer fine ripples
+    { "Steeper waves", { 0.6f, 0.6f, 0.6f, 0.7f, 0.8f, 1.0f, 1.4f, 2.0f, 2.4f, 2.2f, 1.6f, 1.1f, 0.8f, 0.7f, 0.7f, 0.7f } },
+    { "Big rollers", { 0.5f, 0.5f, 0.5f, 0.6f, 0.7f, 0.8f, 1.0f, 1.3f, 1.8f, 2.4f, 2.6f, 2.0f, 1.2f, 0.8f, 0.7f, 0.7f } },
+    { "Glassy", { 0.2f, 0.25f, 0.3f, 0.4f, 0.6f, 0.8f, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 } },
+};
+static const int kBandPresetCount = (int)(sizeof(kBandPresets) / sizeof(kBandPresets[0]));
+
+static float BandGainCpu(const Settings& s, float lambda)
+{
+    if (!s.bands) return 1.0f;
+    float o = fminf(fmaxf(log2f(lambda) + 4.0f, 0.0f), 15.0f);
+    int i = (int)fminf(o, 14.0f);
+    return fmaxf(s.gain[i] + (s.gain[i + 1] - s.gain[i]) * (o - i), 0.0f);
+}
+
+// water_fft_init_cs.hlsl Jonswap() on the CPU (same constants), for the chart and the natural peak
+static float NaturalPeakOmega(float U, float fetchKm)
+{
+    const float G = 9.81f;
+    float fetchM = fminf(fmaxf(fetchKm, 1.0f) * 1000.0f, 2.2e4f * U * U / G);
+    return 22.0f * powf(G * G / (U * fetchM), 1.0f / 3.0f);
+}
+
+static float JonswapCpu(float omega, float U, float fetchKm, float wpSet)
+{
+    const float G = 9.81f;
+    float fetchM = fmaxf(fetchKm, 1.0f) * 1000.0f;
+    if (wpSet > 0.0f) fetchM = powf(22.0f / wpSet, 3.0f) * G * G / U;
+    float devel = fminf(fetchM * G / (U * U) / 2.2e4f, 1.0f);
+    fetchM = fminf(fetchM, 2.2e4f * U * U / G);
+    float alpha = 0.076f * powf(U * U / (fetchM * G), 0.22f);
+    float wp = wpSet > 0.0f ? wpSet : 22.0f * powf(G * G / (U * fetchM), 1.0f / 3.0f);
+    float gamma = 3.3f + (1.0f - 3.3f) * devel * devel;
+    float sigma = omega <= wp ? 0.07f : 0.09f;
+    float r = expf(-(omega - wp) * (omega - wp) / (2.0f * sigma * sigma * wp * wp));
+    float w4 = powf(wp / omega, 4.0f);
+    return alpha * G * G / powf(omega, 5.0f) * expf(-1.25f * w4) * powf(gamma, r);
+}
+
+static float SwellCpu(float omega, float hs, float period)
+{
+    if (hs <= 0.0f) return 0.0f;
+    float wps = 2.0f * kPi / fminf(fmaxf(period, 5.0f), 20.0f);
+    float w4s = powf(wps / omega, 4.0f);
+    float sig = omega <= wps ? 0.07f : 0.09f;
+    float rS = expf(-(omega - wps) * (omega - wps) / (2.0f * sig * sig * wps * wps));
+    return (5.0f / 16.0f) * hs * hs * w4s / omega * expf(-1.25f * w4s) * powf(5.0f, rS) * (1.0f - 0.287f * logf(5.0f));
+}
+
+// per octave (node wavelengths 2^(o-4) m, octave o spans [2^(o-4.5), 2^(o-3.5))): height (4 sigma) and steepness
+static void OctaveChart(const Settings& s, float hs[16], float steep[16], float& hsTotal)
+{
+    float U = fmaxf(s.wind, 0.5f);
+    float wpSet = s.peakSet ? sqrtf(2.0f * kPi * 9.81f / fmaxf(s.peakWl, 1.0f)) : 0.0f;
+    double tot = 0.0;
+    for (int o = 0; o < 16; ++o)
+    {
+        double var = 0.0;
+        const int steps = 48;
+        float l0 = powf(2.0f, o - 4.5f), l1 = powf(2.0f, o - 3.5f);
+        l0 = fmaxf(l0, 5.5f / 128.0f);   // the finest wave the cascades hold
+        l1 = fminf(l1, 1000.0f);         // the longest
+        for (int i = 0; l1 > l0 && i < steps; ++i)
+        {
+            float la = l0 * powf(l1 / l0, (i + 0.0f) / steps), lb = l0 * powf(l1 / l0, (i + 1.0f) / steps);
+            float wa = sqrtf(2.0f * kPi * 9.81f / la), wb = sqrtf(2.0f * kPi * 9.81f / lb);
+            float w = 0.5f * (wa + wb), lm = sqrtf(la * lb);
+            float S = JonswapCpu(w, U, s.fetch, wpSet) + SwellCpu(w, s.swell, s.swellPeriod);
+            float g = BandGainCpu(s, lm) * s.height;
+            var += S * g * g * fabsf(wa - wb);
+        }
+        hs[o] = 4.0f * (float)sqrt(var);
+        steep[o] = hs[o] / powf(2.0f, o - 4.0f);
+        tot += var;
+    }
+    hsTotal = 4.0f * (float)sqrt(tot);
+}
 
 struct IniKey { const char* key; float* f; int* i; };
 
@@ -682,6 +769,15 @@ int main(int argc, char** argv)
             if (eq == std::string::npos) continue;
             for (auto& key : keys)
                 if (kv.substr(0, eq) == key.key) { float v = (float)atof(kv.c_str() + eq + 1); if (key.f) *key.f = v; else *key.i = (int)v; }
+            // the wave-shape values (lab only): wave_peak_wavelength = m (0 = off), wave_bands = 16 gains, comma separated
+            if (kv.substr(0, eq) == "wave_peak_wavelength") { s.peakWl = (float)atof(kv.c_str() + eq + 1); s.peakSet = s.peakWl > 0.0f; }
+            if (kv.substr(0, eq) == "wave_bands")
+            {
+                std::stringstream gs(kv.substr(eq + 1));
+                std::string g;
+                for (int i = 0; i < 16 && std::getline(gs, g, ','); ++i) s.gain[i] = (float)atof(g.c_str());
+                s.bands = 1;
+            }
         }
     }
     Settings startS = s;
@@ -704,7 +800,7 @@ int main(int argc, char** argv)
     float fps = 0.0f;
     bool panoValid = false;
     int panoCur = 0, ping = 0;
-    float h0Key[8] = {};
+    float h0Key[27] = {};
     bool h0Valid = false;
     POINT lastMouse = {};
     bool dragging = false;
@@ -776,7 +872,7 @@ int main(int argc, char** argv)
 
         // ---- the panel
         ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_FirstUseEver);
-        ImGui::SetNextWindowSize(ImVec2(400, (float)H - 20), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(470, (float)H - 20), ImGuiCond_FirstUseEver);
         ImGui::Begin("Ocean lab");
         ImGui::Text("%.0f fps   GPU: FFT %.2f ms, sea %.2f ms", fps, msFft, msSea);
         ImGui::TextDisabled("%s", gpuName);
@@ -826,6 +922,60 @@ int main(int argc, char** argv)
             ImGui::SliderFloat("Waves fade out by (m)", &s.fadeEnd, 50.0f, 3000.0f, "%.0f");
             ImGui::SliderFloat("Fine ripples", &s.detail, 0.0f, 2.0f, "%.2f");
         }
+        if (ImGui::CollapsingHeader("Wave shape (new, lab only)", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            float hsO[16], stO[16], hsCpu = 0.0f;
+            OctaveChart(s, hsO, stO, hsCpu);
+            float natWl = 2.0f * kPi * 9.81f / powf(NaturalPeakOmega(fmaxf(s.wind, 0.5f), s.fetch), 2.0f);
+            ImGui::TextWrapped("Wind + fetch put the peak at %.0f m. Water Pro sets the peak directly (70 m default); Crest gives every octave its own slider.", natWl);
+            bool pk = s.peakSet != 0;
+            if (ImGui::Checkbox("Set the peak wavelength", &pk)) s.peakSet = pk ? 1 : 0;
+            if (s.peakSet)
+            {
+                ImGui::SliderFloat("Peak wavelength (m)", &s.peakWl, 5.0f, 400.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
+            }
+            bool bd = s.bands != 0;
+            if (ImGui::Checkbox("Per-octave wave sliders", &bd)) s.bands = bd ? 1 : 0;
+            if (s.bands)
+            {
+                for (int p = 0; p < kBandPresetCount; ++p)
+                {
+                    if (p > 0) ImGui::SameLine();
+                    if (ImGui::SmallButton(kBandPresets[p].name)) memcpy(s.gain, kBandPresets[p].g, sizeof(s.gain));
+                }
+                ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2, 2));
+                float x0 = ImGui::GetCursorPosX();
+                for (int i = 0; i < 16; ++i)
+                {
+                    if (i > 0) ImGui::SameLine();
+                    ImGui::PushID(i);
+                    ImGui::VSliderFloat("##g", ImVec2(19, 110), &s.gain[i], 0.0f, 4.0f, "");
+                    if (ImGui::IsItemHovered() || ImGui::IsItemActive()) ImGui::SetTooltip("%s waves: x%.2f height", kBandNames[i], s.gain[i]);
+                    ImGui::PopID();
+                }
+                // wavelength labels under every fourth slider (and the last)
+                const int lab[5] = { 0, 4, 8, 12, 15 };
+                for (int k = 0; k < 5; ++k)
+                {
+                    if (k > 0) ImGui::SameLine();
+                    ImGui::SetCursorPosX(x0 + lab[k] * 21.0f - (k == 4 ? 8.0f : 0.0f));
+                    ImGui::TextDisabled("%s", kBandNames[lab[k]]);
+                }
+                ImGui::PopStyleVar();
+            }
+            // where the height is: per octave, from the spectrum (CPU copy of the shader's)
+            char ov[96];
+            _snprintf_s(ov, sizeof(ov), _TRUNCATE, "height per octave (spectrum): Hs %.2f m", hsCpu);
+            float mx = 0.0f;
+            for (int i = 0; i < 16; ++i) mx = fmaxf(mx, hsO[i]);
+            ImGui::PlotHistogram("##hs", hsO, 16, 0, ov, 0.0f, fmaxf(mx * 1.1f, 0.01f), ImVec2(16 * 21.0f, 60));
+            float mxs = 0.0f;
+            int steepest = 0;
+            for (int i = 0; i < 16; ++i) if (stO[i] > mxs) { mxs = stO[i]; steepest = i; }
+            _snprintf_s(ov, sizeof(ov), _TRUNCATE, "steepness per octave: steepest %s, 1:%.0f", kBandNames[steepest], mxs > 0 ? 1.0f / mxs : 0.0f);
+            ImGui::PlotHistogram("##st", stO, 16, 0, ov, 0.0f, fmaxf(mxs * 1.1f, 1e-4f), ImVec2(16 * 21.0f, 60));
+            ImGui::TextDisabled("Height = 4 x the octave's standard deviation; steepness = that / the octave's wavelength.");
+        }
         if (ImGui::CollapsingHeader("Look", ImGuiTreeNodeFlags_DefaultOpen))
         {
             ImGui::SliderFloat("Brightness", &s.intensity, 0.2f, 2.0f, "%.2f");
@@ -868,6 +1018,20 @@ int main(int argc, char** argv)
         {
             std::string t = "[water]\npreset = 2\n";
             for (auto& k : Keys(s)) t += FormatKey(k) + "\n";
+            // the wave shape: the lab reads these back (OCEAN_LAB_SET); the game does not read them yet
+            char wl[48];
+            _snprintf_s(wl, sizeof(wl), _TRUNCATE, "wave_peak_wavelength = %.1f\n", s.peakSet ? s.peakWl : 0.0f);
+            t += "; wave shape (ocean lab, not read by the game yet)\n";
+            t += wl;
+            if (s.bands)
+            {
+                t += "wave_bands = ";
+                for (int i = 0; i < 16; ++i)
+                {
+                    _snprintf_s(wl, sizeof(wl), _TRUNCATE, i < 15 ? "%.2f," : "%.2f\n", s.gain[i]);
+                    t += wl;
+                }
+            }
             ImGui::SetClipboardText(t.c_str());
             status = "copied: paste into the [water] section of mgsvcs.ini";
         }
@@ -958,7 +1122,12 @@ int main(int argc, char** argv)
             g_ctx->CSSetConstantBuffers(4, 1, &matCb);
             ID3D11UnorderedAccessView* nu[4] = {};
             ID3D11ShaderResourceView* ns[3] = {};
-            float key[8] = { s.wind, s.windDir, s.fetch, s.spread, s.swell, 1.0f, s.swellPeriod, s.swellDir };
+            for (int i = 0; i < 16; ++i) cb[32 + i] = s.gain[i];
+            cb[48] = s.bands ? 1.0f : 0.0f;
+            cb[49] = s.peakSet ? sqrtf(2.0f * kPi * 9.81f / fmaxf(s.peakWl, 1.0f)) : 0.0f;
+            g_ctx->UpdateSubresource(fftCb, 0, nullptr, cb, 0, 0);
+            float key[27] = { s.wind, s.windDir, s.fetch, s.spread, s.swell, 1.0f, s.swellPeriod, s.swellDir, cb[48], cb[49], s.peakWl };
+            for (int i = 0; i < 16; ++i) key[11 + i] = s.bands ? s.gain[i] : 1.0f;
             if (!h0Valid || memcmp(key, h0Key, sizeof(key)) != 0)
             {
                 g_ctx->CSSetShader(csInit, nullptr, 0);
@@ -1066,6 +1235,7 @@ int main(int argc, char** argv)
         g_ctx->OMSetRenderTargets(1, &backRtv, nullptr);
         ImGui::Render();
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        if (getenv("OCEAN_LAB_SHOTUI") && frame == shotAt) SaveShot(backTex, getenv("OCEAN_LAB_SHOTUI"));   // self-test: with the panel
         sc->Present(vsync ? 1 : 0, 0);
 
         // ---- the timings of two frames ago

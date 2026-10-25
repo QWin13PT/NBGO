@@ -18,6 +18,9 @@ cbuffer cMgsvcsWaterFft : register(b13)
     float4 g_post;
     float4 g_post2;    // z = 1: wind direction from Fox's ocean material (b4), w = cloud cover -> wind weight
     float4 g_swell;    // x swell peak period (s), y swell direction (degrees off the wind)
+    // Wave shape (ocean lab 2026-10-25, step 1 of the Crest-style look): zero = off (the plugin leaves them 0).
+    float4 g_band[4];  // amplitude gain per octave: node o at wavelength 2^(o-4) m (6.25 cm .. 2 km), linear in log2
+    float4 g_shape2;   // x 1 = per-octave gains on, y peak angular frequency (rad/s) set directly (0 = from wind + fetch)
 };
 
 // Fox's ocean material (cVSMaterial, bound by the plugin at the ocean draw). [1].xy = wind direction
@@ -62,21 +65,42 @@ float2 Gauss(uint2 idx, uint cascade, uint seed)
     return float2(r * cos(2.0 * PI * u2), r * sin(2.0 * PI * u2));
 }
 
-float Jonswap(float omega, float U, float fetchM)
+float Jonswap(float omega, float U, float fetchM, float wpSet)
 {
+    // A peak set directly (Water Pro's "peak wavelength") is the fetch whose JONSWAP peak it is
+    // (wp = 22 (g^2 / (U F))^(1/3) solved for F); past full development the peak stays where it was set
+    // and the level is the developed sea's (alpha ~0.0084, gamma 1).
+    if (wpSet > 0.0)
+    {
+        fetchM = pow(22.0 / wpSet, 3.0) * G * G / U;
+    }
     // A sea stops growing once fully developed (waves as fast as the wind): the JONSWAP fetch laws only
     // hold up to a dimensionless fetch g F / U^2 ~ 2.2e4 (Pierson-Moskowitz limit; e.g. ~68 km at 5.5 m/s).
     // Without the cap an ocean-scale fetch gave 2.7 m seas at 5.5 m/s instead of ~0.7 m (GPU test 2026-10-06).
     float devel = saturate(fetchM * G / (U * U) / 2.2e4);
     fetchM = min(fetchM, 2.2e4 * U * U / G);
     float alpha = 0.076 * pow(U * U / (fetchM * G), 0.22);
-    float wp = 22.0 * pow(G * G / (U * fetchM), 1.0 / 3.0);
+    float wp = wpSet > 0.0 ? wpSet : 22.0 * pow(G * G / (U * fetchM), 1.0 / 3.0);
     float gamma = lerp(3.3, 1.0, devel * devel);   // peak enhancement of a growing sea relaxes to PM (1) at full development
     float sigma = omega <= wp ? 0.07 : 0.09;
     float r = exp(-(omega - wp) * (omega - wp) / (2.0 * sigma * sigma * wp * wp));
     float w4 = (wp / omega);
     w4 = w4 * w4 * w4 * w4;
     return alpha * G * G / pow(omega, 5.0) * exp(-1.25 * w4) * pow(gamma, r);
+}
+
+// Crest-style per-octave amplitude gain (OceanWaveSpectrum: a power per octave), linear between octave nodes
+float BandGain(float kl)
+{
+    if (g_shape2.x < 0.5)
+    {
+        return 1.0;
+    }
+    float o = clamp(log2(2.0 * PI / kl) + 4.0, 0.0, 15.0);
+    uint i = min((uint)o, 14u);
+    float g0 = g_band[i >> 2][i & 3u];
+    float g1 = g_band[(i + 1u) >> 2][(i + 1u) & 3u];
+    return max(lerp(g0, g1, o - (float)i), 0.0);
 }
 
 float Spread(float theta, float s)
@@ -107,7 +131,7 @@ float2 Amplitude(int2 n, uint cascade, float L, float kLo, float kHi)
     float2 wd = WindDir();
     float theta = atan2(k.y, k.x) - atan2(wd.y, wd.x);
     float s = max(g_shape.x, 1.0);
-    float S = Jonswap(omega, U, fetchM) * Spread(theta, s);
+    float S = Jonswap(omega, U, fetchM, g_shape2.y) * Spread(theta, s);
     // Swell: long regular waves from distant storms, independent of the local wind (real seas are almost
     // always wind sea + swell). Bretschneider spectrum normalised to its significant height (integral =
     // Hs^2 / 16) with JONSWAP peak enhancement (gamma 5, Goda's 1 - 0.287 ln gamma), peak period and
@@ -131,7 +155,7 @@ float2 Amplitude(int2 n, uint cascade, float L, float kLo, float kHi)
     float dk = 2.0 * PI / L;
     float damp = exp(-kl * kl * g_shape.z * g_shape.z);
     // variance of the real field = sum 2|h0|^2 = integral of S  ->  |h0|^2 = S dk^2 / 2 (GPU test: tests/water_fft_check.py)
-    float a = sqrt(max(0.5 * S * dOmegaDk / kl * dk * dk, 0.0)) * damp * g_shape.w;
+    float a = sqrt(max(0.5 * S * dOmegaDk / kl * dk * dk, 0.0)) * damp * g_shape.w * BandGain(kl);
     uint2 idx = uint2(n + N / 2) % N;
     return Gauss(idx, cascade, (uint)g_tile.w) * a * 0.70710678;   // E|xi|^2 = 1
 }
