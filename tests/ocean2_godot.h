@@ -28,6 +28,8 @@ struct Ocean2Lab
     float foamSrgb[3] = { 0.73f, 0.67f, 0.62f };            // water.gd foam_color (sRGB)
     float roughness = 0.65f, normalStrength = 1.0f;          // mat_water.tres
     float sunEnergy = 1.0f, ambientEnergy = 1.0f;            // DirectionalLight3D energy 1 (x pi in Godot), sky contribution 1
+    bool platform = true;                                  // the Mother-Base-like deck and legs (ocean2_lab.hlsl platform_ps)
+    float contactWidth = 1.5f, contactStrength = 1.0f;     // contact foam where the water meets the legs
     bool fog = true;
     float fogBegin = 200.0f, fogEnd = 350.0f, fogCurve = 0.25f, fogDensity = 1.0f;
     float fogSrgb[3] = { 0.272954f, 0.419272f, 0.484632f };
@@ -40,7 +42,12 @@ struct Ocean2Lab
     // ---- GPU
     ID3D11ComputeShader *csSpectrum = nullptr, *csModulate = nullptr, *csButterfly = nullptr, *csFft = nullptr, *csTranspose = nullptr, *csUnpack = nullptr;
     ID3D11VertexShader *vsGrid = nullptr, *vsSky = nullptr;
-    ID3D11PixelShader *psWater = nullptr, *psSky = nullptr;
+    ID3D11PixelShader *psWater = nullptr, *psSky = nullptr, *psPlatform = nullptr;
+    ID3D11Texture2D* zTex = nullptr;                       // the platform's view depth (R32), read by the water
+    ID3D11RenderTargetView* zRtv = nullptr;
+    ID3D11ShaderResourceView* zSrv = nullptr;
+    UINT zW = 0, zH = 0;
+    ID3D11DepthStencilState* dsWrite = nullptr;
     ID3D11Texture2D *spectrumTex = nullptr, *dispTex = nullptr, *normTex = nullptr;
     ID3D11ShaderResourceView *spectrumSrv = nullptr, *dispSrv = nullptr, *normSrv = nullptr, *butterflySrv = nullptr, *fftSrv = nullptr, *skySrv = nullptr;
     ID3D11UnorderedAccessView *spectrumUav = nullptr, *dispUav = nullptr, *normUav = nullptr, *butterflyUav = nullptr, *fftUav = nullptr;
@@ -244,7 +251,7 @@ struct Ocean2Lab
         if (SUCCEEDED(g_dev->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2, &fs2, sizeof(fs2)))) support = fs2.OutFormatSupport2;
         typedLoad = (support & D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD) != 0;
         csCb = Cb(sizeof(CsCb));
-        drawCb = Cb(24 * 16);
+        drawCb = Cb(25 * 16);
         ID3DBlob* b;
         if (!(b = Compile("tests\\ocean2_lab.hlsl", "vs_5_0", nullptr, "grid_vs"))) return false;
         g_dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &vsGrid); b->Release();
@@ -254,6 +261,8 @@ struct Ocean2Lab
         g_dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &vsSky); b->Release();
         if (!(b = Compile("tests\\ocean2_lab.hlsl", "ps_5_0", nullptr, "sky_ps"))) return false;
         g_dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &psSky); b->Release();
+        if (!(b = Compile("tests\\ocean2_lab.hlsl", "ps_5_0", nullptr, "platform_ps"))) return false;
+        g_dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &psPlatform); b->Release();
         D3D11_SAMPLER_DESC sd = {};
         sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP; sd.MaxLOD = D3D11_FLOAT32_MAX;
         g_dev->CreateSamplerState(&sd, &sLinearWrap);
@@ -262,6 +271,8 @@ struct Ocean2Lab
         D3D11_DEPTH_STENCIL_DESC dsd = {};
         dsd.DepthEnable = TRUE; dsd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL; dsd.DepthFunc = D3D11_COMPARISON_GREATER_EQUAL;   // reversed Z, as the lab
         g_dev->CreateDepthStencilState(&dsd, &dsWater);
+        dsd.DepthFunc = D3D11_COMPARISON_ALWAYS;
+        g_dev->CreateDepthStencilState(&dsd, &dsWrite);
         dsd.DepthEnable = FALSE;
         g_dev->CreateDepthStencilState(&dsd, &dsOff);
         D3D11_RASTERIZER_DESC rd = {};
@@ -342,10 +353,10 @@ struct Ocean2Lab
 
     // pv, view: the lab's matrices (rows); right / up / fwd + 1/fx, 1/fy for the sky rays
     void Render(ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, const float pv[4][4], const float view[4][4],
-                V3 eye, V3 right, V3 up, V3 fwd, float ifx, float ify, V3 sun, bool wire, float W, float H)
+                V3 eye, V3 right, V3 up, V3 fwd, float ifx, float ify, V3 sun, bool wire, float W, float H, float zn = 0.1f)
     {
         if (!ok) return;
-        float cb[24][4] = {};
+        float cb[25][4] = {};
         memcpy(cb[0], pv, 64);
         memcpy(cb[4], view, 64);
         cb[8][0] = eye.x; cb[8][1] = eye.y; cb[8][2] = eye.z;
@@ -361,6 +372,7 @@ struct Ocean2Lab
         cb[21][0] = right.x; cb[21][1] = right.y; cb[21][2] = right.z; cb[21][3] = ifx;
         cb[22][0] = up.x; cb[22][1] = up.y; cb[22][2] = up.z; cb[22][3] = ify;
         cb[23][0] = fwd.x; cb[23][1] = fwd.y; cb[23][2] = fwd.z; cb[23][3] = (float)debugView;
+        cb[24][0] = platform ? 1.0f : 0.0f; cb[24][1] = contactWidth; cb[24][2] = platform ? contactStrength : 0.0f; cb[24][3] = zn;
         g_ctx->UpdateSubresource(drawCb, 0, nullptr, cb, 0, 0);
         D3D11_VIEWPORT vp = { 0, 0, W, H, 0, 1 };
         g_ctx->RSSetViewports(1, &vp);
@@ -383,15 +395,38 @@ struct Ocean2Lab
         g_ctx->VSSetShader(vsSky, nullptr, 0);
         g_ctx->PSSetShader(psSky, nullptr, 0);
         g_ctx->Draw(3, 0);
+        // the platform: colour, its view depth (for the water's contact foam) and the depth buffer
+        if (platform)
+        {
+            if (zW != (UINT)W || zH != (UINT)H)
+            {
+                R(zTex); R(zRtv); R(zSrv);
+                D3D11_TEXTURE2D_DESC td = {};
+                td.Width = zW = (UINT)W; td.Height = zH = (UINT)H; td.MipLevels = td.ArraySize = 1; td.Format = DXGI_FORMAT_R32_FLOAT;
+                td.SampleDesc.Count = 1; td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+                g_dev->CreateTexture2D(&td, nullptr, &zTex);
+                g_dev->CreateRenderTargetView(zTex, nullptr, &zRtv);
+                g_dev->CreateShaderResourceView(zTex, nullptr, &zSrv);
+            }
+            const FLOAT zero[4] = {};
+            g_ctx->ClearRenderTargetView(zRtv, zero);
+            ID3D11RenderTargetView* rts[2] = { rtv, zRtv };
+            g_ctx->OMSetRenderTargets(2, rts, dsv);
+            g_ctx->OMSetDepthStencilState(dsWrite, 0);
+            g_ctx->PSSetShader(psPlatform, nullptr, 0);
+            g_ctx->Draw(3, 0);
+            g_ctx->OMSetRenderTargets(1, &rtv, dsv);
+            g_ctx->PSSetShaderResources(3, 1, &zSrv);
+        }
         // water
         g_ctx->RSSetState(wire ? rsWire : rsSolid);
         g_ctx->OMSetDepthStencilState(dsWater, 0);
         g_ctx->VSSetShader(vsGrid, nullptr, 0);
         g_ctx->PSSetShader(psWater, nullptr, 0);
         g_ctx->Draw((220u - 1u) * 256u * 6u, 0);
-        ID3D11ShaderResourceView* ns[3] = {};
-        g_ctx->VSSetShaderResources(0, 3, ns);
-        g_ctx->PSSetShaderResources(0, 3, ns);
+        ID3D11ShaderResourceView* ns[4] = {};
+        g_ctx->VSSetShaderResources(0, 4, ns);
+        g_ctx->PSSetShaderResources(0, 4, ns);
         g_ctx->RSSetState(rsSolid);
         // significant wave height of the displaced surface (4 sigma of the summed height x displacement scales), ~1 / s
         if (frame % 60 == 30 && hsStage)
@@ -537,6 +572,13 @@ struct Ocean2Lab
             ImGui::SliderFloat("Sky (ambient + reflection)", &ambientEnergy, 0.0f, 3.0f, "%.2f");
             ImGui::SliderFloat("Sky rotation", &skyRotation, -180.0f, 180.0f, "%.0f deg");
             ImGui::Combo("View##o2", &debugView, "Final\0Normals\0Foam\0Height\0");
+        }
+        if (ImGui::CollapsingHeader("Platform (Mother Base legs)", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            ImGui::Checkbox("Deck and legs", &platform);
+            ImGui::SliderFloat("Contact foam width (m)", &contactWidth, 0.1f, 6.0f, "%.2f");
+            ImGui::SliderFloat("Contact foam strength", &contactStrength, 0.0f, 2.0f, "%.2f");
+            ImGui::TextDisabled("The waves pass through the legs (no interaction yet):\nthe foam band rises and falls with each wave.");
         }
         if (ImGui::CollapsingHeader("Fog and tone (Godot environment)"))
         {

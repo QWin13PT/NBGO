@@ -23,11 +23,13 @@ cbuffer cOcean2Lab : register(b0)
     float4 g_camRight;     // xyz, w 1 / fx
     float4 g_camUp;        // xyz, w 1 / fy
     float4 g_camFwd;       // xyz (view direction), w debug view
+    float4 g_scene;        // x platform on, y contact foam width (m), z contact foam strength, w near plane (reversed Z)
 };
 
 Texture2DArray g_displacements : register(t0);
 Texture2DArray g_normals : register(t1);
 Texture2D g_sky : register(t2);
+Texture2D<float> g_sceneZ : register(t3);   // view depth of the platform drawn before the water (0 = none)
 SamplerState g_linearWrap : register(s0);
 SamplerState g_skySampler : register(s1);   // linear, wrap u, clamp v
 
@@ -137,6 +139,23 @@ float4 water_ps(VsOut i) : SV_Target
     float3 viewPos = float3(dot(g_view[0], w), dot(g_view[1], w), dot(g_view[2], w));
     Ocean2Surface s = Ocean2ReadSurface(g_normals, g_linearWrap, p, i.uv, length(viewPos.xz), V);
 
+    // contact foam where the water meets something solid (the platform legs): the gap between the water and what is
+    // behind it in view depth, as the game would get it from its depth buffer. The surface moves, so the band rises and
+    // falls with every wave that hits the leg; broken up by the finest cascade's slopes.
+    float contact = 0.0;
+    float sceneZ = g_sceneZ.Load(int3(i.pos.xy, 0));
+    if (g_scene.z > 0.0 && sceneZ > 0.0)
+    {
+        float waterZ = dot(g_camFwd.xyz, i.world - g_eye.xyz);
+        float gap = max(sceneZ - waterZ, 0.0);
+        float band = saturate(1.0 - gap / max(g_scene.y, 0.05));
+        float2 fine = g_normals.SampleLevel(g_linearWrap, float3(i.uv * g_scales[p.numCascades - 1].xy * 2.7, float(p.numCascades - 1)), 0).xy;
+        float breakup = saturate(0.45 + length(fine) * 2.0);
+        contact = saturate(band * band * (0.55 + 0.9 * breakup) * g_scene.z);
+        s.foamFactor = max(s.foamFactor, contact);
+        s.albedo = lerp(p.waterColor, p.foamColor, s.foamFactor);
+    }
+
     float3 L = normalize(g_sun.xyz);
     float3 diffuse = 0.0, specular = 0.0;
     Ocean2DirectLight(s, p, i.waveHeight, L, V, g_sunColor.rgb * g_sun.w, 1.0, diffuse, specular);
@@ -162,6 +181,70 @@ float4 water_ps(VsOut i) : SV_Target
     if (dbg == 2) return float4(s.foamFactor.xxx, 1.0);
     if (dbg == 3) return float4(saturate(i.waveHeight * 0.25 + 0.5).xxx, 1.0);
     return float4(GodotPost(col), 1.0);
+}
+
+// ------------------------------------------------------------------ the platform (Mother-Base-like, raytraced, fullscreen)
+// Four 8 x 8 m legs from 40 m down to the deck, a 60 x 60 m deck 22-24 m up, 40-90 m ahead of the demo camera. Lit like
+// a Godot standard material (Lambert x pi-energy sun + sky ambient), fogged and tone mapped like the water. Writes its
+// view depth (t3 for the water's contact foam) and the depth buffer (the water is hidden behind it).
+float PlatformBox(float3 o, float3 d, float3 lo, float3 hi, out float3 n)
+{
+    float3 inv = 1.0 / d;
+    float3 t0 = (lo - o) * inv, t1 = (hi - o) * inv;
+    float3 tmin = min(t0, t1), tmax = max(t0, t1);
+    float tn = max(max(tmin.x, tmin.y), tmin.z), tf = min(min(tmax.x, tmax.y), tmax.z);
+    n = 0.0;
+    if (tn > tf || tn < 0.0) return -1.0;
+    n = tn == tmin.x ? float3(-sign(d.x), 0, 0) : (tn == tmin.y ? float3(0, -sign(d.y), 0) : float3(0, 0, -sign(d.z)));
+    return tn;
+}
+
+struct PlatformOut
+{
+    float4 c : SV_Target0;
+    float z : SV_Target1;
+    float depth : SV_Depth;
+};
+
+PlatformOut platform_ps(float4 pos : SV_Position, float2 ndc : TEXCOORD0)
+{
+    float3 d = normalize(g_camFwd.xyz + g_camRight.xyz * (ndc.x * g_camRight.w) + g_camUp.xyz * (ndc.y * g_camUp.w));
+    float3 o = g_eye.xyz;
+    const float2 legs[4] = { float2(-20, 40), float2(20, 40), float2(-20, 80), float2(20, 80) };
+    float tBest = 1e9;
+    float3 n = 0.0, alb = 0.0;
+    [unroll]
+    for (int k = 0; k < 4; ++k)
+    {
+        float3 nb;
+        float t = PlatformBox(o, d, float3(legs[k].x - 4, -40, legs[k].y - 4), float3(legs[k].x + 4, 22, legs[k].y + 4), nb);
+        if (t > 0.0 && t < tBest) { tBest = t; n = nb; alb = float3(0.55, 0.16, 0.04); }   // rust orange (linear)
+    }
+    {
+        float3 nb;
+        float t = PlatformBox(o, d, float3(-30, 22, 30), float3(30, 24, 90), nb);
+        if (t > 0.0 && t < tBest) { tBest = t; n = nb; alb = float3(0.25, 0.25, 0.25); }
+    }
+    if (tBest > 1e8) discard;
+    float3 p = o + d * tBest;
+    // wet below the highest crests (darker, more so lower down where it never dries)
+    if (alb.r > 0.5) alb *= lerp(0.45, 1.0, smoothstep(-2.0, 4.0, p.y));
+    float3 L = normalize(g_sun.xyz);
+    float3 col = alb * (g_sunColor.rgb * g_sun.w * saturate(dot(n, L)) / 3.14159265 + Sky(n, 11.0) * g_sunColor.w);
+    float dist = tBest;
+    if (g_fog.w > 0.0)
+    {
+        float fogAmount = pow(smoothstep(g_fog.x, g_fog.y, dist), g_fog.z) * g_fog.w;
+        float3 fogColor = lerp(g_fogColor.rgb, Sky(d, 4.0) * g_sunColor.w, g_fogColor.w);
+        fogColor += g_sunColor.rgb * g_sun.w * pow(max(dot(d, L), 0.0), 8.0) * g_misc.w;
+        col = lerp(col, fogColor, saturate(fogAmount));
+    }
+    PlatformOut r;
+    r.c = float4(GodotPost(col), 1.0);
+    float viewZ = dot(d * tBest, g_camFwd.xyz);
+    r.z = viewZ;
+    r.depth = g_scene.w / viewZ;
+    return r;
 }
 
 // ------------------------------------------------------------------ sky (fullscreen, behind the water)
