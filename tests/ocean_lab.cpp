@@ -192,6 +192,7 @@ struct Settings
     float tint[3] = { 0.04f, 0.42f, 0.38f };
     float tintMix = 0.0f, tintBright = 1.0f, trough = 0.0f, crestLight = 0.0f;
     float sparkCells = 9.0f, sparkLobe = 1.0f, sparkK = 1.0f, skew = 0.0f, reflK = 1.0f;
+    float crestSize = 0.0f;   // m: glow and crest shading follow only the waves shorter than this (0 = the whole height)
     float gain[16] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };   // amplitude per octave, node o at 2^(o-4) m
 };
 
@@ -311,7 +312,7 @@ static std::vector<IniKey> LookKeys(Settings& s)
         { "sea_colour_b", &s.tint[2], nullptr }, { "sea_colour_brightness", &s.tintBright, nullptr },
         { "sea_trough_dark", &s.trough, nullptr }, { "sea_crest_light", &s.crestLight, nullptr },
         { "sea_sparkle_cells", &s.sparkCells, nullptr }, { "sea_sparkle_width", &s.sparkLobe, nullptr },
-        { "sea_sparkle_strength", &s.sparkK, nullptr }, { "sea_reflection", &s.reflK, nullptr },
+        { "sea_sparkle_strength", &s.sparkK, nullptr }, { "sea_reflection", &s.reflK, nullptr }, { "sea_crest_size", &s.crestSize, nullptr },
     };
 }
 
@@ -326,12 +327,13 @@ static void LookCopy(Settings& dst, Settings& src)
 static void LookSoT(Settings& s)
 {
     s.skew = 0.35f;
-    s.glow = 1.2f; s.glowCol[0] = 0.15f; s.glowCol[1] = 0.85f; s.glowCol[2] = 0.65f;
-    s.crestStart = 0.0f; s.crestFull = 1.2f; s.steepW = 0.4f; s.towardPow = 3.0f;
+    s.glow = 1.5f; s.glowCol[0] = 0.15f; s.glowCol[1] = 0.85f; s.glowCol[2] = 0.65f;
+    s.crestStart = 0.7f; s.crestFull = 1.6f; s.steepW = 0.7f; s.towardPow = 3.0f;   // the top band of each crest, not its whole hump
     s.tintMix = 0.8f; s.tint[0] = 0.04f; s.tint[1] = 0.42f; s.tint[2] = 0.38f; s.tintBright = 1.4f;
-    s.trough = 0.35f; s.crestLight = 0.4f;
+    s.trough = 0.3f; s.crestLight = 0.25f;
     s.sparkCells = 3.0f; s.sparkLobe = 3.0f; s.sparkK = 1.5f;
     s.reflK = 0.55f;
+    s.crestSize = 40.0f;
 }
 
 static void ApplyOcean(Settings& s, int i)
@@ -695,7 +697,7 @@ int main(int argc, char** argv)
     ID3DBlob* sps = CompileText(kSceneHlsl, "ps_5_0", "ps");
     if (!vsb || !psb || !pano0 || !pano1 || !svs || !sps)
     {
-        MessageBoxA(hwnd, "A shader did not compile: see the console. Run tests\\run_ocean_lab.bat from the repository.", "Ocean lab", MB_OK);
+        if (!getenv("OCEAN_LAB_FRAMES")) MessageBoxA(hwnd, "A shader did not compile: see the console. Run tests\\run_ocean_lab.bat from the repository.", "Ocean lab", MB_OK);
         return 1;
     }
     ID3D11VertexShader* oceanVs; g_dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &oceanVs);
@@ -835,6 +837,7 @@ int main(int argc, char** argv)
     if (getenv("OCEAN_LAB_SUN")) sscanf_s(getenv("OCEAN_LAB_SUN"), "%f %f", &sunEl, &sunAz);   // self-test: "elevation azimuth"
     int debugView = 0;
     bool wire = false, vsync = true, paused = false, wantShot = false;
+    if (getenv("OCEAN_LAB_FRAMES")) vsync = false;   // self-test: a hidden window's vsync can stall the frames
     int shotN = 0;
     // self-test camera / shot: OCEAN_LAB_CAM="x y z yaw pitch", OCEAN_LAB_SHOT=file.bmp (taken on the last frame)
     V3 eye = { 0, 26, 28 };   // the deck edge, looking out to sea
@@ -927,6 +930,19 @@ int main(int argc, char** argv)
         // the spectrum per octave (chart) and its Hs (the sea look's crest amplitude = Hs / 2)
         float hsO[16], stO[16], hsCpu = 0.0f;
         OctaveChart(s, hsO, stO, hsCpu);
+        // crest size: cascade 0's mip whose box spans the cutoff, and the crest amplitude of the octaves shorter than it
+        float crestLod = 0.0f, crestAmp = 0.0f;
+        if (s.crestSize > 0.0f)
+        {
+            crestLod = fminf(fmaxf(log2f(s.crestSize / (1000.0f / 256.0f)), 0.5f), 8.0f);
+            double v = 0.0;
+            for (int o = 0; o < 16; ++o)
+            {
+                float w = fminf(fmaxf(log2f(s.crestSize) - (o - 4.0f) + 0.5f, 0.0f), 1.0f);   // share of the octave below the cutoff
+                v += w * (hsO[o] / 4.0) * (hsO[o] / 4.0);
+            }
+            crestAmp = 0.5f * 4.0f * (float)sqrt(v);
+        }
         ImGui::Begin("Ocean lab");
         ImGui::Text("%.0f fps   GPU: FFT %.2f ms, sea %.2f ms", fps, msFft, msSea);
         ImGui::TextDisabled("%s", gpuName);
@@ -1035,6 +1051,8 @@ int main(int argc, char** argv)
             if (ImGui::SmallButton("Sea of Thieves-like")) LookSoT(s);
             ImGui::SliderFloat("Crest sharpness", &s.skew, 0.0f, 0.8f, "%.2f");
             ImGui::TextDisabled("Peaked crests, flat troughs (real waves; the FFT alone is symmetric).");
+            ImGui::SliderFloat("Crest size (m)", &s.crestSize, 0.0f, 200.0f, s.crestSize > 0.0f ? "%.0f" : "whole wave");
+            ImGui::TextWrapped("Glow and crest shading follow the waves shorter than this (the ones you see as individual crests), not the long swell under them.");
             ImGui::SliderFloat("Crest glow", &s.glow, 0.0f, 4.0f, "%.2f");
             if (s.glow > 0.0f)
             {
@@ -1275,7 +1293,7 @@ int main(int argc, char** argv)
             g_ctx->UpdateSubresource(waterCb, 0, nullptr, p, 0, 0);
             float lk[6][4] = { { s.glow, s.crestStart, s.crestFull, s.towardPow }, { s.glowCol[0], s.glowCol[1], s.glowCol[2], s.steepW },
                 { s.tint[0], s.tint[1], s.tint[2], s.tintMix }, { s.tintBright, s.trough, s.crestLight, hsCpu },
-                { s.sparkCells, s.sparkLobe, s.sparkK, s.skew }, { s.reflK, 0.0f, 0.0f, 0.0f } };
+                { s.sparkCells, s.sparkLobe, s.sparkK, s.skew }, { s.reflK, crestLod, crestAmp, 0.0f } };
             g_ctx->UpdateSubresource(lookCb, 0, nullptr, lk, 0, 0);
             ID3D11Buffer* vsCbs[13] = {}; vsCbs[2] = sceneCb; vsCbs[4] = matCb; vsCbs[5] = objCb; vsCbs[11] = lookCb; vsCbs[12] = waterCb;
             g_ctx->VSSetConstantBuffers(0, 13, vsCbs);

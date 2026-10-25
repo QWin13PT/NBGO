@@ -368,7 +368,9 @@ OceanOut OceanMain(OceanIn i)
         float3 tint = g_lookBody.rgb / max(dot(g_lookBody.rgb, lw), 1e-3);
         body = lerp(body, dot(body, lw) * tint * max(g_lookShade.x, 0.0), g_lookBody.w);
     }
-    body *= lerp(1.0 - g_lookShade.y, 1.0 + g_lookShade.z, saturate(height / SeaCrestAmp() * 0.5 + 0.5));
+    float crestAmp;
+    float crestH = SeaCrestHeight(height, g_fftDisp, g_samplerLinearWrap, xz0, s.tiles[0], crestAmp);
+    body *= lerp(1.0 - g_lookShade.y, 1.0 + g_lookShade.z, saturate(crestH / crestAmp * 0.5 + 0.5));
 #endif
 
     // ---- reflection: the chain shared with the rivers (water_reflect.hlsli): SSR -> voxel world -> sky
@@ -479,7 +481,7 @@ OceanOut OceanMain(OceanIn i)
     // water), lit by the sun through the wave (strongest with the sun behind it) and by the sky
     if (g_lookCrest.x > 0.0)
     {
-        float cm = smoothstep(g_lookCrest.y, max(g_lookCrest.z, g_lookCrest.y + 0.01), height / SeaCrestAmp());
+        float cm = smoothstep(g_lookCrest.y, max(g_lookCrest.z, g_lookCrest.y + 0.01), crestH / crestAmp);
         float thin = lerp(1.0, saturate(length(slope) * 2.5), saturate(g_lookCrestCol.w));
         float toward = pow(saturate(dot(normalize(-V.xz + 1e-5), normalize(L.xz + 1e-5))), max(g_lookCrest.w, 0.5)) * saturate(L.y * 4.0 + 0.2);
         float3 through = sunColor * shadow * dayNight * (0.25 + 1.5 * toward) + ambient * 4.0;
