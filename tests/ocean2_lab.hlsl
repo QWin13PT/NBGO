@@ -24,6 +24,7 @@ cbuffer cOcean2Lab : register(b0)
     float4 g_camUp;        // xyz, w 1 / fy
     float4 g_camFwd;       // xyz (view direction), w debug view
     float4 g_scene;        // x platform on, y contact foam width (m), z contact foam strength, w near plane (reversed Z)
+    float4 g_far;          // x waves to (m, 0 = Godot's 150 m falloff), y far roughness
 };
 
 Texture2DArray g_displacements : register(t0);
@@ -44,6 +45,8 @@ Ocean2Params LabParams()
     p.normalStrength = g_foam.w;
     p.waterColor = g_water.rgb;
     p.foamColor = g_foam.rgb;
+    p.farEnd = g_far.x;
+    p.farRoughness = g_far.y;
     return p;
 }
 
@@ -118,8 +121,9 @@ VsOut grid_vs(uint vid : SV_VertexID)
     float ang = float(seg + offs[corner].x) * (6.28318531 / SEGMENTS);
     float2 snap = 0.25 * round(g_eye.xz / 0.25);
     float2 xz = snap + r * float2(cos(ang), sin(ang));
+    float spacing = max(kB * (r + kA), r * (6.28318531 / SEGMENTS));
     float h;
-    float3 d = Ocean2Displacement(g_displacements, g_linearWrap, LabParams(), xz, g_eye.xz, h);
+    float3 d = Ocean2Displacement(g_displacements, g_linearWrap, LabParams(), xz, g_eye.xz, spacing, h);
     float4 wp = float4(xz.x + d.x, d.y, xz.y + d.z, 1.0);
     VsOut o;
     o.pos = float4(dot(g_pv[0], wp), dot(g_pv[1], wp), dot(g_pv[2], wp), dot(g_pv[3], wp));

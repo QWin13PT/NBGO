@@ -8,7 +8,15 @@
 // (the lab: tests/ocean2_lab.hlsl; the game: later).
 //
 //   Ocean2Displacement   vertex: sum of the cascades' displacement x their displacement scale, faded after 150 m
+//                        (Godot) or, with farEnd > 0, kept to the horizon (ours, below)
 //   Ocean2ReadSurface    pixel: gradient + foam from the normal maps (bicubic near / bilinear far), albedo, normal
+//
+// Far field (ours, human 2026-10-25 "waves to the horizon": Mother Base has no 200 m fog to hide a flat far sea). With
+// farEnd > 0 the maps are mipmapped by the caller and: displacement is full to farEnd / 2 then fades out by farEnd, each
+// cascade sampled at the mip of the vertex spacing (no aliasing far away); normals and foam come from the hardware mips
+// (anisotropic) instead of Godot's fade to a flat normal (0.015) past ~100 m, and the roughness grows with the mip level
+// (farRoughness) so the slopes filtered out of the normal keep the far sea from turning into a mirror. farEnd = 0:
+// exactly the original.
 //   Ocean2DirectLight    the original light(): GGX specular x Fresnel, wave-height subsurface + near subsurface +
 //                        half-Lambert, foam colour mixed in
 
@@ -25,18 +33,23 @@ struct Ocean2Params
     float normalStrength;
     float3 waterColor;                    // linear
     float3 foamColor;                     // linear
+    float farEnd;                         // 0 = Godot's 150 m falloff; > 0 = waves to this distance (m), mipmapped maps
+    float farRoughness;                   // roughness added at the coarsest mips (far mode)
 };
 
-float3 Ocean2Displacement(Texture2DArray disp, SamplerState smp, Ocean2Params p, float2 worldXZ, float2 cameraXZ, out float waveHeight)
+// spacing: the grid's vertex spacing there (m), for the far mode's mip choice
+float3 Ocean2Displacement(Texture2DArray disp, SamplerState smp, Ocean2Params p, float2 worldXZ, float2 cameraXZ, float spacing, out float waveHeight)
 {
-    // displacement falls off after 150 m
-    float distanceFactor = min(exp(-(length(worldXZ - cameraXZ) - 150.0) * 0.007), 1.0);
+    float dist = length(worldXZ - cameraXZ);
+    // displacement falls off after 150 m (Godot), or holds to farEnd / 2 and is gone by farEnd (far mode)
+    float distanceFactor = p.farEnd > 0.0 ? saturate(2.0 - 2.0 * dist / p.farEnd) : min(exp(-(dist - 150.0) * 0.007), 1.0);
     float3 displacement = 0.0;
     [loop]
     for (uint i = 0; i < p.numCascades; ++i)
     {
         float4 s = p.scales[i];
-        displacement += disp.SampleLevel(smp, float3(worldXZ * s.xy, float(i)), 0).xyz * s.z;
+        float lod = p.farEnd > 0.0 ? max(log2(spacing * s.x * p.mapSize), 0.0) : 0.0;   // texels per vertex step
+        displacement += disp.SampleLevel(smp, float3(worldXZ * s.xy, float(i)), lod).xyz * s.z;
     }
     waveHeight = displacement.y;
     return displacement * distanceFactor;
@@ -85,24 +98,33 @@ struct Ocean2Surface
 Ocean2Surface Ocean2ReadSurface(Texture2DArray normals, SamplerState smp, Ocean2Params p, float2 uvWorld, float viewDist, float3 V)
 {
     float3 gradient = 0.0;
+    float mipMax = 0.0;
+    bool far = p.farEnd > 0.0;
     [loop]
     for (uint i = 0; i < p.numCascades; ++i)
     {
         float4 s = p.scales[i];
         float3 coords = float3(uvWorld * s.xy, float(i));
         float ppm = p.mapSize * min(s.x, s.y);   // pixels per metre
-        // bicubic when the map is magnified, bilinear when it is not
-        float4 n = lerp(Ocean2TextureBicubic(normals, smp, coords, p.mapSize), normals.SampleLevel(smp, coords, 0), min(1.0, ppm * 0.1));
+        // bicubic when the map is magnified, bilinear when it is not (far mode: the hardware mips + anisotropy)
+        float4 flat = far ? normals.Sample(smp, coords) : normals.SampleLevel(smp, coords, 0);
+        float4 n = lerp(Ocean2TextureBicubic(normals, smp, coords, p.mapSize), flat, min(1.0, ppm * 0.1));
         gradient += n.xyw * float3(s.ww, 1.0);
+        if (far)
+        {
+            // how much of this cascade's slope the filtering removed: its mip level, weighted by its normal scale
+            mipMax = max(mipMax, normals.CalculateLevelOfDetail(smp, coords.xy) * saturate(s.w));
+        }
     }
     Ocean2Surface o;
-    o.foamFactor = smoothstep(0.0, 1.0, gradient.z * 0.75) * exp(-viewDist * 0.0075);
+    o.foamFactor = smoothstep(0.0, 1.0, gradient.z * 0.75) * (far ? exp(-viewDist * 0.002) : exp(-viewDist * 0.0075));
     o.albedo = lerp(p.waterColor, p.foamColor, o.foamFactor);
-    // blend toward the flat normal with distance
-    gradient *= lerp(0.015, p.normalStrength, exp(-viewDist * 0.0175));
+    // blend toward the flat normal with distance (far mode: the mips already average the slopes)
+    gradient *= far ? p.normalStrength : lerp(0.015, p.normalStrength, exp(-viewDist * 0.0175));
     o.normal = normalize(float3(-gradient.x, 1.0, -gradient.y));
-    o.fresnel = lerp(pow(saturate(1.0 - dot(V, o.normal)), 5.0 * exp(-2.69 * p.roughness)) / (1.0 + 22.7 * pow(p.roughness, 1.5)), 1.0, OCEAN2_REFLECTANCE);
-    o.roughness = (1.0 - o.fresnel) * o.foamFactor + 0.4;
+    float roughness = p.roughness + (far ? p.farRoughness * saturate(mipMax / 8.0) : 0.0);
+    o.fresnel = lerp(pow(saturate(1.0 - dot(V, o.normal)), 5.0 * exp(-2.69 * roughness)) / (1.0 + 22.7 * pow(roughness, 1.5)), 1.0, OCEAN2_REFLECTANCE);
+    o.roughness = (1.0 - o.fresnel) * o.foamFactor + 0.4 + (roughness - p.roughness);
     return o;
 }
 

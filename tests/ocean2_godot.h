@@ -28,6 +28,8 @@ struct Ocean2Lab
     float foamSrgb[3] = { 0.73f, 0.67f, 0.62f };            // water.gd foam_color (sRGB)
     float roughness = 0.65f, normalStrength = 1.0f;          // mat_water.tres
     float sunEnergy = 1.0f, ambientEnergy = 1.0f;            // DirectionalLight3D energy 1 (x pi in Godot), sky contribution 1
+    float farEnd = 0.0f;                                   // far field: waves to this distance (m); 0 = Godot's 150 m falloff
+    float farRoughness = 0.6f;                             // roughness added where the normals are filtered (far mode)
     bool platform = true;                                  // the Mother-Base-like deck and legs (ocean2_lab.hlsl platform_ps)
     float contactWidth = 1.5f, contactStrength = 1.0f;     // contact foam where the water meets the legs
     bool fog = true;
@@ -83,6 +85,27 @@ struct Ocean2Lab
         fog = true; fogBegin = 200; fogEnd = 350; fogCurve = 0.25f; fogDensity = 1.0f; fogAerial = 0.626f; fogSunScatter = 0.05f;
         fogSrgb[0] = 0.272954f; fogSrgb[1] = 0.419272f; fogSrgb[2] = 0.484632f;
         exposure = 1.0f; brightness = 0.85f; contrast = 1.07f; saturation = 1.5f;
+        farEnd = 0.0f; farRoughness = 0.6f;
+    }
+
+    // a 4th cascade of long swell (1 km tile, a 15 m/s 1000 km sea, scaled down): shapes the far sea, not the near one
+    void FarSwell()
+    {
+        Ocean2Cascade f;
+        f.tile = 1000; f.dispScale = 0.25f; f.normalScale = 0.4f; f.wind = 15; f.windDir = 25; f.fetch = 1000; f.swell = 1.0f;
+        f.spread = 0.1f; f.detail = 1; f.whitecap = 2.0f; f.foamAmount = 0;
+        f.seed[0] = c[3].seed[0]; f.seed[1] = c[3].seed[1]; f.time = c[3].time;
+        c[3] = f;
+        numCascades = 4;
+    }
+
+    // Mother Base as seen from the deck: no near fog (the game's own fog takes over), waves to the horizon, far swell
+    void MotherBase()
+    {
+        Defaults();
+        FarSwell();
+        farEnd = 4000.0f;
+        fog = false;
     }
 
     static float SrgbToLinear(float c) { return c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f); }
@@ -110,11 +133,12 @@ struct Ocean2Lab
         return *out != nullptr;
     }
 
-    ID3D11Texture2D* MakeArray(DXGI_FORMAT fmt, ID3D11ShaderResourceView** srv, ID3D11UnorderedAccessView** uav)
+    ID3D11Texture2D* MakeArray(DXGI_FORMAT fmt, ID3D11ShaderResourceView** srv, ID3D11UnorderedAccessView** uav, bool mips = false)
     {
         D3D11_TEXTURE2D_DESC td = {};
-        td.Width = td.Height = (UINT)mapSize; td.MipLevels = 1; td.ArraySize = 4; td.Format = fmt; td.SampleDesc.Count = 1;
-        td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        td.Width = td.Height = (UINT)mapSize; td.MipLevels = mips ? 0 : 1; td.ArraySize = 4; td.Format = fmt; td.SampleDesc.Count = 1;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | (mips ? D3D11_BIND_RENDER_TARGET : 0);
+        td.MiscFlags = mips ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0;   // the far field samples them filtered (the UAV writes mip 0)
         ID3D11Texture2D* t = nullptr;
         g_dev->CreateTexture2D(&td, nullptr, &t);
         g_dev->CreateShaderResourceView(t, nullptr, srv);
@@ -173,8 +197,8 @@ struct Ocean2Lab
             return false;
         }
         spectrumTex = MakeArray(DXGI_FORMAT_R32G32B32A32_FLOAT, &spectrumSrv, &spectrumUav);
-        dispTex = MakeArray(DXGI_FORMAT_R16G16B16A16_FLOAT, &dispSrv, &dispUav);
-        normTex = MakeArray(DXGI_FORMAT_R16G16B16A16_FLOAT, &normSrv, &normUav);
+        dispTex = MakeArray(DXGI_FORMAT_R16G16B16A16_FLOAT, &dispSrv, &dispUav, true);
+        normTex = MakeArray(DXGI_FORMAT_R16G16B16A16_FLOAT, &normSrv, &normUav, true);
         { const FLOAT z[4] = {}; g_ctx->ClearUnorderedAccessViewFloat(normUav, z); g_ctx->ClearUnorderedAccessViewFloat(dispUav, z); }
         butterflyBuf = MakeStructured(16, stages * N, &butterflySrv, &butterflyUav);
         fftBuf = MakeStructured(8, 4 * N * N * 4 * 2, &fftSrv, &fftUav);
@@ -251,7 +275,7 @@ struct Ocean2Lab
         if (SUCCEEDED(g_dev->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2, &fs2, sizeof(fs2)))) support = fs2.OutFormatSupport2;
         typedLoad = (support & D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD) != 0;
         csCb = Cb(sizeof(CsCb));
-        drawCb = Cb(25 * 16);
+        drawCb = Cb(26 * 16);
         ID3DBlob* b;
         if (!(b = Compile("tests\\ocean2_lab.hlsl", "vs_5_0", nullptr, "grid_vs"))) return false;
         g_dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &vsGrid); b->Release();
@@ -264,8 +288,10 @@ struct Ocean2Lab
         if (!(b = Compile("tests\\ocean2_lab.hlsl", "ps_5_0", nullptr, "platform_ps"))) return false;
         g_dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &psPlatform); b->Release();
         D3D11_SAMPLER_DESC sd = {};
-        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP; sd.MaxLOD = D3D11_FLOAT32_MAX;
+        sd.Filter = D3D11_FILTER_ANISOTROPIC; sd.MaxAnisotropy = 8;   // the far field's normals (SampleLevel ignores it)
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP; sd.MaxLOD = D3D11_FLOAT32_MAX;
         g_dev->CreateSamplerState(&sd, &sLinearWrap);
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; sd.MaxAnisotropy = 1;
         sd.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
         g_dev->CreateSamplerState(&sd, &sSky);
         D3D11_DEPTH_STENCIL_DESC dsd = {};
@@ -282,6 +308,7 @@ struct Ocean2Lab
         g_dev->CreateRasterizerState(&rd, &rsWire);
         LoadSky();
         ok = InitSim();
+        if (getenv("OCEAN_LAB_O2PRESET") && strcmp(getenv("OCEAN_LAB_O2PRESET"), "mb") == 0) MotherBase();   // self-test
         if (!typedLoad) status = "this GPU cannot read R16G16B16A16 UAVs (foam memory): foam may not accumulate";
         return ok;
     }
@@ -348,6 +375,8 @@ struct Ocean2Lab
             g_ctx->Dispatch(N / 16, N / 16, 1);
             Unbind();
         }
+        g_ctx->GenerateMips(dispSrv);
+        g_ctx->GenerateMips(normSrv);
         ++frame;
     }
 
@@ -356,7 +385,7 @@ struct Ocean2Lab
                 V3 eye, V3 right, V3 up, V3 fwd, float ifx, float ify, V3 sun, bool wire, float W, float H, float zn = 0.1f)
     {
         if (!ok) return;
-        float cb[25][4] = {};
+        float cb[26][4] = {};
         memcpy(cb[0], pv, 64);
         memcpy(cb[4], view, 64);
         cb[8][0] = eye.x; cb[8][1] = eye.y; cb[8][2] = eye.z;
@@ -373,6 +402,7 @@ struct Ocean2Lab
         cb[22][0] = up.x; cb[22][1] = up.y; cb[22][2] = up.z; cb[22][3] = ify;
         cb[23][0] = fwd.x; cb[23][1] = fwd.y; cb[23][2] = fwd.z; cb[23][3] = (float)debugView;
         cb[24][0] = platform ? 1.0f : 0.0f; cb[24][1] = contactWidth; cb[24][2] = platform ? contactStrength : 0.0f; cb[24][3] = zn;
+        cb[25][0] = farEnd; cb[25][1] = farRoughness;
         g_ctx->UpdateSubresource(drawCb, 0, nullptr, cb, 0, 0);
         D3D11_VIEWPORT vp = { 0, 0, W, H, 0, 1 };
         g_ctx->RSSetViewports(1, &vp);
@@ -431,7 +461,10 @@ struct Ocean2Lab
         // significant wave height of the displaced surface (4 sigma of the summed height x displacement scales), ~1 / s
         if (frame % 60 == 30 && hsStage)
         {
-            g_ctx->CopyResource(hsStage, dispTex);
+            D3D11_TEXTURE2D_DESC dd;
+            dispTex->GetDesc(&dd);
+            for (int i = 0; i < 4; ++i)
+                g_ctx->CopySubresourceRegion(hsStage, D3D11CalcSubresource(0, i, 1), 0, 0, 0, dispTex, D3D11CalcSubresource(0, i, dd.MipLevels), nullptr);
             double s1 = 0.0, s2 = 0.0;
             std::vector<D3D11_MAPPED_SUBRESOURCE> m(numCascades);
             bool okm = true;
@@ -527,6 +560,8 @@ struct Ocean2Lab
         if (!status.empty()) ImGui::TextWrapped("%s", status.c_str());
         if (ImGui::Button("Godot demo values")) Defaults();
         ImGui::SameLine();
+        if (ImGui::Button("Mother Base setup")) MotherBase();
+        ImGui::SameLine();
         const char* sizes[] = { "256", "512", "1024" };
         int si = mapSize == 256 ? 0 : (mapSize == 512 ? 1 : 2);
         ImGui::SetNextItemWidth(80);
@@ -572,6 +607,18 @@ struct Ocean2Lab
             ImGui::SliderFloat("Sky (ambient + reflection)", &ambientEnergy, 0.0f, 3.0f, "%.2f");
             ImGui::SliderFloat("Sky rotation", &skyRotation, -180.0f, 180.0f, "%.0f deg");
             ImGui::Combo("View##o2", &debugView, "Final\0Normals\0Foam\0Height\0");
+        }
+        if (ImGui::CollapsingHeader("Far field (waves to the horizon)", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            bool on = farEnd > 0.0f;
+            if (ImGui::Checkbox("Waves to the horizon", &on)) farEnd = on ? 4000.0f : 0.0f;
+            if (on)
+            {
+                ImGui::SliderFloat("Waves to (m)", &farEnd, 300.0f, 20000.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
+                ImGui::SliderFloat("Far roughness", &farRoughness, 0.0f, 1.0f, "%.2f");
+            }
+            ImGui::TextDisabled(on ? "Mipmapped waves and normals, full height to half the distance." : "Off: Godot's own (flat past ~150 m, hidden by its fog).");
+            if (numCascades < 4 && ImGui::Button("Add a far swell cascade")) { FarSwell(); }
         }
         if (ImGui::CollapsingHeader("Platform (Mother Base legs)", ImGuiTreeNodeFlags_DefaultOpen))
         {
