@@ -670,6 +670,20 @@ int main(int argc, char** argv)
     // ---------------- settings, camera
     Settings s;
     bool fromGame = ReadGameIni(s);
+    // OCEAN_LAB_SET="wind_speed=15;choppiness=1.5": INI keys over the game's values (self-tests)
+    if (const char* ov = getenv("OCEAN_LAB_SET"))
+    {
+        std::stringstream ss(ov);
+        std::string kv;
+        std::vector<IniKey> keys = Keys(s);
+        while (std::getline(ss, kv, ';'))
+        {
+            size_t eq = kv.find('=');
+            if (eq == std::string::npos) continue;
+            for (auto& key : keys)
+                if (kv.substr(0, eq) == key.key) { float v = (float)atof(kv.c_str() + eq + 1); if (key.f) *key.f = v; else *key.i = (int)v; }
+        }
+    }
     Settings startS = s;
     float sunEl = 30.0f, sunAz = 160.0f, floorDepth = 60.0f, timeScale = 1.0f;
     int debugView = 0;
