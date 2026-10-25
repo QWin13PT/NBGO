@@ -106,6 +106,32 @@ static int g_bikeSpin = 1;            // roll the front wheel (the game spins on
 // drifts kBikePaxDrift m in well under kBikePaxAge. On by default since 2026-10-21 (tested by the human 10-17 / 10-18:
 // "a lot better"); menu toggle
 static int g_bikeLeanPax = 1;
+// bike lights recon L1 (mgsvcs_bike_lights.h, analysis/bike_lights_native.md): [bike] light_probe = 1, read-only, INI only
+static int g_bikeLightProbe = 0;
+static void bike_lp_mark(void);
+static void bike_lp_frame(double now);
+// NATIVE lean (mgsvcs_bike_native.h, analysis/bike_lights_native.md): the lean goes into Fox's own pose (the bike model's
+// world matrix), so its lights, glows, smoke and attachments lean with it; the draw-time palette lean is skipped then
+static int g_bikeNativeLean = 0;    // [bike] native_lean (menu, saved; off by default: one layer at a time)
+static int g_bikeNativeRider = 0;   // [bike] native_rider (mode 1 only): the rider and passengers leaned by the game too
+static int g_bikeNativeMode = 2;    // [bike] native_mode: 2 = bone pose (default), 1 = model world (archived: no effect)
+static int g_bikeNativeAllBones = 1;   // [bike] native_pose_all: 0 = only the root bone (if the pose is parent-relative)
+static float g_nlLean = 0.0f;       // the lean the game's pose got last (rad), and when
+static double g_nlT = -100.0;
+static volatile LONG g_nlState = 0;   // 0 not tried, 1 installing, 2 installed, 3 refused (logged)
+static volatile LONG g_nlHits = 0, g_nlBikes = 0;
+static int bike_nl_active(void);
+static void bike_nl_frame(double now);
+// lights follow the lean (mgsvcs_bike_lightsfollow.h): the bike's object world is leaned (glow meshes included) and its
+// lights (beam, tail) turned with it; the bone lean is then for the rider / passengers only
+static int g_bikeLightsFollow = 0;   // [bike] lights_follow (menu, saved; off by default: one layer at a time)
+static const UINT kBikeLightBytes = 176;   // Fox's material buffer b3 (a local light's position / direction / colour)
+static int bike_lf_active(void);
+static volatile LONG g_lfObjects = 0, g_lfLights = 0, g_lfLightSeen = 0;
+static void bike_lf_object(float* f);
+static void bike_lf_light(float* f);
+static void bike_lf_frame(double now);
+static volatile LONG g_lfViaMap = 0;
 static const float kBikePaxLat = 0.8f, kBikePaxAlongLo = -2.0f, kBikePaxAlongHi = 0.9f;   // m, bike frame (origin
 static const float kBikePaxUpLo = -0.6f, kBikePaxUpHi = 1.8f;                              // centre or front axle: both fit)
 static const float kBikePaxAge = 0.2f, kBikePaxDrift = 0.3f, kBikePaxMatch = 0.25f, kBikeMinPaxSpeed = 1.5f;
@@ -195,7 +221,7 @@ struct BikeOpenMap
     void* data;
     UINT bytes;
 };
-static __declspec(thread) BikeOpenMap t_bikeMaps[4];
+static __declspec(thread) BikeOpenMap t_bikeMaps[16];   // 4 before lights_follow (Fox may hold several maps open)
 static __declspec(thread) int t_bikeMapCount = 0;
 // last cVSObject upload on this thread (Fox records each deferred context on one thread)
 static __declspec(thread) ID3D11DeviceContext* t_bikeObjCtx = NULL;
@@ -216,6 +242,7 @@ static void bike_ini_line(const char* line, const char* val)
     float f = (float)atof(val);
     int i = atoi(val);
     if (strstr(line, "enable")) g_bikeEnable = i != 0;
+    else if (strstr(line, "light_probe")) g_bikeLightProbe = i != 0;
     else if (strstr(line, "spawn_probe")) g_bikeSpawnProbe = i != 0;
     else if (strstr(line, "icon")) g_bikeIcon = i != 0;
     else if (strstr(line, "engine_sound")) g_bikeEngineSound = i != 0;
@@ -223,6 +250,11 @@ static void bike_ini_line(const char* line, const char* val)
     else if (strstr(line, "engine_crank")) g_bikeEngineCrank = i != 0;
     else if (strstr(line, "extra")) g_bsExtra = i != 0;
     else if (strstr(line, "lean_passengers")) g_bikeLeanPax = i != 0;
+    else if (strstr(line, "native_lean")) g_bikeNativeLean = i != 0;
+    else if (strstr(line, "lights_follow")) g_bikeLightsFollow = i != 0;
+    else if (strstr(line, "native_rider")) g_bikeNativeRider = i != 0;
+    else if (strstr(line, "native_mode")) g_bikeNativeMode = i;
+    else if (strstr(line, "native_pose_all")) g_bikeNativeAllBones = i != 0;
     else if (strstr(line, "lean_gain")) g_bikeGain = f;
     else if (strstr(line, "lean_max")) g_bikeMaxDeg = f;
     else if (strstr(line, "lean_smooth")) g_bikeSmooth = f;
@@ -309,7 +341,7 @@ static int bike_armed(void)
 
 static void bike_track_map(ID3D11DeviceContext* ctx, ID3D11Resource* res, D3D11_MAP type, void* data)
 {
-    if (!bike_armed() || data == NULL || type == D3D11_MAP_READ || t_bikeMapCount >= 4 || t_bikeRemap)
+    if (!bike_armed() || data == NULL || type == D3D11_MAP_READ || t_bikeMapCount >= 16 || t_bikeRemap)
     {
         return;
     }
@@ -321,7 +353,8 @@ static void bike_track_map(ID3D11DeviceContext* ctx, ID3D11Resource* res, D3D11_
     }
     D3D11_BUFFER_DESC bd = {};
     static_cast<ID3D11Buffer*>(res)->GetDesc(&bd);
-    if ((bd.BindFlags & D3D11_BIND_CONSTANT_BUFFER) == 0 || (bd.ByteWidth != kBikeObjBytes && bd.ByteWidth != kBikeBoneBytes))
+    if ((bd.BindFlags & D3D11_BIND_CONSTANT_BUFFER) == 0 || (bd.ByteWidth != kBikeObjBytes && bd.ByteWidth != kBikeBoneBytes &&
+        !(bd.ByteWidth == kBikeLightBytes && g_bikeLightsFollow && g_bike.valid)))
     {
         return;
     }
@@ -533,6 +566,12 @@ static void bike_on_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* res)
     }
     --t_bikeMapCount;
     float* f = static_cast<float*>(m.data);
+    if (m.bytes == kBikeLightBytes)
+    {
+        InterlockedIncrement(&g_lfViaMap);
+        bike_lf_light(f);   // a local light on the bike turns with it (lights_follow)
+        return;
+    }
     if (m.bytes == kBikeObjBytes)
     {
         memcpy(t_bikeObj, f + 16, sizeof(t_bikeObj));   // rows 4-6 = world 3x4
@@ -545,6 +584,10 @@ static void bike_on_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* res)
         AcquireSRWLockShared(&g_bikeLock);
         t_bikeObjKind = bike_classify(t_bikeObj);
         ReleaseSRWLockShared(&g_bikeLock);
+        if (t_bikeObjKind == 1 && bike_lf_active())
+        {
+            bike_lf_object(f);   // classified on the upright copy above; the GPU gets the leaned world
+        }
         if (t_bikeObjKind == 2)
         {
             AcquireSRWLockExclusive(&g_bikeLock);
@@ -588,7 +631,10 @@ static void bike_on_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* res)
     float L[12], Lp[12];
     bike_rotz34(0.0f, L);
     bike_rotz34(0.0f, Lp);
-    if (g_bikeLean && (fabsf(lean) >= 1e-4f || fabsf(leanPrev) >= 1e-4f) && (t_bikeObjKind != 2 || bike_rider_seated()))
+    // native lean: the game's pose already leans the bike (and, native_rider, the rider and passengers): no palette lean
+    int nativeHere = (bike_nl_active() && (t_bikeObjKind == 1 || (g_bikeNativeRider && g_bikeNativeMode == 1))) ||
+                     (t_bikeObjKind == 1 && bike_lf_active());   // lights_follow: the world is leaned instead
+    if (g_bikeLean && !nativeHere && (fabsf(lean) >= 1e-4f || fabsf(leanPrev) >= 1e-4f) && (t_bikeObjKind != 2 || bike_rider_seated()))
     {
     bike_rotz34(-lean, L);       // + lean = top towards the bike's +X (left): rotation about +Z by -lean
     bike_rotz34(-leanPrev, Lp);
@@ -631,6 +677,7 @@ static void bike_on_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* res)
     else
     {
         InterlockedIncrement(&g_bikeBikeHits);
+        bike_lp_mark();   // lights recon: the render side's moment in the write-watch sequence
     }
     bike_lean_bones(f, L);
     bike_lean_bones(f + kBikeBones * 12, Lp);
@@ -1198,6 +1245,13 @@ static void bike_legs_draw(ID3D11DeviceContext* ctx, UINT count, UINT start, INT
         float flat[12], leaned[12];
         memcpy(flat, rel, sizeof(flat));
         bike_mul34(t_bikePalLean, flat, leaned);
+        if (bike_nl_active() && g_bikeNativeMode == 1 && g_bikeNativeRider && fabsf(g_nlLean) > 1e-5f)
+        {
+            // native lean: rel already holds the leaned bike (pegs lean with it); the ground is its upright frame
+            float Rz[12];
+            bike_rotz34(g_nlLean, Rz);
+            bike_mul34(rel, Rz, flat);
+        }
         double now = water_now();
         const BikeLegMesh* use = NULL;
         int sideHas[2] = { 0, 0 }, sideDone[2] = { 0, 0 }, anyChain = 0;
@@ -1583,8 +1637,22 @@ static void bike_note_draw(ID3D11DeviceContext* ctx, UINT count, UINT start, INT
     float vel[3] = { g_bike.vel[0], g_bike.vel[1], g_bike.vel[2] };
     ReleaseSRWLockExclusive(&g_bikeLock);
     bike_scan_track(t_bikeObj, vel, yr);
-    bike_body_frame(t_bikeObj);
+    if (bike_nl_active() && g_bikeNativeMode == 1 && fabsf(g_nlLean) > 1e-5f)
+    {
+        // native lean (mode 1): the drawn world is rolled; the handling (side / up axes, the body check) needs it upright
+        float Rz[12], up[12];
+        bike_rotz34(g_nlLean, Rz);
+        bike_mul34(t_bikeObj, Rz, up);
+        bike_body_frame(up);
+    }
+    else
+    {
+        bike_body_frame(t_bikeObj);
+    }
     bike_audio_frame(now, vel[0] * t_bikeObj[2] + vel[1] * t_bikeObj[6] + vel[2] * t_bikeObj[10], eyeDist);
+    bike_lp_frame(now);
+    bike_nl_frame(now);
+    bike_lf_frame(now);
     if ((g_bikeDebug || g_bikeLeanPax) && now - g_bikeLogT > 2.0)   // passengers: logged while that test is on
     {
         g_bikeLogT = now;
@@ -3996,6 +4064,20 @@ static void bike_menu_section(void)
         "atan(speed x turn rate / g). Only the drawing changes; the game's vehicle physics stay as they are.",
         "Bike and rider lean into corners, more at speed, upright when stopped.");
     bike_check("Lean into turns##bike", "lean", &g_bikeLean);
+    bike_check("Lights follow the lean (ARCHIVED: turning felt worse)##bike", "lights_follow", &g_bikeLightsFollow);
+    if (g_bikeLightsFollow)
+    {
+        ImGui::TextDisabled("lights follow: bike uploads leaned %ld, lights seen %ld, turned %ld", (long)g_lfObjects,
+            (long)g_lfLightSeen, (long)g_lfLights);
+    }
+    bike_check("Native lean (archived test: no effect in game)##bike", "native_lean", &g_bikeNativeLean);
+    if (g_bikeNativeLean)
+    {
+        bike_check("   ... all bones (off: root bone only)##bike", "native_pose_all", &g_bikeNativeAllBones);
+        ImGui::TextDisabled("native lean (mode %d, restart to change): %s; bike poses %ld, leaned %ld", g_bikeNativeMode,
+            g_nlState == 2 ? "hooked" : (g_nlState == 3 ? "REFUSED (see log)" : "waiting for the bike"), (long)g_nlBikes,
+            (long)g_nlHits);
+    }
     bike_slider("Lean amount (x physics)##bike", "lean_gain", &g_bikeGain, 0.0f, 2.0f, "%.2f");
     bike_slider("Max lean (deg)##bike", "lean_max", &g_bikeMaxDeg, 5.0f, 60.0f, "%.0f");
     bike_slider("Smoothing (s)##bike", "lean_smooth", &g_bikeSmooth, 0.02f, 0.6f, "%.2f");
@@ -4052,3 +4134,6 @@ static void bike_menu_section(void)
 #include "mgsvcs_bike_engine.h"   // the synthesized engine (shared with tests/emu/bike_engine_emu.cpp)
 #include "mgsvcs_bike_audio.h"    // ... played in game
 #include "mgsvcs_bike_icon.h"     // the motorcycle icon at the bike's prompt
+#include "mgsvcs_bike_lights.h"   // lights recon L1 (read-only probe)
+#include "mgsvcs_bike_native.h"   // native lean (archived: no effect in game)
+#include "mgsvcs_bike_lightsfollow.h"   // the bike's lights follow its drawn lean

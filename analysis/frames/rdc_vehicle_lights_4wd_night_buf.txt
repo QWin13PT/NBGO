@@ -1,0 +1,17 @@
+capture 4wd_night: 1696 draws
+  first action 66: ConstantBlock b0 res 2096 in buffers True
+  first action 66: ConstantBlock b1 res 2097 in buffers True
+  first action 66: ConstantBlock b2 res 2098 in buffers True
+  first action 66: ConstantBlock b3 res 2099 in buffers True
+  first action 66: ConstantBlock b4 res 2100 in buffers True
+  first action 66: ConstantBlock b5 res 2101 in buffers True
+  first action 66: ConstantBlock b6 res 2102 in buffers True
+  first action 66: ConstantBlock b7 res 2103 in buffers True
+  first action 66: ConstantBlock b8 res None in buffers False
+  first action 66: ConstantBlock b9 res None in buffers False
+  first action 66: ConstantBlock b10 res None in buffers False
+  first action 66: ConstantBlock b11 res None in buffers False
+  first action 66: ConstantBlock b12 res None in buffers False
+buffer search for (630.884, 278.168, 2302.698) over 1530 draws / dispatches
+EID 13940 draw idx 14973 VS 4b4b5bf623442d0f PS e1fc2619bbe0f39b CS 0000000000000000 | ConstantBlock b3 res 2217(176 B) @8 s1 @24 s1; ConstantBlock b3 res 2217(176 B) @8 s1 @24 s1
+DONE

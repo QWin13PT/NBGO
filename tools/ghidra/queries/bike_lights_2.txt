@@ -1,0 +1,6 @@
+strre ^TppVehicle2
+strre (?i)^(SetPosition|Respawn|GetPosition|SetLight|LightOn|SetHeadLight|IsLight)
+str visibleModelWithEffect
+str connectDestinationCnpNames
+str bodyCnpName
+str ownerCnpName

@@ -1,0 +1,6 @@
+strre ^(EffectDescription|ModelDescription|PartsDescription|PartDescription)$
+strre (?i)connectDestination|visibleModelWithEffect|effectConnect|createStartEffect
+strre (?i)^Tpp(Vehicle2|Vehicle)[A-Za-z]*(Body|Model|Parts|Light|Effect|Visual|Transform)[A-Za-z]*$
+strre (?i)(cnp|connectpoint|ConnectPoint)
+strre (?i)^(Light|Lamp)[A-Za-z]*(Vehicle|Head|Tail)|HeadLight|TailLamp|BreakHeadLight
+strre (?i)(roll|lean|tilt)(Angle|Rate|Limit)

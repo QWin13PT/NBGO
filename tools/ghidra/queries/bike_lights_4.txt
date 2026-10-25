@@ -1,0 +1,3 @@
+strre ^SKL_
+strre (?i)^(boneName|wheelAssociationUnitParams|PhxWheelAssociationUnitParam|PhxVehicleAxis)$
+str boneName

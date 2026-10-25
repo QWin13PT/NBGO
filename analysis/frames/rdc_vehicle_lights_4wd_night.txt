@@ -1,0 +1,5 @@
+capture 4wd_night: 1696 draws
+saved C:\Users\Miguel\Desktop\MGSV Modding\game_dumps\vehicle_lights\4wd_night_13796_2347.png (<Result: 'Success'>)
+saved C:\Users\Miguel\Desktop\MGSV Modding\game_dumps\vehicle_lights\4wd_night_13796_2638.png (<Result: 'Success'>)
+saved C:\Users\Miguel\Desktop\MGSV Modding\game_dumps\vehicle_lights\4wd_night_16208_2301.png (<Result: 'Success'>)
+DONE

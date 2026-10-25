@@ -265,6 +265,7 @@ MENU_SAVED_KEYS = {
         "lean", "lean_gain", "lean_max", "lean_smooth", "lean_passengers", "legs", "rev_pose", "spin", "grip", "grip_side", "slip_time",
         "turn_lat_g", "turn_low", "brake", "assist", "assist_low", "assist_g", "rev_max", "rev_plugin", "accel", "slide",
         "dev_tests", "engine_sound", "engine_volume", "icon",
+        "light_probe", "native_lean", "native_rider", "native_mode", "native_pose_all", "lights_follow",   # INI-only recon switch (mgsvcs_bike_lights.h): kept so other sessions' deploys do not reset it
     )},
     ("lighting", "model"),
     ("lighting", "contact_radius"),

@@ -738,6 +738,7 @@ static int ground_terrain_draw(ID3D11DeviceContext* ctx, void* fn, int instanced
     INT base, UINT startInstance);
 static void bike_track_map(ID3D11DeviceContext* ctx, ID3D11Resource* res, D3D11_MAP type, void* data);   // motorcycle layer
 static void bike_on_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* res);
+static const void* bike_lf_update(ID3D11Resource* res, const D3D11_BOX* box, const void* data, float* scratch);   // bike lights
 static void bike_note_draw(ID3D11DeviceContext* ctx, UINT count, UINT start, INT base);
 static void bike_icon_on_create(ID3D11Device* dev, const D3D11_TEXTURE2D_DESC* d, const D3D11_SUBRESOURCE_DATA* init,
     ID3D11Texture2D* tex);   // motorcycle: finds the game's vehicle icon atlas
@@ -4509,6 +4510,12 @@ static void STDMETHODCALLTYPE HookUpdateSubresource(ID3D11DeviceContext* self, I
 {
     UpdateSubresourceFn orig = reinterpret_cast<UpdateSubresourceFn>(find_vtable_orig(g_updateOrig, self));
     float locked[kSceneCbBytes / 4];
+    float bikeLight[44];   // the bike's lights follow its lean (motorcycle layer, [bike] lights_follow)
+    const void* bikePatched = bike_lf_update(res, box, data, bikeLight);
+    if (bikePatched != NULL)
+    {
+        data = bikePatched;
+    }
     if (scene_capture_armed() && box == NULL && data != NULL && is_scene_cb(res))
     {
         // const data: the exposure lock patches a copy, which then goes to the GPU instead (unlocked: the copy only

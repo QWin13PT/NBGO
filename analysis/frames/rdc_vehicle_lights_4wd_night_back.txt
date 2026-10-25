@@ -1,0 +1,4 @@
+capture 4wd_night_back: 2570 draws
+picked EID 22757
+saved C:\Users\Miguel\Desktop\MGSV Modding\game_dumps\vehicle_lights\4wd_night_back_22757_2301.png (<Result: 'Success'>)
+DONE
