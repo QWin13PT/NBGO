@@ -736,6 +736,12 @@ static void ground_note_gbuffer(ID3D11DeviceContext* ctx);
 static void ground_on_create_vs(const void* bytecode, SIZE_T length, ID3D11VertexShader* vs);
 static int ground_terrain_draw(ID3D11DeviceContext* ctx, void* fn, int instanced, UINT count, UINT instances, UINT start,
     INT base, UINT startInstance);
+static int grass_draw(ID3D11DeviceContext* ctx, void* fn, UINT count, UINT instances, UINT start, INT base,
+    UINT startInstance);   // ADR-0065 G1 grass (mgsvcs_grass.h)
+static void grass_note_terrain(ID3D11DeviceContext* ctx);
+static void grass_on_finish(ID3D11DeviceContext* ctx, ID3D11CommandList* list);
+static void grass_before_execute(ID3D11DeviceContext* ctx, ID3D11CommandList* list);
+static void grass_after_execute(ID3D11DeviceContext* ctx, ID3D11CommandList* list);
 static void bike_track_map(ID3D11DeviceContext* ctx, ID3D11Resource* res, D3D11_MAP type, void* data);   // motorcycle layer
 static void bike_on_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* res);
 static const void* bike_lf_update(ID3D11Resource* res, const D3D11_BOX* box, const void* data, float* scratch);   // bike lights
@@ -5332,6 +5338,7 @@ static HRESULT STDMETHODCALLTYPE HookFinishCommandList(ID3D11DeviceContext* self
     if (SUCCEEDED(hr) && out != NULL)
     {
         rt_on_finish(self, *out);   // ADR-0042 same-frame tracing: what this list holds
+        grass_on_finish(self, *out);   // ADR-0065 G1: this list's grass record is sealed
     }
     return hr;
 }
@@ -5341,7 +5348,9 @@ static void STDMETHODCALLTYPE HookExecuteCommandList(ID3D11DeviceContext* self, 
 {
     ExecuteCommandListFn orig = reinterpret_cast<ExecuteCommandListFn>(find_vtable_orig(g_executeOrig, self));
     rt_before_execute(self, list);   // ADR-0042 same-frame: the shadow passes wait for this frame's rays
+    grass_before_execute(self, list);   // ADR-0065 G1: the plant pass before the first list after Fox's grass lists
     g_bridge.Execute(self, list, restore, reinterpret_cast<mgsvcs_bridge::ExecuteFn>(orig));
+    grass_after_execute(self, list);    // ADR-0065 G1: a grass list ran: its record is pending
     rt_after_execute_list(self, list);   // ADR-0042 same-frame: the ray-input list ran: start this frame's rays
     if (self->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
     {
@@ -5796,11 +5805,13 @@ static void STDMETHODCALLTYPE HookDrawIndexedInstanced(ID3D11DeviceContext* self
 {
     DrawIndexedInstancedFn orig = reinterpret_cast<DrawIndexedInstancedFn>(find_vtable_orig(g_diiOrig, self));
     ground_note_gbuffer(self);   // ADR-0043: terrain may be drawn instanced
+    grass_note_terrain(self);    // ADR-0065 G1: copies of Fox's terrain inputs for the ground field
     WallReliefScope wallRelief(self);   // ADR-0062: walls' normal maps recognised (W1b), listed walls with the march (W4)
     {
         JitterScope jitter(self);
         HairEdgeScope hair(self);   // hair: soft edges t15, our hair shader's b12
         if (orig != NULL &&
+            !grass_draw(self, reinterpret_cast<void*>(orig), count, instances, start, base, startInstance) &&   // ADR-0065 G1
             !ground_terrain_draw(self, reinterpret_cast<void*>(orig), 1, count, instances, start, base, startInstance))   // ADR-0043 real depth
         {
             orig(self, count, instances, start, base, startInstance);
@@ -9776,6 +9787,7 @@ static int parse_hotkey(const char* s);
 static int ll_readable(const void* p, size_t n);
 #include "imgui.h"
 #include "mgsvcs_ground.h"   // ADR-0043 footprints and tracks
+#include "mgsvcs_grass.h"    // ADR-0065 G1: our grass (cards with the ground's rules, researched species plants)
 #include "mgsvcs_wall_relief.h"   // ADR-0062 wall relief (W1: recognition of the picked wall textures)
 #include "mgsvcs_bike.h"     // motorcycle side project: lean layer
 #include "mgsvcs_photo.h"   // ADR-0045 photo mode P1
@@ -11879,6 +11891,7 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
     }
     gi_note_sun_draw(self);
     ground_note_gbuffer(self);   // ADR-0043: Fox's G-buffer targets at its terrain draws
+    grass_note_terrain(self);    // ADR-0065 G1: copies of Fox's terrain inputs for the ground field
     WallReliefScope wallRelief(self);   // ADR-0062: walls' normal maps recognised (W1b), listed walls with the march (W4)
     bike_note_draw(self, count, start, base);   // motorcycle layer: the bike body draw latches the bike's world
     if (water_draw(self, cs_issue_draw_indexed, reinterpret_cast<void*>(orig), count, start, base, 1))
@@ -11983,7 +11996,7 @@ static void patch_context_draws(void* ctx)
             "VSSetShader");
     }
 #ifdef MGSVCS_DLAA
-    if (g_dlaaEnable && g_dlaaJitter)
+    if ((g_dlaaEnable && g_dlaaJitter) || (g_grMode != 0 && !vx_armed()))   // ADR-0065 G1: grass draws are instanced
     {
         patch_slot_per_vtable(ctx, kDrawIndexedInstancedSlot, reinterpret_cast<void*>(&HookDrawIndexedInstanced),
             g_diiOrig, "DrawIndexedInstanced");
@@ -11994,7 +12007,7 @@ static void patch_context_draws(void* ctx)
         patch_slot_per_vtable(ctx, kDrawInstancedIndirectSlot, reinterpret_cast<void*>(&HookDrawInstancedIndirect),
             g_diIndOrig, "DrawInstancedIndirect");
     }
-    if (g_dlaaEnable)
+    if (g_dlaaEnable || g_grMode != 0)   // ADR-0065 G1: the plant pass runs between Fox's command lists
     {
         patch_slot_per_vtable(ctx, kFinishCommandListSlot, reinterpret_cast<void*>(&HookFinishCommandList),
             g_finishOrig, "FinishCommandList");
@@ -13184,6 +13197,11 @@ static void read_ini(void)
             if (_stricmp(section, "ground") == 0)
             {
                 ground_ini_line(line, eq + 1);
+                continue;
+            }
+            if (_stricmp(section, "grass") == 0)
+            {
+                grass_ini_line(line, eq + 1);
                 continue;
             }
             if (_stricmp(section, "wall_relief") == 0)

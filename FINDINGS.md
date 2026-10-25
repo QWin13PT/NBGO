@@ -930,3 +930,75 @@ So the G-buffer index separates sand / soil / rock / grass on both maps, but not
 **VERIFIED (road-mask log, same session, LIKELY at the Afghanistan river where the human tested):** 49-153 `NewTerrain_Decal` draws per frame, 0 `_DecalOrthogonal`; the ground within 6 m of the camera flattened by decals: 0 % in every sample. The pebbles' missing relief was not the road mask; with the lift live and the detail march (amendment 4) the human reports TESSELLATION "looks better".
 
 **Plugin snapshots and the relief:** the snapshot's Fox frame switches the relief off (4afa85e) and the ground goes idle, so the relief rebuilds (~0.4 s); the ours frame now waits until the relief has been live 3 footprint frames (ab94f4d). Before that the ours half had Fox's flat ground (09:45:40: depth bit-identical to Fox on 97 % of the bank). Snapshot `GEOM` records carry shader object pointers, not hashes, and no terrain draw matched them (only meshes): the terrain and its decals are not in `geom.bin`.
+
+## Grass copies: where they come from (procedural vegetation recon, 2026-10-25, africa_water + africa_water_shooting)
+
+Details: `analysis/grass_placement_recon.md`. Tools: `tools/rdc_grass_origin.py`, `tools/grass_layout_stats.py`.
+- **VERIFIED:** all instanced foliage and scatter draws (grass `fast_wave2`, bushes `normal_wave`, leaf cards `translucent`, instanced rocks `blin_clone`, `fast_wave_diralp`) read one 1 MiB vertex buffer (64 B per copy).
+  - Its only write is `Map(WRITE_DISCARD)` + `Unmap` on the immediate context at EID 1-2, before the first ExecuteCommandList. So the CPU refills it every frame; no GPU stage writes it.
+- **VERIFIED:** between the two frames, 6168 shared copies have bit-identical matrices and sway phase. Only TEXCOORD5.y differs (21 % of copies; HYPOTHESIS: a fade or push value).
+  - The positions are fixed data; per frame the CPU only picks which copies to upload.
+  - Draws follow a 128 m block grid, in batches of up to 400.
+- **MEASURED (7207 copies):** random yaw, scale 0.7-1.0, grass tilted with the slope (median 4.5 deg), no grid. Nearest neighbour about 1.7 m inside each patch at any density; Clark-Evans R median 0.73, so the copies are patchy.
+- **Consequence:** this buffer is visual-only (the game cannot read it back). The safe edit point is our grass VS port (the ADR-0051 swap path) or extra draws of the same ranges. Trees are not in this buffer.
+
+## Grass placement offline test (route A, 2026-10-25, `tests\emu\run_grass_place_emu.bat`, africa_water G-buffer pass)
+
+- **VERIFIED (disassembly of the grass PS 6910aa19d4de79af):** Fox's grass PS reads only COLOR0.a, as the alpha-test "vertex alpha". The copy is discarded where `COLOR0.a < g_tex_mesh.x` (8 x 8 dither). So TEXCOORD5.y is the per-copy fade the CPU writes every frame. COLOR0.rgb is unused.
+- **VERIFIED (emulator, whole pass EID 222-8740, 1066 draws):**
+  - Replay vs RenderDoc RT0: 2.47 % of pixels off by more than 2 / 255.
+  - Our grass VS + new PS port (`ground_grass_ps.hlsl`) vs Fox: 0 px differ.
+  - GRASS_PLACE (lush / bare patches from a world noise; bare: 50 % kept, 0.75 size, straw; lush: 1.35 size, 25 % taller) changes 12.5 % of the frame, grass only.
+  - Look not judged by the human yet. The terrain grass layer stays green under dry tufts. Details: `analysis/grass_placement_recon.md` section 4.
+
+## Grass from the real ground (steps 1 + 2, 2026-10-25, `tests\emu\run_grass_place_emu.bat` + `grass_place_preview.py`)
+
+- **VERIFIED (africa_water water pass, `captures/emu/africa_water` ref_after):** the flat brown area of the G-buffer images is shallow water.
+  - Fox's water here is flat 128 m tiles at one level each (-3.89 / -7.23 m).
+  - 22.5 % of Fox's grass copies root below that level (terrain height at the roots: 94.1 % within 10 cm).
+- **VERIFIED (emulator):** a ground field feeds GRASS_PLACE in the grass VS / PS and the terrain PS port (Near + Far):
+  - the field: `ground_field_cs.hlsl`, 512 m round the camera; wet / harsh / track / under water from Fox's terrain height and layer class, its water surfaces and its terrain decals drawn from above;
+  - all ports with rules off vs Fox: 0 px on RT0; rules on change 14.7 % of the frame.
+- Lit preview (no shadows, Fox's water re-added from the field): grass removed from the channel, a fuller, greener bank strip, drier grass away from the water. The human's look verdict is pending. Details: `analysis/grass_placement_recon.md` section 5.
+
+## Procedural grass G0 (ADR-0065 amendment 1, 2026-10-25, africa_water G-buffer replay)
+
+- **VERIFIED (emulator timing, RTX 4060 Laptop):** command lists recorded once on a deferred context, only their execution timed.
+  - Blade clumps from one compaction pass and one indirect draw per frame: 0.09 / 0.21 / 0.26 ms for 6 / 80 / 125 clumps (20 / 35 / 50 m cutoff, 64 blades x 4 segments).
+  - One compaction per Fox draw (67): 2.2 ms for the same 6 clumps, nearly all of it waits between dependent compute and draw.
+  - Fox's cards with the placement rules cost the same as Fox's (0.6 ms). Blades built from every copy straight from Fox's stream: 5-7 ms.
+- **VERIFIED (method):** timestamps around single draws in the emulator counted its own CPU work (cards read 1.5-2 ms); command-list timing gives 0.6 ms.
+- The look is pending the human's verdict. Details: DECISIONS ADR-0065 amendment 1.
+
+## Grass species of the Africa map (ADR-0065 amendment 2, 2026-10-25)
+
+- Research with sources: `analysis/africa_grass_species.md`.
+  - Savanna: Hyparrhenia, Andropogon, Loudetia (wet drainage lines).
+  - Disturbed ground: Imperata.
+  - River swamps: papyrus, Phragmites, Typha.
+- **VERIFIED (emulator, africa_water, 50 m):** the species table picks Loudetia 58 / papyrus 41 / Phragmites 30 / Typha 7 / Imperata 4 clumps in this flooded channel.
+  - With 0.5 wetness taken off for the pick (test), Hyparrhenia 95.
+  - Rules off: Fox-exact. Plants 0.16 ms for 140 clumps.
+  - The look is pending the human's verdict.
+
+## Fox's grass and terrain command lists (ADR-0065 G1 recon, 2026-10-25, `tools/rdc_cmdlist_map.py`, africa_water)
+
+- **VERIFIED:** Fox's grass draws are recorded in their own command lists:
+  - EID 5765 (2 grass draws);
+  - EID 5830 (65 of its 99 draws are grass).
+- **VERIFIED:** the terrain colour draws are a separate list (EID 7139, 208 draws), executed after the grass lists on the immediate context.
+- **Consequence:** the plugin cannot draw "after the last grass draw" from inside the terrain list (Fox may record lists on parallel threads). G1 runs its plant pass on the immediate context before the first list without grass after lists with grass.
+- In this capture `m_eyepos` equals the eye from the view matrix (-R^T t) within 0.1 mm. The river code had seen them differ in game; the grass log prints both.
+
+## Grass G1 in game (ADR-0065, 2026-10-25, human tests 14:2x and 15:14, Africa riverbank)
+
+- **VERIFIED (log, 1st test):** with plants first switched on, the plugin issued its indirect plant draw on the immediate context (not its own deferred list): uninitialised arguments with Fox's state, then `887a0006` (device hung). The camera came from the CPU scene copies, which exist only while the snapshot / scene capture hooks are armed: eye (0, 0, 0) until a snapshot. Both are fixed: the draw goes into our list, the arguments start at zero, the near list is bounded, and the camera comes from a GPU copy read back on the immediate context.
+- **VERIFIED (log, 2nd test, 15:1x):** no device error.
+  - The field rebuilds about 2x per second while moving.
+  - m_eyepos equals the view-matrix eye.
+  - PLANTS runs one plant pass per frame (100-135 per 5 s), copying about 11k Fox copies per frame.
+  - Fox's card draws are swapped about 10k per 5 s.
+- **Human screenshots 20261025151450 (OFF) / 151452 (PLACED) / 151454 (PLANTS), same spot:**
+  - PLANTS: a reed bed with brown cattail spikes on the far bank, tall leaves and stems at the near water's edge.
+  - PLACED: subtly drier and sparser than OFF.
+  - Seen by the agent: near the camera our blades are lime-bright against Fox's olive grass, and a few very long dark leaves cross the frame close to the lens. The plants have no shadows yet.

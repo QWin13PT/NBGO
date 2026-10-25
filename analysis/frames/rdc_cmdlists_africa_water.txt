@@ -1,0 +1,43 @@
+capture C:\Users\Miguel\Desktop\MGSV Modding\captures\inbox\africa_water.rdc
+ExecuteCommandList events: 47
+list at EID     23: draws     2, EID 72..78
+list at EID     85: draws     2, EID 135..161
+list at EID    173: draws   208, EID 222..1076; terrain depth VS 208 (EID 222..1076)
+list at EID   1079: draws   367, EID 1130..4510
+list at EID   4513: draws   122, EID 4565..5762
+list at EID   5765: draws     2, EID 5817..5827; grass VS 2 (EID 5817..5827)
+list at EID   5830: draws    99, EID 5882..7136; grass VS 65 (EID 5882..7136)
+list at EID   7139: draws   208, EID 7188..8051; terrain colour VS 199 (EID 7188..8020); terrain colour near VS 9 (EID 8005..8051)
+list at EID   8054: draws     5, EID 8106..8159
+list at EID   8162: draws    55, EID 8212..8740
+list at EID   8744: draws     1, EID 8793..8793
+list at EID   8796: draws     1, EID 8846..8846
+list at EID   8853: draws    56, EID 8904..9723
+list at EID   9726: draws     8, EID 9778..9893
+list at EID   9896: draws     5, EID 9946..10017
+list at EID  10030: draws     5, EID 10078..10114
+list at EID  10117: draws     1, EID 10168..10168
+list at EID  10182: draws     8, EID 10231..10313
+list at EID  10323: draws     3, EID 10374..10411
+list at EID  10420: draws    58, EID 10471..11106
+list at EID  11109: draws     6, EID 11161..11232
+list at EID  11235: draws     4, EID 11284..11299
+list at EID  11302: draws    59, EID 11353..12007
+list at EID  12010: draws     8, EID 12062..12166
+list at EID  12169: draws     4, EID 12218..12233
+list at EID  12236: draws    57, EID 12287..12924
+list at EID  12927: draws    15, EID 12979..13180
+list at EID  13183: draws     4, EID 13232..13247
+list at EID  13250: draws    23, EID 13301..13547
+list at EID  13550: draws    24, EID 13602..13922
+list at EID  13925: draws     7, EID 13974..14001
+list at EID  14004: draws    11, EID 14055..14233
+list at EID  14236: draws     5, EID 14288..14355
+list at EID  14358: draws     1, EID 14407..14407
+list at EID  14410: draws     1, EID 14464..14464
+list at EID  14467: draws    61, EID 14516..15109
+list at EID  15112: draws     1, EID 15160..15160
+list at EID  15163: draws    23, EID 15213..15541
+list at EID  15546: draws    15, EID 15594..15806
+list at EID  15809: draws    38, EID 15857..16147
+list at EID  16150: draws     1, EID 16198..16198

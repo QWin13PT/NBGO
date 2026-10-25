@@ -12,6 +12,10 @@
 // GRASS_BEND (ADR-0051): after the wind, the whole blade is rotated about its root (the instance origin) away from
 // whatever pressed the ground there, by up to g_grass.x radians, from the trample field of the footprint contact map
 // (ground_prints.hlsl cell_main): rises at once where a leg, a hoof or a body moves through, recovers over time.
+//
+// GRASS_PLACE (offline test 2026-10-25, tests/emu/run_grass_place_emu.bat): copies dropped, resized and dried from the
+// ground field (ground_field_cs.hlsl) + a patch noise (grass_place.hlsli: cGrassPlace b13, field t6 / s1). Not wired
+// into the plugin.
 
 cbuffer cVSScene : register(b2)
 {
@@ -132,6 +136,16 @@ bool BladeBend(float3 o, out float3 axis, out float angle)
 }
 #endif
 
+#ifdef GRASS_PLACE
+// Grass from the real ground (analysis/grass_placement_recon.md, rules shared in grass_place.hlsli): per copy, from its
+// root, the ground field (wet / harsh / track / under water) and a patch noise decide whether it stays, its size and how
+// dry it looks. Wet ground near water and in hollows: every copy, tall, green. Dry ground: fewer, shorter, straw. Slopes,
+// rock and tracks: thinned and short. In water: only a few tall reeds where it is shallow. Every input is the copy's root
+// position, which Fox uploads bit-identical every frame, so nothing flickers. Copies are only removed or resized, never
+// moved, so the grass stays inside Fox's own patches (the areas stealth knows about).
+#include "grass_place.hlsli"
+#endif
+
 VsOut vs_main(VsIn i)
 {
     VsOut o;
@@ -169,6 +183,28 @@ VsOut vs_main(VsIn i)
     }
 #endif
 
+    // Fox's COLOR0.rgb (its PS reads only .a). GRASS_PLACE, for our PS: r = dryness, g = height up the blade (0 root,
+    // 1 tip, from the uv Fox's wind uses), b = moisture
+    float3 tint = float3(1.0, 1.0, 1.0);
+    float fade = i.inst.y;
+#ifdef GRASS_PLACE
+    if (gp0.x > 0.5)
+    {
+        float3 o = float3(i.row0.w, i.row1.w, i.row2.w);
+        float dryness, moisture;
+        float k = GpCopyScale(o, dryness, moisture);
+        k = distance(o, m_eyepos.xyz) < gp5.w ? 0.0 : k;   // nearer than this our blades draw this copy (ADR-0065)
+        float3 d = p - o;
+        d.y *= 1.0 + gp2.x * (1.0 - dryness);
+        p = o + d * k;
+        tint = float3(dryness, saturate(1.0 - i.uv.y), moisture);
+        if (gp6.y > 0.0)
+        {
+            fade *= smoothstep(gp6.x, gp6.y, distance(o, m_eyepos.xyz));   // near the camera our plants take over
+        }
+    }
+#endif
+
     // camera-relative projection
     float3 rel = p - m_eyepos.xyz;
     float4 v = float4(dot(rel, m_view[0].xyz), dot(rel, m_view[1].xyz), dot(rel, m_view[2].xyz), 1.0);
@@ -181,7 +217,7 @@ VsOut vs_main(VsIn i)
     float3 b = cross(nv, tv);
     b = b * rsqrt(dot(b, b)) * i.tangent.w;
 
-    o.color = float4(1.0, 1.0, 1.0, i.inst.y);
+    o.color = float4(tint, fade);
     o.uv = i.uv;
     o.tangent = tv;
     o.binormal = b;

@@ -776,3 +776,19 @@ A way to draw the sun's shadow map using only the surfaces facing away from the 
 ## Clip planes (decal segments)
 
 Invisible flat cuts a shader uses to trim a drawing: whatever lies on the wrong side of a plane is thrown away. Fox cuts each road decal into a segment with four of them (two ends, two sides), written for the camera's view; drawing the decal from above needs the planes moved into the new view first.
+
+## Instancing / instance buffer
+
+Drawing one mesh many times in one draw call. Each copy gets its own position, rotation and scale from a separate buffer
+(the instance buffer), one record per copy. Fox's grass, bushes and some rocks are drawn this way.
+
+## Map(WRITE_DISCARD)
+
+How the CPU fills a GPU buffer in D3D11: Map gives the CPU a pointer, Unmap hands the data back to the GPU. WRITE_DISCARD
+means "throw away the old contents", so whatever uses it rewrites the whole buffer each time. The CPU can only write such
+a buffer, never read it back.
+
+## Clark-Evans ratio
+
+A number for how points are spread: the mean distance to the nearest neighbour divided by what random points would give.
+About 1 = random, above 1.3 = evenly spaced, below 1 = in clumps.

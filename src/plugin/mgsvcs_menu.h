@@ -485,6 +485,8 @@ static MenuIntSetting g_menuInts[] = {
     { "ground", "footprints", &g_groundOn, 0 },
     { "ground", "tessellation", &g_gTess, 0 },
     { "ground", "grass_bend", &g_gGrass, 0 },
+    { "grass", "mode", &g_grMode, 0 },            // ADR-0065 G1 (WIP, off)
+    { "grass", "debug_species", &g_grDebug, 0 },
     { "ground", "terrain_layers", &g_gLayers, 0 },
     { "ground", "contact_from_below", &g_gUnder, 0 },
     { "clouds", "clouds_on", &g_cloudsOn, 0 },
@@ -2771,6 +2773,7 @@ static void menu_draw_ui(void)
     if (ImGui::CollapsingHeader("Footprints and tracks"))
     {
         ground_menu_section();   // ADR-0043
+        grass_menu_section();    // ADR-0065 grass (archived 2026-10-25)
     }
 
     if (ImGui::CollapsingHeader("Motorcycle (side project)"))

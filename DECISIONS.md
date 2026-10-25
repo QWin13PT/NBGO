@@ -4,6 +4,317 @@ Architecture Decision Records. Newest first.
 
 ---
 
+## ADR-0065 — Procedural grass of our own, anchored to Fox's grass: blade clumps, true G-buffer values, stepping and water, shadows, motion vectors, cost per preset
+
+**Status:** ARCHIVED 2026-10-25 (human: "Archive this for now, maybe in the future we can continue but not now"): off by default, out of the end-user menu, developer tools > "Archived: grass"; code, offline test and research kept. Was: proposed 2026-10-25. The human: "Should we create new procedural grass as well, so it can be pbr, have the
+correct animations when stepping or on water, and all other things?", then "write the design (ADR) for our own procedural
+grass anchored to Fox's grass ... Then the offline prototype". G0 (offline prototype) run 2026-10-25: built, Fox-exact
+with everything off, cost within the proposed gates, look verdict pending (amendment 1). G1 (amendment 5) BUILT + DEPLOYED 2026-10-25
+12:59: `[grass] mode = 0` by default, WORLD > Grass (WIP); NEEDS TEST.
+**Date:** 2026-10-25
+**Phase:** 8 (world extras). Builds on the grass placement recon and the ground field (`analysis/grass_placement_recon.md`).
+
+### Context
+
+- **Where Fox's grass comes from (VERIFIED, FINDINGS "Grass copies"):**
+  - The CPU refills one 1 MiB instance buffer every frame (`Map(WRITE_DISCARD)` at frame start) from fixed positions, in 128 m blocks.
+  - Every copy is 64 B: a 3 x 4 world matrix, a sway phase, and a per-copy fade, the alpha-test input written each frame.
+  - Copies sit in patches about 1.7 m apart. Each is a flat card of 4-170 triangles, alpha-tested against an 8 x 8 screen dither.
+- **What Fox's grass lacks (VERIFIED):**
+  - It is not in the sun-shadow pass, the depth pre-pass or the object-velocity pass, so it casts no shadow and gives temporal AA no motion.
+  - It writes translucency 0 (RT2.w), although material class 43 has a translucency scale of 0.7, so it never glows backlit.
+  - Its normals are the card's.
+  - It stands in water: 22.5 % of the copies in africa_water.
+- **Ground field + placement rules (built offline 2026-10-25, recon section 5):**
+  - Per world metre round the camera, the field says wet / harsh / track / under water.
+  - Ports of Fox's grass VS / PS and terrain PS read it, and are exact with the rules off.
+- **Stealth (HYPOTHESIS, unverified):** the game decides "hidden in grass" from its own data, not from these GPU copies. That
+  data is unknown to us, so grass must stay where Fox has it, or the picture lies to the player.
+- **What exists to build on:**
+  - the grass VS swap path (ADR-0051: Fox's grass VS replaced at its draws; the swap ran in game);
+  - the footprint contact map, including "contact from below": Fox's velocity-pass bodies seen from under the ground, which
+    finds boot soles (ADR-0043 amendment 6);
+  - the river v3 terrain copy and flow field (ADR-0037);
+  - the road mask from above (ADR-0054);
+  - our sun-shadow work (ADR-0056 T1, ADR-0061).
+- **Reference:** Ghost of Tsushima's procedural grass (GDC 2021, "Procedural Grass in 'Ghost of Tsushima'", Eric Wohllaib).
+  - Blades are generated on the GPU in tiles, each blade a curved strip with a few segments.
+  - Blades are widened with distance, and clumps share a direction.
+  - One wind field moves the blades.
+  - Exact numbers are not quoted here (LIKELY, from memory of the talk).
+
+### Decision
+
+1. **Anchor: one clump per Fox copy.**
+   - Our grass draws only where Fox drew a copy, inside a disc of about the copy's spacing (0.8 m).
+   - Copies the placement rules drop (in water, harsh ground, tracks, dry thinning) get no clump.
+   - Fox's buffer stays the truth for "where grass is". Nothing is added outside Fox's patches.
+2. **Geometry: blades from the vertex id, no new buffers.**
+   - At each Fox grass draw, the plugin issues our draw instead: the same instance stream (Fox's 64 B copies, slot 3, per instance) and no vertex buffer.
+   - It draws `DrawInstanced(blades x vertices per blade, copies)`. The VS rebuilds blade b, vertex v from `SV_VertexID`.
+   - Each blade is a tapered, curved strip of S segments: 2 triangles per segment, 1 at the tip.
+   - Height, width, lean, yaw and curve come from a hash of the copy's root (bit-identical every frame, so nothing flickers).
+   - The copy's size comes from the ground-field rules.
+   - Blades widen to at least about 1 pixel with distance; the blade count falls with distance.
+   - Past a cutoff, Fox's own card is drawn (with the placement rules) instead of blades.
+   - Colour: the mean of Fox's card texture (its opaque texels, at a low mip) sets each mesh's base hue, so the game's palette is kept. The ground field (wet / dry) and per-blade variation sit on top.
+3. **True G-buffer values (Fox's lighting, our inputs).** Our pixel shader writes Fox's three targets:
+   - RT0: albedo with a root-to-tip gradient (root darker, tip bleached by dryness).
+   - RT1: a rounded normal across the blade's width (not the flat card), flipped to the viewer's side.
+   - RT2: roughness and specular per blade, class 43, and real translucency, highest near the thin tip. Fox's sun term and our Lighting v1 then light it as foliage, backlit glow included.
+   - Sky-reflection strength (RT1.w) falls towards the root (occlusion inside the tuft).
+   - There is no alpha test, so the dither dots of Fox's cards are gone.
+4. **Stepping:** blades bend away from what presses them.
+   - The signal is "contact from below": bodies seen from under the ground, a reliable boot / body / hoof footprint. It is not the screen-space trample that failed in ADR-0051 (bushes pressed grass).
+   - Pressed cells recover over seconds. The bend is a rotation about the blade root, so blade length is kept.
+5. **Water:**
+   - Copies under water become reeds only where it is shallow (rules as built).
+   - Reeds lean downstream from the river v3 flow field and sway with it.
+   - The submerged part is darker and smoother (wet G-buffer values).
+6. **Motion vectors:**
+   - Our blades also draw into Fox's object-velocity pass: stencil 1 plus the velocity target.
+   - Previous positions come from last frame's wind time and bend field, so the anti-aliasing (DLAA) gets real motion and stops smearing swaying grass.
+7. **Shadows:**
+   - Our blades draw into the near sun-shadow cascades: depth only, the same VS with the cascade's matrix, inserted with Fox's shadow draws.
+   - Far grass keeps the contact / screen-space shadows (ADR-0061).
+   - The receiver translucency scaling (foliage 0.35, FINDINGS "Bend contact shadows") keeps grass shadows light.
+8. **Presets** (one WORLD > Grass row; defaults OFF; the cost gates are measured on the RTX 4060 Laptop, our measuring tool and not the target):
+
+   | preset | what | gate (GPU, grass only) |
+   |---|---|---|
+   | OFF | Fox's grass | 0 |
+   | PLACED | Fox's cards + ground-field rules (built offline) | <= 0.2 ms |
+   | BLADES | blades to 20 m, cards beyond, no shadow, motion vectors | <= 1.0 ms |
+   | HIGH | blades to 35 m, near-cascade shadows, stepping, water | <= 2.0 ms |
+   | ULTRA | blades to 50 m, denser clumps | <= 3.5 ms |
+
+   The gates are proposals until G0 measures the real cost; the human sets them.
+9. **One layer at a time:** each stage is its own switch, off by default, A/B'd alone. Fox's grass is one setting away.
+
+### Stages and gates
+
+- **G0 (offline, now):** in the africa_water G-buffer replay, blades replace Fox's grass draws within the cutoff; Fox's cards with the rules show beyond it.
+  - Gates: the replay with everything off is still Fox-exact; GPU time of the grass draws is measured (timestamp queries) against Fox's; lit before / after images for the human's verdict.
+- **G1 (in game):** the draw swap behind the BLADES switch (off), using the ground field built in the plugin. Human A/B.
+- **G2 stepping.** **G3 water.** **G4 motion vectors.** **G5 shadows.** **G6 presets and LOD**, with the measured gates.
+- Each in-game stage needs the human's look verdict before the next.
+
+### Consequences and risks
+
+- **Fox stays the truth for where grass is.** Our grass is a better picture of Fox's grass, not more of it. Density can still rise inside Fox's patches (more blades per clump).
+- **Pop at the blade / card cutoff** until a cross-fade exists (G6): the cards' dither could fade them in.
+- **Cost scales with blades.** The far field stays Fox's cards.
+- **Thin blades alias.** The pixel-width clamp and distance LOD handle it; without motion vectors (before G4) the anti-aliasing may smear moving blades, as it does Fox's grass today.
+- **Lighting changes for grass** (translucency, rounded normals). Fox's lighting must be A/B'd against Fox's grass in day, dusk and night.
+- **Risky unknowns to settle in G1 recon:**
+  - whether the swap can skip Fox's draw on its deferred context (the ADR-0051 path suggests yes);
+  - the cascade matrices for G5;
+  - whether the stealth data really ignores the GPU copies.
+
+### Amendment 1 — G0 offline prototype (2026-10-25, `tests\emu\run_grass_place_emu.bat`, africa_water G-buffer pass)
+
+What was built:
+- `src/shaders/custom/grass_blades.hlsl`:
+  - `vs_blade`: straight from Fox's stream, the slow baseline;
+  - `cs_compact` + `vs_blade_list`: one compaction pass and one indirect draw per frame;
+  - `ps_blade`;
+  - `cs_mean`: the mean colour of a grass texture's opaque texels.
+- `common/grass_place.hlsli` now holds the per-copy rules (`GpCopyScale`) and the grass colour (`GpGrassColour`), shared by the card port and the blades.
+- Frame B of the emulator: Fox's cards (with the rules) beyond the cutoff (`gp5.w`), blades nearer.
+
+**Design change — one pass per frame, not one per Fox draw (VERIFIED, timing):**
+- Per-draw compaction (67 compute passes, each followed by a dependent indirect draw) cost 2.2 ms for 6 clumps. Nearly all of it was GPU wait between each compute pass and its draw.
+- One compaction over every grass copy of the frame, then one indirect draw, costs 0.08 ms. A range table carries each Fox draw's buffer range, mesh colour, card height and wind.
+- In game: the plugin collects the grass draws' ranges as Fox records them, and issues the one pass after the last grass draw.
+- The blade rules now run once per copy in the compute pass, not once per vertex. The slow baseline that ran every vertex for every copy cost 5-7 ms.
+
+**Timing method (VERIFIED):**
+- Each variant is recorded once into a deferred-context command list, and only its execution is timed. Timestamps around single draws in the emulator had counted the emulator's own CPU work: Fox's cards then read 1.5-2 ms instead of 0.6.
+- This is the RTX 4060 Laptop, our measuring tool, not the target. The draws run over finished frames, so early depth rejection differs from the real frame.
+
+| blade cutoff | clumps (64 blades) | blade pass | Fox's cards beyond | total | Fox's grass, same run |
+|---|---|---|---|---|---|
+| 20 m (BLADES) | 6 | 0.09 ms | 0.66 ms | 0.74 ms | 0.67 ms |
+| 35 m (HIGH) | 80 | 0.21 ms | 0.43 ms | 0.64 ms | 0.64 ms |
+| 50 m (ULTRA) | 125 | 0.26 ms | 0.31 ms | 0.57 ms | 0.52 ms |
+
+- The cards with the rules cost the same as Fox's own cards.
+- The blade pass costs about 2 ms per 1000 clumps (0.26 ms / 125). This frame has little grass near the camera (it stands in a channel), so a dense meadow needs its own measurement before the gates are set.
+
+Look (the agent's eye, lit preview: Fox's dominant light, no shadows; the human's verdict pending):
+- The first try (32 blades of 2 cm, normals from the blade faces) gave dark, sparse sticks.
+- Now: 64 blades of 3 cm in a 0.85 m disc (Fox's copies are about 1.7 m apart); fewer but wider blades with distance; droop 0.6; lean up to 0.35 rad.
+- Normals bend 80 % towards the copy's up, a shortcut that lights the grass as a canopy, as Fox's card VS leans its normal up.
+- Base colour = the texture mean x 1.2 (chosen from three settings: it matches the brightness of Fox's grass).
+- It reads as clumps of drooping wild grass and standing reeds at the water's edge, not flat cards.
+- Not checked: the backlit translucency (RT2.w) under Fox's real lighting, which the preview ignores.
+
+Next: the human's verdict on the images. Then G1 (in game, BLADES switch off by default), whose recon settles the deferred-context draw swap.
+
+### Amendment 2 — real species instead of one generic grass (2026-10-25)
+
+**Human verdict on amendment 1:** "Not really - it looks too generic grass and equal all around, with no diversity in size, and shape. Research what type of grass those locations have and do it".
+
+**Research** (`analysis/africa_grass_species.md`, with sources):
+- The map is the Angola–Zaire border region (fan sources: modelled on Katanga). Its real belt is the Congolian forest–savanna mosaic.
+- **Savanna:** Hyparrhenia (thatching / red grass), Andropogon (*A. schirensis*), Loudetia (*L. simplex*, dominant on wet drainage lines).
+- **Disturbed ground:** Imperata (cogon).
+- **River swamps (Cuanza, Luando):** papyrus, Phragmites mauritianus, Typha capensis.
+- The plants' sizes, leaf widths and head shapes come from the floras (Kew GrassBase, Naturalis Grasses of Africa, SANBI, PROTA).
+
+**Decision:**
+- Each Fox copy becomes one species from a table: 7 rows of 11 x float4, data, not code.
+- The compute pass picks the species from the ground field: water depth for papyrus / Typha / Phragmites; a liked wetness and its width; tolerance of harsh ground; a liking of tracks. Each species also has its own slow "stand" noise, so stands form (papyrus is near-pure in nature) instead of a salt-and-pepper mix.
+- A clump has a budget of 224 elements. Each element is a leaf, a stem or one ray of a stem's head, built in the VS from `SV_VertexID`:
+  - leaves rise from 1-4 tuft crowns and arch outwards; a share spread over the stand as short undergrowth; on reeds, a share borne along the canes;
+  - stems carry heads of the species' kind: Hyparrhenia's red-brown drooping racemes, Andropogon's V of two racemes, Loudetia's awned panicle, Imperata's white upright plume, Phragmites' drooping plume, papyrus' umbrella of rays, Typha's brown spike.
+- Sizes vary per clump (+-25-35 %) and per element.
+- Thin elements widen with distance beyond 12 m, at least 1.5 pixels (1-pixel strips broke into dashes).
+- Colours: leaf, dry, stem and head colours per species; the ground's dryness moves leaves to the species' own dry colour (Hyparrhenia tawny-red, Loudetia straw).
+- The texture-mean colour of amendment 1 is dropped.
+
+**Result (offline, africa_water, plants within 50 m):**
+- The frame stands in a flooded channel. The clumps became Loudetia 58, papyrus 41, Phragmites 30, Typha 7, Imperata 4: a papyrus / reed margin at the water, short awned Loudetia tufts and Imperata on the flat.
+- With a test switch that takes 0.5 wetness off the land (`drytest`; this frame has no dry ground near), Hyparrhenia takes the land (95 clumps): tall tussocks with red-brown heads.
+- A debug switch (`debug`) paints each species a flat colour; it found that the "sparse bank" was reeds and papyrus, not Loudetia.
+- Rules off: still Fox-exact (0 px).
+- Cost (command-list timing, laptop): plants 0.16 ms for 140 clumps (659 k vertices run), Fox's cards beyond 50 m with the rules 0.10 ms. This run's Fox grass took 0.12 ms: the GPU clocks differ from amendment 1's runs, so compare within a run only.
+
+**Not done / limits:**
+- Only Africa has a species table. Afghanistan needs its own (steppe grasses), chosen by the map, as the terrain layer table already does.
+- Echinochloa floating mats are not modelled.
+- Ground between bunchgrass tufts stays visible. That is realistic for savanna, but less lush than Fox's painted cards.
+- The look is pending the human's verdict.
+
+### Amendment 3 — lush: Fox's cards stay as the ground cover under our plants (2026-10-25)
+
+**Human:** "I like the idea, but the goal is to have more lush foliage to create a more realistic look, like mgs delta."
+
+**Measured (grass pixels, G-buffer class 43, in the left-bank box of africa_water):**
+
+| frame | grass cover |
+|---|---|
+| Fox's cards | 42.2 % |
+| Fox's cards + placement rules | 50.6 % |
+| our species, amendment 2 | 30.2 % |
+| our species, denser (448-element budget, 120-320 leaves, 1 m stands, more undergrowth, few copies dropped) | 36.2 % |
+| **our species over Fox's cards (with the rules)** | **52.7 %** |
+
+- The species pass alone was sparser than Fox. The bank here is mostly reeds and papyrus, stemmy by nature.
+- Denser plants alone do not close the gap.
+
+**Decision:**
+- Two layers, as lush game foliage is built:
+  - Fox's cards, with the ground-field placement and colour rules, stay everywhere as the continuous ground cover;
+  - our species plants stand in it for height, shape and variety.
+- Plants-only stays a switch (`under=0`).
+- Placement keeps more copies: dry ground keeps 85 % (was 45 %), harsh ground thins 40 % (was 70 %).
+
+**Cost:**
+- In one run, the denser plants took 0.34 ms against Fox's cards at 0.13 ms (Fox's cards beyond 50 m with the rules: 0.11 ms).
+- In the under-layer run the GPU clocks were lower: plants 2.07 ms, cards everywhere 0.94 ms, Fox's grass 0.68 ms.
+- So the plants are about 2.6-3x Fox's card pass. The gates need a measurement on fixed clocks.
+
+**Next:**
+- Near the camera, Fox's flat cards show among our plants. Fading the cards out within ~8 m, where our plants are densest, is the obvious step.
+- Things MGS Delta's look leans on that are still missing: broadleaf undergrowth (forbs, ferns, shrubs), shade inside the foliage (AO, contact shadows: the existing passes), and wind gusts.
+
+### Amendment 4 — broadleaf undergrowth, and Fox's cards fade out near the camera (2026-10-25, offline)
+
+**Human:** "add broadleaf undergrowth (forbs, ferns, low shrubs) and fade Fox's flat cards out near the camera where our plants are densest, still offline."
+
+**Research** (`analysis/africa_grass_species.md`, "Broadleaf undergrowth", with sources):
+- Aframomum (wild ginger): giant herbs by rivers and streams and in clearings; leafy shoots 1.5–4 m.
+- Bracken (*Pteridium aquilinum* subsp. *centrali-africanum*): open, disturbed, burnt ground; fronds about 80 x 45 cm.
+- Angola's geoxylic suffrutices (Parinari, Syzygium, Cryptosepalum): low woody shoots, co-dominant with the grasses in the grasslands.
+- A swamp fern was not confirmed for the area; forbs such as Commelina were not researched. Neither is modelled.
+
+**Decision (`grass_blades.hlsl`, species table now 13 x float4 per row):**
+- Shapes:
+  - a leaf or ray can be a broad leaf: a narrow stalk, widest in the middle, a pointed tip;
+  - rays can run down the top part of a stem, two-ranked in one plane: ginger leaves, fern pinnae, shrub leaves;
+  - stems can arch (fern fronds).
+- **Understory companion:**
+  - The compaction pass also picks an understory plant per clump, by the same ground scoring, among the understory rows only.
+  - A main species' share decides how many of its clumps get one: reeds 0.3, Loudetia 0.45, papyrus 0.
+  - The companion draws in its own part of the element budget (112 of 512), with its own random numbers.
+  - The near-list rule packs the Fox draw, the main species, the companion and whether there is one.
+- **Fox's cards near the camera:**
+  - The card port lowers the copy's fade (COLOR0.a) by a 4 → 10 m ramp (`gp6`), so Fox's own 8 x 8 dither dissolves the cards where our plants are densest.
+  - It is only for cards under our plants: the cards-only frame (the PLACED preset) has no fade.
+
+**Result (africa_water, plants within 50 m):**
+- Companions: wild ginger 39 among the reeds, bracken 6.
+- With the drier-land test: bracken 28, low shrubs 22, ginger 1.
+- The species debug colours (now one per species) show the ginger mixed into the reed beds.
+- Grass cover in the left-bank box: 52.9 % (52.7 % before; the understory stands among taller plants here).
+- Rules off: still Fox-exact.
+- Cost: plants 2.86 ms against Fox's cards at 0.89 ms in the same run (clocks low again). The plants are about 3.2x Fox's grass; 1.8 M vertices run for 169 clumps.
+- **Not testable here:** the near fade. This frame has only 23 Fox copies within 20 m of the camera, all in the water, so the 4–10 m ramp touches almost nothing. It needs a frame with grass at the camera's feet.
+
+### Amendment 5 — G1: in the game behind a switch, off by default (plan 2026-10-25)
+
+**Human:** "Skip the new capture; plan G1 and put it in the game behind a switch, off by default, so I can judge it there."
+
+**Recon (VERIFIED, `tools/rdc_cmdlist_map.py` on africa_water):**
+- Fox's grass draws sit in their own command lists: EID 5765 (2 draws) and EID 5830 (65 of 99 draws).
+- The terrain colour draws are a separate list (EID 7139, 208 draws).
+- Fox may record these lists on parallel threads, so a draw inside the terrain list cannot know that the grass is done.
+- On the immediate context, the lists run in order: grass first, then terrain.
+
+**Design:** a new module, `src/plugin/mgsvcs_grass.h` (a new file, for the shared tree).
+
+1. **Captures (its own, not gated by other features):**
+   - at terrain depth draws: Fox's tile map, height atlas, cVSObject and cVSMaterial (as river v3 does);
+   - at terrain colour draws: the weight / select / class textures and cPSMaterial (as the ground module does).
+   - Twice a second at most.
+2. **Ground field:**
+   - Built on the immediate context: every 0.5 s, or when the camera moved 16 m.
+   - Water levels come from river v3's river map (`g_waterRiverFlowSrv`: surface height per 0.5 m cell, tile-stamped) through a small CS. With the water's river features off there is no water information, and every copy is treated as land.
+   - Tracks: none in G1.
+3. **At each Fox grass draw (deferred context, inside the DLAA jitter scope):**
+   - The card shaders (`ground_grass_vs` / `ps` with GRASS_PLACE) replace Fox's, with cGrassPlace, the field and its sampler bound; with plants on, the cards fade near the camera.
+   - With plants on, the draw also records, in its own command list:
+     - a GPU copy of its slice of Fox's instance buffer into a 4 MiB ring;
+     - its wind rows (cVSMaterial rows 2-4) into a range ring;
+     - (per list) the G-buffer targets, the viewport and a copy of its cVSScene, jittered when DLAA jitters.
+   - The CPU keeps a per-context record: its ranges and where they went.
+4. **FinishCommandList:** the record is sealed with the list.
+5. **ExecuteCommandList (immediate):**
+   - After a list with a record runs, the record is pending.
+   - Before the first list without one runs (the terrain list), the plant pass runs: the range table is uploaded and the wind rows copied in, one compaction pass, one indirect draw into the recorded G-buffer targets, then ClearState.
+   - The next list sets its own state.
+6. **Switch:** `[grass] mode` = 0 OFF / 1 PLACED (Fox's cards with the rules) / 2 PLANTS (cards + our species).
+   - WORLD > "Grass (WIP)" row, saved as `[ui] grass`, with `[grass] mode` kept in step.
+   - Also `plant_range` (m, default 35) and `debug_species`.
+   - Off by default. Plants only on the Africa map: the species table is Africa's, and Afghanistan is excluded by the terrain class table.
+7. **Logs every 5 s:** grass draws seen, records, copies, near clumps, field builds, both eye positions (m_eyepos vs the view matrix's), and failures.
+
+**Not in G1:**
+- the ground's grass-layer recolour (it would have to be wired into the tessellation / POM paths, and the human runs tessellation);
+- tracks;
+- motion vectors and shadows (G4 / G5);
+- stepping and water flow (G2 / G3).
+
+**Rollback:** `[grass] mode = 0`, which is the default. With mode 0 nothing is hooked beyond a pointer compare per draw.
+
+### Amendment 6 — G1 in-game results, then ARCHIVED (2026-10-25)
+
+- 1st test: the plant draw went to the immediate context (uninitialised indirect arguments with Fox's state), giving device hung `887a0006`. The camera was read from CPU scene copies that exist only while snapshots are armed. Both fixed (FINDINGS "Grass G1 in game").
+- 2nd test (15:14): runs clean.
+  - A plant pass every frame; the field rebuilds as the camera moves.
+  - PLANTS shows a reed bed with cattails on the far bank.
+  - Open: near-camera blades too lime-bright, a few long leaves crossing the lens, no shadows, GPU cost not measured in game.
+- **ARCHIVED by the human the same day.**
+  - The WORLD menu row was removed; the switch is in the developer tools ("Archived: grass (ADR-0065 G1, paused)").
+  - `[grass] mode = 0`; deploy no longer keeps the grass keys.
+- **To resume:**
+  - colour / brightness against Fox's grass near the camera, and fading leaves within ~1 m of the lens;
+  - then G5 shadows, G4 motion vectors, G2 stepping, G3 water flow, G6 presets with a measured cost;
+  - an Afghanistan species table; the terrain grass-layer recolour on the tessellation path; tracks.
+
+---
+
 ## ADR-0062 — Wall relief: parallax on Fox's brick, stone and plaster walls, chosen from the game's own textures
 
 **Status:** ACCEPTED 2026-10-23 (human: "Approve ADR-0062. Start W1 and W2 now"). W1 and W2 built, offline tests PASS, not deployed yet. Asked for: "I want mostly houses that have solid brick walls, and that type of stuff that looks good with POM"; "isn't there a better way, more automatic, that checks MGSV texture data".

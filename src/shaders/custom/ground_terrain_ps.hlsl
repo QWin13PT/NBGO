@@ -16,6 +16,7 @@
 // t4 tile map, t6 weight map, t7 select map, t8 layer -> class, t9 world texture (far).
 // Ours (RELIEF_POM only): b11 cRelief (mgsvcs_ground.h GroundReliefParams), b13 copy of the terrain VS cVSObject
 // (localParam[1].x = metres per map), t12 the relief array.
+// Ours (GRASS_PLACE, offline test 2026-10-25): b12 cGrassPlace, b13 the same VS copy, t13 / s12 the ground field.
 
 cbuffer cPSMaterial : register(b4)
 {
@@ -133,6 +134,48 @@ void FetchMaterial(float2 uv, float2 shift, float4 index, float4 alpha, out floa
     srm += t_srm.SampleLevel(s_linearClamp, tc1.xy, tc1.w).xy * alpha.y;
 }
 
+#if defined(RELIEF_POM) || defined(GRASS_PLACE)
+cbuffer cTerrainVsCopy : register(b13)
+{
+    float4 g_tvo[13];    // copy of the terrain VS cVSObject: row 10 = localParam[1] (map size in metres), 11 = offset
+};
+#endif
+
+#ifdef GRASS_PLACE
+// The ground's own grass layer follows the grass copies (grass_place.hlsli): straw where the grass is dry, darker damp
+// ground near water. cGrassPlace b12, the ground field t13 / s12 (Fox's terrain PS leaves those free).
+#define GRASS_PLACE_CB b12
+#define GRASS_PLACE_FIELD_T t13
+#define GRASS_PLACE_FIELD_S s12
+#include "grass_place.hlsli"
+
+// Share of the pixel's two blended layers whose class is `cls` (t8: layer -> G-buffer class; grass = 42 on both maps).
+float LayerShare(float4 index, float4 weight, float cls)
+{
+    float c0 = round(t_indices.Sample(s_pointWrap, float2(index.x * (1.0 / 16.0) + 0.5 / 16.0, 0.0)).x * 255.0);
+    float c1 = round(t_indices.Sample(s_pointWrap, float2(index.y * (1.0 / 16.0) + 0.5 / 16.0, 0.0)).x * 255.0);
+    return (c0 == cls ? weight.x : 0.0) + (c1 == cls ? weight.y : 0.0);
+}
+
+float3 GroundFromPlace(float3 rgb, float2 mapUv, float4 index, float4 weight)
+{
+    if (gp0.x < 0.5)
+    {
+        return rgb;
+    }
+    float2 xz = mapUv * g_tvo[10].xz + g_tvo[11].xz;
+    float4 f = GpField(xz);
+    if (f.a > 0.02)
+    {
+        return rgb;   // under water: Fox's water covers it
+    }
+    float dry = GpDryness(GpMoisture(xz, f)) * LayerShare(index, weight, 42.0);
+    float lum = dot(rgb, float3(0.299, 0.587, 0.114));
+    rgb = lerp(rgb, saturate(lum * float3(1.30, 1.12, 0.80)), dry * gp5.x);
+    return rgb * (1.0 - gp5.y * saturate((f.r - 0.5) * 2.0));
+}
+#endif
+
 #ifdef RELIEF_POM
 // Same layout as GroundReliefParams in mgsvcs_ground.h (and cRelief in ground_terrain_vs.hlsl): keep in step.
 cbuffer cRelief : register(b11)
@@ -147,10 +190,6 @@ cbuffer cRelief : register(b11)
     float4 rl5;          // road mask (geometry): xy window origin (m), z window size (m), w live
     float4 rl_lift[4];   // geometry: lift per layer (unused here)
     float4 rl6;          // geometry + parallax detail: x live
-};
-cbuffer cTerrainVsCopy : register(b13)
-{
-    float4 g_tvo[13];    // copy of the terrain VS cVSObject: row 10 = localParam[1] (map size in metres)
 };
 Texture2DArray<float> t_relief : register(t12);
 
@@ -332,6 +371,9 @@ PsOut ps_main(PsIn i)
     float4 world = t_world.Sample(s_anisoClamp, fmod(i.uv.xy, m_localParam[1].ww) * m_localParam[2].ww);
     albedo = lerp(albedo, world, i.lod);
     nrm = lerp(nrm, float3(0.0, 0.0, 1.0), i.lod);
+#endif
+#ifdef GRASS_PLACE
+    albedo.xyz = GroundFromPlace(albedo.xyz, i.uv.xy, index, weight);
 #endif
     float3 n = normalize(normalize(i.tangentX) * nrm.x + normalize(i.tangentZ) * nrm.y + normalize(i.normal) * nrm.z);
     PsOut o;
