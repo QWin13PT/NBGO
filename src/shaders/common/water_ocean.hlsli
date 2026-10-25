@@ -39,6 +39,15 @@ Texture2DArray g_fftDeriv : register(t26);   // (dDy/dx, dDy/dz, dDx/dx, dDz/dz)
 Texture2D<float4> g_skyPano : register(t27);   // the real sky (water_skypano_cs.hlsl; unbound = Fox's palette sky)
 Texture2D<float4> g_skyRows : register(t28);   // its mean per elevation row, filled from the nearest seen row (rows_main)
 
+// Sea look (ocean lab 2026-10-25, step 3 of the Crest / Sea of Thieves look). Only the lab compiles with
+// MGSVCS_SEA_LOOK: the game's sea is unchanged until a look is picked and the plugin binds b11.
+#ifndef MGSVCS_SEA_LOOK
+#define MGSVCS_SEA_LOOK 0
+#endif
+#if MGSVCS_SEA_LOOK
+#include "water_sea_look.hlsli"
+#endif
+
 struct OceanIn
 {
     float4 pos : SV_Position;
@@ -125,9 +134,9 @@ float3 SceneLinear(float2 uv, float3 tmParam)
 // micro-facets whose normals scatter around the wave normal with the sub-pixel slope variance; a cell glints
 // when one of its facets lands within a few sun-disc radii of the mirror direction. Facets live ~0.12 s
 // (cross-faded). Returns the glint radiance factor (x sun colour by the caller).
-float SunGlint(float3 wpos, float3 N, float3 V, float3 L, float slopeVar, float time)
+float SunGlint(float3 wpos, float3 N, float3 V, float3 L, float slopeVar, float time, float cellsPerM = 9.0, float lobeW = 2.0e-5)
 {
-    float2 cell = floor(wpos.xz * 9.0);
+    float2 cell = floor(wpos.xz * cellsPerM);
     float tt = time * 8.0;
     float slot = floor(tt);
     float fr = tt - slot;
@@ -143,7 +152,7 @@ float SunGlint(float3 wpos, float3 N, float3 V, float3 L, float slopeVar, float 
         float3 n = normalize(N + float3(jit.x, 0.0, jit.y) * sigma * 2.5);
         float c = dot(n, H);
         // sun disc ~0.0047 rad, widened x4 (pixel footprint + eye): tight lobe on the mirror direction
-        float lobe = exp(-(1.0 - c) / 2.0e-5);
+        float lobe = exp(-(1.0 - c) / lobeW);
         float present = step(0.55, WHash12(cell * 1.7 + sl));   // ~45 % of the cells hold a facet this slot
         g += lobe * present * w;
     }
@@ -235,6 +244,9 @@ OceanOut OceanMain(OceanIn i)
         }
         // normal of the displaced surface from all cascades together (Ocean-URP NormalFromDerivatives)
         slope = dsum.xy / max(1.0 + dsum.zw, 0.05);
+#if MGSVCS_SEA_LOOK
+        slope *= SeaSkewSlopeScale(height);   // peaked crests: steeper near the top, flatter in the troughs
+#endif
     }
     else
     {
@@ -263,7 +275,11 @@ OceanOut OceanMain(OceanIn i)
     }
     // rest position of this bit of sea (undisplaced): stable anchor for the shadow lookups
     float2 xzRest = xz0;
+#if MGSVCS_SEA_LOOK
+    float yRest = wp.y - SeaSkewHeight(height);   // the VS raised the crests by the same shape
+#else
     float yRest = wp.y - height;
+#endif
 #if MGSVCS_OCEAN_SHADOW
     // Per-pixel, at the wave's REST position (undisplaced xz AND height): the waves move the surface point
     // sideways by up to ~0.5 m and up / down by up to ~1 m every frame; along a slanted sun ray either one
@@ -344,6 +360,16 @@ OceanOut OceanMain(OceanIn i)
         float3 Ed = sunColor * Ls * (1.0 - Fs) * shadowBody * dayNight + sunColor * 0.35 * float3(0.75, 0.9, 1.15) * dayNight;
         body = Ed * 0.33 * bbW / (aW + bbW) * g_w15.w;
     }
+#if MGSVCS_SEA_LOOK
+    // a chosen colour at the body's own lighting level, then thicker (darker) troughs and thinner (lighter) crests
+    if (g_lookBody.w > 0.0)
+    {
+        const float3 lw = float3(0.2126, 0.7152, 0.0722);
+        float3 tint = g_lookBody.rgb / max(dot(g_lookBody.rgb, lw), 1e-3);
+        body = lerp(body, dot(body, lw) * tint * max(g_lookShade.x, 0.0), g_lookBody.w);
+    }
+    body *= lerp(1.0 - g_lookShade.y, 1.0 + g_lookShade.z, saturate(height / SeaCrestAmp() * 0.5 + 0.5));
+#endif
 
     // ---- reflection: the chain shared with the rivers (water_reflect.hlsli): SSR -> voxel world -> sky
     float skySeen;
@@ -447,6 +473,19 @@ OceanOut OceanMain(OceanIn i)
     float back = pow(saturate(dot(-V, L) * 0.5 + 0.5), 3.0);
     float facing = pow(saturate(1.0 - nv), 2.0);
     float3 sss = sunColor * float3(0.05, 0.22, 0.15) * crest * (back * 0.8 + facing * 0.4) * s.sss * shadow * 1.6;
+    float3 crestGlow = 0.0;
+#if MGSVCS_SEA_LOOK
+    // crest glow: the raised part of each wave (height over the crest amplitude), optionally only its steep faces (thin
+    // water), lit by the sun through the wave (strongest with the sun behind it) and by the sky
+    if (g_lookCrest.x > 0.0)
+    {
+        float cm = smoothstep(g_lookCrest.y, max(g_lookCrest.z, g_lookCrest.y + 0.01), height / SeaCrestAmp());
+        float thin = lerp(1.0, saturate(length(slope) * 2.5), saturate(g_lookCrestCol.w));
+        float toward = pow(saturate(dot(normalize(-V.xz + 1e-5), normalize(L.xz + 1e-5))), max(g_lookCrest.w, 0.5)) * saturate(L.y * 4.0 + 0.2);
+        float3 through = sunColor * shadow * dayNight * (0.25 + 1.5 * toward) + ambient * 4.0;
+        crestGlow = g_lookCrestCol.rgb * through * cm * thin * g_lookCrest.x;
+    }
+#endif
 
     // ---- sun specular: GGX with LEAN variance (aureole widens with distance), plus glitter
     float a2 = clamp(0.0035 + slopeVar, 0.0006, 0.6);
@@ -459,19 +498,26 @@ OceanOut OceanMain(OceanIn i)
         // sun glints (facets mirroring the sun) + the four-point star they make in an eye / camera
         // (diffraction spikes): neighbours along the screen axes 2..24 px away that glint add a fading spike.
         float Fg = WFresnelSchlick(saturate(dot(normalize(V + L), V)), 0.02);
-        float glint = SunGlint(wp, N, V, L, slopeVar, s.time);
+        float glC = 9.0, glW = 2.0e-5, glK = 1.0;
+#if MGSVCS_SEA_LOOK
+        // sparkle size / width / strength (lab)
+        glC = g_lookMisc.x > 0.0 ? g_lookMisc.x : glC;
+        glW *= g_lookMisc.y > 0.0 ? g_lookMisc.y : 1.0;
+        glK = g_lookMisc.z > 0.0 ? g_lookMisc.z : 1.0;
+#endif
+        float glint = SunGlint(wp, N, V, L, slopeVar, s.time, glC, glW);
         float star = 0.0;
         [unroll]
         for (int k = 1; k <= 4; ++k)
         {
             float px = k * k * 1.5;                       // 1.5, 6, 13.5, 24 px
             float fall = exp(-float(k) * 0.9);
-            star += (SunGlint(wp + dWx * px, N, V, L, slopeVar, s.time) + SunGlint(wp - dWx * px, N, V, L, slopeVar, s.time) +
-                     SunGlint(wp + dWy * px, N, V, L, slopeVar, s.time) + SunGlint(wp - dWy * px, N, V, L, slopeVar, s.time)) * fall;
+            star += (SunGlint(wp + dWx * px, N, V, L, slopeVar, s.time, glC, glW) + SunGlint(wp - dWx * px, N, V, L, slopeVar, s.time, glC, glW) +
+                     SunGlint(wp + dWy * px, N, V, L, slopeVar, s.time, glC, glW) + SunGlint(wp - dWy * px, N, V, L, slopeVar, s.time, glC, glW)) * fall;
         }
         // glints need the sun disc itself: none in the soft edge of a shadow (Fox's PCF blurs edges over
         // metres far away, and a 40x-sun glint at 30 % shadow still flashed inside the shadow)
-        spec += sunColor * Fg * (glint * 40.0 + star * 6.0) * s.glitter * glitterFade * smoothstep(0.7, 1.0, shadow);
+        spec += sunColor * Fg * (glint * 40.0 + star * 6.0) * glK * s.glitter * glitterFade * smoothstep(0.7, 1.0, shadow);
     }
     float aureole = pow(saturate(dot(R, L)), 6.0) * 0.06 * s.glitter;
     spec += sunColor * aureole * F;
@@ -530,7 +576,10 @@ OceanOut OceanMain(OceanIn i)
     float3 foamColor = (sunColor * 0.15 * (0.6 + 0.4 * shadow) + ambient + 0.05) * 6.0;
 
     // ---- compose (linear, exposure-adjusted like Fox)
-    float3 col = lerp(under, refl, F) + sss;
+#if MGSVCS_SEA_LOOK
+    F *= g_lookRefl.x > 0.0 ? g_lookRefl.x : 1.0;   // stylised: less mirror, more water colour (Sea of Thieves)
+#endif
+    float3 col = lerp(under, refl, F) + sss + crestGlow * (1.0 - F);
     // foam under the surface: seen through ~0.8 m of water (absorbed: turquoise-white), fading with distance
     float3 foamTint = physBody ? exp(-(aW + 0.3 * bW) * 0.8) : float3(0.55, 0.85, 0.9);
     col = lerp(col, foamColor * foamTint * foamTint * 0.8, saturate(underFoam - capFoam) * s.foam * (1.0 - F));

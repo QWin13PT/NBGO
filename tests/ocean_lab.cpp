@@ -185,6 +185,13 @@ struct Settings
     int peakSet = 0;
     float peakWl = 60.0f;                   // m
     int bands = 0;
+    // sea look (step 3; lab only): water_sea_look.hlsli cMgsvcsSeaLook, every control off at 0
+    float glow = 0.0f, crestStart = 0.1f, crestFull = 1.2f, towardPow = 3.0f;
+    float glowCol[3] = { 0.15f, 0.85f, 0.65f };
+    float steepW = 0.4f;
+    float tint[3] = { 0.04f, 0.42f, 0.38f };
+    float tintMix = 0.0f, tintBright = 1.0f, trough = 0.0f, crestLight = 0.0f;
+    float sparkCells = 9.0f, sparkLobe = 1.0f, sparkK = 1.0f, skew = 0.0f, reflK = 1.0f;
     float gain[16] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };   // amplitude per octave, node o at 2^(o-4) m
 };
 
@@ -290,6 +297,41 @@ static std::vector<IniKey> Keys(Settings& s)
         { "whitecap_threshold", &s.foamBias, nullptr }, { "foam_decay", &s.foamDecay, nullptr },
         { "foam_sharpness", &s.foamSharp, nullptr }, { "foam_persistence", &s.foamPersist, nullptr },
     };
+}
+
+// the sea-look controls (lab only: the game does not read them yet); OCEAN_LAB_SET and Copy as INI text use these names
+static std::vector<IniKey> LookKeys(Settings& s)
+{
+    return {
+        { "sea_crest_sharpness", &s.skew, nullptr }, { "sea_crest_glow", &s.glow, nullptr },
+        { "sea_glow_r", &s.glowCol[0], nullptr }, { "sea_glow_g", &s.glowCol[1], nullptr }, { "sea_glow_b", &s.glowCol[2], nullptr },
+        { "sea_glow_start", &s.crestStart, nullptr }, { "sea_glow_full", &s.crestFull, nullptr },
+        { "sea_glow_steep_faces", &s.steepW, nullptr }, { "sea_glow_sun_focus", &s.towardPow, nullptr },
+        { "sea_colour_mix", &s.tintMix, nullptr }, { "sea_colour_r", &s.tint[0], nullptr }, { "sea_colour_g", &s.tint[1], nullptr },
+        { "sea_colour_b", &s.tint[2], nullptr }, { "sea_colour_brightness", &s.tintBright, nullptr },
+        { "sea_trough_dark", &s.trough, nullptr }, { "sea_crest_light", &s.crestLight, nullptr },
+        { "sea_sparkle_cells", &s.sparkCells, nullptr }, { "sea_sparkle_width", &s.sparkLobe, nullptr },
+        { "sea_sparkle_strength", &s.sparkK, nullptr }, { "sea_reflection", &s.reflK, nullptr },
+    };
+}
+
+static void LookCopy(Settings& dst, Settings& src)
+{
+    std::vector<IniKey> a = LookKeys(dst), b = LookKeys(src);
+    for (size_t i = 0; i < a.size(); ++i) *a[i].f = *b[i].f;
+}
+
+// a starting point fitted by eye to the human's Sea of Thieves frames (Rare's talk, the beta shot): teal body, glowing
+// crests, sharp peaks, big sparse sparkles
+static void LookSoT(Settings& s)
+{
+    s.skew = 0.35f;
+    s.glow = 1.2f; s.glowCol[0] = 0.15f; s.glowCol[1] = 0.85f; s.glowCol[2] = 0.65f;
+    s.crestStart = 0.0f; s.crestFull = 1.2f; s.steepW = 0.4f; s.towardPow = 3.0f;
+    s.tintMix = 0.8f; s.tint[0] = 0.04f; s.tint[1] = 0.42f; s.tint[2] = 0.38f; s.tintBright = 1.4f;
+    s.trough = 0.35f; s.crestLight = 0.4f;
+    s.sparkCells = 3.0f; s.sparkLobe = 3.0f; s.sparkK = 1.5f;
+    s.reflK = 0.55f;
 }
 
 static void ApplyOcean(Settings& s, int i)
@@ -643,8 +685,10 @@ int main(int argc, char** argv)
     ID3D11Buffer* fftCb = Cb(64 * 4);
 
     // ---------------- the sea's shaders, as the plugin compiles them
-    ID3DBlob* vsb = Compile("src\\shaders\\custom\\water_ocean_grid_vs.hlsl", "vs_5_0");
-    ID3DBlob* psb = Compile("src\\shaders\\replacements\\a0f7776719426909-ps_replace.hlsl", "ps_5_0");
+    // with the sea look compiled in (MGSVCS_SEA_LOOK, b11): the game builds them without it
+    D3D_SHADER_MACRO look[2] = { { "MGSVCS_SEA_LOOK", "1" }, { nullptr, nullptr } };
+    ID3DBlob* vsb = Compile("src\\shaders\\custom\\water_ocean_grid_vs.hlsl", "vs_5_0", look);
+    ID3DBlob* psb = Compile("src\\shaders\\replacements\\a0f7776719426909-ps_replace.hlsl", "ps_5_0", look);
     ID3DBlob* pano0 = Compile("src\\shaders\\custom\\water_skypano_cs.hlsl", "cs_5_0");
     ID3DBlob* pano1 = Compile("src\\shaders\\custom\\water_skypano_cs.hlsl", "cs_5_0", nullptr, "rows_main");
     ID3DBlob* svs = CompileText(kSceneHlsl, "vs_5_0", "vs");
@@ -743,6 +787,7 @@ int main(int argc, char** argv)
     ID3D11Buffer* objCb = Cb(13 * 16);
     ID3D11Buffer* waterCb = Cb(64 * 4);
     ID3D11Buffer* labCb = Cb(6 * 16);
+    ID3D11Buffer* lookCb = Cb(6 * 16);
     { float light[11][4] = {}; g_ctx->UpdateSubresource(lightCb, 0, nullptr, light, 0, 0); }
     { float sys[4][4] = { { 0 }, { (float)W, (float)H, 0, 0 }, { (float)W, (float)H, 1.0f / W, 1.0f / H }, { 0 } }; g_ctx->UpdateSubresource(sysCb, 0, nullptr, sys, 0, 0); }
 
@@ -766,6 +811,8 @@ int main(int argc, char** argv)
         std::stringstream ss(ov);
         std::string kv;
         std::vector<IniKey> keys = Keys(s);
+        std::vector<IniKey> lk = LookKeys(s);
+        keys.insert(keys.end(), lk.begin(), lk.end());
         while (std::getline(ss, kv, ';'))
         {
             size_t eq = kv.find('=');
@@ -785,6 +832,7 @@ int main(int argc, char** argv)
     }
     Settings startS = s;
     float sunEl = 30.0f, sunAz = 160.0f, floorDepth = 60.0f, timeScale = 1.0f;
+    if (getenv("OCEAN_LAB_SUN")) sscanf_s(getenv("OCEAN_LAB_SUN"), "%f %f", &sunEl, &sunAz);   // self-test: "elevation azimuth"
     int debugView = 0;
     bool wire = false, vsync = true, paused = false, wantShot = false;
     int shotN = 0;
@@ -876,6 +924,9 @@ int main(int argc, char** argv)
         // ---- the panel
         ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize(ImVec2(470, (float)H - 20), ImGuiCond_FirstUseEver);
+        // the spectrum per octave (chart) and its Hs (the sea look's crest amplitude = Hs / 2)
+        float hsO[16], stO[16], hsCpu = 0.0f;
+        OctaveChart(s, hsO, stO, hsCpu);
         ImGui::Begin("Ocean lab");
         ImGui::Text("%.0f fps   GPU: FFT %.2f ms, sea %.2f ms", fps, msFft, msSea);
         ImGui::TextDisabled("%s", gpuName);
@@ -927,8 +978,6 @@ int main(int argc, char** argv)
         }
         if (ImGui::CollapsingHeader("Wave shape (new, lab only)", ImGuiTreeNodeFlags_DefaultOpen))
         {
-            float hsO[16], stO[16], hsCpu = 0.0f;
-            OctaveChart(s, hsO, stO, hsCpu);
             float natWl = 2.0f * kPi * 9.81f / powf(NaturalPeakOmega(fmaxf(s.wind, 0.5f), s.fetch), 2.0f);
             ImGui::TextWrapped("Wind + fetch put the peak at %.0f m. Water Pro sets the peak directly (70 m default); Crest gives every octave its own slider.", natWl);
             bool pk = s.peakSet != 0;
@@ -978,6 +1027,35 @@ int main(int argc, char** argv)
             _snprintf_s(ov, sizeof(ov), _TRUNCATE, "steepness per octave: steepest %s, 1:%.0f", kBandNames[steepest], mxs > 0 ? 1.0f / mxs : 0.0f);
             ImGui::PlotHistogram("##st", stO, 16, 0, ov, 0.0f, fmaxf(mxs * 1.1f, 1e-4f), ImVec2(16 * 21.0f, 60));
             ImGui::TextDisabled("Height = 4 x the octave's standard deviation; steepness = that / the octave's wavelength.");
+        }
+        if (ImGui::CollapsingHeader("Sea look (new, lab only)", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            if (ImGui::SmallButton("Off (the game now)")) { Settings d; LookCopy(s, d); }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Sea of Thieves-like")) LookSoT(s);
+            ImGui::SliderFloat("Crest sharpness", &s.skew, 0.0f, 0.8f, "%.2f");
+            ImGui::TextDisabled("Peaked crests, flat troughs (real waves; the FFT alone is symmetric).");
+            ImGui::SliderFloat("Crest glow", &s.glow, 0.0f, 4.0f, "%.2f");
+            if (s.glow > 0.0f)
+            {
+                ImGui::ColorEdit3("Glow colour", s.glowCol, ImGuiColorEditFlags_NoInputs);
+                ImGui::SliderFloat("Glow starts at (crest height)", &s.crestStart, -1.0f, 1.5f, "%.2f");
+                ImGui::SliderFloat("Full glow at (crest height)", &s.crestFull, -0.5f, 2.5f, "%.2f");
+                ImGui::SliderFloat("Only the steep faces", &s.steepW, 0.0f, 1.0f, "%.2f");
+                ImGui::SliderFloat("Sun-behind focus", &s.towardPow, 0.5f, 16.0f, "%.1f");
+            }
+            ImGui::SliderFloat("Water colour mix", &s.tintMix, 0.0f, 1.0f, "%.2f");
+            if (s.tintMix > 0.0f)
+            {
+                ImGui::ColorEdit3("Water colour", s.tint, ImGuiColorEditFlags_NoInputs);
+                ImGui::SliderFloat("Water colour brightness", &s.tintBright, 0.2f, 4.0f, "%.2f");
+            }
+            ImGui::SliderFloat("Reflection strength", &s.reflK, 0.1f, 1.0f, "%.2f");
+            ImGui::SliderFloat("Darker troughs", &s.trough, 0.0f, 0.9f, "%.2f");
+            ImGui::SliderFloat("Lighter crests", &s.crestLight, 0.0f, 2.0f, "%.2f");
+            ImGui::SliderFloat("Sparkle cells per m", &s.sparkCells, 1.0f, 20.0f, "%.1f");
+            ImGui::SliderFloat("Sparkle width", &s.sparkLobe, 0.25f, 10.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+            ImGui::SliderFloat("Sparkle strength", &s.sparkK, 0.0f, 5.0f, "%.2f");
         }
         if (ImGui::CollapsingHeader("Look", ImGuiTreeNodeFlags_DefaultOpen))
         {
@@ -1035,6 +1113,8 @@ int main(int argc, char** argv)
                     t += wl;
                 }
             }
+            t += "; sea look (ocean lab, not read by the game yet)\n";
+            for (auto& k : LookKeys(s)) t += FormatKey(k) + "\n";
             ImGui::SetClipboardText(t.c_str());
             status = "copied: paste into the [water] section of mgsvcs.ini";
         }
@@ -1193,9 +1273,13 @@ int main(int argc, char** argv)
             p[56] = s.absorb[0]; p[57] = s.absorb[1]; p[58] = s.absorb[2]; p[59] = (float)s.physBody;
             p[60] = s.scatter[0]; p[61] = s.scatter[1]; p[62] = s.scatter[2]; p[63] = s.bodyBright;
             g_ctx->UpdateSubresource(waterCb, 0, nullptr, p, 0, 0);
-            ID3D11Buffer* vsCbs[13] = {}; vsCbs[2] = sceneCb; vsCbs[4] = matCb; vsCbs[5] = objCb; vsCbs[12] = waterCb;
+            float lk[6][4] = { { s.glow, s.crestStart, s.crestFull, s.towardPow }, { s.glowCol[0], s.glowCol[1], s.glowCol[2], s.steepW },
+                { s.tint[0], s.tint[1], s.tint[2], s.tintMix }, { s.tintBright, s.trough, s.crestLight, hsCpu },
+                { s.sparkCells, s.sparkLobe, s.sparkK, s.skew }, { s.reflK, 0.0f, 0.0f, 0.0f } };
+            g_ctx->UpdateSubresource(lookCb, 0, nullptr, lk, 0, 0);
+            ID3D11Buffer* vsCbs[13] = {}; vsCbs[2] = sceneCb; vsCbs[4] = matCb; vsCbs[5] = objCb; vsCbs[11] = lookCb; vsCbs[12] = waterCb;
             g_ctx->VSSetConstantBuffers(0, 13, vsCbs);
-            ID3D11Buffer* psCbs[13] = {}; psCbs[0] = sysCb; psCbs[2] = sceneCb; psCbs[3] = lightCb; psCbs[4] = matCb; psCbs[5] = objCb; psCbs[12] = waterCb;
+            ID3D11Buffer* psCbs[13] = {}; psCbs[0] = sysCb; psCbs[2] = sceneCb; psCbs[3] = lightCb; psCbs[4] = matCb; psCbs[5] = objCb; psCbs[11] = lookCb; psCbs[12] = waterCb;
             g_ctx->PSSetConstantBuffers(0, 13, psCbs);
             g_ctx->VSSetShaderResources(21, 1, &disp.srv);
             g_ctx->VSSetSamplers(0, 16, smp);

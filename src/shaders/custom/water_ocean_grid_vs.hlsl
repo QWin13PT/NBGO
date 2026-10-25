@@ -58,6 +58,14 @@ Texture2DArray g_fftDisp : register(t21);
 Texture2D g_field : register(t24);   // interaction field (water_field_cs): x height, toroidal world / 64 m
 SamplerState g_samplerLinearWrap : register(s10);
 
+// sea look (ocean lab only, MGSVCS_SEA_LOOK): crest sharpness reshapes the height (water_sea_look.hlsli)
+#ifndef MGSVCS_SEA_LOOK
+#define MGSVCS_SEA_LOOK 0
+#endif
+#if MGSVCS_SEA_LOOK
+#include "water_sea_look.hlsli"
+#endif
+
 struct VsOut
 {
     float4 pos : SV_Position;
@@ -105,6 +113,9 @@ VsOut main(uint vid : SV_VertexID)
             float lod = max(log2(spacing / texel), 0.0);
             disp += g_fftDisp.SampleLevel(g_samplerLinearWrap, float3(xz / tile, c), lod).xyz;
         }
+#if MGSVCS_SEA_LOOK
+        disp.y = SeaSkewHeight(disp.y);
+#endif
         disp *= fade;
     }
     // wakes, slaps at the legs, ripples (interaction field, 64 m around the camera)
