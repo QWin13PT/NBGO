@@ -4,6 +4,42 @@ Architecture Decision Records. Newest first.
 
 ---
 
+## ADR-0067 — Ocean v2: the GodotOceanWaves port replaces our FFT ocean (ours archived, ocean_model = 0)
+
+**Status:** ACCEPTED 2026-10-25 (human, after the ocean lab: "That looks much better than what we had and what I wanted!");
+in the game 330b319, deployed 2026-10-25, NEEDS TEST at Mother Base. Supersedes ADR-0031's ocean surface (the previous sea stays,
+archived: `[water] ocean_model = 0`, Water > Sea > Previous sea). Rivers (ADR-0037) are untouched.
+
+**Context:** human 2026-10-25: our ocean "doesn't look that 3D, even the original water looks more 3D" and "looks or behaves
+nothing like Sea of Thieves" -> an ocean lab (`tests/ocean_lab.cpp`, `tests\run_ocean_lab.bat`) running the game's own sea with
+every setting a slider; spectrum shape controls (octaves, peak wavelength) and a sea-look pass (crest glow, Stokes crests) did
+not get there ("massive teal blobs with no shape"); then "Lets discard our ocean water and try this implementation:
+github.com/2Retr0/GodotOceanWaves" (MIT).
+
+**Decision:** port GodotOceanWaves as faithfully as HLSL allows and make it the sea.
+- Simulation (`src/shaders/custom/ocean2_waves_cs.hlsl`, driven by `src/plugin/mgsvcs_ocean2.h` like its wave_generator.gd):
+  TMA spectrum x Hasselmann / flat spread with swell and detail, per-cascade full spectra (88 / 57 / 16 m from the demo + our
+  1 km far swell), Stockham FFT, foam grown / decayed in place. HLSL-only fixes: tanh clamped (overflows to NaN past ~44),
+  atan2(0, 0) guarded (NaN at k = 0) - one NaN spreads through the whole FFT.
+- Why it looks better (measured in the lab): small overlapping tiles, each a full spectrum with its own wind, give steep
+  separate waves (Hs 6-8 m at the demo values vs ~2 m that JONSWAP gives those winds), whitecaps that build and fade.
+- Far field (ours; the port flattens the sea past 150 m and hides it in fog at 200-350 m, Mother Base has no such fog):
+  mipmapped displacement / normal maps, displacement full to waves_to / 2 then gone at waves_to (4 km), the mip of the grid's
+  vertex spacing, normals from the hardware mips with roughness raised by the mip level. waves_to = 0 = the original.
+- Lit by the game (`src/shaders/custom/ocean2_ps.hlsl`): the port's surface and Atlas light (GDC 2019) with Fox's sun (Godot's
+  energy x pi -> Fox's sun colour x pi), the sun pass's shadow at the wave's rest position, sky light from our sky map, our
+  reflection chain (SSR -> voxel world -> sky) x Godot's environment BRDF, contact foam from Fox's depth at the legs, Fox's
+  fog / tone curve / soft edge. Geometry: our polar grid (`ocean2_grid_vs.hlsl`, the same draw as before).
+- The previous FFT still runs (the leg caustics in the combine and the spray read it); its interaction field does not.
+
+**Verification:** the lab renders the port with Godot's environment (sky panorama, fog, Filmic + BCS) and, model 'v2 with the
+game's shaders', the game's VS / PS on the v2 waves under the lab's Fox stand-in; shader compiles timed (PS 2.1 s); the
+staged set built alone in a temp worktree. Not yet seen in the game.
+
+**Consequences / next:** in-game test at Mother Base (sun / sky / reflection strengths are the human's to set: Water > Sea);
+then tiling (the 88 m tile repeats from the deck), waves reacting to the legs (an interaction sim), the port's sea mist and
+spray, cost (wave sim 1-4 ms on the 4060 Laptop: update rate / smaller maps per preset), wave height vs Fox's physics.
+
 ## ADR-0065 — Procedural grass of our own, anchored to Fox's grass: blade clumps, true G-buffer values, stepping and water, shadows, motion vectors, cost per preset
 
 **Status:** ARCHIVED 2026-10-25 (human: "Archive this for now, maybe in the future we can continue but not now"): off by default, out of the end-user menu, developer tools > "Archived: grass"; code, offline test and research kept. Was: proposed 2026-10-25. The human: "Should we create new procedural grass as well, so it can be pbr, have the
