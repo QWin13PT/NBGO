@@ -195,6 +195,9 @@ static const BandPreset kBandPresets[] = {
     // more energy in the 4-64 m waves that read as wave shapes from a deck or the shore, fewer fine ripples
     { "Steeper waves", { 0.6f, 0.6f, 0.6f, 0.7f, 0.8f, 1.0f, 1.4f, 2.0f, 2.4f, 2.2f, 1.6f, 1.1f, 0.8f, 0.7f, 0.7f, 0.7f } },
     { "Big rollers", { 0.5f, 0.5f, 0.5f, 0.6f, 0.7f, 0.8f, 1.0f, 1.3f, 1.8f, 2.4f, 2.6f, 2.0f, 1.2f, 0.8f, 0.7f, 0.7f } },
+    // smooth and steep (human's Sea of Thieves frames, 2026-10-25): few ripples, the energy in 8-32 m waves; pair with
+    // spread 20 (long crests), choppiness 1.9, fine ripples 0.1
+    { "SoT-like", { 0.15f, 0.2f, 0.25f, 0.35f, 0.5f, 0.8f, 1.2f, 1.8f, 2.4f, 2.4f, 1.6f, 1.0f, 0.7f, 0.6f, 0.6f, 0.6f } },
     { "Glassy", { 0.2f, 0.25f, 0.3f, 0.4f, 0.6f, 0.8f, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 } },
 };
 static const int kBandPresetCount = (int)(sizeof(kBandPresets) / sizeof(kBandPresets[0]));
