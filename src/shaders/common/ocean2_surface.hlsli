@@ -1,0 +1,162 @@
+#ifndef MGSVCS_OCEAN2_SURFACE_HLSLI
+#define MGSVCS_OCEAN2_SURFACE_HLSLI
+
+// Ocean v2 surface shading: an HLSL port of GodotOceanWaves' assets/shaders/spatial/water.gdshader (2Retr0 / Ethan
+// Truong, MIT, https://github.com/2Retr0/GodotOceanWaves; see ocean2_waves_cs.hlsl for the licence text). Its lighting
+// model follows Mihelich's GDC 2019 talk "Wakes, Explosions and Lighting: Interactive Water Simulation in Atlas" (GGX
+// instead of Beckmann). Engine-independent parts only; the caller supplies the light, the sky / ambient and the fog
+// (the lab: tests/ocean2_lab.hlsl; the game: later).
+//
+//   Ocean2Displacement   vertex: sum of the cascades' displacement x their displacement scale, faded after 150 m
+//   Ocean2ReadSurface    pixel: gradient + foam from the normal maps (bicubic near / bilinear far), albedo, normal
+//   Ocean2DirectLight    the original light(): GGX specular x Fresnel, wave-height subsurface + near subsurface +
+//                        half-Lambert, foam colour mixed in
+
+#define OCEAN2_MAX_CASCADES 4
+#define OCEAN2_REFLECTANCE 0.02   // air to water (eta 1.33)
+#define PI_O2 3.141592653589793
+
+struct Ocean2Params
+{
+    float4 scales[OCEAN2_MAX_CASCADES];   // x, y 1 / tile length (uv scale), z displacement scale, w normal scale
+    uint numCascades;
+    float mapSize;
+    float roughness;                      // material 'roughness' uniform (0.65 in the demo material)
+    float normalStrength;
+    float3 waterColor;                    // linear
+    float3 foamColor;                     // linear
+};
+
+float3 Ocean2Displacement(Texture2DArray disp, SamplerState smp, Ocean2Params p, float2 worldXZ, float2 cameraXZ, out float waveHeight)
+{
+    // displacement falls off after 150 m
+    float distanceFactor = min(exp(-(length(worldXZ - cameraXZ) - 150.0) * 0.007), 1.0);
+    float3 displacement = 0.0;
+    [loop]
+    for (uint i = 0; i < p.numCascades; ++i)
+    {
+        float4 s = p.scales[i];
+        displacement += disp.SampleLevel(smp, float3(worldXZ * s.xy, float(i)), 0).xyz * s.z;
+    }
+    waveHeight = displacement.y;
+    return displacement * distanceFactor;
+}
+
+// filter weights of a cubic B-spline
+float4 Ocean2CubicWeights(float a)
+{
+    float a2 = a * a;
+    float a3 = a2 * a;
+    float w0 = -a3 + a2 * 3.0 - a * 3.0 + 1.0;
+    float w1 = a3 * 3.0 - a2 * 6.0 + 4.0;
+    float w2 = -a3 * 3.0 + a2 * 3.0 + a * 3.0 + 1.0;
+    float w3 = a3;
+    return float4(w0, w1, w2, w3) / 6.0;
+}
+
+// bicubic B-spline filtering with 4 bilinear taps (GPU Gems 2, ch. 20)
+float4 Ocean2TextureBicubic(Texture2DArray tex, SamplerState smp, float3 uvw, float mapSize)
+{
+    float2 dims = float2(mapSize, mapSize);
+    float2 dimsInv = 1.0 / dims;
+    uvw.xy = uvw.xy * dims + 0.5;
+    float2 fuv = frac(uvw.xy);
+    float4 wx = Ocean2CubicWeights(fuv.x);
+    float4 wy = Ocean2CubicWeights(fuv.y);
+    float4 g = float4(wx.xz + wx.yw, wy.xz + wy.yw);
+    float4 h = (float4(wx.yw, wy.yw) / g + float2(-1.5, 0.5).xyxy + floor(uvw.xy).xxyy) * dimsInv.xxyy;
+    float2 w = g.xz / (g.xz + g.yw);
+    return lerp(
+        lerp(tex.SampleLevel(smp, float3(h.yw, uvw.z), 0), tex.SampleLevel(smp, float3(h.xw, uvw.z), 0), w.x),
+        lerp(tex.SampleLevel(smp, float3(h.yz, uvw.z), 0), tex.SampleLevel(smp, float3(h.xz, uvw.z), 0), w.x), w.y);
+}
+
+struct Ocean2Surface
+{
+    float3 albedo;
+    float3 normal;      // world
+    float foamFactor;
+    float fresnel;
+    float roughness;    // ROUGHNESS output (for the sky reflection)
+};
+
+// uvWorld: the UNdisplaced world xz (Godot's UV = VERTEX.xz before displacement); viewDist: length of the view-space
+// position's xz (Godot's fragment VERTEX is view space); V: surface -> eye
+Ocean2Surface Ocean2ReadSurface(Texture2DArray normals, SamplerState smp, Ocean2Params p, float2 uvWorld, float viewDist, float3 V)
+{
+    float3 gradient = 0.0;
+    [loop]
+    for (uint i = 0; i < p.numCascades; ++i)
+    {
+        float4 s = p.scales[i];
+        float3 coords = float3(uvWorld * s.xy, float(i));
+        float ppm = p.mapSize * min(s.x, s.y);   // pixels per metre
+        // bicubic when the map is magnified, bilinear when it is not
+        float4 n = lerp(Ocean2TextureBicubic(normals, smp, coords, p.mapSize), normals.SampleLevel(smp, coords, 0), min(1.0, ppm * 0.1));
+        gradient += n.xyw * float3(s.ww, 1.0);
+    }
+    Ocean2Surface o;
+    o.foamFactor = smoothstep(0.0, 1.0, gradient.z * 0.75) * exp(-viewDist * 0.0075);
+    o.albedo = lerp(p.waterColor, p.foamColor, o.foamFactor);
+    // blend toward the flat normal with distance
+    gradient *= lerp(0.015, p.normalStrength, exp(-viewDist * 0.0175));
+    o.normal = normalize(float3(-gradient.x, 1.0, -gradient.y));
+    o.fresnel = lerp(pow(saturate(1.0 - dot(V, o.normal)), 5.0 * exp(-2.69 * p.roughness)) / (1.0 + 22.7 * pow(p.roughness, 1.5)), 1.0, OCEAN2_REFLECTANCE);
+    o.roughness = (1.0 - o.fresnel) * o.foamFactor + 0.4;
+    return o;
+}
+
+// (the original passes (roughness, cos) into (cos_theta, alpha): kept as written)
+float Ocean2SmithMaskingShadowing(float cosTheta, float alpha)
+{
+    float a = cosTheta / (alpha * sqrt(1.0 - cosTheta * cosTheta));
+    float aSq = a * a;
+    return a < 1.6 ? (1.0 - 1.259 * a + 0.396 * aSq) / (3.535 * a + 2.181 * aSq) : 0.0;
+}
+
+float Ocean2GgxDistribution(float cosTheta, float alpha)
+{
+    float aSq = alpha * alpha;
+    float d = 1.0 + (aSq - 1.0) * cosTheta * cosTheta;
+    return aSq / (PI_O2 * d * d);
+}
+
+// The original light(): returns DIFFUSE_LIGHT (multiplied by albedo later, as Godot does) and SPECULAR_LIGHT for one
+// light. L: surface -> light, V: surface -> eye, lightColor: colour x energy (Godot: x pi for a directional light),
+// attenuation: shadow.
+void Ocean2DirectLight(Ocean2Surface s, Ocean2Params p, float waveHeight, float3 L, float3 V, float3 lightColor, float attenuation,
+                       inout float3 diffuseLight, inout float3 specularLight)
+{
+    float3 N = s.normal;
+    float3 halfway = normalize(L + V);
+    float dotNl = max(dot(N, L), 2e-5);
+    float dotNv = max(dot(N, V), 2e-5);
+
+    // specular
+    float lightMask = Ocean2SmithMaskingShadowing(p.roughness, dotNv);
+    float viewMask = Ocean2SmithMaskingShadowing(p.roughness, dotNl);
+    float microfacetDistribution = Ocean2GgxDistribution(dot(N, halfway), p.roughness);
+    float geometricAttenuation = 1.0 / (1.0 + lightMask + viewMask);
+    specularLight += s.fresnel * microfacetDistribution * geometricAttenuation / (4.0 * dotNv + 0.1) * attenuation;
+
+    // diffuse: subsurface scattering makes the water greener
+    const float3 sssModifier = float3(0.9, 1.15, 0.85);
+    float sssHeight = 1.0 * max(0.0, waveHeight + 2.5) * pow(max(dot(L, -V), 0.0), 4.0) * pow(0.5 - 0.5 * dot(L, N), 3.0);
+    float sssNear = 0.5 * pow(dotNv, 2.0);
+    float lambertian = 0.5 * dotNl;
+    diffuseLight += lerp((sssHeight + sssNear) * sssModifier / (1.0 + lightMask) + lambertian, p.foamColor, s.foamFactor) *
+                    (1.0 - s.fresnel) * attenuation * lightColor;
+}
+
+// Godot's environment BRDF approximation (Karis 2014, as scene_forward_clustered.glsl) for the sky reflection
+float Ocean2EnvBrdf(float f0, float roughness, float nv)
+{
+    const float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022);
+    const float4 c1 = float4(1.0, 0.0425, 1.04, -0.04);
+    float4 r = roughness * c0 + c1;
+    float a004 = min(r.x * r.x, exp2(-9.28 * saturate(nv))) * r.x + r.y;
+    float2 env = float2(-1.04, 1.04) * a004 + r.zw;
+    return env.x * f0 + env.y;
+}
+
+#endif

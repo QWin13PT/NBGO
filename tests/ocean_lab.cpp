@@ -497,6 +497,8 @@ static std::string SaveShot(ID3D11Texture2D* src, const std::string& path)
     return "saved " + path;
 }
 
+#include "ocean2_godot.h"   // ocean v2: the GodotOceanWaves port (its own sim, shading, sky, fog, tone)
+
 // ------------------------------------------------------------------ the synthetic scene (sky, sea floor, struts, deck)
 static const char* kSceneHlsl = R"(
 cbuffer C : register(b0)
@@ -807,6 +809,10 @@ int main(int argc, char** argv)
     // ---------------- settings, camera
     Settings s;
     bool fromGame = ReadGameIni(s);
+    // ocean model: 0 = ours (to be archived), 1 = ocean v2, the GodotOceanWaves port (tests/ocean2_godot.h, built on first use)
+    Ocean2Lab godot;
+    bool godotInit = false;
+    int model = getenv("OCEAN_LAB_MODEL") && strcmp(getenv("OCEAN_LAB_MODEL"), "godot") == 0 ? 1 : 0;
     // OCEAN_LAB_SET="wind_speed=15;choppiness=1.5": INI keys over the game's values (self-tests)
     if (const char* ov = getenv("OCEAN_LAB_SET"))
     {
@@ -959,6 +965,25 @@ int main(int argc, char** argv)
         ImGui::SameLine();
         ImGui::Checkbox("Wireframe", &wire);
         ImGui::SliderFloat("Time speed", &timeScale, 0.0f, 3.0f, "%.2f");
+        {
+            int was = model;
+            ImGui::Combo("Ocean model", &model, "Ours (to be archived)\0GodotOceanWaves port (ocean v2)\0");
+            if (model == 1 && was != 1)
+            {
+                // the demo's camera (main.tscn: 10 m up, looking +z, 10 deg down) and sun (10.5 deg up, ahead)
+                eye = { 0, 10, -25 }; yaw = -0.087f; pitch = -0.1745f;
+                sunEl = 10.5f; sunAz = 19.1f;
+            }
+        }
+        if (model == 1)
+        {
+            ImGui::TextWrapped("GodotOceanWaves (2Retr0, MIT): its wave sim, water shader, sky, fog and tone curve, ported. FFT ms = its wave sim, sea ms = sky + water.");
+            ImGui::SliderFloat("Sun elevation##o2", &sunEl, 1.0f, 89.0f, "%.1f deg");
+            ImGui::SliderFloat("Sun azimuth##o2", &sunAz, -180.0f, 180.0f, "%.1f deg");
+            godot.Ui();
+        }
+        else
+        {
 
         if (ImGui::CollapsingHeader("Waves", ImGuiTreeNodeFlags_DefaultOpen))
         {
@@ -1107,13 +1132,20 @@ int main(int argc, char** argv)
             ImGui::SliderFloat("Sea floor depth (m)", &floorDepth, 2.0f, 200.0f, "%.0f");
             ImGui::Combo("Debug view", &debugView, "Final\0Normals\0Foam\0Reflection (red = SSR hit)\0Water transmittance\0Slope variance\0-\0-\0Sun shadow\0Reflection: sky visible / SSR\0Reflection chain links\0");
         }
+        }   // model 0
         ImGui::Separator();
         if (ImGui::Button("Write to the game's INI"))
         {
             status = WriteGameIni(s);
         }
         ImGui::SameLine();
-        if (ImGui::Button("Copy as INI text"))
+        bool copyPressed = ImGui::Button("Copy as INI text");
+        if (copyPressed && model == 1)
+        {
+            ImGui::SetClipboardText(godot.SettingsText().c_str());
+            status = "copied the ocean v2 settings (paste them to me)";
+        }
+        else if (copyPressed)
         {
             std::string t = "[water]\npreset = 2\n";
             for (auto& k : Keys(s)) t += FormatKey(k) + "\n";
@@ -1184,6 +1216,19 @@ int main(int argc, char** argv)
         g_ctx->Begin(qDis[qi]);
         g_ctx->End(qT[qi][0]);
 
+        if (model == 1 && !godotInit)
+        {
+            godotInit = true;
+            if (!godot.Init()) status = "ocean v2 did not start: " + godot.status;
+        }
+        if (model == 1)
+        {
+            if (!paused) godot.Update(dt);
+            g_ctx->End(qT[qi][1]);
+            godot.Render(colRtv, dsv, pv, view, eye, right, up, fwd, 1.0f / fx, 1.0f / fy, sun, wire, (float)W, (float)H);
+        }
+        else
+        {
         // ---- 1. the scene: colour + depth (R32 for the sea shader, D32 for the depth test)
         {
             D3D11_VIEWPORT vp = { 0, 0, (float)W, (float)H, 0, 1 };
@@ -1325,6 +1370,7 @@ int main(int argc, char** argv)
             g_ctx->VSSetShaderResources(21, 1, &nv);
             g_ctx->RSSetState(rs);
         }
+        }   // model 0
         g_ctx->End(qT[qi][2]);
         g_ctx->End(qDis[qi]);
 
@@ -1391,6 +1437,8 @@ int main(int argc, char** argv)
         static int quitAt = getenv("OCEAN_LAB_FRAMES") ? atoi(getenv("OCEAN_LAB_FRAMES")) : 0;
         if (quitAt > 0 && frame >= quitAt)
         {
+            if (getenv("OCEAN_LAB_O2DEBUG") && godotInit) godot.DebugStats();
+            if (model == 1) { char hb[32]; _snprintf_s(hb, sizeof(hb), _TRUNCATE, "%.2f m (v2)", godot.hs); hsText = hb; }
             printf("ocean lab self-test: %d frames, %.0f fps, FFT %.2f ms, sea %.2f ms, Hs %s, %s\n", frame, fps, msFft, msSea, hsText.c_str(), status.c_str());
             break;
         }

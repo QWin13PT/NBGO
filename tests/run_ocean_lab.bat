@@ -14,7 +14,13 @@ if not exist "%OUT%\imgui.lib" (
     cl /nologo /c /O2 /EHsc /MP /I "%IMGUI%" "%IMGUI%\imgui.cpp" "%IMGUI%\imgui_draw.cpp" "%IMGUI%\imgui_tables.cpp" "%IMGUI%\imgui_widgets.cpp" "%IMGUI%\backends\imgui_impl_win32.cpp" "%IMGUI%\backends\imgui_impl_dx11.cpp" /Fo:"%OUT%\\" >"%OUT%\build.log" || goto :fail
     lib /nologo /OUT:"%OUT%\imgui.lib" "%OUT%\imgui*.obj" >>"%OUT%\build.log" || goto :fail
 )
-cl /nologo /O2 /EHsc /W3 /I "%IMGUI%" tests\ocean_lab.cpp "%OUT%\imgui.lib" /Fe:"%OUT%\ocean_lab.exe" /Fo:"%OUT%\\" >"%OUT%\build.log" || goto :fail
+rem ocean v2 (the GodotOceanWaves port) uses the demo's sky panorama: Poly Haven "Evening Road 01 (Pure Sky)", CC0, ~6 MB
+if not exist "%OUT%\godot\skybox.png" (
+    echo Fetching the GodotOceanWaves sky panorama ^(CC0, 6 MB^)...
+    if not exist "%OUT%\godot" mkdir "%OUT%\godot"
+    curl -sL -o "%OUT%\godot\skybox.png" https://raw.githubusercontent.com/2Retr0/GodotOceanWaves/main/assets/skybox.png
+)
+cl /nologo /O2 /EHsc /W3 /wd4996 /I "%IMGUI%" tests\ocean_lab.cpp "%OUT%\imgui.lib" /Fe:"%OUT%\ocean_lab.exe" /Fo:"%OUT%\\" >"%OUT%\build.log" || goto :fail
 "%OUT%\ocean_lab.exe" %*
 exit /b 0
 :fail
