@@ -369,6 +369,8 @@ OceanOut OceanMain(OceanIn i)
     // voxel world (lighting session, ADR-0039): cliffs, platforms and legs off screen or behind the camera
     ri.voxCone = 0.02 + sqrt(slopeVar) * 0.5;
     ri.voxMax = 120.0;
+    ri.voxSteps = 40;
+    ri.voxScale = 1.0;
     ri.sky = sky;
     ri.skyShare = 1.0;
     ri.skySeen = skySeen;

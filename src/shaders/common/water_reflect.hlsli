@@ -212,6 +212,8 @@ struct WReflIn
     // 3. voxel world
     float voxCone;      // tan of the cone half-angle
     float voxMax;       // m
+    int voxSteps;       // the march's step limit (0 = no voxel world here)
+    float voxScale;     // how much of the voxel world's answer is taken (1; the river fades it out where it mirrors little)
     // 4. sky
     float3 sky;         // the caller's sky in its space (with the real sky map over it, WSkyPanoOver)
     float skyShare;     // how much of the sky the caller adds (1 = all of it; the river's share of Fox's sky picture)
@@ -263,9 +265,10 @@ float4 WaterReflect(Texture2D depthTex, Texture2D sceneTex, Texture2D shadowTex,
     float Ag = saturate(1.0 - Ah - Ar);   // the rays' share without an answer
     // 3. voxel world (only where neither the screen nor the rays answered)
     float4 v = 0.0;
-    if (As < 0.99 && Ag > 0.0)
+    if (As < 0.99 && Ag > 0.0 && r.voxSteps > 0)
     {
-        v = VxWaterReflect(r.wp, r.R, g_eyepos.xyz, r.voxCone, r.voxMax);
+        v = VxWaterReflect(r.wp, r.R, g_eyepos.xyz, r.voxCone, r.voxMax, r.voxSteps);
+        v *= r.voxScale;
         v.rgb = WReflFromHdr(v.rgb, r.space);
     }
     float Av = saturate(v.a);

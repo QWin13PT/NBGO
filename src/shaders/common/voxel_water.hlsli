@@ -18,7 +18,8 @@ ByteAddressBuffer g_vxwLit : register(t41);
 SamplerState g_vxwSmp : register(s14);
 
 // roughTan = tan of the cone half-angle (wave roughness); maxDist in metres.
-float4 VxWaterReflect(float3 wp, float3 R, float3 eye, float roughTan, float maxDist)
+// maxSteps: the march's step limit (the rivers use fewer: ADR-0037 amendment 40, their cost)
+float4 VxWaterReflect(float3 wp, float3 R, float3 eye, float roughTan, float maxDist, int maxSteps = 40)
 {
     uint w;
     uint h;
@@ -35,7 +36,7 @@ float4 VxWaterReflect(float3 wp, float3 R, float3 eye, float roughTan, float max
     float3 L = 0.0;
     float t = kVgCell[0] * 0.75;
     [loop]
-    for (int s = 0; s < 40 && t < maxDist && T > 0.03; ++s)
+    for (int s = 0; s < maxSteps && t < maxDist && T > 0.03; ++s)
     {
         float r = max(kVgCell[0] * 0.5, t * roughTan);
         float stepLen;

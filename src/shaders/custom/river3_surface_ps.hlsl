@@ -876,8 +876,13 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
         ri.ssrMax = 80.0;
         ri.ssrBlur = 0.0;
         ri.rtOn = true;               // the water's own rays where they have answered (amendment 35; cRtWater says)
-        ri.voxCone = 0.05;
-        ri.voxMax = 60.0;
+        // The voxel world (the blurry answer behind the screen's) was 45 % of the river's cost (in-game cost test 2026-10-25: 2.4-2.7
+        // of 5.9 ms): every ray marched up to 40 small steps through empty air. Now only where the water mirrors more than ~4 % (faded
+        // in up to 5 %), at most 24 steps out to 40 m, in a wider cone (longer strides; it is the blurry fallback) - amendment 40.
+        ri.voxCone = 0.10;
+        ri.voxMax = 40.0;
+        ri.voxSteps = Fg > 0.035 ? 24 : 0;
+        ri.voxScale = smoothstep(0.035, 0.05, Fg);
         ri.sky = skyPic;
         ri.skyShare = 1.0;            // nothing of Fox's reflection is kept here: the sky answers in full
         ri.skySeen = seen;
@@ -967,6 +972,8 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
             ri.rtOn = true;   // the water's own rays (amendment 35)
             ri.voxCone = 0.05;
             ri.voxMax = 60.0;
+            ri.voxSteps = 40;
+            ri.voxScale = 1.0;
             ri.sky = skyPic;
             ri.skyShare = lerp(r9.y, r16.y, seen);
             ri.skySeen = seen;
