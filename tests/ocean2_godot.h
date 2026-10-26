@@ -117,6 +117,8 @@ struct Ocean2Lab
         farEnd = 4000.0f;
         antiTile = 1.0f;
         fog = false;
+        waveSize = 0.4f;     // the game's Mother Base defaults (ocean2_wave_size / ocean2_wave_height)
+        waveHeight = 0.5f;
     }
 
     static float SrgbToLinear(float c) { return c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f); }
