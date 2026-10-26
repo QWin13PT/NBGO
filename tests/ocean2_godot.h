@@ -32,7 +32,10 @@ struct Ocean2Lab
     float waveSize = 1.0f;                                 // x every tile length and height together (bigger waves move slower)
     float antiTile = 0.0f;                                 // tiling breakup (0 = the port's exact tiles)
     bool skyLight = true;                                  // game shaders: the sun's strength from the sky brightness
-    float glint = 1.0f, transl = 0.35f, rainTest = 0.0f;    // game shaders: sun glint, translucency, rain (the game: its weather)
+    float glint = 1.0f, transl = 0.0f, rainTest = 0.0f;    // game shaders: sun glint, the old translucency (archived), rain
+    bool physLight = true;                                 // game shaders: physical water light (single scattering + deep body)
+    int scatterSteps = 8;
+    float scatterDist = 3.0f, scatterG = 0.9f, scatter = 1.0f, body = 2.0f, scatterFar = 150.0f;
     float translSrgb[3] = { 0.25f, 0.7f, 0.6f };
     float gameSun = 1.0f, gameSky = 1.0f, gameRefl = 1.0f;  // the game shaders' sun / sky ambient / reflection strengths
     float farEnd = 0.0f;                                   // far field: waves to this distance (m); 0 = Godot's 150 m falloff
@@ -321,6 +324,8 @@ struct Ocean2Lab
         if (getenv("OCEAN_LAB_O2SCALE")) sscanf_s(getenv("OCEAN_LAB_O2SCALE"), "%f %f", &waveSize, &waveHeight);   // self-test: "size height"
         if (getenv("OCEAN_LAB_O2RAIN")) rainTest = (float)atof(getenv("OCEAN_LAB_O2RAIN"));   // self-test
         if (getenv("OCEAN_LAB_O2DBG")) debugView = atoi(getenv("OCEAN_LAB_O2DBG"));   // self-test
+        if (getenv("OCEAN_LAB_O2SCATTER")) scatter = (float)atof(getenv("OCEAN_LAB_O2SCATTER"));   // self-test
+        if (getenv("OCEAN_LAB_O2LIGHT")) { physLight = atoi(getenv("OCEAN_LAB_O2LIGHT")) == 1; if (atoi(getenv("OCEAN_LAB_O2LIGHT")) == 2) transl = 0.35f; }   // self-test: 1 physical, 0 port, 2 port + old translucency
         if (!typedLoad) status = "this GPU cannot read R16G16B16A16 UAVs (foam memory): foam may not accumulate";
         return ok;
     }
@@ -567,9 +572,9 @@ struct Ocean2Lab
     }
 
     // the game's b11 (src/shaders/common/ocean2_game.hlsli; the plugin fills the same in mgsvcs_ocean2.h)
-    void GameCb(float o[13][4])
+    void GameCb(float o[15][4])
     {
-        memset(o, 0, sizeof(float) * 52);
+        memset(o, 0, sizeof(float) * 60);
         for (int i = 0; i < 4; ++i) { o[i][0] = o[i][1] = 1.0f / fmaxf(c[i].tile * waveSize, 0.1f); o[i][2] = c[i].dispScale * waveHeight * waveSize; o[i][3] = c[i].normalScale; }
         o[4][0] = (float)numCascades; o[4][1] = (float)mapSize; o[4][2] = farEnd; o[4][3] = farRoughness;
         o[5][0] = roughness; o[5][1] = normalStrength; o[5][2] = gameSun; o[5][3] = gameSky;
@@ -580,6 +585,8 @@ struct Ocean2Lab
         o[10][0] = glint; o[10][1] = transl; o[10][2] = 3.5f * waveSize * waveHeight; o[10][3] = rainTest;
         for (int k = 0; k < 3; ++k) o[11][k] = SrgbToLinear(translSrgb[k]);
         o[11][3] = 60.0f * rainTest;
+        o[12][0] = physLight ? 1.0f : 0.0f; o[12][1] = (float)scatterSteps; o[12][2] = scatterDist; o[12][3] = scatterG;
+        o[13][0] = scatter; o[13][1] = body; o[13][2] = scatterFar;
     }
 
     void Ui()
@@ -665,7 +672,17 @@ struct Ocean2Lab
             ImGui::SliderFloat("Sky light on the water", &gameSky, 0.0f, 3.0f, "%.2f");
             ImGui::SliderFloat("Reflections (SSR, voxels, sky)", &gameRefl, 0.0f, 3.0f, "%.2f");
             ImGui::SliderFloat("Sun glint", &glint, 0.0f, 4.0f, "%.2f");
-            ImGui::SliderFloat("Translucency", &transl, 0.0f, 4.0f, "%.2f");
+            ImGui::Checkbox("Physical water light (single scattering)", &physLight);
+            if (physLight)
+            {
+                ImGui::SliderFloat("Scattering", &scatter, 0.0f, 4.0f, "%.2f");
+                ImGui::SliderFloat("Deep body brightness", &body, 0.0f, 6.0f, "%.2f");
+                ImGui::SliderInt("March steps", &scatterSteps, 1, 24);
+                ImGui::SliderFloat("March length (m)", &scatterDist, 0.5f, 10.0f, "%.1f");
+                ImGui::SliderFloat("Forward scattering (g)", &scatterG, 0.0f, 0.97f, "%.2f");
+                ImGui::SliderFloat("March fades by (m)", &scatterFar, 20.0f, 600.0f, "%.0f");
+            }
+            ImGui::SliderFloat("Old translucency (archived)", &transl, 0.0f, 4.0f, "%.2f");
             ImGui::ColorEdit3("Translucency colour", translSrgb, ImGuiColorEditFlags_NoInputs);
             ImGui::SliderFloat("Rain (the game: its weather)", &rainTest, 0.0f, 1.0f, "%.2f");
             ImGui::TextDisabled("Used by the game's sea shader (Fox's sun, sky, fog and tone curve).");

@@ -239,6 +239,124 @@ void Ocean2DirectLight(Ocean2Surface s, Ocean2Params p, float waveHeight, float3
                     (1.0 - s.fresnel) * attenuation * lightColor;
 }
 
+// ---- single scattering of sunlight inside the water (ours; human 2026-10-26: "the most accurate physical way" for the
+// translucency). Light that reaches the eye from inside the water: sunlight refracted in through the surface, attenuated on its
+// way down (absorption a + scattering b, Beer-Lambert), scattered toward the eye (phase function), attenuated on its way back
+// up, refracted out. Integrated along the refracted view ray through the real wave heightfield:
+//   - a thin crest: the ray leaves the water through the crest's back (exited = 1) and both paths are short: bright, blue-green
+//     (red is absorbed first); a trough: long paths, dark; the colour follows the thickness the light crossed
+//   - looking toward the sun the forward-peaked phase function (Henyey-Greenstein g ~ 0.9: ocean particles scatter forward,
+//     Petzold) makes the backlit crests glow; across or away from the sun almost nothing
+//   - each step takes the sun's shadow at its own point (OCEAN2_SUN_SHADOW, the includer's): shadows fall through the water
+// The surface above a point is the vertical displacement at that xz (the waves' sideways motion is ignored: <~10 % error at
+// these steepnesses). Past the march a closed-form tail adds the deep water below (flat surface, same coefficients).
+// Two ways in for the sunlight at each point, the brighter one counts: through the surface above (refracted as by a flat sea:
+// steeply down, so it never lines up with a view ray that came in through the front - the deep water's light), and straight
+// through the back face of the crest (a face turned toward the sun barely bends it: traced along the sun's own direction until
+// it leaves the wave) - the light that makes a crest glow when you look toward the sun.
+// Returns in-scattered radiance per unit sun irradiance; viewTrans = the view ray's transmittance where it ended.
+#ifndef OCEAN2_SUN_SHADOW
+#define OCEAN2_SUN_SHADOW(x) 1.0
+#endif
+
+// height of the water surface above sea level at xz (all cascades, the same tiling breakup as the geometry), at the mip of lodM metres
+float Ocean2Height(Texture2DArray disp, SamplerState smp, Ocean2Params p, float2 xz, float lodM)
+{
+    float h = 0.0;
+    [loop]
+    for (uint i = 0; i < p.numCascades; ++i)
+    {
+        float4 s = p.scales[i];
+        if (s.z <= 0.0)
+        {
+            continue;   // a cascade with no displacement (the demo's 16 m one: normals only)
+        }
+        float lod = max(log2(lodM * s.x * p.mapSize), 0.0);
+        float2 uv = xz * s.xy;
+        float d = disp.SampleLevel(smp, float3(uv, float(i)), lod).y;
+        float4 b = Ocean2Breakup(xz, s, i, p.antiTile);
+        if (b.x > 0.0)
+        {
+            d = lerp(d, disp.SampleLevel(smp, float3(Ocean2RotatedUv(uv, b, i), float(i)), lod).y, b.x);
+        }
+        h += d * b.y * s.z;
+    }
+    return h;
+}
+
+float Ocean2Hg(float mu, float g)
+{
+    float g2 = g * g;
+    return (1.0 - g2) / (4.0 * PI_O2 * pow(max(1.0 + g2 - 2.0 * g * mu, 1e-4), 1.5));
+}
+
+float3 Ocean2SingleScatter(Texture2DArray disp, SamplerState smp, Ocean2Params p, float seaLevel, float3 wp, float3 V, float3 N, float3 L,
+    float3 sigA, float3 sigS, float g, int steps, float maxDist, out float3 viewTrans, out float exited)
+{
+    viewTrans = 1.0;
+    exited = 0.0;
+    float3 T = refract(-V, N, 1.0 / 1.333);                   // the view ray inside the water
+    float3 Lw = -refract(-L, float3(0.0, 1.0, 0.0), 1.0 / 1.333);   // toward the sun, inside the water
+    float lwy = max(Lw.y, 0.15);
+    float3 sigT = sigA + sigS;
+    float phase = Ocean2Hg(dot(Lw, T), g);
+    float phaseBack = Ocean2Hg(dot(L, T), g);
+    bool back = phaseBack > phase * 1.5 && L.y > 0.0;   // the back-face path only where it can win
+    const float sStep = 0.6;
+    float3 S = 0.0;
+    float dt = maxDist / float(max(steps, 1));
+    float t = 0.0;
+    [loop]
+    for (int k = 0; k < steps; ++k)
+    {
+        t = (float(k) + 0.5) * dt;
+        float3 x = wp + T * t;
+        float depth = seaLevel + Ocean2Height(disp, smp, p, x.xz, dt) - x.y;
+        if (depth < 0.0)
+        {
+            exited = 1.0;   // out through the back of a crest
+            t -= 0.5 * dt;
+            break;
+        }
+        // the sun's path up to the surface: along Lw, the height where it comes out (one refinement)
+        float2 xs = x.xz + Lw.xz * (depth / lwy);
+        float ds = max(seaLevel + Ocean2Height(disp, smp, p, xs, max(dt, 0.25)) - x.y, 0.0) / lwy;
+        float3 contrib = exp(-sigT * (ds + t)) * phase;
+        if (back)
+        {
+            // along the sun until out of the wave (4 steps of 0.6 m, the crossing interpolated); still inside: no back path
+            float dPrev = depth;
+            float db = -1.0;
+            [loop]
+            for (int j = 1; j <= 4; ++j)
+            {
+                float3 y = x + L * (sStep * float(j));
+                float dj = seaLevel + Ocean2Height(disp, smp, p, y.xz, 0.25) - y.y;
+                if (dj < 0.0)
+                {
+                    db = sStep * (float(j) - 1.0 + dPrev / max(dPrev - dj, 1e-4));
+                    break;
+                }
+                dPrev = dj;
+            }
+            if (db >= 0.0)
+            {
+                contrib = max(contrib, exp(-sigT * (db + t)) * phaseBack * 0.97);   // 0.97: Fresnel at a face turned to the sun
+            }
+        }
+        S += contrib * OCEAN2_SUN_SHADOW(x) * dt;
+    }
+    if (exited < 0.5)
+    {
+        t = maxDist;
+        // the deep water below the march (a flat surface over it: closed form of the same integral)
+        float k = 1.0 + abs(T.y) / lwy;
+        S += exp(-sigT * maxDist * k) / (sigT * k) * phase * OCEAN2_SUN_SHADOW(wp + T * maxDist);
+    }
+    viewTrans = exp(-sigT * t);
+    return S * sigS;
+}
+
 // Godot's environment BRDF approximation (Karis 2014, as scene_forward_clustered.glsl) for the sky reflection
 float Ocean2EnvBrdf(float f0, float roughness, float nv)
 {

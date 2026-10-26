@@ -50,7 +50,14 @@ static float g_o2Water[3] = { 0.1f, 0.15f, 0.18f };   // sRGB (the port's water_
 static float g_o2Foam[3] = { 0.73f, 0.67f, 0.62f };   // sRGB (foam_color)
 static int g_o2Debug = 0;                  // 1 normals, 2 foam, 3 height, 4 sun shadow
 static float g_o2Glint = 1.0f;             // sun glint: the sun's mirror path + sparkling facets
-static float g_o2Transl = 0.35f;            // translucency: sunlight through the thin tops of the waves (Sea of Thieves)
+static float g_o2Transl = 0.0f;             // the old translucency (archived: a tint on the wave tops; only with g_o2PhysLight = 0)
+static int g_o2PhysLight = 1;              // water light: 1 = physical (single scattering + deep body), 0 = the port's (Atlas)
+static int g_o2ScatterSteps = 8;           // single-scattering march: steps, length (m), Henyey-Greenstein g
+static float g_o2ScatterDist = 3.0f;
+static float g_o2ScatterG = 0.9f;
+static float g_o2Scatter = 1.0f;           // scattering strength (1 = the ocean preset's water as measured)
+static float g_o2Body = 2.0f;              // deep body brightness (as the previous sea's body_brightness)
+static float g_o2ScatterFar = 150.0f;      // the march fades into the flat-surface closed form by this distance (m)
 static float g_o2TranslCol[3] = { 0.25f, 0.7f, 0.6f };   // sRGB: sunlit sea water seen through a crest
 static int g_o2Weather = 1;                // the game's weather drives the sea: storm wind + gusts, rain rings, foam, a rougher sea
 // this frame's weather (ocean2_run) for the draw
@@ -218,7 +225,7 @@ static int ocean2_prepare_locked(ID3D11Device* dev)
             cd.ByteWidth = 80;
             cd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
             dev->CreateBuffer(&cd, NULL, &g_o2CsCb);
-            cd.ByteWidth = 208;
+            cd.ByteWidth = 240;
             dev->CreateBuffer(&cd, NULL, &g_o2Cb);
         }
         ok = g_o2SpecTex && g_o2DispTex && g_o2NormTex && g_o2BflyBuf && g_o2FftBuf && g_o2CsCb && g_o2Cb &&
@@ -399,7 +406,7 @@ static void ocean2_run(ID3D11DeviceContext* ctx, float dt)
 // b11 of the draw (ocean2_game.hlsli cMgsvcsOcean2)
 static void ocean2_fill_cb(ID3D11DeviceContext* ctx)
 {
-    float o[13][4];
+    float o[15][4];
     memset(o, 0, sizeof(o));
     float size = g_o2Size > 0.05f ? g_o2Size : 0.05f;
     for (int i = 0; i < 4; ++i)
@@ -439,6 +446,13 @@ static void ocean2_fill_cb(ID3D11DeviceContext* ctx)
         o[11][k] = ocean2_srgb(g_o2TranslCol[k]);
     }
     o[11][3] = 60.0f * g_o2Rain;   // rain drops per m^2 per second
+    o[12][0] = g_o2PhysLight ? 1.0f : 0.0f;
+    o[12][1] = (float)(g_o2ScatterSteps < 1 ? 1 : (g_o2ScatterSteps > 32 ? 32 : g_o2ScatterSteps));
+    o[12][2] = g_o2ScatterDist;
+    o[12][3] = g_o2ScatterG;
+    o[13][0] = g_o2Scatter;
+    o[13][1] = g_o2Body;
+    o[13][2] = g_o2ScatterFar;
     ctx->UpdateSubresource(g_o2Cb, 0, NULL, o, 0, 0);
 }
 
@@ -483,6 +497,13 @@ static int ocean2_ini_line(const char* line, const char* val)
     else if (strcmp(k, "sun_glint") == 0) g_o2Glint = water_clampf(val, 0.0f, 4.0f);
     else if (strcmp(k, "translucency") == 0) g_o2Transl = water_clampf(val, 0.0f, 4.0f);
     else if (strcmp(k, "weather") == 0) g_o2Weather = atoi(val) != 0;
+    else if (strcmp(k, "physical_light") == 0) g_o2PhysLight = atoi(val) != 0;
+    else if (strcmp(k, "scatter_steps") == 0) g_o2ScatterSteps = atoi(val);
+    else if (strcmp(k, "scatter_length") == 0) g_o2ScatterDist = water_clampf(val, 0.25f, 20.0f);
+    else if (strcmp(k, "scatter_phase_g") == 0) g_o2ScatterG = water_clampf(val, 0.0f, 0.98f);
+    else if (strcmp(k, "scattering") == 0) g_o2Scatter = water_clampf(val, 0.0f, 10.0f);
+    else if (strcmp(k, "body_brightness") == 0) g_o2Body = water_clampf(val, 0.0f, 10.0f);
+    else if (strcmp(k, "scatter_far") == 0) g_o2ScatterFar = water_clampf(val, 10.0f, 2000.0f);
     else if (strncmp(k, "translucency_", 13) == 0 && k[14] == 0)
     {
         int c = k[13] == 'r' ? 0 : (k[13] == 'g' ? 1 : (k[13] == 'b' ? 2 : -1));

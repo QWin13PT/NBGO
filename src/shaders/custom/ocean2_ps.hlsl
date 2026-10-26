@@ -19,9 +19,14 @@
 
 #define MGSVCS_OCEAN_SHADOW 1
 #include "water_ocean.hlsli"
+// the single-scattering march (ocean2_surface.hlsli) takes the sun's shadow at each of its points: Fox's cascades at the
+// surface's view distance (the points are a few metres below it)
+static float s_o2ViewZ = 0.0;
+#define OCEAN2_SUN_SHADOW(x) WFoxSunShadow(g_foxShadow, WShadowPosOfWorld(x), s_o2ViewZ)
 #include "ocean2_game.hlsli"
 
-Texture2DArray g_o2Normals : register(t31);
+Texture2DArray g_o2Normals : register(t31);   // t29 / t30: the ray pass (water_reflect.hlsli); t20-t26: the shared draw helper
+Texture2DArray g_o2DispPs : register(t32);    // the v2 displacement maps (the scattering march walks the wave heights)
 
 // Rain rings per pixel: the rivers' R3RainRings (river3_surface_ps.hlsl, ADR-0037 amendment 37) with the sea's slope:
 // 25 cm cells, two layers; a drop's ring runs out at 0.26 m/s to ~12 cm in 0.45 s, three crests, merging into one ring as
@@ -104,6 +109,7 @@ OceanOut main(O2In i)
     float rawDepth = g_foxDepth.SampleLevel(g_samplerPointClamp, suv, 0).x;
     float sceneZ = rawDepth > 0.0 ? WViewZFromDepth(rawDepth) : 1e6;
     float3 tmParam = g_mat[4].xyz;
+    s_o2ViewZ = viewZ;
 
     // ---- sun / Fox palette (as water_ocean.hlsli)
     float3 L = normalize(g_objLocal[0].xyz);
@@ -257,11 +263,55 @@ OceanOut main(O2In i)
         }
     }
 
-    float3 col = (diffuse + ambient) * srf.albedo * (1.0 - F) + specular + reflection;
+    float3 col;
+    float3 dbgScatter = 0.0;
+    float dbgExit = 0.0;
+    if (g_o2G.x > 0.5)
+    {
+        // ---- physical water light (human 2026-10-26: the translucency "looks like a flat thing applied at the top of the ocean";
+        // "do it" = the physical way): the sun scattered once inside the water along the refracted view ray through the real
+        // wave heights (ocean2_surface.hlsli Ocean2SingleScatter: thin crests glow blue-green toward the sun, troughs stay dark,
+        // shadows fall through the water), the deep body lit by the sky (multiple scattering, R = 0.33 bb / (a + bb): the
+        // previous sea's Jerlov water of the ocean preset, its a and b), and the sky seen through a crest the ray left by
+        float3 aW = W_ONLINE ? max(g_w14.xyz, 1e-4) : float3(0.40, 0.065, 0.022);
+        float3 bW = W_ONLINE ? max(g_w15.xyz, 0.0) : float3(0.045, 0.055, 0.065);
+        float g = g_o2G.w;
+        float3 T = refract(-V, N, 1.0 / 1.333);
+        float3 Lw = -refract(-L, float3(0.0, 1.0, 0.0), 1.0 / 1.333);
+        float kFar = 1.0 + abs(T.y) / max(Lw.y, 0.15);
+        // far away (and past the march's fade): the closed form for a flat surface
+        float3 sc = bW * Ocean2Hg(dot(Lw, T), g) / ((aW + bW) * kFar) * shadow;
+        float3 viewT = 0.0;
+        float exited = 0.0;
+        // the march only where the light can glow: within ~70 deg of the forward direction (HG g 0.9 is ~1000 x weaker past it,
+        // where the flat closed form is exact enough), and fading out with distance
+        float near = saturate(1.0 - viewZ / max(g_o2H.z, 1.0)) * saturate((dot(Lw, T) - 0.25) / 0.25);
+        if (near > 0.0)
+        {
+            float3 m = Ocean2SingleScatter(g_o2DispPs, g_samplerLinearWrap, p, i.rest.y, wp, V, N, L, aW, bW, g, (int)g_o2G.y,
+                g_o2G.z, viewT, exited);
+            sc = lerp(sc, m, near);
+            exited *= near;
+        }
+        float Fs = WFresnelSchlick(saturate(L.y), 0.02);
+        float3 inscatter = sunLight * sc * (1.0 - Fs) * dayNight * g_o2H.x;
+        float3 bbW = float3(0.0003, 0.0009, 0.0024) + 0.018 * bW;
+        float3 body = ambient * 0.33 * bbW / (aW + bbW) * g_o2H.y;
+        float3 through = exited > 0.0 ? SkyRadiance(normalize(T + float3(0.0, 0.15, 0.0)), skyZenith, skyHorizon, tmParam, skySeen) * viewT * exited : 0.0;
+        float3 waterLight = inscatter + body + through * (1.0 - Fs);
+        dbgScatter = inscatter / max(dot(sunLight, float3(0.2126, 0.7152, 0.0722)), 1e-6);   // per unit sun
+        dbgExit = exited;
+        float3 foamLit = p.foamColor * (sunLight * saturate(dot(N, L)) / 3.14159265 * shadow * dayNight + ambient);
+        col = lerp(waterLight * (1.0 - F) + reflection, foamLit, srf.foamFactor) + specular;
+    }
+    else
+    {
+        col = (diffuse + ambient) * srf.albedo * (1.0 - F) + specular + reflection;
+    }
 
-    // ---- translucency (human 2026-10-26, as in Sea of Thieves): sunlight through the thin top of each wave, strongest looking
-    // toward the sun and on the faces seen edge-on, in the colour of sunlit water
-    if (g_o2E.y > 0.0)
+    // ---- the old translucency (archived 2026-10-26: a tint on the wave tops, "a flat thing applied at the top of the ocean";
+    // the physical water light above replaces it; only with the port's own water light and translucency > 0)
+    if (g_o2G.x < 0.5 && g_o2E.y > 0.0)
     {
         float toward = pow(saturate(dot(normalize(-V.xz + 1e-5), normalize(L.xz + 1e-5))), 3.0) * saturate(L.y * 3.0 + 0.15);
         float facing = pow(1.0 - nv, 2.0);
@@ -276,6 +326,8 @@ OceanOut main(O2In i)
     else if (dbg == 2) col = srf.foamFactor.xxx;
     else if (dbg == 3) col = saturate(i.rest.w * 0.25 + 0.5).xxx;
     else if (dbg == 4) col = shadow.xxx;
+    else if (dbg == 5) col = dbgScatter * 4.0;   // single-scattered light per unit sun (x 4)
+    else if (dbg == 6) col = float3(dbgExit, F, 0.0);   // R: the view ray left through a crest, G: Fresnel
 
     // ---- Fox fog, tonemap, gamma, soft edge (as water_ocean.hlsli)
     float4 fog = WFoxFog(g_foxFog, pixel, viewZ);

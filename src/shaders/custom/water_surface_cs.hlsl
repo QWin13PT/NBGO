@@ -31,6 +31,13 @@ Texture2D<float2> g_r3WakeC : register(t5);   // x height (m)
 SamplerState g_wrapSampler : register(s2);
 RWTexture2D<float4> g_surf : register(u0);
 
+// ocean v2 (mgsvcs_ocean2.h): its settings (b11) and displacement maps (t6). With v2 the sea's waves in this map are v2's, so
+// the waterline weathering (wet legs, the splash zone, growth, barnacles) and the caustics follow the waves you see; before,
+// they followed the previous sea's FFT, still running underneath (human 2026-10-26: "is it making the legs wet as the waves
+// wet it?").
+#include "ocean2_game.hlsli"
+Texture2DArray<float4> g_o2DispSurf : register(t6);
+
 #define SURF_N 512
 #define SURF_CELL 0.125
 #define SURF_SIZE (SURF_N * SURF_CELL)
@@ -88,7 +95,11 @@ void main(uint3 id : SV_DispatchThreadID)
         // ocean: sea level + our FFT cascades (tiles in g_w4.xyz, as the ocean shaders)
         base = g_w7.w != 0.0 ? g_w7.w : g_oceanWorld[1].w;   // INI sea level override, else Fox's tile
         flowOut = float2(1e6, 0.0);
-        if (g_w7.z > 0.5)
+        if (g_o2C.w > 0.5)
+        {
+            wave = Ocean2Height(g_o2DispSurf, g_wrapSampler, Ocean2GameParams(), xz, SURF_CELL);
+        }
+        else if (g_w7.z > 0.5)
         {
             float3 tiles = float3(g_w4.x, g_w4.y, g_w4.z);
             wave = g_fftDisp.SampleLevel(g_wrapSampler, float3(xz / tiles.x, 0), 0).y +

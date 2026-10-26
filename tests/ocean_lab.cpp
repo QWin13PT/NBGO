@@ -793,7 +793,7 @@ int main(int argc, char** argv)
     ID3D11Buffer* labCb = Cb(6 * 16);
     ID3D11Buffer* lookCb = Cb(6 * 16);
     // the game's v2 sea shaders (ocean model 2), compiled as the plugin compiles them
-    ID3D11Buffer* o2Cb = Cb(13 * 16);
+    ID3D11Buffer* o2Cb = Cb(15 * 16);
     ID3D11VertexShader* o2Vs = nullptr;
     ID3D11PixelShader* o2Ps = nullptr;
     {
@@ -1353,7 +1353,7 @@ int main(int argc, char** argv)
             g_ctx->UpdateSubresource(lookCb, 0, nullptr, lk, 0, 0);
             if (model == 2)
             {
-                float gc[13][4];
+                float gc[15][4];
                 godot.GameCb(gc);
                 g_ctx->UpdateSubresource(o2Cb, 0, nullptr, gc, 0, 0);
             }
@@ -1372,7 +1372,7 @@ int main(int argc, char** argv)
             srv[27] = (s.skyRefl && panoValid) ? panoS[panoCur] : nullptr;
             srv[28] = (s.skyRefl && panoValid) ? rowsS : nullptr;
             g_ctx->PSSetShaderResources(0, 29, srv);
-            if (model == 2) g_ctx->PSSetShaderResources(31, 1, &godot.normSrv);
+            if (model == 2) { g_ctx->PSSetShaderResources(31, 1, &godot.normSrv); g_ctx->PSSetShaderResources(32, 1, &godot.dispSrv); }
             g_ctx->RSSetState(wire ? rsWire : rs);
             g_ctx->OMSetRenderTargets(1, &colRtv, dsv);
             float bf[4] = {};
@@ -1383,8 +1383,8 @@ int main(int argc, char** argv)
             g_ctx->VSSetShader(model == 2 && o2Vs ? o2Vs : oceanVs, nullptr, 0);
             g_ctx->PSSetShader(model == 2 && o2Ps ? o2Ps : oceanPs, nullptr, 0);
             g_ctx->Draw((200u - 1u) * 192u * 6u, 0);
-            ID3D11ShaderResourceView* nsrv[32] = {};
-            g_ctx->PSSetShaderResources(0, 32, nsrv);
+            ID3D11ShaderResourceView* nsrv[33] = {};
+            g_ctx->PSSetShaderResources(0, 33, nsrv);
             ID3D11ShaderResourceView* nv = nullptr;
             g_ctx->VSSetShaderResources(21, 1, &nv);
             g_ctx->RSSetState(rs);

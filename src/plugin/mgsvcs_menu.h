@@ -399,7 +399,9 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "ocean2_wave_size", &g_o2Size, 0.4f },
     { "water", "ocean2_tiling_breakup", &g_o2AntiTile, 1.0f },
     { "water", "ocean2_sun_glint", &g_o2Glint, 1.0f },
-    { "water", "ocean2_translucency", &g_o2Transl, 0.35f },
+    { "water", "ocean2_translucency", &g_o2Transl, 0.0f },
+    { "water", "ocean2_scattering", &g_o2Scatter, 1.0f },
+    { "water", "ocean2_body_brightness", &g_o2Body, 2.0f },
     { "water", "ocean2_translucency_r", &g_o2TranslCol[0], 0.25f },
     { "water", "ocean2_translucency_g", &g_o2TranslCol[1], 0.7f },
     { "water", "ocean2_translucency_b", &g_o2TranslCol[2], 0.6f },
@@ -528,6 +530,7 @@ static MenuIntSetting g_menuInts[] = {
     { "water", "ocean2_debug_view", &g_o2Debug, 0 },
     { "water", "ocean2_sun_from_sky", &g_o2SkyLight, 1 },
     { "water", "ocean2_weather", &g_o2Weather, 1 },
+    { "water", "ocean2_physical_light", &g_o2PhysLight, 1 },
     { "water", "hide_fox_splash", &g_waterHideFoxSplash, 0 },
     { "water", "reflection_occlusion", &g_waterReflOcclusion, 0 },
     { "water", "body_physical", &g_waterPhysBody, 0 },
@@ -2345,9 +2348,25 @@ static void menu_draw_ui(void)
                         "reaches a leg. From low down the crests in front of a leg can hide it, as in reality.");
                     ImGui::SliderFloat("Sun glint##o2", &g_o2Glint, 0.0f, 4.0f, "%.2f");
                     menu_help("The sun's mirror path on the sea and the sparkle of the facets that catch it near you.");
-                    ImGui::SliderFloat("Translucency##o2", &g_o2Transl, 0.0f, 4.0f, "%.2f");
-                    ImGui::ColorEdit3("Translucency colour##o2", g_o2TranslCol, ImGuiColorEditFlags_NoInputs);
-                    menu_help("Sunlight through the thin tops of the waves (as in Sea of Thieves): strongest looking toward the sun.");
+                    bool phys = g_o2PhysLight != 0;
+                    if (ImGui::Checkbox("Physical water light##o2", &phys))
+                    {
+                        g_o2PhysLight = phys ? 1 : 0;
+                    }
+                    menu_help("Sunlight scattered inside the water, traced through the real wave shapes: thin crests glow blue-green "
+                        "toward the sun, troughs stay dark, shadows fall into the water. Off: the port's own shading.");
+                    if (g_o2PhysLight)
+                    {
+                        ImGui::SliderFloat("Glow through the waves##o2", &g_o2Scatter, 0.0f, 10.0f, "%.2f");
+                        menu_help("1 = the water as measured (the ocean type's scattering): the glow is subtle at Mother Base's calm "
+                            "scale, as in reality. Sea of Thieves exaggerates it: try 4-8.");
+                        ImGui::SliderFloat("Deep water brightness##o2", &g_o2Body, 0.0f, 6.0f, "%.2f");
+                    }
+                    else
+                    {
+                        ImGui::SliderFloat("Translucency (archived)##o2", &g_o2Transl, 0.0f, 4.0f, "%.2f");
+                        ImGui::ColorEdit3("Translucency colour##o2", g_o2TranslCol, ImGuiColorEditFlags_NoInputs);
+                    }
                     bool wx = g_o2Weather != 0;
                     if (ImGui::Checkbox("Weather changes the sea##o2", &wx))
                     {

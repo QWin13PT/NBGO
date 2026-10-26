@@ -2363,6 +2363,7 @@ static void water_draw_grid(ID3D11DeviceContext* ctx, int nearPs, DrawFn drawFn)
     ID3D11Buffer* oldVsCb11 = NULL;
     ID3D11Buffer* oldPsCb11 = NULL;
     ID3D11ShaderResourceView* oldPsT31 = NULL;
+    ID3D11ShaderResourceView* oldPsT32 = NULL;
 
     if (nearPs)
     {
@@ -2402,9 +2403,11 @@ static void water_draw_grid(ID3D11DeviceContext* ctx, int nearPs, DrawFn drawFn)
         ctx->VSGetConstantBuffers(11, 1, &oldVsCb11);
         ctx->PSGetConstantBuffers(11, 1, &oldPsCb11);
         ctx->PSGetShaderResources(31, 1, &oldPsT31);
+        ctx->PSGetShaderResources(32, 1, &oldPsT32);
         ctx->VSSetConstantBuffers(11, 1, &g_o2Cb);
         ctx->PSSetConstantBuffers(11, 1, &g_o2Cb);
         ctx->PSSetShaderResources(31, 1, &g_o2NormSrv);
+        ctx->PSSetShaderResources(32, 1, &g_o2DispSrv);   // the water light's march walks the wave heights
         ps = g_o2Ps;
     }
 
@@ -2415,6 +2418,8 @@ static void water_draw_grid(ID3D11DeviceContext* ctx, int nearPs, DrawFn drawFn)
         ctx->VSSetConstantBuffers(11, 1, &oldVsCb11);
         ctx->PSSetConstantBuffers(11, 1, &oldPsCb11);
         ctx->PSSetShaderResources(31, 1, &oldPsT31);
+        ctx->PSSetShaderResources(32, 1, &oldPsT32);
+        gi_release((IUnknown**)&oldPsT32);
         gi_release((IUnknown**)&oldVsCb11);
         gi_release((IUnknown**)&oldPsCb11);
         gi_release((IUnknown**)&oldPsT31);
@@ -3575,8 +3580,21 @@ static int water_caustics_prepare(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneC
             ctx->CSSetShaderResources(0, 6, srv);
             ctx->CSSetSamplers(0, 3, smp);
             ctx->CSSetUnorderedAccessViews(0, 1, &g_waterSurfUav, NULL);
+            // ocean v2: its waves into the map (b11 settings, t6 displacement); none = the previous sea's FFT as before
+            ID3D11Buffer* oCb11 = NULL;
+            ID3D11ShaderResourceView* oT6 = NULL;
+            ctx->CSGetConstantBuffers(11, 1, &oCb11);
+            ctx->CSGetShaderResources(6, 1, &oT6);
+            ID3D11Buffer* o2cb = ocean2_ready() && g_o2Valid ? g_o2Cb : NULL;
+            ID3D11ShaderResourceView* o2d = o2cb != NULL ? g_o2DispSrv : NULL;
+            ctx->CSSetConstantBuffers(11, 1, &o2cb);
+            ctx->CSSetShaderResources(6, 1, &o2d);
             ctx->Dispatch(512 / 8, 512 / 8, 1);
             ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
+            ctx->CSSetConstantBuffers(11, 1, &oCb11);
+            ctx->CSSetShaderResources(6, 1, &oT6);
+            gi_release((IUnknown**)&oCb11);
+            gi_release((IUnknown**)&oT6);
             river3_prof_end(ctx);
             ctx->CSSetShaderResources(0, 6, nullSrv);
             ctx->CSSetShader(oCs, NULL, 0);
