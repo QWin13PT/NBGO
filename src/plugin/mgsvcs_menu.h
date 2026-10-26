@@ -390,13 +390,13 @@ static MenuFloatSetting g_menuFloats[] = {
     { "grade", "contrast", &g_gradeContrast, 0.0f },
     { "grade", "saturation", &g_gradeSaturation, 0.0f },
     { "water", "wave_height", &g_waterHeight, 0.0f },
-    { "water", "ocean2_wave_height", &g_o2WaveHeight, 1.0f },
+    { "water", "ocean2_wave_height", &g_o2WaveHeight, 0.5f },
     { "water", "ocean2_waves_to", &g_o2Far, 4000.0f },
     { "water", "ocean2_sun", &g_o2Sun, 1.0f },
     { "water", "ocean2_sky", &g_o2Sky, 1.0f },
     { "water", "ocean2_reflections", &g_o2Refl, 1.0f },
     { "water", "ocean2_contact_foam", &g_o2Contact, 1.0f },
-    { "water", "ocean2_wave_size", &g_o2Size, 1.0f },
+    { "water", "ocean2_wave_size", &g_o2Size, 0.4f },
     { "water", "ocean2_tiling_breakup", &g_o2AntiTile, 1.0f },
     { "water", "choppiness", &g_waterChop, 0.0f },
     { "water", "wind_speed", &g_waterWind, 0.0f },
@@ -2312,8 +2312,8 @@ static void menu_draw_ui(void)
                         ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "Ocean v2 did not start (see the log): the previous sea is drawn.");
                     }
                     ImGui::SliderFloat("Wave height##o2", &g_o2WaveHeight, 0.0f, 2.0f, "%.2f");
-                    menu_help("Multiplies every wave layer. 1 = the port's demo sea (a rough sea, waves up to ~6-8 m); Fox's boats and "
-                        "swimming do not see these waves.");
+                    menu_help("Multiplies every wave layer's height, slopes and whitecaps. 0.5 with wave size 0.4 = Mother Base's calm sea "
+                        "(~1.4 m); 1 with size 1 = the port's demo storm (~6-8 m). Fox's boats and swimming do not see these waves.");
                     ImGui::SliderFloat("Wave size##o2", &g_o2Size, 0.25f, 4.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
                     menu_help("Scales every wave's length and height together (bigger waves also move slower): match the sea to "
                         "Mother Base's size.");

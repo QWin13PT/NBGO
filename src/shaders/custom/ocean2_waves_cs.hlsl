@@ -43,7 +43,7 @@ cbuffer cOcean2 : register(b0)
     uint g_cascade;
     uint g_mapSize;
     uint g_numStages;
-    uint g_pad0;
+    float g_heightScale;   // ours: x the slopes and the whitecap test (the game's wave height; 1 = the original)
     float g_time;
     float g_whitecap;
     float g_foamGrowRate;
@@ -309,11 +309,14 @@ void unpack_main(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID
     }
     else
     {
-        float dhyDx = s_tile[1][gtid.y][gtid.x].y * signShift;
-        float dhyDz = s_tile[2][gtid.y][gtid.x].x * signShift;
-        float dhxDx = s_tile[2][gtid.y][gtid.x].y * signShift;
-        float dhzDz = s_tile[3][gtid.y][gtid.x].x * signShift;
-        float dhzDx = s_tile[3][gtid.y][gtid.x].y * signShift;
+        // (ours) scaled with the wave height the draw applies to the displacement, so a lower sea is also less steep and
+        // breaks less; the original has no height scale (1)
+        float hsc = signShift * g_heightScale;
+        float dhyDx = s_tile[1][gtid.y][gtid.x].y * hsc;
+        float dhyDz = s_tile[2][gtid.y][gtid.x].x * hsc;
+        float dhxDx = s_tile[2][gtid.y][gtid.x].y * hsc;
+        float dhzDz = s_tile[3][gtid.y][gtid.x].x * hsc;
+        float dhzDx = s_tile[3][gtid.y][gtid.x].y * hsc;
         float jacobian = (1.0 + dhxDx) * (1.0 + dhzDz) - dhzDx * dhzDx;
         float foamFactor = -min(0.0, jacobian - g_whitecap);
         float foam = g_normalMap[id].a;

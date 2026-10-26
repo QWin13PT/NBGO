@@ -77,15 +77,17 @@ OceanOut main(O2In i)
         srf.albedo = lerp(p.waterColor, p.foamColor, srf.foamFactor);
     }
 
-    // ---- sun shadow at the wave's rest position (stable: the waves do not slide the lookup across shadow edges)
+    // ---- sun shadow on the real (displaced) surface. The previous sea looked it up at the wave's rest position (sea level)
+    // against flicker with its ~1 m waves; v2's waves are metres high, so a rest-position shadow lands metres off along a low
+    // sun and the platform's shadows did not sit on the water (human 2026-10-26). The sun pass's soft filter keeps it steady.
     float shadow = 1.0;
     if (g_sunP1.x >= 1.0)
     {
-        shadow = WSunShadowSoft(WShadowPosOfWorld(i.rest.xyz), viewZ, pixel);
+        shadow = WSunShadowSoft(WShadowPosOfWorld(wp), viewZ, pixel);
     }
     else
     {
-        shadow = WFoxSunShadow(g_foxShadow, WShadowPosOfWorld(i.rest.xyz), viewZ);
+        shadow = WFoxSunShadow(g_foxShadow, WShadowPosOfWorld(wp), viewZ);
     }
 
     // ---- light: Atlas direct light (Godot's light()) with the game's sun (see the header)

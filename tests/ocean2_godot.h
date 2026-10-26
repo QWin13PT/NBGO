@@ -171,7 +171,8 @@ struct Ocean2Lab
         int seed[2]; float tile[2];
         float alpha, peak, wind, angle;
         float depth, swell, detail, spread;
-        UINT cascade, mapSize, numStages, pad;
+        UINT cascade, mapSize, numStages;
+        float heightScale;
         float time, whitecap, grow, decay;
     };
 
@@ -315,6 +316,7 @@ struct Ocean2Lab
         LoadSky();
         ok = InitSim();
         if (getenv("OCEAN_LAB_O2PRESET") && strcmp(getenv("OCEAN_LAB_O2PRESET"), "mb") == 0) MotherBase();   // self-test
+        if (getenv("OCEAN_LAB_O2SCALE")) sscanf_s(getenv("OCEAN_LAB_O2SCALE"), "%f %f", &waveSize, &waveHeight);   // self-test: "size height"
         if (!typedLoad) status = "this GPU cannot read R16G16B16A16 UAVs (foam memory): foam may not accumulate";
         return ok;
     }
@@ -338,7 +340,7 @@ struct Ocean2Lab
             cb.peak = JonswapPeak(k.wind, k.fetch * 1e3f);
             cb.wind = k.wind; cb.angle = k.windDir * 3.14159265f / 180.0f;
             cb.depth = depth; cb.swell = k.swell; cb.detail = k.detail; cb.spread = k.spread;
-            cb.cascade = (UINT)i; cb.mapSize = N; cb.numStages = stages;
+            cb.cascade = (UINT)i; cb.mapSize = N; cb.numStages = stages; cb.heightScale = waveHeight;
             cb.time = k.time; cb.whitecap = k.whitecap;
             // the constants normalise the foam parameters between 0 and 10 (wave_generator.gd)
             cb.grow = dt * k.foamAmount * 7.5f;

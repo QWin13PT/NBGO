@@ -33,8 +33,8 @@ static Ocean2Cascade g_o2Cas[4] = {
     { 1000.0f, 0.25f, 0.4f, 15.0f, 25.0f, 1000.0f, 1.0f, 0.1f, 1.0f, 2.0f, 0.0f },
 };
 static float g_o2Depth = 20.0f;            // the port's DEPTH (shallow-water spectrum)
-static float g_o2WaveHeight = 1.0f;        // x every cascade's displacement scale
-static float g_o2Size = 1.0f;              // x every tile length and height together (bigger waves move slower)
+static float g_o2WaveHeight = 0.5f;        // x every cascade's displacement scale
+static float g_o2Size = 0.4f;              // x every tile length and height together (bigger waves move slower)
 static float g_o2AntiTile = 1.0f;          // tiling breakup: rotated second lookups + wave groups (0 = the port's exact tiles)
 static int g_o2SkyLight = 1;               // the sun's strength from the game's sky brightness at the demo's sun : sky ratio
 static float g_o2Far = 4000.0f;            // waves to (m); 0 = the port's own 150 m falloff
@@ -246,7 +246,8 @@ struct Ocean2CsCb
     float tile[2];
     float alpha, peak, wind, angle;
     float depth, swell, detail, spread;
-    UINT cascade, mapSize, numStages, pad;
+    UINT cascade, mapSize, numStages;
+    float heightScale;
     float time, whitecap, grow, decay;
 };
 
@@ -280,6 +281,7 @@ static void ocean2_run(ID3D11DeviceContext* ctx, float dt)
     Ocean2CsCb cb = {};
     cb.mapSize = N;
     cb.numStages = (UINT)g_o2Stages;
+    cb.heightScale = g_o2WaveHeight;   // the slopes and whitecaps follow the wave height
     ctx->CSSetConstantBuffers(0, 1, &g_o2CsCb);
     if (g_o2NeedButterfly)
     {
