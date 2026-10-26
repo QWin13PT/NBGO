@@ -358,6 +358,7 @@ MENU_SAVED_KEYS = {
     ("water", "ocean2_translucency_g"),
     ("water", "ocean2_translucency_b"),
     ("water", "ocean2_weather"),
+    ("water", "ocean2_follow_game_wind"),
     ("water", "ocean2_physical_light"),
     ("water", "ocean2_scattering"),
     ("water", "ocean2_body_brightness"),

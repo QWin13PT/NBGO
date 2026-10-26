@@ -251,7 +251,7 @@ OceanOut main(O2In i)
             float Fg = WFresnelSchlick(saturate(dot(normalize(V + L), V)), 0.02);
             float glint = SunGlint(wp, N, V, L, slopeVar, s.time);
             float star = 0.0;
-            [unroll]
+            [loop]
             for (int k = 1; k <= 4; ++k)
             {
                 float pxo = k * k * 1.5;
@@ -299,6 +299,18 @@ OceanOut main(O2In i)
         float3 body = ambient * 0.33 * bbW / (aW + bbW) * g_o2H.y;
         float3 through = exited > 0.0 ? SkyRadiance(normalize(T + float3(0.0, 0.15, 0.0)), skyZenith, skyHorizon, tmParam, skySeen) * viewT * exited : 0.0;
         float3 waterLight = inscatter + body + through * (1.0 - Fs);
+        // what is under the surface (a leg below the waterline, with the lighting combine's caustics on it): seen through the water
+        // (refracted, Beer-Lambert over the view path, the depth exaggeration of the previous sea); the scattered light above
+        // only comes from the water in front of it
+        if (s.copy && s.refraction > 0.0 && sceneZ < 1e5 && sceneZ > viewZ)
+        {
+            float thick = (sceneZ - viewZ) * dist / max(viewZ, 1e-3) * max(g_w13.y, 1.0);
+            float2 ruv = suv + N.xz * s.refraction * 0.06 * saturate(thick / 3.0) / max(sqrt(viewZ), 1.0);
+            float rd = g_foxDepth.SampleLevel(g_samplerPointClamp, ruv, 0).x;
+            ruv = (rd > 0.0 && WViewZFromDepth(rd) > viewZ) ? ruv : suv;
+            float3 trans = exp(-(aW + 0.3 * bW) * thick);
+            waterLight = SceneLinear(ruv, tmParam) * trans + waterLight * (1.0 - trans);
+        }
         dbgScatter = inscatter / max(dot(sunLight, float3(0.2126, 0.7152, 0.0722)), 1e-6);   // per unit sun
         dbgExit = exited;
         float3 foamLit = p.foamColor * (sunLight * saturate(dot(N, L)) / 3.14159265 * shadow * dayNight + ambient);

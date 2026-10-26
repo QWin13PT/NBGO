@@ -496,6 +496,7 @@ static ID3D11Buffer* g_waterPauseStage[WATER_PAUSE_RING] = {};
 static int g_waterPauseSrc[WATER_PAUSE_RING] = {};       // 0 empty, 1 ocean, 2 river
 static int g_waterPauseHead = 0;
 static float g_waterPauseLast[2] = { 0.0f, 0.0f };
+static float g_waterFoxWind[2] = { 0.0f, 0.0f };   // Fox's sea wind direction (ocean material row 1 xy, read with the pause probe)
 static int g_waterPauseLastSrc = 0;
 static int g_waterPauseStill = 0;
 static int g_waterPauseMoved = 0;                         // the current source has been seen moving
@@ -555,7 +556,7 @@ static void water_pause_probe(ID3D11DeviceContext* ctx, ID3D11Device* dev, int s
     if (g_waterPauseStage[i] == NULL)
     {
         D3D11_BUFFER_DESC bd = {};
-        bd.ByteWidth = 16;
+        bd.ByteWidth = 32;   // row 0 (scroll: pause) + row 1 (xy: the wind direction)
         bd.Usage = D3D11_USAGE_STAGING;
         bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         if (FAILED(dev->CreateBuffer(&bd, NULL, &g_waterPauseStage[i])))
@@ -569,10 +570,15 @@ static void water_pause_probe(ID3D11DeviceContext* ctx, ID3D11Device* dev, int s
         D3D11_MAPPED_SUBRESOURCE m = {};
         if (SUCCEEDED(ctx->Map(g_waterPauseStage[i], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)))
         {
-            float v[2];
+            float v[8];
             memcpy(v, m.pData, sizeof(v));
             ctx->Unmap(g_waterPauseStage[i], 0);
             water_pause_reading(g_waterPauseSrc[i], v);
+            if (g_waterPauseSrc[i] == 1 && v[4] * v[4] + v[5] * v[5] > 0.01f)
+            {
+                g_waterFoxWind[0] = v[4];   // the sea's material only (src 1)
+                g_waterFoxWind[1] = v[5];
+            }
         }
         g_waterPauseSrc[i] = 0;
     }
@@ -582,9 +588,9 @@ static void water_pause_probe(ID3D11DeviceContext* ctx, ID3D11Device* dev, int s
     {
         D3D11_BUFFER_DESC md = {};
         mat->GetDesc(&md);
-        if (md.ByteWidth >= 16)
+        if (md.ByteWidth >= 32)
         {
-            D3D11_BOX box = { 0, 0, 0, 16, 1, 1 };
+            D3D11_BOX box = { 0, 0, 0, 32, 1, 1 };
             ctx->CopySubresourceRegion(g_waterPauseStage[i], 0, 0, 0, 0, mat, 0, &box);
             g_waterPauseSrc[i] = src;
         }
@@ -1272,6 +1278,8 @@ static void water_on_create_ps(const void* bytecode, SIZE_T length, ID3D11PixelS
     }
 }
 
+static void ocean2_caustic_params(float p[64]);   // mgsvcs_ocean2.h
+
 static void water_fill_params(float p[64], float time)
 {
     memset(p, 0, 64 * sizeof(float));
@@ -1295,6 +1303,7 @@ static void water_fill_params(float p[64], float time)
     p[17] = 37.0f;
     p[18] = 5.5f;
     p[19] = g_waterFadeEnd;
+    ocean2_caustic_params(p);   // ocean v2: the leg caustics' fine ripples are v2's (tiles 1 and 2, slope scale)
     p[20] = (float)(g_waterInteract && g_waterFieldReady && g_waterLastField >= 0.0);
     p[21] = g_waterCaustics;
     p[22] = g_waterFieldDt;
@@ -3616,7 +3625,7 @@ static int water_caustics_prepare(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneC
             }
             gi_release((IUnknown**)&oUav);
             *surf = g_waterSurfSrv;
-            *fftSlope = (g_waterSeaRecent && g_waterFftValid) ? g_waterSrv[kWSlope] : NULL;
+            *fftSlope = (g_waterSeaRecent && g_waterFftValid) ? (ocean2_ready() && g_o2Valid ? g_o2NormSrv : g_waterSrv[kWSlope]) : NULL;
             *waterCb = g_waterCb;
             *seaCb = g_waterSeaRecent ? g_waterSeaCb : NULL;
             ok = 1;

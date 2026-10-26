@@ -1408,6 +1408,37 @@ int main(int argc, char** argv)
         if (getenv("OCEAN_LAB_SHOTUI") && frame == shotAt) SaveShot(backTex, getenv("OCEAN_LAB_SHOTUI"));   // self-test: with the panel
         sc->Present(vsync ? 1 : 0, 0);
 
+        // ---- self-test (OCEAN_LAB_DUMP=prefix): cascade 0's height (mip 0) at frames 100 and 101 + the simulation time, so the
+        // direction the waves travel can be measured (tools: phase of the cross-spectrum)
+        if (getenv("OCEAN_LAB_DUMP") && (frame == 100 || frame == 101))
+        {
+            ID3D11Texture2D* src = model >= 1 ? godot.dispTex : disp.tex;
+            D3D11_TEXTURE2D_DESC td;
+            src->GetDesc(&td);
+            UINT mips = td.MipLevels;
+            td.ArraySize = 1; td.MipLevels = 1; td.BindFlags = 0; td.MiscFlags = 0; td.Usage = D3D11_USAGE_STAGING; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ID3D11Texture2D* st = nullptr;
+            g_dev->CreateTexture2D(&td, nullptr, &st);
+            g_ctx->CopySubresourceRegion(st, 0, 0, 0, 0, src, D3D11CalcSubresource(0, 0, mips), nullptr);
+            D3D11_MAPPED_SUBRESOURCE m;
+            if (SUCCEEDED(g_ctx->Map(st, 0, D3D11_MAP_READ, 0, &m)))
+            {
+                char path[260];
+                _snprintf_s(path, sizeof(path), _TRUNCATE, "%s_%d.bin", getenv("OCEAN_LAB_DUMP"), frame);
+                FILE* f = nullptr;
+                fopen_s(&f, path, "wb");
+                if (f)
+                {
+                    float t = model >= 1 ? godot.c[0].time : simTime;
+                    fwrite(&t, 4, 1, f);
+                    fwrite(&td.Width, 4, 1, f);
+                    for (UINT y = 0; y < td.Height; ++y) fwrite((const char*)m.pData + y * m.RowPitch, 8, td.Width, f);
+                    fclose(f);
+                }
+                g_ctx->Unmap(st, 0);
+            }
+            st->Release();
+        }
         // ---- the timings of two frames ago
         if (frame >= 2)
         {

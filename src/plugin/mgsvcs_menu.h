@@ -530,6 +530,7 @@ static MenuIntSetting g_menuInts[] = {
     { "water", "ocean2_debug_view", &g_o2Debug, 0 },
     { "water", "ocean2_sun_from_sky", &g_o2SkyLight, 1 },
     { "water", "ocean2_weather", &g_o2Weather, 1 },
+    { "water", "ocean2_follow_game_wind", &g_o2FollowWind, 1 },
     { "water", "ocean2_physical_light", &g_o2PhysLight, 1 },
     { "water", "hide_fox_splash", &g_waterHideFoxSplash, 0 },
     { "water", "reflection_occlusion", &g_waterReflOcclusion, 0 },
@@ -2367,6 +2368,13 @@ static void menu_draw_ui(void)
                         ImGui::SliderFloat("Translucency (archived)##o2", &g_o2Transl, 0.0f, 4.0f, "%.2f");
                         ImGui::ColorEdit3("Translucency colour##o2", g_o2TranslCol, ImGuiColorEditFlags_NoInputs);
                     }
+                    bool fw2 = g_o2FollowWind != 0;
+                    if (ImGui::Checkbox("Waves follow the game's wind##o2", &fw2))
+                    {
+                        g_o2FollowWind = fw2 ? 1 : 0;
+                    }
+                    menu_help("The waves travel the way the game's sea wind blows (its ocean material), as the previous sea and Fox's own "
+                        "sea do. Off: the port's demo directions.");
                     bool wx = g_o2Weather != 0;
                     if (ImGui::Checkbox("Weather changes the sea##o2", &wx))
                     {

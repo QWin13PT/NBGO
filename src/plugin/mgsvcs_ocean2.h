@@ -59,6 +59,7 @@ static float g_o2Scatter = 1.0f;           // scattering strength (1 = the ocean
 static float g_o2Body = 2.0f;              // deep body brightness (as the previous sea's body_brightness)
 static float g_o2ScatterFar = 150.0f;      // the march fades into the flat-surface closed form by this distance (m)
 static float g_o2TranslCol[3] = { 0.25f, 0.7f, 0.6f };   // sRGB: sunlit sea water seen through a crest
+static int g_o2FollowWind = 1;             // the waves travel the way the game's wind blows (Fox's sea material), as the previous sea
 static int g_o2Weather = 1;                // the game's weather drives the sea: storm wind + gusts, rain rings, foam, a rougher sea
 // this frame's weather (ocean2_run) for the draw
 static float g_o2Rain = 0.0f;
@@ -337,7 +338,16 @@ static void ocean2_run(ID3D11DeviceContext* ctx, float dt)
         cb.alpha = 0.076f * powf(wind * wind / (fetchM * 9.81f), 0.22f);   // JONSWAP (wave_generator.gd)
         cb.peak = 22.0f * powf(9.81f * 9.81f / (wind * fetchM), 1.0f / 3.0f);
         cb.wind = wind;
-        cb.angle = k.dir * 3.14159265f / 180.0f;
+        // direction. Measured in the lab (tools/wave_direction.py, 2026-10-26): v2's waves travel toward its angle + 180 deg; the
+        // previous sea travelled along Fox's material vector (row 1 xy; verified against Fox's own sea by the human 2026-10-06).
+        // Following the game: angle = Fox's direction - 180, each cascade keeping its offset from the demo's 20 deg.
+        float dirDeg = k.dir;
+        if (g_o2FollowWind && (g_waterFoxWind[0] != 0.0f || g_waterFoxWind[1] != 0.0f))
+        {
+            float fox = atan2f(g_waterFoxWind[1], g_waterFoxWind[0]) * 180.0f / 3.14159265f;
+            dirDeg = fox - 180.0f + (k.dir - 20.0f);
+        }
+        cb.angle = dirDeg * 3.14159265f / 180.0f;
         cb.depth = g_o2Depth;
         cb.swell = k.swell;
         cb.detail = k.detail;
@@ -348,7 +358,7 @@ static void ocean2_run(ID3D11DeviceContext* ctx, float dt)
         cb.grow = dt * k.foam * (1.0f + g_o2Rain) * 7.5f;   // the port normalises the foam parameters between 0 and 10
         cb.decay = dt * (10.0f - k.foam > 0.5f ? 10.0f - k.foam : 0.5f) * 1.15f;
         ctx->UpdateSubresource(g_o2CsCb, 0, NULL, &cb, 0, 0);
-        float key[9] = { cb.tile[0], wind, k.dir, k.fetch, k.swell, k.spread, k.detail, g_o2Depth, (float)g_o2Map };
+        float key[9] = { cb.tile[0], wind, dirDeg, k.fetch, k.swell, k.spread, k.detail, g_o2Depth, (float)g_o2Map };
         if (memcmp(key, g_o2Key[i], sizeof(key)) != 0)
         {
             ctx->CSSetShader(g_o2Cs[0], NULL, 0);
@@ -401,6 +411,20 @@ static void ocean2_run(ID3D11DeviceContext* ctx, float dt)
     gi_release((IUnknown**)&oldSrv);
     gi_release((IUnknown**)&oldUav[0]);
     gi_release((IUnknown**)&oldUav[1]);
+}
+
+// The lighting combine's leg caustics (water_caustics.hlsli CaFineHessian: layers 1 and 2 of the slope array at tiles p[17],
+// p[18], x p[4]): with v2 they read v2's normal maps (gradient .xy, the wave height already in) at v2's cascade 2 / 3 tiles.
+static void ocean2_caustic_params(float p[64])
+{
+    if (!ocean2_ready() || !g_o2Valid)
+    {
+        return;
+    }
+    float size = g_o2Size > 0.05f ? g_o2Size : 0.05f;
+    p[17] = (g_o2Cas[1].tile > 1.0f ? g_o2Cas[1].tile : 1.0f) * size;
+    p[18] = (g_o2Cas[2].tile > 1.0f ? g_o2Cas[2].tile : 1.0f) * size;
+    p[4] = 1.0f;
 }
 
 // b11 of the draw (ocean2_game.hlsli cMgsvcsOcean2)
@@ -497,6 +521,7 @@ static int ocean2_ini_line(const char* line, const char* val)
     else if (strcmp(k, "sun_glint") == 0) g_o2Glint = water_clampf(val, 0.0f, 4.0f);
     else if (strcmp(k, "translucency") == 0) g_o2Transl = water_clampf(val, 0.0f, 4.0f);
     else if (strcmp(k, "weather") == 0) g_o2Weather = atoi(val) != 0;
+    else if (strcmp(k, "follow_game_wind") == 0) g_o2FollowWind = atoi(val) != 0;
     else if (strcmp(k, "physical_light") == 0) g_o2PhysLight = atoi(val) != 0;
     else if (strcmp(k, "scatter_steps") == 0) g_o2ScatterSteps = atoi(val);
     else if (strcmp(k, "scatter_length") == 0) g_o2ScatterDist = water_clampf(val, 0.25f, 20.0f);

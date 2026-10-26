@@ -324,6 +324,7 @@ struct Ocean2Lab
         if (getenv("OCEAN_LAB_O2SCALE")) sscanf_s(getenv("OCEAN_LAB_O2SCALE"), "%f %f", &waveSize, &waveHeight);   // self-test: "size height"
         if (getenv("OCEAN_LAB_O2RAIN")) rainTest = (float)atof(getenv("OCEAN_LAB_O2RAIN"));   // self-test
         if (getenv("OCEAN_LAB_O2DBG")) debugView = atoi(getenv("OCEAN_LAB_O2DBG"));   // self-test
+        if (getenv("OCEAN_LAB_O2DIR")) { float a = (float)atof(getenv("OCEAN_LAB_O2DIR")); for (auto& k : c) { k.windDir = a; k.dirty = true; } }   // self-test
         if (getenv("OCEAN_LAB_O2SCATTER")) scatter = (float)atof(getenv("OCEAN_LAB_O2SCATTER"));   // self-test
         if (getenv("OCEAN_LAB_O2LIGHT")) { physLight = atoi(getenv("OCEAN_LAB_O2LIGHT")) == 1; if (atoi(getenv("OCEAN_LAB_O2LIGHT")) == 2) transl = 0.35f; }   // self-test: 1 physical, 0 port, 2 port + old translucency
         if (!typedLoad) status = "this GPU cannot read R16G16B16A16 UAVs (foam memory): foam may not accumulate";
