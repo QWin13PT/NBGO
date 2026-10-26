@@ -793,7 +793,7 @@ int main(int argc, char** argv)
     ID3D11Buffer* labCb = Cb(6 * 16);
     ID3D11Buffer* lookCb = Cb(6 * 16);
     // the game's v2 sea shaders (ocean model 2), compiled as the plugin compiles them
-    ID3D11Buffer* o2Cb = Cb(11 * 16);
+    ID3D11Buffer* o2Cb = Cb(13 * 16);
     ID3D11VertexShader* o2Vs = nullptr;
     ID3D11PixelShader* o2Ps = nullptr;
     {
@@ -1353,7 +1353,7 @@ int main(int argc, char** argv)
             g_ctx->UpdateSubresource(lookCb, 0, nullptr, lk, 0, 0);
             if (model == 2)
             {
-                float gc[11][4];
+                float gc[13][4];
                 godot.GameCb(gc);
                 g_ctx->UpdateSubresource(o2Cb, 0, nullptr, gc, 0, 0);
             }

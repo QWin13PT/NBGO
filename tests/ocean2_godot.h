@@ -32,6 +32,8 @@ struct Ocean2Lab
     float waveSize = 1.0f;                                 // x every tile length and height together (bigger waves move slower)
     float antiTile = 0.0f;                                 // tiling breakup (0 = the port's exact tiles)
     bool skyLight = true;                                  // game shaders: the sun's strength from the sky brightness
+    float glint = 1.0f, transl = 0.35f, rainTest = 0.0f;    // game shaders: sun glint, translucency, rain (the game: its weather)
+    float translSrgb[3] = { 0.25f, 0.7f, 0.6f };
     float gameSun = 1.0f, gameSky = 1.0f, gameRefl = 1.0f;  // the game shaders' sun / sky ambient / reflection strengths
     float farEnd = 0.0f;                                   // far field: waves to this distance (m); 0 = Godot's 150 m falloff
     float farRoughness = 0.6f;                             // roughness added where the normals are filtered (far mode)
@@ -317,6 +319,8 @@ struct Ocean2Lab
         ok = InitSim();
         if (getenv("OCEAN_LAB_O2PRESET") && strcmp(getenv("OCEAN_LAB_O2PRESET"), "mb") == 0) MotherBase();   // self-test
         if (getenv("OCEAN_LAB_O2SCALE")) sscanf_s(getenv("OCEAN_LAB_O2SCALE"), "%f %f", &waveSize, &waveHeight);   // self-test: "size height"
+        if (getenv("OCEAN_LAB_O2RAIN")) rainTest = (float)atof(getenv("OCEAN_LAB_O2RAIN"));   // self-test
+        if (getenv("OCEAN_LAB_O2DBG")) debugView = atoi(getenv("OCEAN_LAB_O2DBG"));   // self-test
         if (!typedLoad) status = "this GPU cannot read R16G16B16A16 UAVs (foam memory): foam may not accumulate";
         return ok;
     }
@@ -563,9 +567,9 @@ struct Ocean2Lab
     }
 
     // the game's b11 (src/shaders/common/ocean2_game.hlsli; the plugin fills the same in mgsvcs_ocean2.h)
-    void GameCb(float o[11][4])
+    void GameCb(float o[13][4])
     {
-        memset(o, 0, sizeof(float) * 44);
+        memset(o, 0, sizeof(float) * 52);
         for (int i = 0; i < 4; ++i) { o[i][0] = o[i][1] = 1.0f / fmaxf(c[i].tile * waveSize, 0.1f); o[i][2] = c[i].dispScale * waveHeight * waveSize; o[i][3] = c[i].normalScale; }
         o[4][0] = (float)numCascades; o[4][1] = (float)mapSize; o[4][2] = farEnd; o[4][3] = farRoughness;
         o[5][0] = roughness; o[5][1] = normalStrength; o[5][2] = gameSun; o[5][3] = gameSky;
@@ -573,6 +577,9 @@ struct Ocean2Lab
         o[6][3] = contactWidth; o[7][3] = contactStrength;
         o[8][0] = gameRefl; o[8][2] = (float)debugView; o[8][3] = 1.0f;
         o[9][0] = antiTile; o[9][1] = skyLight ? 1.0f : 0.0f;
+        o[10][0] = glint; o[10][1] = transl; o[10][2] = 3.5f * waveSize * waveHeight; o[10][3] = rainTest;
+        for (int k = 0; k < 3; ++k) o[11][k] = SrgbToLinear(translSrgb[k]);
+        o[11][3] = 60.0f * rainTest;
     }
 
     void Ui()
@@ -657,6 +664,10 @@ struct Ocean2Lab
             ImGui::SliderFloat("Sun on the water", &gameSun, 0.0f, 3.0f, "%.2f");
             ImGui::SliderFloat("Sky light on the water", &gameSky, 0.0f, 3.0f, "%.2f");
             ImGui::SliderFloat("Reflections (SSR, voxels, sky)", &gameRefl, 0.0f, 3.0f, "%.2f");
+            ImGui::SliderFloat("Sun glint", &glint, 0.0f, 4.0f, "%.2f");
+            ImGui::SliderFloat("Translucency", &transl, 0.0f, 4.0f, "%.2f");
+            ImGui::ColorEdit3("Translucency colour", translSrgb, ImGuiColorEditFlags_NoInputs);
+            ImGui::SliderFloat("Rain (the game: its weather)", &rainTest, 0.0f, 1.0f, "%.2f");
             ImGui::TextDisabled("Used by the game's sea shader (Fox's sun, sky, fog and tone curve).");
         }
         if (ImGui::CollapsingHeader("Fog and tone (Godot environment)"))

@@ -44,11 +44,19 @@ static float g_o2NormalStr = 1.0f;
 static float g_o2Sun = 1.0f;               // Fox's sun on the water (Godot's energy x pi -> Fox's sun colour x pi)
 static float g_o2Sky = 1.0f;               // sky light (ambient) on the water
 static float g_o2Refl = 1.0f;              // reflections (SSR -> voxel world -> sky)
-static float g_o2ContactW = 1.5f;          // contact foam width (m) at the legs
+static float g_o2ContactW = 2.5f;          // contact foam width (m) at the legs
 static float g_o2Contact = 1.0f;
 static float g_o2Water[3] = { 0.1f, 0.15f, 0.18f };   // sRGB (the port's water_color)
 static float g_o2Foam[3] = { 0.73f, 0.67f, 0.62f };   // sRGB (foam_color)
 static int g_o2Debug = 0;                  // 1 normals, 2 foam, 3 height, 4 sun shadow
+static float g_o2Glint = 1.0f;             // sun glint: the sun's mirror path + sparkling facets
+static float g_o2Transl = 0.35f;            // translucency: sunlight through the thin tops of the waves (Sea of Thieves)
+static float g_o2TranslCol[3] = { 0.25f, 0.7f, 0.6f };   // sRGB: sunlit sea water seen through a crest
+static int g_o2Weather = 1;                // the game's weather drives the sea: storm wind + gusts, rain rings, foam, a rougher sea
+// this frame's weather (ocean2_run) for the draw
+static float g_o2Rain = 0.0f;
+static float g_o2HeightEff = 0.5f;
+static float g_o2Clock = 0.0f;
 
 // ---- GPU
 static ID3D11ComputeShader* g_o2Cs[6] = { NULL, NULL, NULL, NULL, NULL, NULL };   // spectrum, modulate, butterfly, fft, transpose, unpack
@@ -210,7 +218,7 @@ static int ocean2_prepare_locked(ID3D11Device* dev)
             cd.ByteWidth = 80;
             cd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
             dev->CreateBuffer(&cd, NULL, &g_o2CsCb);
-            cd.ByteWidth = 176;
+            cd.ByteWidth = 208;
             dev->CreateBuffer(&cd, NULL, &g_o2Cb);
         }
         ok = g_o2SpecTex && g_o2DispTex && g_o2NormTex && g_o2BflyBuf && g_o2FftBuf && g_o2CsCb && g_o2Cb &&
@@ -278,10 +286,24 @@ static void ocean2_run(ID3D11DeviceContext* ctx, float dt)
     ctx->CSGetUnorderedAccessViews(0, 2, oldUav);
 
     UINT N = (UINT)g_o2Map;
+    // weather (human 2026-10-26: "weather changes water behaviour"): the previous sea's weather (mgsvcs_water.h: rain seen from
+    // Fox's rain combine, or the menu's test weather): storms blow up to x1.6 harder plus slow gusts (+-20 %), the spectrum follows
+    // (rebuilt in 2 % steps; the phases run on, so the sea grows and calms smoothly), rain raises the waves a little more and the
+    // foam; the draw adds the rain rings and a rougher surface
+    g_o2Clock += dt;
+    float windF = 1.0f;
+    g_o2Rain = 0.0f;
+    if (g_o2Weather)
+    {
+        windF = water_weather_wind_factor(g_o2Clock);
+        windF = floorf(windF * 50.0f + 0.5f) / 50.0f;
+        g_o2Rain = water_eff_rain();
+    }
+    g_o2HeightEff = g_o2WaveHeight * (1.0f + 0.3f * g_o2Rain);
     Ocean2CsCb cb = {};
     cb.mapSize = N;
     cb.numStages = (UINT)g_o2Stages;
-    cb.heightScale = g_o2WaveHeight;   // the slopes and whitecaps follow the wave height
+    cb.heightScale = g_o2HeightEff;   // the slopes and whitecaps follow the wave height
     ctx->CSSetConstantBuffers(0, 1, &g_o2CsCb);
     if (g_o2NeedButterfly)
     {
@@ -300,7 +322,7 @@ static void ocean2_run(ID3D11DeviceContext* ctx, float dt)
     {
         const Ocean2Cascade& k = g_o2Cas[i];
         g_o2Time[i] += dt / sqrtf(g_o2Size > 0.05f ? g_o2Size : 0.05f);   // bigger waves move slower (period ~ sqrt(length))
-        float wind = k.wind > 0.1f ? k.wind : 0.1f;
+        float wind = (k.wind > 0.1f ? k.wind : 0.1f) * windF;
         float fetchM = (k.fetch > 1.0f ? k.fetch : 1.0f) * 1000.0f;
         cb.seed[0] = kO2Seeds[i][0];
         cb.seed[1] = kO2Seeds[i][1];
@@ -316,7 +338,7 @@ static void ocean2_run(ID3D11DeviceContext* ctx, float dt)
         cb.cascade = (UINT)i;
         cb.time = g_o2Time[i];
         cb.whitecap = k.whitecap;
-        cb.grow = dt * k.foam * 7.5f;   // the port normalises the foam parameters between 0 and 10
+        cb.grow = dt * k.foam * (1.0f + g_o2Rain) * 7.5f;   // the port normalises the foam parameters between 0 and 10
         cb.decay = dt * (10.0f - k.foam > 0.5f ? 10.0f - k.foam : 0.5f) * 1.15f;
         ctx->UpdateSubresource(g_o2CsCb, 0, NULL, &cb, 0, 0);
         float key[9] = { cb.tile[0], wind, k.dir, k.fetch, k.swell, k.spread, k.detail, g_o2Depth, (float)g_o2Map };
@@ -377,14 +399,14 @@ static void ocean2_run(ID3D11DeviceContext* ctx, float dt)
 // b11 of the draw (ocean2_game.hlsli cMgsvcsOcean2)
 static void ocean2_fill_cb(ID3D11DeviceContext* ctx)
 {
-    float o[11][4];
+    float o[13][4];
     memset(o, 0, sizeof(o));
     float size = g_o2Size > 0.05f ? g_o2Size : 0.05f;
     for (int i = 0; i < 4; ++i)
     {
         float tile = (g_o2Cas[i].tile > 1.0f ? g_o2Cas[i].tile : 1.0f) * size;
         o[i][0] = o[i][1] = 1.0f / tile;
-        o[i][2] = g_o2Cas[i].disp * g_o2WaveHeight * size;
+        o[i][2] = g_o2Cas[i].disp * g_o2HeightEff * size;
         o[i][3] = g_o2Cas[i].normal;
     }
     o[4][0] = (float)(g_o2Cascades < 1 ? 1 : (g_o2Cascades > 4 ? 4 : g_o2Cascades));
@@ -408,6 +430,15 @@ static void ocean2_fill_cb(ID3D11DeviceContext* ctx)
     o[8][3] = g_o2Valid ? 1.0f : 0.0f;
     o[9][0] = g_o2AntiTile;
     o[9][1] = g_o2SkyLight ? 1.0f : 0.0f;
+    o[10][0] = g_o2Glint;
+    o[10][1] = g_o2Transl;
+    o[10][2] = 3.5f * size * g_o2HeightEff;   // crest amplitude: the demo sea's Hs (~7 m) / 2 at this size and height
+    o[10][3] = g_o2Rain;
+    for (int k = 0; k < 3; ++k)
+    {
+        o[11][k] = ocean2_srgb(g_o2TranslCol[k]);
+    }
+    o[11][3] = 60.0f * g_o2Rain;   // rain drops per m^2 per second
     ctx->UpdateSubresource(g_o2Cb, 0, NULL, o, 0, 0);
 }
 
@@ -449,6 +480,14 @@ static int ocean2_ini_line(const char* line, const char* val)
     else if (strcmp(k, "contact_foam_width") == 0) g_o2ContactW = water_clampf(val, 0.05f, 10.0f);
     else if (strcmp(k, "contact_foam") == 0) g_o2Contact = water_clampf(val, 0.0f, 3.0f);
     else if (strcmp(k, "debug_view") == 0) g_o2Debug = atoi(val);
+    else if (strcmp(k, "sun_glint") == 0) g_o2Glint = water_clampf(val, 0.0f, 4.0f);
+    else if (strcmp(k, "translucency") == 0) g_o2Transl = water_clampf(val, 0.0f, 4.0f);
+    else if (strcmp(k, "weather") == 0) g_o2Weather = atoi(val) != 0;
+    else if (strncmp(k, "translucency_", 13) == 0 && k[14] == 0)
+    {
+        int c = k[13] == 'r' ? 0 : (k[13] == 'g' ? 1 : (k[13] == 'b' ? 2 : -1));
+        if (c >= 0) g_o2TranslCol[c] = water_clampf(val, 0.0f, 1.0f);
+    }
     else if (strncmp(k, "water_", 6) == 0 && k[7] == 0)
     {
         int c = k[6] == 'r' ? 0 : (k[6] == 'g' ? 1 : (k[6] == 'b' ? 2 : -1));

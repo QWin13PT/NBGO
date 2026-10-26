@@ -21,7 +21,65 @@
 #include "water_ocean.hlsli"
 #include "ocean2_game.hlsli"
 
-Texture2DArray g_o2Normals : register(t31);   // t29 / t30: the ray pass (water_reflect.hlsli); t20-t26: the shared draw helper
+Texture2DArray g_o2Normals : register(t31);
+
+// Rain rings per pixel: the rivers' R3RainRings (river3_surface_ps.hlsl, ADR-0037 amendment 37) with the sea's slope:
+// 25 cm cells, two layers; a drop's ring runs out at 0.26 m/s to ~12 cm in 0.45 s, three crests, merging into one ring as
+// wide as ~2.5 pixels far away and fading once the whole ring is under ~1.5 pixels. Returns the tilt of the surface.
+float2 Ocean2RainRings(float2 xz, float t, float rate, float px, float slope)
+{
+    const float C = 0.25;
+    const float P = 0.5;
+    const float life = 0.45;
+    const float speed = 0.26;
+    const float lam = 0.015;
+    float far = saturate(0.12 / max(1.5 * px, 1e-5) - 1.0);
+    if (far <= 0.0 || rate <= 0.0)
+    {
+        return 0.0;
+    }
+    float lamE = max(lam, 2.5 * px);
+    float crests = lamE > lam * 1.5 ? 0.0 : 1.0;
+    float amp = sqrt(sqrt(lam / lamE)) * far;
+    float p = saturate(rate * C * C * P * 0.5);
+    float2 tilt = 0.0;
+    [loop]
+    for (int layer = 0; layer < 2; ++layer)
+    {
+        float off = layer == 1 ? 0.5 : 0.0;
+        float2 q = xz / C + off;
+        int2 c0 = int2(floor(q));
+        [loop]
+        for (int j = -1; j <= 1; ++j)
+        {
+            [loop]
+            for (int k = -1; k <= 1; ++k)
+            {
+                float2 cf = float2(c0 + int2(k, j));
+                float tt = t / P + WHash12(cf * 0.7311 + float(layer) * 17.13);
+                float n = floor(tt);
+                float age = (tt - n) * P;
+                if (age > life || WHash12(cf * 2.173 + n * 1.131 + float(layer) * 7.7) > p)
+                {
+                    continue;
+                }
+                float2 hs = float2(WHash12(cf + n * 0.371 + float(layer) * 3.1), WHash12(cf.yx * 1.37 + n * 0.713 + float(layer) * 5.3));
+                float2 d = q - (cf + hs);
+                float r = length(d) * C;
+                float x = (r - (0.005 + speed * age)) / lamE;
+                if (abs(x) > 3.0)
+                {
+                    continue;
+                }
+                float fade = 1.0 - age / life;
+                float env = exp(-x * x * lerp(1.2, 0.35, crests)) * fade * fade;
+                float sl = lerp(-x * 1.6, cos(6.2832 * x), crests) * env;
+                tilt += d / max(length(d), 1e-4) * sl;
+            }
+        }
+    }
+    return tilt * (slope * amp);
+}   // t29 / t30: the ray pass (water_reflect.hlsli); t20-t26: the shared draw helper
 
 struct O2In
 {
@@ -63,18 +121,38 @@ OceanOut main(O2In i)
     // ---- the v2 surface
     Ocean2Params p = Ocean2GameParams();
     float3 viewPos = WWorldToView(wp);
+    float3 dWx = ddx(wp);   // screen derivatives outside the branches (undefined in divergent flow)
+    float3 dWy = ddy(wp);
     Ocean2Surface srf = Ocean2ReadSurface(g_o2Normals, g_samplerAnisoWrap, p, i.uvz.xy, length(viewPos.xz), V);
+    float rain = g_o2E.w;
+    // where on its wave this point is: 0 trough .. 1 crest (the sea's crest amplitude from the plugin)
+    float crestN = saturate(i.rest.w / max(g_o2E.z, 0.05) * 0.5 + 0.5);
 
-    // contact foam: the water meeting anything solid in Fox's depth (legs, hulls), broken up by the finest cascade
+    // rain (weather): drop rings on the surface and a duller, rougher sea
+    if (rain > 0.001)
+    {
+        float px = max(length(dWx.xz), length(dWy.xz));
+        float2 t = Ocean2RainRings(wp.xz, s.time, g_o2F.w, px, 0.35);
+        srf.normal = normalize(srf.normal + float3(-t.x, 0.0, -t.y));
+        srf.roughness += 0.2 * rain;
+    }
+
+    // contact foam: the water meeting anything solid in Fox's depth (legs, hulls). It is the waves' own foam (human
+    // 2026-10-26: "foam generated on the legs should be the same foam created by the waves"): added into the same foam signal
+    // before the same transfer (smoothstep x 0.75), textured by the finest cascade's foam and slopes, and thrown higher when a
+    // crest reaches the leg.
     float shoreDepth = max(sceneZ - viewZ, 0.0);
     if (g_o2Foam.w > 0.0 && sceneZ < 1e5)
     {
         float band = saturate(1.0 - shoreDepth / max(g_o2Water.w, 0.05));
         uint fc = max(p.numCascades, 1u) - 1u;
-        float2 fine = g_o2Normals.SampleLevel(g_samplerLinearWrap, float3(i.uvz.xy * p.scales[fc].xy * 2.7, float(fc)), 0).xy;
-        float contact = saturate(band * band * (0.55 + 0.9 * saturate(0.45 + length(fine) * 2.0)) * g_o2Foam.w);
-        srf.foamFactor = max(srf.foamFactor, contact);
+        float4 fine = g_o2Normals.SampleLevel(g_samplerLinearWrap, float3(i.uvz.xy * p.scales[fc].xy * 2.7, float(fc)), 0);
+        float pattern = saturate(0.35 + length(fine.xy) * 2.0 + fine.w);
+        float add = band * band * (0.7 + 0.6 * pattern) * (0.6 + 0.8 * crestN) * g_o2Foam.w * 2.5;
+        float before = srf.foamFactor;
+        srf.foamFactor = smoothstep(0.0, 1.0, (srf.foamRaw + add) * 0.75) * max(srf.foamFade, band);
         srf.albedo = lerp(p.waterColor, p.foamColor, srf.foamFactor);
+        srf.roughness += (1.0 - srf.fresnel) * (srf.foamFactor - before);
     }
 
     // ---- sun shadow on the real (displaced) surface. The previous sea looked it up at the wave's rest position (sea level)
@@ -152,7 +230,45 @@ OceanOut main(O2In i)
     F = saturate(F * g_o2C.x) * (1.0 - srf.foamFactor);
     float3 reflection = rc.rgb * F;
 
+    // ---- sun glint (human 2026-10-26): the sun's own mirror path (a sharp GGX lobe; the port's 0.65 roughness only gives a dull
+    // sheen) and the sparkle of the facets that catch it near the camera (our previous sea's glints + star, water_ocean.hlsli)
+    float glintK = g_o2E.x;
+    if (glintK > 0.0 && dayNight > 0.0)
+    {
+        float extra = max(srf.roughness - 0.4, 0.0);   // filtering (far field), foam, rain
+        float a2 = clamp(0.002 + extra * 0.08, 0.0006, 0.3);
+        specular += WSunSpecular(N, V, L, a2, 0.02, sunSpec) * glintK * shadow * shadow * dayNight;
+        float glitterFade = saturate(1.0 - viewZ / 400.0) * (1.0 - srf.foamFactor);
+        if (glitterFade > 0.0)
+        {
+            float slopeVar = 0.004 + extra * 0.05;
+            float Fg = WFresnelSchlick(saturate(dot(normalize(V + L), V)), 0.02);
+            float glint = SunGlint(wp, N, V, L, slopeVar, s.time);
+            float star = 0.0;
+            [unroll]
+            for (int k = 1; k <= 4; ++k)
+            {
+                float pxo = k * k * 1.5;
+                float fall = exp(-float(k) * 0.9);
+                star += (SunGlint(wp + dWx * pxo, N, V, L, slopeVar, s.time) + SunGlint(wp - dWx * pxo, N, V, L, slopeVar, s.time) +
+                         SunGlint(wp + dWy * pxo, N, V, L, slopeVar, s.time) + SunGlint(wp - dWy * pxo, N, V, L, slopeVar, s.time)) * fall;
+            }
+            specular += sunSpec * Fg * (glint * 40.0 + star * 6.0) * glintK * glitterFade * smoothstep(0.7, 1.0, shadow) * dayNight;
+        }
+    }
+
     float3 col = (diffuse + ambient) * srf.albedo * (1.0 - F) + specular + reflection;
+
+    // ---- translucency (human 2026-10-26, as in Sea of Thieves): sunlight through the thin top of each wave, strongest looking
+    // toward the sun and on the faces seen edge-on, in the colour of sunlit water
+    if (g_o2E.y > 0.0)
+    {
+        float toward = pow(saturate(dot(normalize(-V.xz + 1e-5), normalize(L.xz + 1e-5))), 3.0) * saturate(L.y * 3.0 + 0.15);
+        float facing = pow(1.0 - nv, 2.0);
+        float crest = smoothstep(0.55, 1.0, crestN);   // only the top of each wave is thin enough
+        float3 transl = sunLight * g_o2F.rgb * g_o2E.y * crest * (0.05 + toward) * (0.35 + facing) * shadow * dayNight;
+        col += transl * (1.0 - F) * (1.0 - srf.foamFactor);
+    }
     col *= s.intensity;
 
     int dbg = (int)g_o2C.z;

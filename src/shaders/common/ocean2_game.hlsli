@@ -16,6 +16,8 @@ cbuffer cMgsvcsOcean2 : register(b11)
     float4 g_o2C;                             // x reflection strength, y sea level (0 = Fox's tile), z debug view, w 1 = on
     float4 g_o2D;                             // x tiling breakup (0 = off), y light from the sky (1 = the sun's strength follows the
                                               // game's sky brightness at Godot's sun : sky ratio; 0 = Fox's sun colour x pi)
+    float4 g_o2E;                             // x sun glint, y translucency, z crest amplitude (m, the sea's Hs / 2), w rain (0-1)
+    float4 g_o2F;                             // rgb translucency colour (linear), w rain drops per m^2 per second
 };
 
 Ocean2Params Ocean2GameParams()

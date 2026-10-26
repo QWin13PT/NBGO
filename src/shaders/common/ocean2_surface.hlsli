@@ -146,6 +146,8 @@ struct Ocean2Surface
     float foamFactor;
     float fresnel;
     float roughness;    // ROUGHNESS output (for the sky reflection)
+    float foamRaw;      // the summed foam maps before the transfer (callers add their own foam into the same signal)
+    float foamFade;     // the transfer's distance fade
 };
 
 // uvWorld: the UNdisplaced world xz (Godot's UV = VERTEX.xz before displacement); viewDist: length of the view-space
@@ -182,7 +184,9 @@ Ocean2Surface Ocean2ReadSurface(Texture2DArray normals, SamplerState smp, Ocean2
         }
     }
     Ocean2Surface o;
-    o.foamFactor = smoothstep(0.0, 1.0, gradient.z * 0.75) * (far ? exp(-viewDist * 0.002) : exp(-viewDist * 0.0075));
+    o.foamRaw = gradient.z;
+    o.foamFade = far ? exp(-viewDist * 0.002) : exp(-viewDist * 0.0075);
+    o.foamFactor = smoothstep(0.0, 1.0, gradient.z * 0.75) * o.foamFade;
     o.albedo = lerp(p.waterColor, p.foamColor, o.foamFactor);
     // blend toward the flat normal with distance (far mode: the mips already average the slopes)
     gradient *= far ? p.normalStrength : lerp(0.015, p.normalStrength, exp(-viewDist * 0.0175));

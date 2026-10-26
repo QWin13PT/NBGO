@@ -398,6 +398,11 @@ static MenuFloatSetting g_menuFloats[] = {
     { "water", "ocean2_contact_foam", &g_o2Contact, 1.0f },
     { "water", "ocean2_wave_size", &g_o2Size, 0.4f },
     { "water", "ocean2_tiling_breakup", &g_o2AntiTile, 1.0f },
+    { "water", "ocean2_sun_glint", &g_o2Glint, 1.0f },
+    { "water", "ocean2_translucency", &g_o2Transl, 0.35f },
+    { "water", "ocean2_translucency_r", &g_o2TranslCol[0], 0.25f },
+    { "water", "ocean2_translucency_g", &g_o2TranslCol[1], 0.7f },
+    { "water", "ocean2_translucency_b", &g_o2TranslCol[2], 0.6f },
     { "water", "choppiness", &g_waterChop, 0.0f },
     { "water", "wind_speed", &g_waterWind, 0.0f },
     { "water", "wind_dir", &g_waterWindDir, 0.0f },
@@ -522,6 +527,7 @@ static MenuIntSetting g_menuInts[] = {
     { "water", "ocean_model", &g_ocean2On, 1 },
     { "water", "ocean2_debug_view", &g_o2Debug, 0 },
     { "water", "ocean2_sun_from_sky", &g_o2SkyLight, 1 },
+    { "water", "ocean2_weather", &g_o2Weather, 1 },
     { "water", "hide_fox_splash", &g_waterHideFoxSplash, 0 },
     { "water", "reflection_occlusion", &g_waterReflOcclusion, 0 },
     { "water", "body_physical", &g_waterPhysBody, 0 },
@@ -2335,6 +2341,20 @@ static void menu_draw_ui(void)
                     ImGui::SliderFloat("Sky light on the water##o2", &g_o2Sky, 0.0f, 3.0f, "%.2f");
                     ImGui::SliderFloat("Reflections##o2", &g_o2Refl, 0.0f, 3.0f, "%.2f");
                     ImGui::SliderFloat("Foam at the legs##o2", &g_o2Contact, 0.0f, 2.0f, "%.2f");
+                    menu_help("The legs' foam is the waves' own: added into the same foam, the same look, thrown higher when a crest "
+                        "reaches a leg. From low down the crests in front of a leg can hide it, as in reality.");
+                    ImGui::SliderFloat("Sun glint##o2", &g_o2Glint, 0.0f, 4.0f, "%.2f");
+                    menu_help("The sun's mirror path on the sea and the sparkle of the facets that catch it near you.");
+                    ImGui::SliderFloat("Translucency##o2", &g_o2Transl, 0.0f, 4.0f, "%.2f");
+                    ImGui::ColorEdit3("Translucency colour##o2", g_o2TranslCol, ImGuiColorEditFlags_NoInputs);
+                    menu_help("Sunlight through the thin tops of the waves (as in Sea of Thieves): strongest looking toward the sun.");
+                    bool wx = g_o2Weather != 0;
+                    if (ImGui::Checkbox("Weather changes the sea##o2", &wx))
+                    {
+                        g_o2Weather = wx ? 1 : 0;
+                    }
+                    menu_help("Storms blow up to 1.6 x harder plus slow gusts: bigger, steeper waves and more whitecaps; rain rings and "
+                        "a duller, rougher sea in rain. Follows the game's rain (or the water's test weather in the developer tools).");
                     ImGui::Combo("View##o2", &g_o2Debug, "Final\0Normals\0Foam\0Height\0Sun shadow\0");
                 }
                 if (!g_ocean2On)
