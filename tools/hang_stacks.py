@@ -118,6 +118,30 @@ def parse(path: str) -> None:
                 return d[o + (a - b):o + min(s, a - b + n)]
         return b""
 
+    def scan(rsp: int, limit: int) -> list:
+        stk = read(rsp, 32768)
+        frames, seen = [], set()
+        for k in range(0, len(stk) - 7, 8):
+            m = mod(struct.unpack_from("<Q", stk, k)[0])
+            if m and m not in seen and not m.startswith("ntdll") and not m.startswith("KERNEL"):
+                seen.add(m)
+                frames.append(m + (" <<<" if "mgsvcs_core" in m else ""))
+        return frames[:limit]
+
+    # a crash dump (Windows Error Reporting, 2026-10-28): the faulting thread as it was at the exception, not as WER left it
+    if 6 in streams:
+        _, rva = streams[6]
+        tid = struct.unpack_from("<I", d, rva)[0]
+        code, _flags, _rec, addr = struct.unpack_from("<IIQQ", d, rva + 8)
+        ctxsz, ctxrva = struct.unpack_from("<II", d, rva + 160)
+        rip = struct.unpack_from("<Q", d, ctxrva + 0xF8)[0]
+        rsp = struct.unpack_from("<Q", d, ctxrva + 0x98)[0]
+        print("EXCEPTION 0x%08x at %s on thread %d" % (code, mod(addr) or hex(addr), tid))
+        print("  rip %s" % (mod(rip) or hex(rip)))
+        for f in scan(rsp, 40):
+            print("    " + f)
+        print()
+
     _, rva = streams[3]
     n = struct.unpack_from("<I", d, rva)[0]
     print("threads: %d" % n)

@@ -81,3 +81,6 @@ build/
 # RenderDoc script progress markers and false-colour frame maps (derived from game frames, keep local)
 *.progress
 analysis/frames/*.png
+
+# numpy outputs of the offline measurement tools (tools/eye_h0.py)
+*.npy

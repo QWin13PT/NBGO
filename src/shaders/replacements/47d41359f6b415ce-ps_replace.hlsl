@@ -9,6 +9,16 @@
 // MGSVCS_FILM = 1 (ADR-0047, the "80s movie print"): Fox's LUT kept as a colour grade only, the game's tone curve undone,
 // print timing, then the film LUT (5247-style negative -> Kodak 2383 print, baked by mgsvcs_film.h). Same maths as
 // tests/film_preview.py film_grade (offline reference).
+// MGSVCS_EYE = 1 (ADR-0070 amendment 5, only with the NBGO Lighting add-on, which draws the game's own lighting combine): the
+// eye adaptation factor, applied here instead of in our combine copy: the combine's tone curve undone on the image, the
+// factor, the curve again (t24, eye_curve_cs.hlsl). Factor 0 or 1, or no curve yet: the image as it is.
+// MGSVCS_HDR = 1 (ADR-0070 amendment 6, human 2026-10-28: "Adapt the filters for hdr too, so they can work simultaneously"):
+// the form the lighting add-on draws in place of its own HDR grade (hdr_shaders.hpp Grade) while this copy is bound. Its
+// scene is linear light (sRGB-encoded, above 1 where brighter than white). As its grade does: the game's tone curve (t8,
+// captured by the add-on) gives the image the game would have graded, the grade and our filter run on that as above, and
+// the light the curve took is given back as RenoDX's UpgradeToneMap does (MIT, RenoDX-LICENSE.txt in NBGO-Lighting): added
+// to the graded luminance, the graded colour scaled to it. The eye factor scales the scene light itself (no clipped
+// highlights in HDR). No dither (a float target).
 
 #ifndef MGSVCS_IMAGE_SLOT
 #define MGSVCS_IMAGE_SLOT 0
@@ -34,6 +44,12 @@
 #endif
 #ifndef MGSVCS_FILM
 #define MGSVCS_FILM 0
+#endif
+#ifndef MGSVCS_EYE
+#define MGSVCS_EYE 0
+#endif
+#ifndef MGSVCS_HDR
+#define MGSVCS_HDR 0
 #endif
 
 #define MGSVCS_TREG_I(n) t##n
@@ -190,6 +206,75 @@ float3 film_print(float3 c, float3 fox, float2 uv)
 }
 #endif
 
+#if MGSVCS_EYE
+StructuredBuffer<float4> g_eyeCurve : register(t24);   // [0] = TppTonemap (a, T, b) of this frame's combine, the eye factor
+
+float3 eye_srgb_decode(float3 v)
+{
+    v = saturate(v);
+    return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
+}
+
+float3 eye_srgb_encode(float3 x)
+{
+    x = saturate(x);
+    return x <= 0.0031308 ? x * 12.92 : 1.055 * pow(x, 1.0 / 2.4) - 0.055;
+}
+
+// The combine wrote TppTonemap(light) through an sRGB view of its 8-bit target: up to T the light itself, then
+// T + b - 1 / (a (x - T + b)), which approaches T + b. Undone (x = T - b + 1 / (a (T + b - y))), scaled, done again. The
+// 8-bit target clipped at 1 (light 4 with the usual curve), so a clipped highlight comes back as that light.
+float3 eye_apply(float3 image)
+{
+    float4 e = g_eyeCurve[0];
+    if (!(e.x > 0.0 && e.z > 0.0 && e.w > 0.0) || abs(e.w - 1.0) < 1e-4)
+    {
+        return image;
+    }
+    float top = e.y + e.z;
+    float3 y = min(eye_srgb_decode(image), top - 1e-3 * e.z);
+    float3 x = y <= e.y ? y : (e.y - e.z) + 1.0 / (e.x * (top - y));
+    x *= e.w;
+    float3 t = x <= e.y ? x : top - 1.0 / (e.x * (x - e.y + e.z));
+    return eye_srgb_encode(t);
+}
+#endif
+
+#if MGSVCS_HDR
+StructuredBuffer<float4> g_hdrCurve : register(t8);   // the add-on's capture of the combine's TppTonemap (a, T, b)
+static const float3 kHdrLuma709 = float3(0.2126, 0.7152, 0.0722);
+
+float3 hdr_srgb_decode(float3 c)
+{
+    c = max(c, 0.0);
+    return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+}
+
+float3 hdr_srgb_encode(float3 c)
+{
+    c = max(c, 0.0);
+    return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055;
+}
+
+float3 hdr_tonemap(float3 x)
+{
+    float4 k = g_hdrCurve[0];
+    if (!(k.x > 0.0 && k.z > 0.0))
+    {
+        return x;
+    }
+    return x <= k.y ? x : k.y + k.z - 1.0 / (k.x * (max(x, k.y) - k.y + k.z));
+}
+
+#if MGSVCS_EYE
+float hdr_eye_factor()
+{
+    float k = g_eyeCurve[0].w;
+    return k > 0.0 ? k : 1.0;
+}
+#endif
+#endif
+
 // Interleaved gradient noise (Jimenez 2014): cheap, evenly spread per pixel.
 float ign(float2 p)
 {
@@ -205,7 +290,19 @@ float4 main(float4 position : SV_Position) : SV_Target
     int2 px = clamp(int2(position.xy), int2(0, 0), int2(size) - 1);
 
     // Image is gamma-2 encoded; square to get (approximately) linear.
+#if MGSVCS_HDR
+    float3 light = min(hdr_srgb_decode(inImage.Load(int3(px, 0)).rgb), 65504.0);
+#if MGSVCS_EYE
+    light *= hdr_eye_factor();
+#endif
+    float3 toned = saturate(hdr_tonemap(light));
+    float3 c0 = hdr_srgb_encode(toned);   // the image the game would have graded
+#else
     float3 c0 = inImage.Load(int3(px, 0)).rgb;
+#if MGSVCS_EYE
+    c0 = eye_apply(c0);
+#endif
+#endif
     c0 *= c0;
 
     // Bloom: bilinear, offset by 2 full-res pixels (Fox: pixelSize * 4 * 0.5), capped at 0.5.
@@ -232,6 +329,15 @@ float4 main(float4 position : SV_Position) : SV_Target
 
     // Fox writes alpha = luma; later passes may read it. Keep it before dither.
     float lum = dot(rgb, kLumaWeights);
+
+#if MGSVCS_HDR
+    // the light the curve took, given back on top of the grade (the add-on's HDR grade does the same)
+    float3 graded = hdr_srgb_decode(rgb);
+    float taken = max(dot(light, kHdrLuma709) - dot(toned, kHdrLuma709), 0.0);
+    float gradedLum = dot(graded, kHdrLuma709);
+    float scale = gradedLum > 0.0 ? (gradedLum + taken) / gradedLum : 0.0;
+    return float4(hdr_srgb_encode(graded * scale), lum);
+#endif
 
 #if MGSVCS_GRADE_DITHER
     // Triangular noise of ±1 step of 8-bit (1/255) so LUT gradients do not band.

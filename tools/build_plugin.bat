@@ -48,7 +48,13 @@ if errorlevel 1 (
   popd
   exit /b 1
 )
-cl /nologo /LD /O2 /W3 /WX /EHsc /MD %DLAA_FLAGS% /I"%IMGUI%" "%SRC%" imgui.obj imgui_draw.obj imgui_tables.obj imgui_widgets.obj imgui_impl_win32.obj mgsvcs_imgui_dx11.obj /Fe:"mgsvcs_core.asi" /link /DLL d3d11.lib /MAP:"%ROOT%\build\mgsvcs_core.map"
+REM ADR-0069: the vendored Phantom FX ray-tracing core (C++20, its own build) is linked in; it stays idle unless [rt_world] rt4 = 1.
+call "%ROOT%\tools\build_pfx_core.bat"
+if errorlevel 1 (
+  popd
+  exit /b 1
+)
+cl /nologo /LD /O2 /W3 /WX /EHsc /MD %DLAA_FLAGS% /I"%IMGUI%" "%SRC%" imgui.obj imgui_draw.obj imgui_tables.obj imgui_widgets.obj imgui_impl_win32.obj mgsvcs_imgui_dx11.obj "%ROOT%\build\pfx\pfx_core.lib" "%ROOT%\build\nrd_src\_Bin\NRD.lib" "%ROOT%\build\nrd_build\_deps\shadermake-build\ShaderMakeBlob.lib" /Fe:"mgsvcs_core.asi" /link /DLL d3d11.lib d3d12.lib dxgi.lib windowscodecs.lib ole32.lib /MAP:"%ROOT%\build\mgsvcs_core.map"
 set ERR=%ERRORLEVEL%
 del /q mgsvcs_core.obj mgsvcs_core.lib mgsvcs_core.exp imgui*.obj mgsvcs_imgui_dx11.obj 2>nul
 popd
@@ -61,6 +67,8 @@ copy /Y "%ROOT%\src\shaders\replacements\5d24a5d512d7ed88-ps_replace.hlsl" "%ROO
 copy /Y "%ROOT%\src\shaders\replacements\4ec0a8a72d2b4f2c-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\replacements\c852433179703ced-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\bloom_separable_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\rt4_overlay.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\rt4_gi_add_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\photo_focus.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\photo_filter.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\photo_dof.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
@@ -75,6 +83,8 @@ copy /Y "%ROOT%\src\shaders\common\grass_place.hlsli" "%ROOT%\dist\mgsvcs_shader
 copy /Y "%ROOT%\src\shaders\custom\ground_relief_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\ground_terrain_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\wall_relief_march.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\terrain_blend_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\terrain_material.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\replacements\47d41359f6b415ce-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\replacements\b94d5406d4afc98b-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 REM S2: the rain combine wrappers (the plugin inlines the normal copy above into them before compiling)
@@ -90,6 +100,7 @@ copy /Y "%ROOT%\src\shaders\common\SMAA.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nu
 copy /Y "%ROOT%\src\shaders\custom\contact_shadows_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\sun_light_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\sun_shadow_soft.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\common\pfx_pcss.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\sun_brdf.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\sun_shafts_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\local_light_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
@@ -98,6 +109,12 @@ copy /Y "%ROOT%\src\shaders\custom\sky_vis_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\
 copy /Y "%ROOT%\src\shaders\custom\voxel_occ_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\voxel_debug_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\voxel_carve_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+REM ADR-0064 probe GI light (mgsvcs_probe_light.h): blocks, update, apply (compiled in game when the light is on)
+copy /Y "%ROOT%\src\shaders\common\probe_gi.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\probe_blocks_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\probe_update_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\probe_apply_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\probe_apply_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\sky_light_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\voxel_nf_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\voxel_nf_blur_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
@@ -121,6 +138,8 @@ copy /Y "%ROOT%\src\shaders\custom\rt_so_gs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" 
 copy /Y "%ROOT%\src\shaders\custom\rt_rad_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 REM RT stage R1 (ray-traced reflections): the resolve (compiled in game) and the include rt_vis_cs.hlsl shares with the offline test
 copy /Y "%ROOT%\src\shaders\custom\rt_refl_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+REM terrain heightfield for the rays (2026-10-21, mgsvcs_rt_terrain.h): the bake (compiled in game)
+copy /Y "%ROOT%\src\shaders\custom\rt_terrain_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 REM ADR-0056 T1 terrain sun visibility (mgsvcs_sunvis.h): heights + shadow tops (compiled in game)
 copy /Y "%ROOT%\src\shaders\custom\sunvis_terrain_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\rt_refl.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
@@ -147,12 +166,22 @@ dxc -nologo -T cs_6_5 -E main -O3 "%ROOT%\src\shaders\custom\rt_lift_cs.hlsl" -F
 if errorlevel 1 echo dxc failed: rt_lift_cs.cso not built (the relief lift reports it missing)
 dxc -nologo -T cs_6_5 -E main -O3 "%ROOT%\src\shaders\custom\rt_denoise_cs.hlsl" -Fo "%ROOT%\dist\mgsvcs_shaders\rt_denoise_cs.cso" >nul
 if errorlevel 1 echo dxc failed: rt_denoise_cs.cso not built (the ray results stay raw)
+dxc -nologo -T cs_6_5 -E main -O3 "%ROOT%\src\shaders\custom\rt_sunhist_cs.hlsl" -Fo "%ROOT%\dist\mgsvcs_shaders\rt_sunhist_cs.cso" >nul
+if errorlevel 1 echo dxc failed: rt_sunhist_cs.cso not built (the far sun shadows stay per frame)
+dxc -nologo -T cs_6_5 -E main -O3 "%ROOT%\src\shaders\custom\rt_s1_cs.hlsl" -Fo "%ROOT%\dist\mgsvcs_shaders\rt_s1_cs.cso" >nul
+if errorlevel 1 echo dxc failed: rt_s1_cs.cso not built (ADR-0056 S1: the far shadows stay the per-pixel rays)
 dxc -nologo -T cs_6_5 -E main -O3 "%ROOT%\src\shaders\custom\rt_world_cs.hlsl" -Fo "%ROOT%\dist\mgsvcs_shaders\rt_world_cs.cso" >nul
 if errorlevel 1 echo dxc failed: rt_world_cs.cso not built (rays see this frame's triangles only)
 REM RTGI v2 (ADR-0042 RT stage, mgsvcs_rtgi2.h): one .cso per pass of rtgi_v2_cs.hlsl (includes rtgi_cache.hlsli, rtgi_probe.hlsli)
 for %%e in (RtgiClear RtgiCacheWrite RtgiCacheResolve RtgiProbePlace RtgiProbeCover RtgiProbeTrace RtgiProbeFilter RtgiNear RtgiNearFilter RtgiInterp RtgiRelight) do (
     dxc -nologo -T cs_6_5 -E %%e -O3 "%ROOT%\src\shaders\custom\rtgi_v2_cs.hlsl" -Fo "%ROOT%\dist\mgsvcs_shaders\rtgi2_%%e.cso" >nul
     if errorlevel 1 echo dxc failed: rtgi2_%%e.cso not built (RTGI v2 unavailable: v1 runs)
+)
+REM RTGI v3 in game (ADR-0058 V3-2, mgsvcs_rtgi3.h): one .cso per round-3 pass of rtgi3_cs.hlsl (includes rtgi3_volume.hlsli from
+REM src\shaders\common, rtgi3_surface.hlsli, rtgi_probe.hlsli, rtgi3_sprobe.hlsli)
+for %%e in (Rtgi3Clear Rtgi3SurfWrite Rtgi3SurfResolve Rtgi3ProbeTrace Rtgi3ProbeBlend Rtgi3PTouch Rtgi3PNorm Rtgi3PTrace Rtgi3PFilter Rtgi3PBlend Rtgi3ContactW Rtgi3NearFilter Rtgi3Resolve3) do (
+    dxc -nologo -T cs_6_5 -E %%e -O3 -I "%ROOT%\src\shaders\common" -I "%ROOT%\src\shaders\custom" "%ROOT%\src\shaders\custom\rtgi3_cs.hlsl" -Fo "%ROOT%\dist\mgsvcs_shaders\rtgi3_%%e.cso" >nul
+    if errorlevel 1 echo dxc failed: rtgi3_%%e.cso not built (RTGI v3 unavailable: v2 runs)
 )
 copy /Y "%ROOT%\src\shaders\custom\voxel_rad_inject_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\voxel_gi_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
@@ -168,10 +197,19 @@ copy /Y "%ROOT%\src\shaders\custom\bend_sss_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders
 copy /Y "%ROOT%\src\shaders\common\bend_sss_gpu.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\ssilvb_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\ssilvb_blur_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+REM ADR-0066 screen-space GI v2 (mgsvcs_ssgi2.h): gather, history, filter (compiled in game when it is on)
+copy /Y "%ROOT%\src\shaders\custom\ssgi2_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\eye_meter_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\eye_curve_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\vgi2_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\water_common.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\water_shadow.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 REM ADR-0056: the one sun-visibility lookup every consumer includes (sun_light_ps.hlsl, river3_surface_ps.hlsl)
 copy /Y "%ROOT%\src\shaders\common\sunvis.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
+REM diagnostics build 2026-10-22: the photo-mode flicker meter (mgsvcs_diag.h)
+copy /Y "%ROOT%\src\shaders\custom\diag_flicker_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+REM ADR-0056 S1: the cached far sun map's lookup (sun_light_ps.hlsl)
+copy /Y "%ROOT%\src\shaders\common\sunvis_s1.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\water_reflect.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\water_ocean.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\common\water_river.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
@@ -242,6 +280,16 @@ copy /Y "%ROOT%\src\shaders\common\water_caustics.hlsli" "%ROOT%\dist\mgsvcs_sha
 if exist "%ROOT%\third_party\dlss-runtime\nvngx_dlss.dll" (
   if not exist "%ROOT%\dist\mgsvcs_dlss" mkdir "%ROOT%\dist\mgsvcs_dlss"
   copy /Y "%ROOT%\third_party\dlss-runtime\nvngx_dlss.dll" "%ROOT%\dist\mgsvcs_dlss\" >nul
+)
+REM ADR-0069 am. 16 step 2: Phantom FX's upscaler's data folder: the DLSS model DLL and AMD's signed FSR DLLs (FidelityFX SDK
+REM v2.3.0, third_party\fidelityfx-sdk) with their licence. Their code also writes its PhantomFX.ini there.
+if not exist "%ROOT%\dist\mgsvcs_pfx" mkdir "%ROOT%\dist\mgsvcs_pfx"
+if exist "%ROOT%\third_party\dlss-runtime\nvngx_dlss.dll" copy /Y "%ROOT%\third_party\dlss-runtime\nvngx_dlss.dll" "%ROOT%\dist\mgsvcs_pfx\" >nul
+if exist "%ROOT%\third_party\fidelityfx-sdk\bin\amd_fidelityfx_loader_dx12.dll" (
+  copy /Y "%ROOT%\third_party\fidelityfx-sdk\bin\amd_fidelityfx_loader_dx12.dll" "%ROOT%\dist\mgsvcs_pfx\" >nul
+  copy /Y "%ROOT%\third_party\fidelityfx-sdk\bin\amd_fidelityfx_upscaler_dx12.dll" "%ROOT%\dist\mgsvcs_pfx\" >nul
+  copy /Y "%ROOT%\third_party\fidelityfx-sdk\bin\amd_fidelityfx_framegeneration_dx12.dll" "%ROOT%\dist\mgsvcs_pfx\" >nul
+  copy /Y "%ROOT%\third_party\fidelityfx-sdk\license.md" "%ROOT%\dist\mgsvcs_pfx\AMD-FidelityFX-license.md" >nul
 )
 echo Built %OUTDIR%\mgsvcs_core.asi
 endlocal

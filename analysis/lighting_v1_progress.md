@@ -503,6 +503,31 @@ tools > LIGHTING V1 (the former NOW TESTING block) as ticked; code defaults = `s
 checked key by key for ~50 keys; the physical cloud level moved to ARCHIVED (off). ADR-0044 amendment 2026-10-21 lists the
 contents, the player-menu side (ENHANCED; GI RAY TRACED opt-in) and what stays open.
 
+## After the freeze: the dawn colour seam (2026-10-21, `[lighting] cloud_horizon_haze = 0.08`, NOW TESTING)
+
+The 06:54 pair (20261021113037 game / 113039 ours, clear): the far ridge is the same in both (205 187 179 / 199 179 169); our
+clear sky is as white as the game's (251-253 vs 242-251); the seam is our clouds: lit orange by the low sun (208 142 104 high,
+214 164 137 just above the ridge) and as crisp 1-3 deg up (30-50 km away) as overhead. The march carries only the model's
+thin air since our own fog (which hazed them, CloudAirHazeT) was archived on 2026-10-19; the game's fog volume over them was
+far too thick (dropped earlier the same day). Fix in sky_dome_ps: plane-parallel haze below the base, transmittance
+Th = exp(-tau / sin(elevation)), tau = 0.08 in clear (~40 km visibility up to 1.6 km) x the weather's haze (cloudy x2, rain x3);
+in-scatter = the game's own sky in that direction (FoxOwnSky: its table of this weather at t9, no hold, its tint), so low
+clouds fade into the game's horizon (white at dawn, grey under its overcast; never our clear sky under a deck) and high ones
+keep their colour: c = sky x T + cloud x Th + gameSky x (1 - Th)(1 - T). Th at 2 / 5 / 10 / 15 deg: 0.10 / 0.40 / 0.63 / 0.73.
+Offline preview on the pair (display-space approximation, `dawn_haze_preview.png` in the session scratchpad): the clouds over
+the ridge dissolve into the white haze. sky_dome_ps fxc 0.29 s; plugin builds; cb 112 bytes (g_skyP7). Deployed (asi md5 f4c99f7b), NEEDS TEST.
+
+## After the freeze: off-screen casters and reflections (2026-10-21, NOW TESTING `rt_terrain_shadows`, `rt_terrain_refl`)
+
+Shadows: `analysis/rt_sun_r2.md` "R2 part 2". Reflections (`rt_vis_cs` R1): before, a reflection ray that hit a surface no
+pixel shows and the light memory does not hold, or that left the ray scene, gave no answer (the game's sky / cubemap stayed).
+Now: such hits are lit as RTGI v2 lights its unseen cells (albedo 0.3 x (sun or moon through one shadow ray against the ray scene
+and the terrain + the sky light from the resolve's SH)), and rays leaving the ray scene march the terrain heightfield (light memory
+first, else the same light). Offline, every surface pixel a mirror (harness `MGSVCS_IG_REFL`): answered 34.9 / 33.4 / 45.9 / 37.6 %
+before, 55.7 / 42.6 / 66.5 / 53.6 % with unseen surfaces lit, + 0.0-0.1 points from the terrain (the offline grids hold only the
+terrain on screen; in game the bake holds 8 km around, the hills behind the camera). The rest are rays into the sky. Not checked
+offline: the light's level against the truth (no reflection truth). Deployed (asi md5 d0a340d1), NEEDS TEST.
+
 ## Pending human tests (one session)
 
 1. Rain, Africa noon: S2 on, then the fog box on / off (grey vs blue), then Bounce light on / off (is it too light?).

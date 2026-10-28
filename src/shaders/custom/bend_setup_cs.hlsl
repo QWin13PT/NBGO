@@ -6,7 +6,9 @@
 //
 // Inputs (bound by the plugin from Fox's sun draw):
 //   b2 cPSScene: rows 4..7 = m_projection (row-major, VERIFIED decode in FINDINGS)
-//   b3 cPSLight: [0].xyz = direction toward the sun in Fox's view space (VERIFIED: H = normalize(V + L))
+//   b3 cPSLight: [0].xyz = direction toward the sun in Fox's view space (VERIFIED: H = normalize(V + L));
+//                with BEND_POINT_LIGHT (ADR-0061 X2, a lamp's draw): [3].xyz = the lamp's position in view space
+//                (local_light_ps.hlsl), projected as a point (w = 1), so the shadows converge on the lamp
 //   b13 ours:    x,y = viewport size; g_axis.xyz = per-axis sign fix for the light direction (1,1,1 = none)
 // Outputs:
 //   u0 raw args buffer: 8 x (groupsX, groupsY, groupsZ); unused entries are (0,0,0)
@@ -37,8 +39,12 @@ void main()
     int i;
     int2 vp = int2(g_setup.xy);
 
-    // {light} = float4(direction, 0) projected like a vertex position (no W divide).
+    // {light} = float4(direction, 0) projected like a vertex position (no W divide); a lamp: its position, w = 1
+#ifdef BEND_POINT_LIGHT
+    float4 l4 = float4(g_light[3].xyz, 1.0);
+#else
     float4 l4 = float4(g_light[0].xyz * g_axis.xyz, 0.0);
+#endif
     float4 lp = float4(dot(g_scene[4], l4), dot(g_scene[5], l4), dot(g_scene[6], l4), dot(g_scene[7], l4));
 
     float xy_light_w = lp.w;

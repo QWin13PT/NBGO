@@ -360,7 +360,7 @@ static ID3D11PixelShader* film_compile_ps(ID3D11Device* device)
     D3D_SHADER_MACRO macros[] = {
         { "MGSVCS_IMAGE_SLOT", slot[0] }, { "MGSVCS_BLOOM_SLOT", slot[1] }, { "MGSVCS_LUT_SLOT", slot[2] },
         { "MGSVCS_SAMPLER_SLOT", slot[3] }, { "MGSVCS_GRADE_DITHER", g_gradeDither ? "1" : "0" }, { "MGSVCS_FILM", "1" },
-        { NULL, NULL } };
+        { "MGSVCS_EYE", g_companion ? "1" : "0" }, { NULL, NULL } };   // ADR-0070 am. 5: the eye step with the lighting add-on
     ID3DBlob* blob = NULL;
     ID3DBlob* err = NULL;
     ID3D11PixelShader* ps = NULL;

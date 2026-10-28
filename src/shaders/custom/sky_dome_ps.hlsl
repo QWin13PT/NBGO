@@ -52,6 +52,8 @@ cbuffer cMgsvcsSkyDome : register(b13)
                             // t9 Fox's own table of this weather, t10 the clouds' ambient), y 1 = the game's own sky at night
                             // ([lighting] sky_night_game), z the largest lift, w Fox's day factor (0 night, 1 a quarter hour
                             // inside its day)
+    float4 g_skyP7;         // x the haze's optical depth straight up to the clouds' base ([lighting] cloud_horizon_haze x the
+                            // weather's haze; 0 = off), y 1 = t9 holds Fox's own table, zw unused
 };
 
 SamplerState inMoonSampler : register(s0);
@@ -129,6 +131,17 @@ float Lum(float3 c)
 // unchanged.
 // v, muV: the view direction as FoxScatter takes it; clearC: our sky behind the clouds (no moon), tintO: our tint; cloudK: the
 // clouds' light factor this frame (x sunUp); nightO: our night glow.
+// The game's own sky in this direction before its tint (its table of this weather at t9, its constants, overcast flattening,
+// sun and night glow; no clear-weather hold, no moon): what the game would draw there, with its fog column still to come.
+float3 FoxOwnSky(float3 v, float muV)
+{
+    float3 r, m, gl;
+    FoxScatterT(g_foxTab, false, v, muV, r, m, gl);
+    const float3 sV = r * (1.0 - g_obj[10].x) + g_obj[10].x * gl + m;
+    const float e = g_scene[23].z;
+    return max(sV, 0.0) * min(g_mat[3].w * e, 1000.0) + e * (g_mat[7].x * float3(0.003284, 0.004110, 0.006240));
+}
+
 // At night the clouds' ambient [3], [4] is invalid (it is measured against the model sky, black then: in game 2026-10-21 the lift
 // stayed x1 after dark), so the clouds' own light counts 0 there and their mean transmittance comes from [2].w (the open sky's
 // share by opacity alone).
@@ -143,13 +156,7 @@ float CloudGameLift(float3 v, float muV, float3 clearC, float3 tintO, float3 clo
         return 1.0;
     }
     const bool ownOk = a3.w > 0.5 && a4.w > 0.5 && a4.y > 0.0;
-    float3 r, m, gl;
-    FoxScatterT(g_foxTab, false, v, muV, r, m, gl);
-    const float3 sV = r * (1.0 - g_obj[10].x) + g_obj[10].x * gl + m;
-    const float e = g_scene[23].z;
-    const float3 tintV = float3(g_mat[0].w, g_mat[4].w, g_mat[6].w);
-    const float3 game = (max(sV, 0.0) * min(g_mat[3].w * e, 1000.0) + e * (g_mat[7].x * float3(0.003284, 0.004110, 0.006240))) *
-        tintV;
+    const float3 game = FoxOwnSky(v, muV) * float3(g_mat[0].w, g_mat[4].w, g_mat[6].w);
     const float tbar = a4.w > 0.5 ? saturate(a4.x) : saturate(a2.w);
     const float clearL = Lum(max(clearC, 0.0) * tintO) * tbar;
     const float3 cloudMean = (ownOk ? max(a3.rgb, 0.0) * a4.y * cloudK : 0.0) + nightO * 0.5 * (1.0 - tbar);
@@ -285,8 +292,30 @@ float4 main(float4 pos : SV_Position, float3 v1 : SKY_S1, float4 v2 : SKY_S2, fl
         float3 cloudK = g_skyP.z > 1.5 ? (g_skyP.w * g_scene[23].z).xxx : kk * sunI * g_skyP.w;
         float3 cloudL = max(cld.rgb, 0.0) * cloudK * sunUp + night * (1.0 - T) * 0.5;
         cloudL *= CloudGameLift(v, muV, clearNoMoon, tintO, cloudK * sunUp, night);
-        c = c * T + cloudL;
-        cloudA = 1.0 - T;
+        // Lighting v1 (2026-10-21, [lighting] cloud_horizon_haze): the haze between us and the clouds. Human (dawn, 06:54 pair,
+        // screenshots 20261021113037 game / 113039 ours): the far ridge sat in the game's near-white haze in its frame but
+        // under peach clouds in ours; our clear sky there was as white as the game's (251-253 vs 242-251), the clouds were not
+        // (214 / 164 / 137 just above the ridge): a deck 1-3 deg up is 30-50 km away and was as crisp as overhead. The cloud
+        // march carries only the model's thin air (our own fog that hazed them was archived 2026-10-19). Plane-parallel haze
+        // below the base: transmittance exp(-tau / sin(elevation)) (tau 0.08 ~ 40 km visibility up to 1.6 km; x the
+        // weather's haze), in-scatter = the game's own sky in that direction (its white dawn horizon, its grey overcast, its
+        // night sky: what the game's fog on the far land matches), so low clouds fade into the game's horizon, high ones keep
+        // their colour. Offline on the 06:54 pair: the clouds over the ridge dissolve into the white haze.
+        float Th = 1.0;
+        if (g_skyP7.x > 0.0 && g_skyP7.y > 0.5)
+        {
+            Th = exp(-g_skyP7.x / max(normalize(v1).y, 0.03));
+        }
+        if (Th < 0.999)
+        {
+            const float3 hazeC = FoxOwnSky(v, muV) / max(holdA.yzw, 1e-4);   // in our pre-tint units (c gets x tintO below)
+            c = c * T + cloudL * Th + hazeC * ((1.0 - Th) * (1.0 - T));
+        }
+        else
+        {
+            c = c * T + cloudL;
+        }
+        cloudA = (1.0 - T) * Th;
     }
     c *= tintO;
     // S7 (Lighting v1, one air): the land's haze carried on to the end of the air (atmo_fog_cs u1) in place of the game's fog

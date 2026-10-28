@@ -242,6 +242,38 @@ static float g_waterRainLevel = 0.0f;      // 0..1, eases in over ~15 s, out ove
 static double g_waterRainSeen = -100.0;
 static double g_waterWeatherT = -1.0;
 static ID3D11PixelShader* g_waterRainPs[2] = { NULL, NULL };
+// ADR-0070 (2026-10-28): with Phantom FX the game draws its lighting combine with the volumetric-fog family (DR_VolFog_TppTonemap,
+// _MD, DR_TonemapRainFilter, _NoIR) instead of b94d5406 / the rain pair, so the river never saw a combine ("combine frames 0,
+// main depth 0x0", human: "water is not working"). Same inputs (t8 albedo, t9 light, t11 depth, t12 fog, t13 occlusion):
+// [0] [1] count as the combine, [2] [3] as the rain combine.
+static const uint64_t kWaterVolFogPsHash[4] = { 0x37946ec93f3def8full, 0xe0eed987b80fd0b5ull, 0x16e4e3e2a7a9c95aull,
+    0x33ffeb716dc7ecd5ull };
+static ID3D11PixelShader* g_waterVolFogPs[4] = { NULL, NULL, NULL, NULL };
+// ADR-0063 am. 3 (2026-10-28): with the lighting add-on's HDR the game creates each of these twice (two objects, the same
+// bytecode) and may bind either; keeping only the last one missed every combine draw (no eye adaptation, "combine frames 0").
+// The earlier objects of each kind, kept here; water_is_volfog checks all of them.
+static ID3D11PixelShader* g_waterVolFogMore[4][3] = {};
+
+static int water_volfog_hash(uint64_t h)
+{
+    return h == kWaterVolFogPsHash[0] || h == kWaterVolFogPsHash[1] || h == kWaterVolFogPsHash[2] || h == kWaterVolFogPsHash[3];
+}
+
+static int water_is_volfog(ID3D11PixelShader* ps, int first, int count)
+{
+    if (ps == NULL)
+    {
+        return 0;
+    }
+    for (int k = first; k < first + count; ++k)
+    {
+        if (ps == g_waterVolFogPs[k] || ps == g_waterVolFogMore[k][0] || ps == g_waterVolFogMore[k][1] || ps == g_waterVolFogMore[k][2])
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
 static float g_waterRainRipples = 1.0f;    // rain drops on water (interaction field impulses)
 static float g_waterCausticUnder = 0.5f;     // refracted sun on what is under water (1.0 until 2026-10-18: too strong once our river
                                               // look shows the bed clearly; human "caustics underwater are too strong")
@@ -360,6 +392,7 @@ static int g_waterReady = 0;
 static const int kWaterSlots = 6;
 static ID3D11PixelShader* g_waterFoxPs[6] = { NULL, NULL, NULL, NULL, NULL, NULL };   // Fox originals
 static ID3D11PixelShader* g_waterFoxPs2[6] = { NULL, NULL, NULL, NULL, NULL, NULL };  // Fox's other build of the same shader (see above)
+static ID3D11PixelShader* g_waterFoxPs3[6] = { NULL, NULL, NULL, NULL, NULL, NULL };  // ADR-0070: another permutation (with Phantom FX)
 // code hash per slot, learned when the known build is created
 static uint64_t g_waterSlotCode[6] = { 0, 0, 0, 0, 0, 0 };
 // and fixed ones from the captures (the known build is not always created: in every session of 2026-10-17/18 only Fox's other
@@ -1132,7 +1165,7 @@ static int water_fox_ps_slot(const void* ps)
     }
     for (int k = 0; k < kWaterSlots; ++k)
     {
-        if (ps == g_waterFoxPs[k] || ps == g_waterFoxPs2[k])
+        if (ps == g_waterFoxPs[k] || ps == g_waterFoxPs2[k] || ps == g_waterFoxPs3[k])
         {
             return k;
         }
@@ -1217,6 +1250,34 @@ static void water_on_create_ps(const void* bytecode, SIZE_T length, ID3D11PixelS
         log_core("mgsvcs_core: water captured Fox rain combine (weather)");
         return;
     }
+    for (int k = 0; k < 4; ++k)
+    {
+        if (h != kWaterVolFogPsHash[k])
+        {
+            continue;
+        }
+        AcquireSRWLockExclusive(&g_waterLock);
+        if (g_waterVolFogPs[k] != ps && !water_is_volfog(ps, k, 1))
+        {
+            if (g_waterVolFogPs[k] != NULL)
+            {
+                // keep the earlier object (the game may bind it); the oldest of three goes
+                if (g_waterVolFogMore[k][2] != NULL)
+                {
+                    g_waterVolFogMore[k][2]->Release();
+                }
+                g_waterVolFogMore[k][2] = g_waterVolFogMore[k][1];
+                g_waterVolFogMore[k][1] = g_waterVolFogMore[k][0];
+                g_waterVolFogMore[k][0] = g_waterVolFogPs[k];
+            }
+            g_waterVolFogPs[k] = ps;
+            ps->AddRef();
+        }
+        ReleaseSRWLockExclusive(&g_waterLock);
+        log_core(k < 2 ? "mgsvcs_core: water captured Fox's volumetric-fog combine (ADR-0070)" :
+            "mgsvcs_core: water captured Fox's volumetric-fog rain combine (ADR-0070)");
+        return;
+    }
     slot = -1;
     for (int k = 0; k < kWaterSlots; ++k)
     {
@@ -1227,6 +1288,34 @@ static void water_on_create_ps(const void* bytecode, SIZE_T length, ID3D11PixelS
     }
     if (slot < 0)
     {
+        // ADR-0070 (2026-10-28): with Phantom FX the game draws Fox's ocean with another permutation of
+        // Primitive_TppFourierOceanHQ (8562c7a855d9a206: other code, the same textures and constants as a0f7776719426909), so
+        // the ocean was never ours at Mother Base (human: "Checked ocean mb, still not working"): kept as slot 0's other build
+        static const uint64_t kOtherPermutation[][2] = { { 0x8562c7a855d9a206ULL, 0 } };
+        for (size_t i = 0; i < sizeof(kOtherPermutation) / sizeof(kOtherPermutation[0]); ++i)
+        {
+            if (h != kOtherPermutation[i][0])
+            {
+                continue;
+            }
+            const int k = (int)kOtherPermutation[i][1];
+            AcquireSRWLockExclusive(&g_waterLock);
+            if (g_waterFoxPs3[k] != ps)
+            {
+                if (g_waterFoxPs3[k] != NULL)
+                {
+                    g_waterFoxPs3[k]->Release();
+                }
+                g_waterFoxPs3[k] = ps;
+                ps->AddRef();
+            }
+            ReleaseSRWLockExclusive(&g_waterLock);
+            char line[128];
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: water captured %016llx (another permutation of %016llx, ADR-0070)",
+                (unsigned long long)h, (unsigned long long)kWaterSlotHash[k]);
+            log_core(line);
+            return;
+        }
         // Fox's other build of a water shader (same code, other debug info): kept beside the known one
         uint64_t code = dxbc_code_hash(bytecode, (size_t)length);
         for (int k = 0; k < kWaterSlots && code != 0; ++k)
@@ -3662,7 +3751,8 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
         river3_terrain_capture(ctx);   // Fox's terrain heightmap + constants (throttled), the draw itself is untouched
         return 0;
     }
-    if (t_lastPs == g_toneOrigPs && g_toneOrigPs != NULL)
+    if ((t_lastPs == g_toneOrigPs && g_toneOrigPs != NULL) ||
+        water_is_volfog(t_lastPs, 0, 2))
     {
         water_note_main_depth(ctx);
         return 0;
@@ -3698,7 +3788,8 @@ static int water_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a
         }
         return 0;
     }
-    if (t_lastPs == g_waterRainPs[0] || (g_waterRainPs[1] != NULL && t_lastPs == g_waterRainPs[1]))
+    if (t_lastPs == g_waterRainPs[0] || (g_waterRainPs[1] != NULL && t_lastPs == g_waterRainPs[1]) ||
+        water_is_volfog(t_lastPs, 2, 2))
     {
         water_note_main_depth(ctx);
         g_waterRainSeen = water_now();   // it is raining (Fox's rain lighting combine is being drawn)
@@ -3991,7 +4082,7 @@ static void water_hotkey(int* prev)
 {
     int down;
     static int prevDump = 0;
-    if (!water_armed())
+    if (!water_armed() || g_waterDumpKey == 0)
     {
         return;
     }

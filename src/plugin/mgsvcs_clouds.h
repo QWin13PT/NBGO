@@ -35,6 +35,11 @@ static int g_cloudsFormation = 1;
 // cleared a minute later hung over the game's clear-blue haze (screenshot 20261019164927, photo mode cloudy -> clear; the log
 // shows photo mode switches the weather at once, blend 1.00, so the filter is short; natural changes fade over ~20 s)
 static int g_cloudsSyncFade = 1;
+// [clouds] weather_exposure (ADR-0070 am. 7, 2026-10-28, on; human: "when cloudy, the sky is brighter than when clear sky,
+// instead of being the same (and the clouds overcasting the light)"): with the lighting add-on, by day the picture keeps the
+// clear weather's exposure while our clouds cover the sky, so the land darkens under them and the sky does not brighten
+// (mgsvcs_eye.h eye_weather_hold)
+static int g_cloudsWeatherExposure = 1;
 // [clouds] scale (cloud scale v3, 2026-10-19): fair-weather cumulus at real dimensions (cloud_common.hlsli CloudV3): one per
 // convective cell spaced 2.5 x the base above the ground, wider than deep, a hard flat base; the clear-weather base per region
 // at the condensation level, 125 m per degree of dew-point depression above the ground (Afghanistan dry ~18 deg: ~2.25 km;
@@ -65,6 +70,10 @@ static SRWLOCK g_cloudPsLock = SRWLOCK_INIT;
 
 static ID3D11ComputeShader* g_cloudNoiseCs[3] = {};
 static ID3D11ComputeShader* g_cloudCs[4] = {};     // ambient, march, rebuild, camera
+// ADR-0070 am. 3 (C0): the same passes lit by NBGO Lighting's physical sky (CLOUD_NBGO: its tables, its sun); made in
+// companion mode only. The image goes to its sky draw (NbgoSetClouds), which composites it under its height fog.
+static ID3D11ComputeShader* g_cloudCsNb[4] = {};
+static float g_cloudsNbBright = 1.0f;              // x the physical light (Atmosphere > Advanced > Cloud brightness)
 static ID3D11Buffer* g_cloudCb = NULL;
 static ID3D11Buffer* g_cloudNoiseCb = NULL;
 static ID3D11Texture3D* g_cloudBaseTex = NULL;
@@ -112,7 +121,8 @@ static void clouds_ini_line(const char* line, const char* val)
 {
     float f = (float)atof(val);
     int i = atoi(val);
-    if (strstr(line, "enable")) g_cloudsEnable = i != 0;
+    if (strstr(line, "weather_exposure")) g_cloudsWeatherExposure = i != 0;
+    else if (strstr(line, "enable")) g_cloudsEnable = i != 0;
     else if (strstr(line, "clouds_on")) g_cloudsOn = i != 0;
     else if (strstr(line, "fox_too")) g_cloudsFoxToo = i != 0;
     else if (strstr(line, "stars")) g_cloudsStars = i != 0;
@@ -266,6 +276,14 @@ static int clouds_ensure(ID3D11Device* dev)
         D3D_SHADER_MACRO m[3] = { { "CLOUD_PASS", def }, { "CLOUD_GAME", "1" }, { NULL, NULL } };
         g_cloudCs[p] = gi_compile_cs(dev, "cloud_march_cs.hlsl", m);
         ok = g_cloudCs[p] != NULL;
+    }
+    for (int p = 0; p < 4 && ok && g_companion; ++p)
+    {
+        char def[4];
+        sprintf_s(def, sizeof(def), "%d", p);
+        D3D_SHADER_MACRO m[4] = { { "CLOUD_PASS", def }, { "CLOUD_GAME", "1" }, { "CLOUD_NBGO", "1" }, { NULL, NULL } };
+        g_cloudCsNb[p] = gi_compile_cs(dev, "cloud_march_cs.hlsl", m);
+        ok = g_cloudCsNb[p] != NULL;
     }
     if (ok)
     {
@@ -442,20 +460,10 @@ static void clouds_weather(float* out, int n = 5)
 }
 
 // The passes, on the sky draw's context, before the draw. sceneCb = that draw's cPSScene (PS b2). Returns 1 = the image is ready.
-static int clouds_run(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, UINT fullW, UINT fullH)
+// The cClouds rows (cloud_common.hlsli) for this frame: the weather, the region, the wind, the formation; called once a
+// frame (it moves the wind and the cover). nbgo = 1: for NBGO Lighting's physical sky (its brightness setting).
+static void clouds_params(float cb[15][4], int nbgo)
 {
-    ID3D11Device* dev = NULL;
-    ctx->GetDevice(&dev);
-    if (dev == NULL)
-    {
-        return 0;
-    }
-    int ok = clouds_ensure(dev) && clouds_ensure_image(dev, fullW, fullH);
-    dev->Release();
-    if (!ok)
-    {
-        return 0;
-    }
     // wind: real time (a frame-rate independent drift)
     LARGE_INTEGER now, freq;
     QueryPerformanceCounter(&now);
@@ -559,13 +567,13 @@ static int clouds_run(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, UINT full
             fogH = atmo_wx_mix(g_atmo, &AtmoWx::fogHeight);
         }
     }
-    float cb[15][4] = {
+    const float rows[15][4] = {
         { g_cloudBaseNow, 9000.0f, 32000.0f, 9000.0f },
         { (float)g_cloudWindX, (float)g_cloudWindZ, (float)g_cloudWindX * 0.3f, (float)g_cloudWindZ * 0.3f },
         { 7000.0f, 500.0f, g_cloudsErosion, 0.08f * g_cloudsDensity },
         { cover, wx[1], wx[2], wx[3] },
         { 0.8f, -0.3f, 0.25f, 0.5f },
-        { g_cloudsAmbient, g_cloudsPowder, 1.0f, g_atmo.haze > 0.0f ? g_atmo.haze : 1.0f },
+        { g_cloudsAmbient, g_cloudsPowder, nbgo ? g_cloudsNbBright : 1.0f, g_atmo.haze > 0.0f ? g_atmo.haze : 1.0f },
         { 0.0f, 1.0f, 0.0f, (float)g_cloudEvolveT },                                // w formation time
         { 0.0f, 0.0f, 0.0f, (float)(g_cloudFrame & 0xffff) },
         { 0.0f, 0.0f, 0.0f, g_cloudsFormation ? wx[5] : 0.0f },                        // w mid-level sheet amount
@@ -576,6 +584,27 @@ static int clouds_run(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, UINT full
         { hazeExt, g_cloudsOwnHaze ? 1.0f : 0.0f, fogExt, fogH },                      // g_cHaze
         { g_cloudsScale ? 1.0f : 0.0f, g_cloudSpacing, 0.0f, 0.0f },                    // g_cScale (cloud scale v3)
     };
+    memcpy(cb, rows, sizeof(rows));
+}
+
+// nb = NBGO Lighting's tables (transmittance, sky view, sky parameters) for the CLOUD_NBGO passes, or NULL for ours
+static int clouds_run(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, UINT fullW, UINT fullH,
+    ID3D11ShaderResourceView* const* nb = NULL)
+{
+    ID3D11Device* dev = NULL;
+    ctx->GetDevice(&dev);
+    if (dev == NULL)
+    {
+        return 0;
+    }
+    int ok = clouds_ensure(dev) && clouds_ensure_image(dev, fullW, fullH);
+    dev->Release();
+    if (!ok)
+    {
+        return 0;
+    }
+    float cb[15][4];
+    clouds_params(cb, nb != NULL);
     ctx->UpdateSubresource(g_cloudCb, 0, NULL, cb, 0, 0);
 
     // save what we touch on the compute stage
@@ -618,9 +647,17 @@ static int clouds_run(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, UINT full
     ctx->CSSetConstantBuffers(4, 1, &g_cloudCb);
     ID3D11ShaderResourceView* hi[7] = { g_cloudNoiseSrv[0], g_cloudNoiseSrv[1], g_cloudNoiseSrv[2], g_atmoLutSrv[0],
         g_atmoLutSrv[2], NULL, g_atmoStateSrv };
+    ID3D11ComputeShader* const* cs = g_cloudCs;
+    if (nb != NULL)
+    {
+        hi[3] = nb[0];   // its transmittance table (t23)
+        hi[4] = nb[1];   // its sky-view table (t24)
+        hi[6] = nb[2];   // its sky parameters (t26)
+        cs = g_cloudCsNb;
+    }
     ctx->CSSetShaderResources(20, 7, hi);
     // 0 ambient
-    ctx->CSSetShader(g_cloudCs[0], NULL, 0);
+    ctx->CSSetShader(cs[0], NULL, 0);
     ctx->CSSetUnorderedAccessViews(0, 1, &g_cloudAmbUav, NULL);
     ctx->Dispatch(1, 1, 1);
     ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
@@ -628,7 +665,7 @@ static int clouds_run(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, UINT full
     // 1 march: one pixel per 2x2 block of the image
     UINT qw = (g_cloudW + 1) / 2;
     UINT qh = (g_cloudH + 1) / 2;
-    ctx->CSSetShader(g_cloudCs[1], NULL, 0);
+    ctx->CSSetShader(cs[1], NULL, 0);
     ctx->CSSetUnorderedAccessViews(0, 1, &g_cloudFreshUav, NULL);
     ctx->Dispatch((qw + 7) / 8, (qh + 7) / 8, 1);
     ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
@@ -637,13 +674,13 @@ static int clouds_run(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, UINT full
     int prev = 1 - cur;
     ID3D11ShaderResourceView* lo[3] = { g_cloudFreshSrv, g_cloudImgSrv[prev], g_cloudCamSrv };
     ctx->CSSetShaderResources(0, 3, lo);
-    ctx->CSSetShader(g_cloudCs[2], NULL, 0);
+    ctx->CSSetShader(cs[2], NULL, 0);
     ctx->CSSetUnorderedAccessViews(0, 1, &g_cloudImgUav[cur], NULL);
     ctx->Dispatch((g_cloudW + 7) / 8, (g_cloudH + 7) / 8, 1);
     ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
     ctx->CSSetShaderResources(0, 3, null3);
     // 3 this frame's camera, for the next rebuild
-    ctx->CSSetShader(g_cloudCs[3], NULL, 0);
+    ctx->CSSetShader(cs[3], NULL, 0);
     ctx->CSSetUnorderedAccessViews(0, 1, &g_cloudCamUav, NULL);
     ctx->Dispatch(1, 1, 1);
     ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
@@ -807,9 +844,48 @@ static void clouds_alpha_pass(ID3D11DeviceContext* ctx, int set, UINT w, UINT h)
 }
 
 // Draw hooks (Draw / DrawIndexed), before Fox's draw. 1 = handled (the draw was issued or skipped here).
+// ADR-0070 am. 3 (C0): with NBGO Lighting the clouds are marched in the add-on, at its own physical sky's draw
+// (nbgo_clouds.cpp, our shaders lit by its tables); the plugin sends it the cClouds rows once a frame (the weather,
+// region, wind and formation only it knows). Null rows: no clouds. Called at ReShade's present (companion_present).
+static void clouds_send_params(void)
+{
+    HMODULE addon = GetModuleHandleW(L"NBGO-Lighting.addon64");
+    typedef void (*SetParamsFn)(const float*, int);
+    SetParamsFn set = addon != NULL ? reinterpret_cast<SetParamsFn>(GetProcAddress(addon, "NbgoSetCloudParams")) : NULL;
+    if (set == NULL)
+    {
+        return;
+    }
+    if (!g_cloudsEnable || !g_cloudsOn)
+    {
+        set(NULL, 0);
+        return;
+    }
+    float cb[15][4];
+    clouds_params(cb, 1);
+    // ADR-0063 am. 3: row 14's w (unused by the shaders) = 1 + the day weight: the add-on lifts the sun to its clear weather's
+    // level only by day (at night the game's light is the moon, which the lift raised up to 8 times)
+    cb[14][3] = 1.0f + (g_atmo.day < 0.0f ? 0.0f : (g_atmo.day > 1.0f ? 1.0f : g_atmo.day));
+    g_cloudTick = GetTickCount();   // drawn: the cover does not jump to the weather's at the next send
+    set(&cb[0][0], 60);
+    const DWORD now = g_cloudTick;
+    if (now - g_cloudLogTick > 60000)
+    {
+        g_cloudLogTick = now;
+        char line[200];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: clouds: sent to the physical sky (cover %.2f, base %.0f m, "
+            "brightness %.2f)", (double)g_cloudCoverShown, (double)g_cloudBaseNow, (double)g_cloudsNbBright);
+        log_core(line);
+    }
+}
+
 static int clouds_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c)
 {
     atmo_sky_sun_capture(ctx);   // Fox's sky constants (its visible sun), clouds or not
+    if (g_companion)
+    {
+        return 0;   // ADR-0070 am. 3: NBGO Lighting marches and draws the clouds, and leaves out Fox's layers
+    }
     if (!g_cloudsEnable || !g_cloudsOn || g_cloudFailed || fn == NULL || t_lastPsCtx != ctx || t_lastPs == NULL)
     {
         return 0;
@@ -867,6 +943,9 @@ static int clouds_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT 
         clouds_alpha_pass(ctx, 0, w, h);
         return 1;
     }
+    // ADR-0070 am. 3 (C0): with NBGO Lighting, Fox's sky draw (its own shader bound: companion mode does not swap it) is
+    // drawn by the add-on's physical sky. The clouds are marched here, lit by that sky's tables, and handed to it; the draw
+    // goes on to it unchanged. Without the physical sky (the game's look) there are no clouds.
     // Fox's sky with our copy bound (skydome_bind set t_skyPending): march, then draw with the clouds
     if (!t_skyPending || t_skyCtx != ctx || g_skyDomeCb == NULL || !g_atmoReady || now - g_atmoSkyTick > 500 ||
         g_atmoStateSrv == NULL || g_atmoLutSrv[0] == NULL || g_atmoLutSrv[2] == NULL)
@@ -925,14 +1004,16 @@ static int clouds_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT 
     // [lighting] cloud_game_level (2026-10-21): the deck at the game's own sky level in its overcast (t9 Fox's own table of this
     // weather, t10 the clouds' ambient; sky_dome_ps.hlsl CloudGameLift)
     const int gameLvl = g_cloudGameLevel && foxT3 != NULL && g_cloudAmbSrv != NULL;
-    float v[24] = { g_atmoDome, g_atmoColour, sunLevel ? 2.0f : 1.0f,
+    // ... and [lighting] cloud_horizon_haze (2026-10-21): the haze in front of our clouds takes the game's own sky (t9 too)
+    const int foxTab = foxT3 != NULL && g_cloudAmbSrv != NULL && (gameLvl || g_cloudHorizonHaze > 0.0f);
+    float v[28] = { g_atmoDome, g_atmoColour, sunLevel ? 2.0f : 1.0f,
         g_cloudsBright * dayF * (sunLevel ? 3.14159265f * g_atmoFox.anchor[0] : 1.0f), useClear ? 1.0f : 0.0f,
         hold ? 1.0f : 0.0f, 0.0f, 0.0f };
     skydome_s7(v);   // S7: as skydome_bind set it (t6 bound there)
-    skydome_p6(v, gameLvl);
+    skydome_p6(v, gameLvl, foxTab);
     ctx->UpdateSubresource(g_skyDomeCb, 0, NULL, v, 0, 0);
     ID3D11ShaderResourceView* oldT9[2] = { NULL, NULL };
-    if (gameLvl)
+    if (foxTab)
     {
         ctx->PSGetShaderResources(9, 2, oldT9);
         ID3D11ShaderResourceView* t9[2] = { foxT3, g_cloudAmbSrv };
@@ -954,7 +1035,7 @@ static int clouds_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT 
     {
         ctx->PSSetShaderResources(3, 1, &foxT3);
     }
-    if (gameLvl)
+    if (foxTab)
     {
         ctx->PSSetShaderResources(9, 2, oldT9);
         gi_release((IUnknown**)&oldT9[0]);
@@ -966,9 +1047,9 @@ static int clouds_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT 
     ctx->PSSetShaderResources(7, 1, &oldT7);
     gi_release((IUnknown**)&oldT7);
     // back to "no clouds" for any other draw with the copy bound before Fox binds its next shader
-    float v0[24] = { g_atmoDome, g_atmoColour, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    float v0[28] = { g_atmoDome, g_atmoColour, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
     skydome_s7(v0);
-    skydome_p6(v0, 0);
+    skydome_p6(v0, 0, 0);
     ctx->UpdateSubresource(g_skyDomeCb, 0, NULL, v0, 0, 0);
     g_cloudCur = 1 - g_cloudCur;
     g_cloudTick = now;

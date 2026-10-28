@@ -53,7 +53,7 @@ cbuffer Params : register(b0)
     uint g_shareRad;    // probe sharing radius (tiles)
     float3 g_E;         // origin of the positions (world = position + E)
     float g_leaf;       // leaf / grass cards block this share of the rays that cross them (rt_vis_cs.hlsl)
-    uint g_charCast;
+    uint g_charCast;    // bit 0: characters block sun / lamp rays; bit 1: leaf cards decide by where they are (CasterQ)
     float g_bounce;     // bounce strength (rt_vis_cs.hlsl g_bounce)
     uint g_mode;        // pass-specific (Interp: bit 1 = contact rays)
     uint g_step;        // NearFilter: a-trous step
@@ -177,8 +177,39 @@ bool Caster(uint inst, uint prim, uint rayKey)
     {
         return !LeafPasses(prim, rayKey);
     }
-    return g_charCast != 0;
+    return (g_charCast & 1u) != 0u;
 }
+// A leaf card blocks rays or lets them through by where it is in the world (25 cm cells): the same answer for every ray, every
+// pass and whatever order the game drew in. otw: the candidate's object to ray space (instance 1, the persistent world, is moved
+// by -(E - E0)). The same hash in rt_vis_cs.hlsl and rtgi_v2_cs.hlsl, so one card is the same card for the sun, the sky and
+// the GI rays (ADR-0056 G1, [lighting] rt_leaf_fixed = g_charCast bit 1 for the sky / lamp / GI rays).
+bool CardBlocksFixed(uint inst, uint prim, float3x4 otw, float leaf)
+{
+    float3 a = inst == 0u ? g_vb[prim * 3u].xyz : g_tab[prim * 3u].xyz;
+    float3 b = inst == 0u ? g_vb[prim * 3u + 1u].xyz : g_tab[prim * 3u + 1u].xyz;
+    float3 c = inst == 0u ? g_vb[prim * 3u + 2u].xyz : g_tab[prim * 3u + 2u].xyz;
+    float3 wp = mul(otw, float4((a + b + c) * (1.0 / 3.0), 1.0)) + g_E;
+    int3 cc = (int3)floor(wp * 4.0);
+    uint k = HashU((uint)cc.x * 73856093u ^ HashU((uint)cc.y * 19349663u ^ HashU((uint)cc.z * 83492791u)));
+    return (k >> 8) * (1.0 / 16777216.0) < leaf;
+}
+
+bool LeafFixed()
+{
+    return (g_charCast & 2u) != 0u;
+}
+
+// Caster for the sky, lamp, unseen-light and GI rays: leaf cards by where they are when LeafFixed() (2026-10-22, human: the GI
+// flickers too; the dice keyed by the triangle's index re-rolled every leaf in view whenever the game drew a different set)
+bool CasterQ(uint inst, uint prim, float3x4 otw, uint rayKey)
+{
+    if (LeafFixed() && abs(Flag(inst, prim) - 2.0) < 0.5)
+    {
+        return CardBlocksFixed(inst, prim, otw, g_leaf);
+    }
+    return Caster(inst, prim, rayKey);
+}
+
 // nearest hit; leaf cards let a share of the rays through (as rt_vis_cs.hlsl SkyRayHit with needT)
 bool RayHit(RayDesc ray, uint rayKey, out float tHit, out uint hitInst, out uint hitPrim)
 {
@@ -206,8 +237,10 @@ bool RayHit(RayDesc ray, uint rayKey, out float tHit, out uint hitInst, out uint
         if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
         {
             uint prim = q.CandidatePrimitiveIndex();
-            float w = Flag(q.CandidateInstanceIndex(), prim);
-            if (!(abs(w - 2.0) < 0.5 && LeafPasses(prim, rayKey)))
+            uint inst = q.CandidateInstanceIndex();
+            float w = Flag(inst, prim);
+            bool passes = LeafFixed() ? !CardBlocksFixed(inst, prim, q.CandidateObjectToWorld3x4(), g_leaf) : LeafPasses(prim, rayKey);
+            if (!(abs(w - 2.0) < 0.5 && passes))
             {
                 q.CommitNonOpaqueTriangleHit();
             }
@@ -328,7 +361,7 @@ float3 SunAt(float3 p, float3 n, float dist, uint key)
     while (q.Proceed())
     {
         if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
-            Caster(q.CandidateInstanceIndex(), q.CandidatePrimitiveIndex(), key))
+            CasterQ(q.CandidateInstanceIndex(), q.CandidatePrimitiveIndex(), q.CandidateObjectToWorld3x4(), key))
         {
             blocked = true;
             q.Abort();
@@ -451,7 +484,7 @@ float3 LampsAt(float3 p, float3 n, float dist, uint key)
         while (q.Proceed())
         {
             if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
-                Caster(q.CandidateInstanceIndex(), q.CandidatePrimitiveIndex(), key + (uint)k3 * 7919u))
+                CasterQ(q.CandidateInstanceIndex(), q.CandidatePrimitiveIndex(), q.CandidateObjectToWorld3x4(), key + (uint)k3 * 7919u))
             {
                 blocked = true;
                 q.Abort();

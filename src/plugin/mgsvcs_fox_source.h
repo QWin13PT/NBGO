@@ -79,9 +79,12 @@ static int fox_source_once(const std::string& s, const char* what, size_t& at)
 // src/shaders/custom/wall_relief_march.hlsli (`march`, pasted in front of the node). Three edits, each on text that
 // must be there exactly once (else 0 and src unchanged):
 //   the node's body       outUV = inTexcoord;  ->  outUV = WrParallaxUV(inTexcoord, inParallaxVec, inViewTS);
-//   its call in ps_main   inParallaxVec = 0    ->  the tangent-space view ray (WrRay)
+//   its call in ps_main   inParallaxVec = 0    ->  the tangent-space view ray (WrRay; WR_CALLSITE_PREP before it)
 //                         inViewTS = 0         ->  the distance fade (WrFade)
-// The call site's uv is assigned before both; ps_main has inVPos (VPOS) and inTangentToView.
+// The call site's uv is assigned before both; ps_main has inVPos (VPOS) and inTangentToView. Amendment 5 (layered rock
+// and cliff shaders): ps_main's "= inBaseUV.zw ;" and "= inSubUV.xy ;" reads, all after the call, take the march's
+// shift (WR_DZW, WR_DSUB: zero for walls, which have no such reads); the march text is compiled with WR_MODE 1 / 2.
+// Amendment 7: WR_ALBEDO_POST before Fox's G-buffer node (the rocks' crevice shading; empty for walls).
 static int fox_patch_parallax(std::string& src, const std::string& march)
 {
     static const char kNode[] = "inline void NGetParallaxUV(";
@@ -103,9 +106,37 @@ static int fox_patch_parallax(std::string& src, const std::string& march)
         return 0;
     }
     static const char kTsNew[] = "NGetParallaxUV_getParallaxUV_inViewTS = WrFade(inVPos) ;";
+    // WR_CALLSITE_PREP / WR_HEIGHT_UV: nothing / the node's uv for walls; the layered shaders' uv sets and zw (march)
     static const char kVecNew[] =
-        "NGetParallaxUV_getParallaxUV_inParallaxVec = WrRay(inVPos, inTangentToView, NGetParallaxUV_getParallaxUV_inTexcoord) ;";
+        "WR_CALLSITE_PREP NGetParallaxUV_getParallaxUV_inParallaxVec = WrRay(inVPos, inTangentToView, WR_HEIGHT_UV) ;";
     std::string s = src;
+    // layered shaders (amendment 5): ps_main's reads of the normal map's uv set and the layer's take the march's shift
+    // too (after the node's call, so the shift is known; walls have none of these)
+    const size_t main = s.find("void ps_main(");
+    if (main == std::string::npos || main > vec || main > ts)
+    {
+        return 0;
+    }
+    static const struct { const char* from; const char* to; } kReads[] = {
+        { "= inBaseUV.zw ;", "= inBaseUV.zw + WR_DZW ;" },
+        { "= inSubUV.xy ;", "= inSubUV.xy + WR_DSUB ;" },
+    };
+    for (const auto& r : kReads)
+    {
+        for (size_t at = s.find(r.from, main); at != std::string::npos; at = s.find(r.from, at + strlen(r.to)))
+        {
+            if (at < vec || at < ts) return 0;   // read before the march: cannot take its shift
+            s.replace(at, strlen(r.from), r.to);
+        }
+    }
+    // amendment 7: WR_ALBEDO_POST (the rocks' crevice shading; nothing for walls) on the albedo Fox writes, just before
+    // its G-buffer node (after the march: later than ts / vec, so their offsets stay good)
+    static const char kGbuf[] = "NNormalGBufferOut( NNormalGBufferOut_ourGBuffer_Albedo,";
+    size_t gb = 0;
+    if (fox_source_once(s, kGbuf, gb) && gb > vec && gb > ts)
+    {
+        s.insert(gb, "WR_ALBEDO_POST ");
+    }
     // back to front, so the earlier offsets stay good
     if (ts > vec)
     {

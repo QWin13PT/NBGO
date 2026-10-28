@@ -73,9 +73,26 @@ static int g_rtLight = 1;               // 1d-a: the rays replace the voxel band
 static int g_rtView = 0;                // grey test view over the image
 static float g_rtReach = 2000.0f;       // metres from the camera the ray light reaches (fades out over the last quarter)
 static int g_rtSun = 0;                 // ray-traced sun / moon shadows (static one-sided casters), combined with the maps
-static int g_rtSunFar = 1;              // RT stage R2a: ray-traced sun shadows only past the cascades ([lighting] rt_sun_far)
-static float g_rtSunFarStart = 50.0f;   // ... sun rays traced from this distance (m; Fox's maps fade out from ~55 m ahead)
+static int g_rtSunFar = 1;              // RT stage R2a: ray-traced sun shadows only past the cascades ([lighting] rt_sun_far;
+                                        // off 2026-10-22 11:25 ("make it stable now"), back on 12:55: the bisection found the
+                                        // flicker in the GI, and without them the land past the game's map (52 m here) had none)
+static float g_rtSunFarStart = 30.0f;   // ... sun rays traced from this distance (m; Fox's maps fade from 37 m in some frames, 81 m in
+                                        // others: 2026-10-22 from 50, so the rays' frame always has data where this frame fades)
 static float g_rtSunFarLeaf = 0.5f;     // ... leaf cards stop this share of them, steady samples (1 = solid; [lighting] rt_sun_far_leaf)
+static int g_rtSunFarSkinned = 1;       // ... bone-weighted draws cast them too (trees, props; [lighting] rt_sun_far_skinned)
+static int g_rtSunFarLeafFixed = 1;     // ... each leaf card's choice fixed by where it is ([lighting] rt_sun_far_leaf_fixed)
+static int g_rtSunCache = 0;           // ADR-0056 S1: far sun shadows from a cached world map ([lighting] rt_sun_cache;
+                                        // off since 2026-10-22: re-traced from each frame's draws it still popped; back on W1)
+static int g_rtSunCacheOk = 0;         // ... its resources and pipeline exist (mgsvcs_rt_s1.h; menu)
+static volatile LONG g_s1Runs = 0;     // ... passes it ran in (menu)
+static volatile LONG g_s1Gens = 0;     // ... light directions swapped in (menu)
+static volatile LONG g_s1Moves = 0;    // ... window steps (menu)
+static volatile LONG g_s1Live = 0;     // ... the last sun draw used it (menu)
+static int g_w1Probe = 0;              // ADR-0056 W1 step 1: the object-key probe, log only ([lighting] w1_probe; off for the
+                                       // diagnostics build: its windows may hitch)
+static int g_diagShadowLog = 1;        // diagnostics: log every change of the game's sun shadow set-up ([lighting] diag_shadow_log)
+static int g_diagFlicker = 1;          // diagnostics: the photo-mode flicker meter ([lighting] diag_flicker)
+static int g_rtLeafFixed = 1;          // the same for the sky, lamp, unseen-light and GI rays ([lighting] rt_leaf_fixed, ADR-0056 G1)
 // ADR-0056 T1 (mgsvcs_sunvis.h): terrain sun visibility at every distance, world-anchored and cached
 static int g_svtTerrain = 1;             // [lighting] sunvis_terrain
 static float g_svtSoft = 1.0f;           // [lighting] sunvis_softness: penumbra = the sun disc (0.53 deg) x this
@@ -83,6 +100,11 @@ static float g_svtBias = 0.2f;           // [lighting] sunvis_bias: metres a poi
 static float g_svtBiasPerM = 0.002f;     // [lighting] sunvis_bias_per_m: ... more per metre of view distance (Fox's far terrain LOD)
 static int g_svtOk = 0;                  // its resources and shaders exist (menu)
 static volatile LONG g_svtBuilds = 0;    // levels of shadow tops swapped in (menu)
+static int g_sunSourceView = 0;          // developer test view: where each sun shadow comes from (not saved; sun_light_ps g_sunP1.w = 5)
+static int g_rtSunFarSteady = 1;        // ... kept over a few passes (mgsvcs_rt_sunhist.h; [lighting] rt_sun_far_steady)
+static float g_rtSunFarSteadyNew = 0.25f;   // ... share of each new pass in that blend ([lighting] rt_sun_far_steady_new)
+static int g_rtSunHistOk = 0;           // ... its pipeline exists (mgsvcs_rt_sunhist.h; here for the menu)
+static volatile LONG g_rtSunHistRuns = 0;   // ... passes it ran in (menu)
 static int g_rtSunRays = 4;             // sun rays per half-res pixel
 static float g_rtSunCone = 0.01f;       // half angle of the sun cone (radians): larger = softer edges
 static int g_rtViewSun = 0;             // test view: 0 sky visibility, 1 sun visibility, 2 ambient factor (Fox -> ours)
@@ -109,6 +131,17 @@ static int g_rtgi2NearRays = 4;          // [lighting] rtgi2_near_rays: contact 
 static float g_rtgi2NearRadius = 10.0f;  // [lighting] rtgi2_near_radius: contact radius in probe tiles (~0.25 m at 2 m)
 static int g_rtgi2CellRays = 4;          // [lighting] rtgi2_cell_rays: light memory relight rays per cell
 static int g_rtgi2CellEvery = 2;         // [lighting] rtgi2_cell_every: a used cell is relit every N passes
+// Screen-space far sun shadows (ADR-0061 X1, [sun_shadow] screen_far, NOW TESTING 2026-10-23, OFF by default; mgsvcs_ssfar.h):
+// the contact shadows' Bend core once more with a longer reach, past 80 m, the darker of it and our sun pass's own shadow
+static int g_ssfOn = 0;               // [sun_shadow] screen_far (live)
+static int g_ssfSamples = 120;        // [sun_shadow] screen_far_samples (the march's reach in pixels; compiled at the first use)
+static float g_ssfStart = 80.0f;      // [sun_shadow] screen_far_start (m): view distance where the far shadows begin to count
+static float g_ssfRamp = 40.0f;       // [sun_shadow] screen_far_ramp (m): over which they fade in
+static float g_ssfStrength = 1.0f;    // [sun_shadow] screen_far_strength (1 = the mask in full)
+// RTGI v3 ([lighting] rtgi3, NOW TESTING 2026-10-22, OFF by default; mgsvcs_rtgi3.h, ADR-0058 V3-2): round 3 of the redesign
+// (surface probes fixed in the world, the light volume, the contact pass) at its Balanced preset, in RTGI v2's place while on
+static int g_rtgi3 = 0;
+static int g_rtgi3Objects = 1;           // [lighting] rtgi3_objects: moving objects (Fox's object velocity) take the volume
 static float g_rtBounceGain = 1.0f;     // bounce strength
 static int g_rtWorld = 0;               // persistent ray world: static triangles kept while off screen (step 1c)
 static float g_rtWorldRadius = 800.0f;  // kept within this distance of the camera (m)
@@ -176,6 +209,28 @@ static int g_skyNightGame = 1;
 // [lighting] backdrop_exposure (2026-10-21): Fox's far mountain backdrop takes the land's eye adaptation, as the sky dome does
 // (mgsvcs_backdrop.h)
 static int g_backdropExposure = 1;
+// [lighting] cloud_horizon_haze (2026-10-21, after the freeze): the haze's optical depth straight up to our clouds' base in clear
+// weather (x the weather's haze; 0 = off): low clouds fade into the game's own sky there (sky_dome_ps.hlsl)
+static float g_cloudHorizonHaze = 0.08f;
+// [lighting] rt_terrain_shadows / rt_terrain_refl (2026-10-21): the terrain heightfield in the ray pass (mgsvcs_rt_terrain.h):
+// casters off screen for the far sun rays, reflections that find the terrain and light what no pixel shows
+static int g_rtTerrainShadows = 1;
+static int g_rtTerrainRefl = 1;
+static int g_rtTerrOk = 0;              // its bake path works (mgsvcs_rt_terrain.h; here for the menu)
+static int g_rtTerrBaked = 0;           // ... and the ray pass's grid is valid
+static ID3D11Texture2D* g_rtTerrSnapTex = NULL;   // ... its shared texture, for the snapshot (mgsvcs_snapshot.h)
+// far sun shadow check (2026-10-21, human: "it should have more distant shadows"): offline the rays shade 7-13 % of the pixels
+// past 64 m but the sun pass's output at those pixels is fully lit (15:20 snapshot). What rt_sun_bind hands the sun pass, counted
+// in the log once a minute and kept for the snapshot (mgsvcs_snapshot.h RTSUN line)
+static volatile LONG g_rtSunBindOn = 0;          // sun draws given the ray result since the last log line
+static volatile LONG g_rtSunBindOff = 0;         // ... not given it
+static volatile LONG g_rtSunWhyOff = 0;          // the last "not": bits 1 rays off, 2 switches off, 4 failed, 8 not ready, 16 no result, 32 no buffer
+static float g_rtSunLastV[8] = {};               // b13 as last bound with the result (origin E, w; on, half-res size, far only)
+static ID3D11Texture2D* g_rtSunSnapTex[4] = { NULL, NULL, NULL, NULL };   // what the sun pass reads: t13 the shown ray result, t14
+                                                                          // its positions; and what the rays traced: the triangles
+                                                                          // (4096 float4 a row, world - E, w = flag), the normals
+static volatile LONG g_rtSnapTris = 0;           // ... triangles in the last pass handed to the rays
+static float g_rtSnapE[4] = {};                  // ... their origin E (w = 1 valid)
 // ... this frame's sunbeam-haze dimming at the backdrop's distance as our combine applies it to the land (1 = none), and the
 // frame sequence: the combine bumps it, the sky dome copies it, so the backdrop knows both ran this frame (a time window failed
 // on slow snapshot frames)
@@ -362,6 +417,10 @@ static char g_rtStatus[256] = "off";
 static int g_rtgi2Ok = 0;                 // everything made: v2 can run (else RTGI v1 does)
 static volatile DWORD g_rtgi2Tick = 0;    // the last pass v2 ran in
 static char g_rtgi2Status[200] = "not started";
+// RTGI v3 (mgsvcs_rtgi3.h) status for the menu
+static int g_rtgi3Ok = 0;                 // buffers and pipelines made (the first pass with the switch on)
+static volatile DWORD g_rtgi3Tick = 0;    // the last pass v3 ran in
+static char g_rtgi3Status[320] = "not started (made the first time it is switched on)";
 
 static inline int lm_unified(void)
 {
@@ -471,8 +530,16 @@ static int lm_parse_key(const char* section, const char* line, const char* eq)
     {
         return 0;
     }
-    // RTGI v2 first, the longer keys before the shorter ones
-    if (strstr(line, "rtgi2_leaf"))
+    // RTGI v3 and v2 first, the longer keys before the shorter ones (no v3 key holds "rtgi2")
+    if (strstr(line, "rtgi3_objects"))
+    {
+        g_rtgi3Objects = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "rtgi3"))
+    {
+        g_rtgi3 = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "rtgi2_leaf"))
     {
         g_rtgi2Leaf = (float)atof(eq + 1);
         g_rtgi2Leaf = g_rtgi2Leaf < 0.0f ? 0.0f : (g_rtgi2Leaf > 1.0f ? 1.0f : g_rtgi2Leaf);
@@ -582,6 +649,19 @@ static int lm_parse_key(const char* section, const char* line, const char* eq)
     {
         g_cloudGameLevel = atoi(eq + 1) != 0 ? 1 : 0;
     }
+    else if (strstr(line, "rt_terrain_shadows"))
+    {
+        g_rtTerrainShadows = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "rt_terrain_refl"))
+    {
+        g_rtTerrainRefl = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "cloud_horizon_haze"))
+    {
+        float v = (float)atof(eq + 1);
+        g_cloudHorizonHaze = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+    }
     else if (strstr(line, "backdrop_exposure"))
     {
         g_backdropExposure = atoi(eq + 1) != 0 ? 1 : 0;
@@ -666,10 +746,47 @@ static int lm_parse_key(const char* section, const char* line, const char* eq)
         const float v = (float)atof(eq + 1);
         g_svtBias = v < 0.0f ? 0.0f : (v > 5.0f ? 5.0f : v);
     }
+    else if (strstr(line, "rt_sun_cache"))
+    {
+        g_rtSunCache = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "diag_shadow_log"))
+    {
+        g_diagShadowLog = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "diag_flicker"))
+    {
+        g_diagFlicker = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "w1_probe"))
+    {
+        g_w1Probe = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "rt_leaf_fixed"))
+    {
+        g_rtLeafFixed = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "rt_sun_far_leaf_fixed"))   // before rt_sun_far_leaf (its prefix)
+    {
+        g_rtSunFarLeafFixed = atoi(eq + 1) != 0 ? 1 : 0;
+    }
     else if (strstr(line, "rt_sun_far_leaf"))   // before rt_sun_far (its prefix)
     {
         float v = (float)atof(eq + 1);
         g_rtSunFarLeaf = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+    }
+    else if (strstr(line, "rt_sun_far_skinned"))   // before rt_sun_far (its prefix)
+    {
+        g_rtSunFarSkinned = atoi(eq + 1) != 0 ? 1 : 0;
+    }
+    else if (strstr(line, "rt_sun_far_steady_new"))   // before rt_sun_far_steady (its prefix)
+    {
+        float v = (float)atof(eq + 1);
+        g_rtSunFarSteadyNew = v < 0.05f ? 0.05f : (v > 1.0f ? 1.0f : v);
+    }
+    else if (strstr(line, "rt_sun_far_steady"))   // before rt_sun_far (its prefix)
+    {
+        g_rtSunFarSteady = atoi(eq + 1) != 0 ? 1 : 0;
     }
     else if (strstr(line, "rt_sun_far"))
     {
@@ -738,6 +855,8 @@ static int lm_parse_key(const char* section, const char* line, const char* eq)
 static void lm_safe_defaults(void)
 {
     g_rtgi2 = 0;   // RTGI v2 off: the RTGI v1 gather
+    g_rtgi3 = 0;   // RTGI v3 off (NOW TESTING)
+    g_ssfOn = 0;   // screen-space far sun shadows off (NOW TESTING)
     g_rtgi2Steady = 0;
     g_rtgi2Strict = 0;
     g_rtgi2Lamps = 0;
@@ -745,7 +864,13 @@ static void lm_safe_defaults(void)
     g_rtSun = 0;
     g_rtSunFar = 0;
     g_rtSunFarLeaf = 1.0f;
+    g_rtSunFarSkinned = 0;
+    g_rtSunFarSteady = 0;
+    g_rtSunFarLeafFixed = 0;
+    g_rtLeafFixed = 0;
+    g_rtSunCache = 0;
     g_svtTerrain = 0;
+    g_sunSourceView = 0;
     g_rtBounce = 0;
     g_rtRefl = 0;
     g_rtLamp = 0;
@@ -762,6 +887,9 @@ static void lm_safe_defaults(void)
     g_cloudGameLevel = 0;
     g_skyNightGame = 0;
     g_backdropExposure = 0;
+    g_cloudHorizonHaze = 0.0f;
+    g_rtTerrainShadows = 0;
+    g_rtTerrainRefl = 0;
     g_cloudShade = 0;
     g_cloudShadeSs = 0;
     g_cloudShadeLevel = 0;

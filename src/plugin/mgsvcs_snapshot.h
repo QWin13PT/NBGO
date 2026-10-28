@@ -4,9 +4,10 @@
 //   SKY_ENCODE  Fox's sky light pass: sky irradiance map (t3), SH mask (t1), probe accumulation (t4), cPSObject
 //   UPSAMPLE    the light buffer right after Fox's ambient upsample (Fox's ambient)
 //   AMB_OURS    the light buffer after our ambient passes (voxel band ...), when they ran
-//   SUN         normals (t0), specular (t1), cPSScene / cPSLight / cPSObject
+//   SUN         normals (t0), specular (t1), cPSScene / cPSLight / cPSObject; the variant with the sky reflection (ES) also
+//               its Fresnel LUT (t9), material table (t10) and sky reflection map (t15) (ADR-0057 tools/env_ra_predict.py)
 //   LAMP        every lamp draw's cPSLight / cPSMaterial (family from the plugin's lamp classification)
-//   COMBINE     albedo (t8), final diffuse (t9), depth (t11), AO (t13), our GI / sun split / contact-shadow mask (t14..t16),
+//   COMBINE     albedo (t8), final diffuse (t9), final specular (t10), depth (t11), AO (t13), our GI / sun split / contact-shadow mask (t14..t16),
 //               cPSScene, our cMgsvcsParams (b12)
 //   GEOM        clip positions of every depth-writing draw whose VS reads cVSScene (G-buffer, sun cascades, lamp shadow
 //               maps), by stream output (snap_so_gs.hlsl), + that draw's cVSScene rows
@@ -14,6 +15,9 @@
 // <game>/mgsvcs_snapshots/<time>_<mode>/. GPU copies go to staging resources during the frame; they are read back at that
 // frame's combine (a short stall) and written to disk by a background thread.
 #pragma once
+
+static void rt_s1_snap_line(char* line, size_t size);   // mgsvcs_rt_s1.h (included after this file)
+static ID3D11Texture2D* rt_s1_snap_prepare(ID3D11DeviceContext* ctx, int* slot);   // ... level 0's map as the sun pass reads it
 
 static int snap_parse_key(const char* section, const char* line, const char* eq)
 {
@@ -109,6 +113,7 @@ static const char* snap_fmt_name(DXGI_FORMAT f)
     case DXGI_FORMAT_R16G16B16A16_FLOAT: return "R16G16B16A16_FLOAT";
     case DXGI_FORMAT_R32G32B32A32_TYPELESS: return "R32G32B32A32_TYPELESS";
     case DXGI_FORMAT_R32G32B32A32_FLOAT: return "R32G32B32A32_FLOAT";
+    case DXGI_FORMAT_R32G32B32A32_UINT: return "R32G32B32A32_UINT";   // the ray pass's packed result (RTSUN)
     case DXGI_FORMAT_R32G32_FLOAT: return "R32G32_FLOAT";   // ADR-0056 T1 tops (SUNVISTEX)
     case DXGI_FORMAT_R16G16_TYPELESS: return "R16G16_TYPELESS";
     case DXGI_FORMAT_R16G16_FLOAT: return "R16G16_FLOAT";
@@ -142,6 +147,7 @@ static UINT snap_fmt_bytes(DXGI_FORMAT f)
     switch (f)
     {
     case DXGI_FORMAT_R32G32B32A32_TYPELESS:
+    case DXGI_FORMAT_R32G32B32A32_UINT:
     case DXGI_FORMAT_R32G32B32A32_FLOAT: return 16;
     case DXGI_FORMAT_R16G16B16A16_TYPELESS:
     case DXGI_FORMAT_R16G16B16A16_FLOAT:
@@ -366,6 +372,13 @@ static void snap_on_draw(ID3D11DeviceContext* ctx)
             snap_copy_cb(ctx, fr, e, 5, "cPSObject");
             snap_copy_srv(ctx, fr, e, 0, "g_NormalTexture");
             snap_copy_srv(ctx, fr, e, 1, "g_SpecularTexture");
+            if (t_lastPs == g_giSunPs[0])
+            {
+                // ADR-0057 (2026-10-23): what Fox's sky reflection term reads, so tools/env_ra_predict.py can rebuild it
+                snap_copy_srv(ctx, fr, e, 9, "g_lut1");
+                snap_copy_srv(ctx, fr, e, 10, "g_MaterialTexture");
+                snap_copy_srv(ctx, fr, e, 15, "g_SkyReflectTexture");
+            }
         }
         else
         {
@@ -669,6 +682,79 @@ static void snap_voxel_nf(ID3D11DeviceContext* ctx, ID3D11Buffer* scene, const f
     dev->Release();
 }
 
+// ADR-0064 P4-1: the voxel world's static occupancy (6 levels, 1 bit per cell, toroidal slots) and, with the probe GI on, the
+// bricks of levels 0-1 (64 bits per cell, the same slots), with each level's window origin in whole cells and the eye, so
+// tools/probe_brick_check.py can compare them with the snapshot's own triangles voxelized offline.
+static void snap_probe_voxels(ID3D11DeviceContext* ctx, ID3D11Buffer* scene)
+{
+    if (g_snapFrame == NULL || g_snapFrame->stage == 0 || g_vxBuf == NULL || scene == NULL)
+    {
+        return;
+    }
+    float rows[120];
+    if (!load_scene_upload(ctx, scene, rows) && !load_scene_upload_any(scene, rows))
+    {
+        return;
+    }
+    ID3D11Device* dev = NULL;
+    ctx->GetDevice(&dev);
+    if (dev == NULL)
+    {
+        return;
+    }
+    AcquireSRWLockExclusive(&g_snapLock);
+    SnapFrame* fr = g_snapFrame;
+    if (fr != NULL)
+    {
+        UINT e = snap_event(fr, "PROBE_VOXELS", "voxel_occ_ps.hlsl");
+        ID3D11Buffer* srcs[2] = { g_vxBuf, g_pgBrickBuf };
+        const char* names[2] = { "pg_occ.bin", "pg_brick.bin" };
+        const char* kinds[2] = { "occ", "brick" };
+        for (int k = 0; k < 2; ++k)
+        {
+            if (srcs[k] == NULL)
+            {
+                continue;
+            }
+            D3D11_BUFFER_DESC bd = {};
+            srcs[k]->GetDesc(&bd);
+            D3D11_BUFFER_DESC sb = {};
+            sb.ByteWidth = bd.ByteWidth;
+            sb.Usage = D3D11_USAGE_STAGING;
+            sb.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ID3D11Buffer* st = NULL;
+            if (SUCCEEDED(dev->CreateBuffer(&sb, NULL, &st)) && st != NULL)
+            {
+                ctx->CopyResource(st, srcs[k]);
+                SnapRaw r = { names[k], st, 0, bd.ByteWidth, 1, 1, 1, bd.ByteWidth };
+                fr->raws.push_back(r);
+                char line[160];
+                _snprintf_s(line, sizeof(line), _TRUNCATE, "PGVOX %s %u %s\n", kinds[k], bd.ByteWidth, names[k]);
+                fr->text += line;
+            }
+        }
+        static const float cells[6] = { 0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 8.0f };
+        static const int dims[3] = { 128, 64, 128 };
+        char line[200];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "PGVOX eye %.6f %.6f %.6f bricks %d\n", (double)rows[80], (double)rows[81],
+            (double)rows[82], pg_bricks_on() && g_pgBrickBuf != NULL ? 1 : 0);
+        fr->text += line;
+        for (int l = 0; l < 6; ++l)
+        {
+            int org[3];
+            for (int k = 0; k < 3; ++k)
+            {
+                org[k] = (int)floorf(rows[80 + k] / cells[l]) - dims[k] / 2;   // VgOriginCell
+            }
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "PGVOX org %d %d %d %d %.4f\n", l, org[0], org[1], org[2], (double)cells[l]);
+            fr->text += line;
+        }
+        (void)e;
+    }
+    ReleaseSRWLockExclusive(&g_snapLock);
+    dev->Release();
+}
+
 // ---- frame end (the lighting combine) ----
 
 struct SnapWriteJob
@@ -899,11 +985,59 @@ static void snap_combine(ID3D11DeviceContext* ctx)
         snap_copy_cb(ctx, fr, e, 12, "cMgsvcsParams");
         snap_copy_srv(ctx, fr, e, 8, "inAlbedo");
         snap_copy_srv(ctx, fr, e, 9, "inLightDiffuse");
+        snap_copy_srv(ctx, fr, e, 10, "inLightSpecular");
         snap_copy_srv(ctx, fr, e, 11, "inDepth");
         snap_copy_srv(ctx, fr, e, 13, "inOcclusion");
         snap_copy_srv(ctx, fr, e, 14, "g_gi");
         snap_copy_srv(ctx, fr, e, 15, "g_sunDiffuse");
         snap_copy_srv(ctx, fr, e, 16, "g_csDarkness");
+        // the ray pass's terrain heightfield as the rays see it (mgsvcs_rt_terrain.h, 2026-10-21): 128 x 521 float4, rows 0..511
+        // heights, 512..519 block maxima, 520 the header (tests/rt/rt_terrain_grid.py writes the same layout), to check the bake
+        if (g_rtTerrSnapTex != NULL && g_rtTerrBaked)
+        {
+            const UINT tid = snap_copy_tex(ctx, fr, g_rtTerrSnapTex, 1);
+            if (tid != 0)
+            {
+                char tl[96];
+                _snprintf_s(tl, sizeof(tl), _TRUNCATE, "RTTERRAIN %u tex_%u.bin 128 521\n", tid, tid);
+                fr->text += tl;
+            }
+        }
+        // far sun shadow check (2026-10-21): what the sun pass reads for the rays' sun shadow, t13 the shown ray result (uint4 per
+        // half-res pixel, sun visibility = f16 in y's high half, -1 = not traced) and t14 its positions (world - E, w distance;
+        // one extra row), pitch x rows as stored, and b13 / the bind counts as rt_sun_bind last saw them
+        if (g_rtSunSnapTex[0] != NULL && g_rtSunSnapTex[1] != NULL)
+        {
+            const UINT ta = snap_copy_tex(ctx, fr, g_rtSunSnapTex[0], 1);
+            const UINT tb = snap_copy_tex(ctx, fr, g_rtSunSnapTex[1], 1);
+            D3D11_TEXTURE2D_DESC da = {};
+            D3D11_TEXTURE2D_DESC db = {};
+            g_rtSunSnapTex[0]->GetDesc(&da);
+            g_rtSunSnapTex[1]->GetDesc(&db);
+            char tl[400];
+            _snprintf_s(tl, sizeof(tl), _TRUNCATE,
+                "RTSUN tex_%u.bin %u %u tex_%u.bin %u %u | given %ld not %ld why %ld | E %.4f %.4f %.4f %.0f P %.0f %.0f %.0f %.0f\n",
+                ta, da.Width, da.Height, tb, db.Width, db.Height, (long)g_rtSunBindOn, (long)g_rtSunBindOff, (long)g_rtSunWhyOff,
+                (double)g_rtSunLastV[0], (double)g_rtSunLastV[1], (double)g_rtSunLastV[2], (double)g_rtSunLastV[3],
+                (double)g_rtSunLastV[4], (double)g_rtSunLastV[5], (double)g_rtSunLastV[6], (double)g_rtSunLastV[7]);
+            fr->text += tl;
+            // ... and what the rays traced: the triangles of the last pass (rows of 4096 float4 vertices, world - E, w = flag:
+            // 1 one-sided, 2 cards, 3 skinned, 1.25 terrain) and the half-res normals (octahedral shading xy, geometric zw)
+            if (g_rtSunSnapTex[2] != NULL && g_rtSunSnapTex[3] != NULL)
+            {
+                const UINT tg = snap_copy_tex(ctx, fr, g_rtSunSnapTex[2], 1);
+                const UINT tn = snap_copy_tex(ctx, fr, g_rtSunSnapTex[3], 1);
+                D3D11_TEXTURE2D_DESC dg = {};
+                D3D11_TEXTURE2D_DESC dn = {};
+                g_rtSunSnapTex[2]->GetDesc(&dg);
+                g_rtSunSnapTex[3]->GetDesc(&dn);
+                _snprintf_s(tl, sizeof(tl), _TRUNCATE,
+                    "RTGEOM tex_%u.bin %u %u tris %ld E %.4f %.4f %.4f %.0f | normals tex_%u.bin %u %u\n", tg, dg.Width, dg.Height,
+                    (long)g_rtSnapTris, (double)g_rtSnapE[0], (double)g_rtSnapE[1], (double)g_rtSnapE[2], (double)g_rtSnapE[3], tn,
+                    dn.Width, dn.Height);
+                fr->text += tl;
+            }
+        }
         // ADR-0056 T1: the terrain sun visibility tops in use (mgsvcs_sunvis.h): levels stacked, 512 x 1536 (top, width)
         {
             char sl[600];
@@ -918,6 +1052,25 @@ static void snap_combine(ID3D11DeviceContext* ctx)
                     fr->text += tl;
                     fr->text += sl;
                     fr->text += "\n";
+                }
+            }
+        }
+        // ADR-0056 S1: the cached far sun map's state as the sun pass uses it (mgsvcs_rt_s1.h), one line
+        {
+            char s1l[700];
+            rt_s1_snap_line(s1l, sizeof(s1l));
+            fr->text += s1l;
+            fr->text += "\n";
+            int s1slot = -1;
+            ID3D11Texture2D* s1t = rt_s1_snap_prepare(ctx, &s1slot);
+            if (s1t != NULL)
+            {
+                const UINT sid = snap_copy_tex(ctx, fr, s1t, 1);
+                if (sid != 0)
+                {
+                    char tl[96];
+                    _snprintf_s(tl, sizeof(tl), _TRUNCATE, "S1TEX tex_%u.bin 512 2048 R32G32B32A32_UINT level 0 slot %d\n", sid, s1slot);
+                    fr->text += tl;
                 }
             }
         }

@@ -17,6 +17,8 @@
 #pragma once
 
 static D3D12_RESOURCE_BARRIER rt_transition(ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b);   // mgsvcs_rt.h
+static int rtgi3_live(void);                               // mgsvcs_rtgi3.h (RTGI v3 hook: it reuses v2's inputs and output)
+static ID3D11ShaderResourceView* rtgi3_object_srv(void);   // mgsvcs_rtgi3.h: Fox's object velocity for rt_rad_cs t5, or NULL
 
 // the lamp memory (g_rtLampsBuf, rt_kick) holds this pass's lamps: the light memory may use them for its unseen cells
 static int rtgi2_lamps_ok(void)
@@ -40,6 +42,7 @@ static ID3D11ShaderResourceView* g_rtgi2ShSrv = NULL;
 static ID3D11ComputeShader* g_rtgi2ShCs = NULL;
 static __declspec(thread) ID3D11ShaderResourceView* t_rtgi2OldT4 = NULL;
 static __declspec(thread) ID3D11UnorderedAccessView* t_rtgi2OldU1 = NULL;
+static __declspec(thread) ID3D11ShaderResourceView* t_rtgi2OldT5 = NULL;
 // D3D12
 static ID3D12Resource* g_rtgi2AD12 = NULL;
 static ID3D12Resource* g_rtgi2ADBuf = NULL;
@@ -76,6 +79,14 @@ static UINT g_rtgi2Stat[8] = {};          // last read: cells, used, relit, made
 static int rtgi2_live(void)
 {
     return g_rtgi2 && g_rtgi2Ok && g_rtLight && !g_rtFailed;
+}
+
+// RTGI v2 or v3 writes the GI half of the ray output (RTGI v3 hook, mgsvcs_rtgi3.h: v3 reuses v2's inputs and its output
+// layout): v2's inputs run (albedo / direct per pixel, the sky light SH), rt_vis_cs traces no sky rays, the denoiser keeps to
+// the shadows
+static int rtgi_gi_live(void)
+{
+    return rtgi2_live() || rtgi3_live();
 }
 
 static void rtgi2_sizes(UINT* tilesX, UINT* tilesY, UINT* subX, UINT* subY)
@@ -235,9 +246,10 @@ static void rtgi2_init(ID3D11Device* dev, ID3D11Device5* d5, RtSerializeRsFn ser
 }
 
 // rt_radiance: before its dispatch. Returns 1 when rt_rad_cs should write the slot's albedo / direct (cb b12.z).
+// RTGI v3 hook: bit 2 of the result = t5 holds Fox's object velocity too (cb b12.w: rt_rad_cs marks the moving objects in w)
 static int rtgi2_rad_bind(ID3D11DeviceContext* ctx, LONG s, int capOk)
 {
-    if (!rtgi2_live() || !capOk || s < 0 || s >= kRtSlots || g_rtgi2InADUav[s] == NULL || g_rtAmbCapSrv[0] == NULL)
+    if (!rtgi_gi_live() || !capOk || s < 0 || s >= kRtSlots || g_rtgi2InADUav[s] == NULL || g_rtAmbCapSrv[0] == NULL)
     {
         return 0;
     }
@@ -245,7 +257,14 @@ static int rtgi2_rad_bind(ID3D11DeviceContext* ctx, LONG s, int capOk)
     ctx->CSGetUnorderedAccessViews(1, 1, &t_rtgi2OldU1);
     ctx->CSSetShaderResources(4, 1, &g_rtAmbCapSrv[0]);
     ctx->CSSetUnorderedAccessViews(1, 1, &g_rtgi2InADUav[s], NULL);
-    return 1;
+    ID3D11ShaderResourceView* vel = rtgi3_object_srv();
+    if (vel == NULL)
+    {
+        return 1;
+    }
+    ctx->CSGetShaderResources(5, 1, &t_rtgi2OldT5);
+    ctx->CSSetShaderResources(5, 1, &vel);
+    return 3;
 }
 
 static void rtgi2_rad_unbind(ID3D11DeviceContext* ctx, int bound)
@@ -260,12 +279,17 @@ static void rtgi2_rad_unbind(ID3D11DeviceContext* ctx, int bound)
     ctx->CSSetUnorderedAccessViews(1, 1, &t_rtgi2OldU1, NULL);
     gi_release((IUnknown**)&t_rtgi2OldT4);
     gi_release((IUnknown**)&t_rtgi2OldU1);
+    if ((bound & 2) != 0)
+    {
+        ctx->CSSetShaderResources(5, 1, &t_rtgi2OldT5);
+        gi_release((IUnknown**)&t_rtgi2OldT5);
+    }
 }
 
 // rt_resolve: right after its dispatch (its constants, sky map, atmosphere and cloud inputs still bound): the sky light as SH
 static void rtgi2_sky_sh(ID3D11DeviceContext* ctx)
 {
-    if (!rtgi2_live() || g_rtgi2ShCs == NULL || g_rtgi2ShUav == NULL)
+    if (!rtgi_gi_live() || g_rtgi2ShCs == NULL || g_rtgi2ShUav == NULL)
     {
         return;
     }
@@ -279,13 +303,13 @@ static void rtgi2_sky_sh(ID3D11DeviceContext* ctx)
 // rt_prep: the SH for its t2 (NULL = not running: the extra row gets zeros, the relight then has no sky light)
 static ID3D11ShaderResourceView* rtgi2_prep_srv(void)
 {
-    return rtgi2_live() ? g_rtgi2ShSrv : NULL;
+    return rtgi_gi_live() ? g_rtgi2ShSrv : NULL;
 }
 
 // rt_kick, D3D11 side: the slot's albedo / direct into the shared texture (same slot rule as the radiance)
 static void rtgi2_kick11(ID3D11DeviceContext* ctx, LONG slot)
 {
-    if (rtgi2_live() && slot >= 0 && slot < kRtSlots && g_rtgi2InAD[slot] != NULL)
+    if (rtgi_gi_live() && slot >= 0 && slot < kRtSlots && g_rtgi2InAD[slot] != NULL)
     {
         ctx->CopyResource(g_rtgi2AD11, g_rtgi2InAD[slot]);
     }
@@ -294,7 +318,7 @@ static void rtgi2_kick11(ID3D11DeviceContext* ctx, LONG slot)
 // rt_kick, D3D12 side, with the other input copies: the shared texture into a buffer the passes read
 static void rtgi2_copy12(void)
 {
-    if (!rtgi2_live())
+    if (!rtgi_gi_live())
     {
         return;
     }
@@ -370,7 +394,7 @@ static void rtgi2_to(Rtgi2Buf* b, D3D12_RESOURCE_STATES s)
 static void rtgi2_dispatch(int a, const UINT eBits[3], UINT leafBits, UINT bounceBits, UINT charCast)
 {
     g_rtgi2Ran[a] = 0;
-    if (!rtgi2_live())
+    if (!rtgi2_live() || rtgi3_live())   // RTGI v3 hook: v3 runs in v2's place (rtgi3_dispatch, right after this)
     {
         return;
     }

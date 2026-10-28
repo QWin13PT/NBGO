@@ -52,7 +52,42 @@ static void atmo_log_state(const AtmoState& s, const char* why)
     log_core(line);
 }
 
-// Once per frame (immediate context, after a command list ran): read the game's weather, derive the state.
+// ADR-0070 am. 6 (2026-10-28, human: "the cloud overcast and rain is not working like it should and did previously"): the
+// weather manager's state block, straight from the game (analysis/ghidra_recon.md: the manager at the global exe+2bd3600, the
+// block at +0x80, VERIFIED the one photo mode's weather site captures and the clock object of its ToD site). With the lighting
+// add-on no session ever read the weather through the hook sites (no "atmosphere: weather" line since companion mode began),
+// so the clouds kept their "no weather" fallback. The sites stay first; the manager's block is the fallback.
+static const size_t kAtmoWeatherManagerRva = 0x2bd3600;
+static const int kAtmoWeatherStateOffset = 0x80;
+static int g_atmoWxSource = 0;   // the last read: 0 none, 1 photo mode's hook site, 2 the weather manager
+
+static unsigned char* atmo_weather_block(void)
+{
+    unsigned char* w = ph_struct(kPhWeatherSite, kPhWeatherBlend + 4);
+    if (w != NULL)
+    {
+        g_atmoWxSource = 1;
+        return w;
+    }
+    g_atmoWxSource = 0;
+    unsigned char* exe = (unsigned char*)GetModuleHandleW(NULL);
+    unsigned char** manager = exe != NULL ? (unsigned char**)(exe + kAtmoWeatherManagerRva) : NULL;
+    if (manager == NULL || !ll_readable(manager, sizeof(void*)) || *manager == NULL ||
+        !ll_readable(*manager + kAtmoWeatherStateOffset, sizeof(void*)))
+    {
+        return NULL;
+    }
+    unsigned char* block = *(unsigned char**)(*manager + kAtmoWeatherStateOffset);
+    if (block == NULL || !ll_readable(block, kPhClockSeconds + 4))
+    {
+        return NULL;
+    }
+    g_atmoWxSource = 2;
+    return block;
+}
+
+// Once per frame (immediate context, after a command list ran; with the lighting add-on the feature thread, 20 times a
+// second): read the game's weather, derive the state.
 static void atmo_update(void)
 {
     static DWORD lastTick = 0;
@@ -63,11 +98,11 @@ static void atmo_update(void)
     }
     lastTick = now;
     AtmoState s = g_atmo;
-    unsigned char* w = ph_struct(kPhWeatherSite, kPhWeatherBlend + 4);
+    unsigned char* w = atmo_weather_block();
     unsigned char* clk = (unsigned char*)(size_t)g_phClock;   // the clock photo mode reads and writes
     if (!((g_phInstalled >> kPhTod) & 1) || clk == NULL || !ll_readable(clk, kPhClockSeconds + 4))
     {
-        clk = NULL;
+        clk = g_atmoWxSource == 2 ? w : NULL;   // the same block (am. 6)
     }
     s.known = 0;
     if (w != NULL)
@@ -122,9 +157,9 @@ static void atmo_update(void)
     {
         char line[200];
         _snprintf_s(line, sizeof(line), _TRUNCATE,
-            "mgsvcs_core: atmosphere: weather %s -> %s (blend %.2f, requested %s), time %.2f h, diffuse %.2f",
+            "mgsvcs_core: atmosphere: weather %s -> %s (blend %.2f, requested %s), time %.2f h, diffuse %.2f (read %s)",
             atmo_weather_name(s.weather[0]), atmo_weather_name(s.weather[2]), (double)s.blend, atmo_weather_name(s.weather[1]),
-            (double)s.todHours, (double)d);
+            (double)s.todHours, (double)d, g_atmoWxSource == 2 ? "from the weather manager" : "at photo mode's site");
         log_core(line);
         atmo_log_state(s, "change");
         lastStateLog = now;
@@ -138,6 +173,19 @@ static void atmo_update(void)
     {
         atmo_log_state(s, "minute");
         lastStateLog = now;
+    }
+    if (!s.known)
+    {
+        // am. 6: say once a minute why the weather is unknown (until it is known)
+        static DWORD lastUnknownLog = 0;
+        if (now - lastUnknownLog >= 60000)
+        {
+            lastUnknownLog = now;
+            char line[200];
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: atmosphere: the weather is not known (state block %s%s)",
+                w != NULL ? "read, ids out of range: " : "not readable", w != NULL ? (g_atmoWxSource == 2 ? "manager" : "hook site") : "");
+            log_core(line);
+        }
     }
     g_atmo = s;
 }
@@ -647,7 +695,7 @@ static void skydome_classify(ID3D11Device* device, const void* bytes, SIZE_T siz
     if (g_skyDomeCb == NULL)
     {
         D3D11_BUFFER_DESC cd = {};
-        cd.ByteWidth = 96;   // g_skyP .. g_skyP6 (sky_dome_ps.hlsl)
+        cd.ByteWidth = 112;   // g_skyP .. g_skyP7 (sky_dome_ps.hlsl)
         cd.Usage = D3D11_USAGE_DEFAULT;
         cd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         ID3D11Buffer* nb = NULL;
@@ -697,13 +745,19 @@ static void skydome_s7(float* v)
 }
 
 // The sky dome's g_skyP6 (v[20..23]): x our clouds at the game's sky level (the clouds' draw binds t9 / t10 for it), y the
-// game's own sky at night ([lighting] sky_night_game), z the largest lift, w Fox's day factor
-static void skydome_p6(float* v, int cloudLevel)
+// game's own sky at night ([lighting] sky_night_game), z the largest lift, w Fox's day factor; g_skyP7 (v[24..27]): x the
+// haze's optical depth up to our clouds ([lighting] cloud_horizon_haze x the weather's haze), y 1 = t9 bound (Fox's table)
+static void skydome_p6(float* v, int cloudLevel, int foxTable)
 {
     v[20] = cloudLevel ? 1.0f : 0.0f;
     v[21] = g_skyNightGame ? 1.0f : 0.0f;
     v[22] = g_cloudGameLiftMax;
     v[23] = g_atmo.day < 0.0f ? 0.0f : (g_atmo.day > 1.0f ? 1.0f : g_atmo.day);
+    const float wxHaze = g_atmo.known && g_atmo.haze > 0.0f ? g_atmo.haze : 1.0f;
+    v[24] = foxTable && g_cloudHorizonHaze > 0.0f ? g_cloudHorizonHaze * wxHaze : 0.0f;
+    v[25] = foxTable ? 1.0f : 0.0f;
+    v[26] = 0.0f;
+    v[27] = 0.0f;
 }
 
 // HookPSSetShader, before the bind: put back Fox's t4 / b13 after our sky draw; if Fox binds one of its sky shaders (and the
@@ -742,6 +796,10 @@ static ID3D11PixelShader* skydome_bind(ID3D11DeviceContext* ctx, ID3D11PixelShad
     {
         log_core("mgsvcs_core: sky dome: Fox binds its sky shader (bind-time swap ready)");
     }
+    if (g_companion)
+    {
+        return NULL;   // ADR-0070: NBGO Lighting draws the sky (it knows the sky draw by Fox's own shader); our clouds go to it
+    }
     if (g_skyDomeCb == NULL || (g_atmoDome <= 0.0f && !clouds_wanted()) || !g_atmoSkyOn || !g_atmoReady ||
         GetTickCount() - g_atmoSkyTick > 500)
     {
@@ -754,9 +812,9 @@ static ID3D11PixelShader* skydome_bind(ID3D11DeviceContext* ctx, ID3D11PixelShad
     {
         ov = atmo_wx_mix(g_atmo, &AtmoWx::overcast);
     }
-    float v[24] = { g_atmoDome, g_atmoColour, 0.0f, ov, 0.0f, 0.0f, 0.0f, 0.0f };
+    float v[28] = { g_atmoDome, g_atmoColour, 0.0f, ov, 0.0f, 0.0f, 0.0f, 0.0f };
     skydome_s7(v);
-    skydome_p6(v, 0);
+    skydome_p6(v, 0, 0);
     ctx->UpdateSubresource(g_skyDomeCb, 0, NULL, v, 0, 0);
     ctx->PSGetShaderResources(4, 1, &t_skyOldT4);
     ctx->PSGetConstantBuffers(13, 1, &t_skyOldB13);

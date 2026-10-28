@@ -574,7 +574,7 @@ static const char* const kPhAspectNames[] = { "SCREEN", "2.39 : 1", "2 : 1", "1.
     "1 : 1", "4 : 5", "9 : 16" };
 static const float kPhAspects[] = { 0.0f, 2.39f, 2.0f, 1.85f, 16.0f / 9.0f, 1.5f, 4.0f / 3.0f, 1.0f, 0.8f, 9.0f / 16.0f };
 static const char* const kPhGridNames[] = { "OFF", "THIRDS", "GOLDEN RATIO", "CENTRE" };
-static const char* const kPhFilterNames[] = { "VANILLA", "BLACK & WHITE", "80s MOVIE", "E3 2013", "MGS1 CODEC" };
+static const char* const kPhFilterNames[] = { "VANILLA", "BLACK & WHITE", "KOJIMA 80s", "E3 2013 REVEAL", "MGS1 CODEC" };
 static const char* const kPhIntensityNames[] = { "LOW", "MEDIUM", "HIGH", "CUSTOM" };
 
 static void ph_set_pause(int on)

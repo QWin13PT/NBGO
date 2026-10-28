@@ -125,11 +125,188 @@ static D3D12_GPU_VIRTUAL_ADDRESS rt_water_buf_va(void)
     return g_rtWaterBuf->GetGPUVirtualAddress();
 }
 
+
+// ---- ADR-0071 amendment 1 (2026-10-28, human: "also do 'the same rays for our water'"): the lighting add-on's rays ----
+// With NBGO Lighting the hardware rays above (our archived RT stage) do not run; the add-on's ray tracing traces the water's rays
+// instead (its TraceWaterReflections, gi_light.hlsl). The water shaders write their requests as before (WRtWaterWrite, u6) into
+// one of two grids at half the render size; at the present the grid this frame wrote goes to the add-on (NbgoSetWaterRays),
+// which copies it at its next kick and traces it, and the other one is cleared for the next frame. The answers (NbgoWaterResults:
+// t29 the light per cell in the old layout, t30 the water point each traced from) are read by WRtWaterRead's NBGO path
+// (g_rtw0.w = 2), a frame after the water asked. On with Light > Reflections: RAY TRACED and [water] rt_reflections.
+static ID3D11Texture2D* g_nbwReq[2] = {};
+static ID3D11UnorderedAccessView* g_nbwReqUav[2] = {};
+static ID3D11ShaderResourceView* g_nbwReqSrv[2] = {};
+static UINT g_nbwW = 0, g_nbwH = 0;    // the grid: half the render size (cell q samples pixel 2q + 1)
+static volatile LONG g_nbwCur = 0;     // the grid this frame's water writes
+static volatile LONG g_nbwUsed[2] = {};
+static volatile LONG g_nbwFrames = 0, g_nbwReads = 0;
+
+static int nbw_on(void)
+{
+    return g_companion && g_waterRtRefl && g_nl.rtReflections && g_nl.rtShadows;
+}
+
+static void nbw_release(void)
+{
+    for (int k = 0; k < 2; ++k)
+    {
+        gi_release((IUnknown**)&g_nbwReqUav[k]);
+        gi_release((IUnknown**)&g_nbwReqSrv[k]);
+        gi_release((IUnknown**)&g_nbwReq[k]);
+        g_nbwUsed[k] = 0;
+    }
+    g_nbwW = g_nbwH = 0;
+}
+
+// companion_present, once a frame (immediate context)
+static void nbw_frame(ID3D11DeviceContext* ctx)
+{
+    static HMODULE addon = NULL;
+    typedef void (*SizeFn)(UINT*, UINT*);
+    typedef void (*SetFn)(ID3D11ShaderResourceView*);
+    static SizeFn size = NULL;
+    static SetFn set = NULL;
+    if (addon == NULL && (addon = GetModuleHandleW(L"NBGO-Lighting.addon64")) != NULL)
+    {
+        size = reinterpret_cast<SizeFn>(GetProcAddress(addon, "NbgoRenderSize"));
+        set = reinterpret_cast<SetFn>(GetProcAddress(addon, "NbgoSetWaterRays"));
+    }
+    if (size == NULL || set == NULL)
+    {
+        return;   // not our build of the add-on, or an older one
+    }
+    if (!nbw_on())
+    {
+        set(NULL);
+        if (g_nbwW != 0)
+        {
+            nbw_release();
+        }
+        return;
+    }
+    UINT w = 0, h = 0;
+    size(&w, &h);
+    w /= 2;
+    h /= 2;
+    if (w == 0 || h == 0)
+    {
+        return;
+    }
+    if (w != g_nbwW || h != g_nbwH)
+    {
+        set(NULL);
+        nbw_release();
+        ID3D11Device* dev = NULL;
+        ctx->GetDevice(&dev);
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = w;
+        td.Height = h;
+        td.MipLevels = td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R32G32B32A32_UINT;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+        int ok = dev != NULL;
+        for (int k = 0; k < 2 && ok; ++k)
+        {
+            ok = SUCCEEDED(dev->CreateTexture2D(&td, NULL, &g_nbwReq[k])) &&
+                SUCCEEDED(dev->CreateUnorderedAccessView(g_nbwReq[k], NULL, &g_nbwReqUav[k])) &&
+                SUCCEEDED(dev->CreateShaderResourceView(g_nbwReq[k], NULL, &g_nbwReqSrv[k]));
+            if (ok)
+            {
+                const UINT zero[4] = { 0, 0, 0, 0 };
+                ctx->ClearUnorderedAccessViewUint(g_nbwReqUav[k], zero);
+            }
+        }
+        gi_release((IUnknown**)&dev);
+        if (!ok)
+        {
+            nbw_release();
+            log_core("mgsvcs_core: water rays (lighting add-on): the request grids could not be made; the water keeps its own reflections");
+            return;
+        }
+        g_nbwW = w;
+        g_nbwH = h;
+        char line[160];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: water rays (lighting add-on): request grid %ux%u (ADR-0071 am. 1)", w, h);
+        log_core(line);
+    }
+    const LONG cur = g_nbwCur & 1;
+    set(g_nbwUsed[cur] ? g_nbwReqSrv[cur] : NULL);   // what this frame's water asked: traced at the next kick
+    const LONG next = 1 - cur;
+    if (g_nbwUsed[next])
+    {
+        const UINT zero[4] = { 0, 0, 0, 0 };
+        ctx->ClearUnorderedAccessViewUint(g_nbwReqUav[next], zero);   // handed over a frame ago, copied at this frame's kick
+        InterlockedExchange(&g_nbwUsed[next], 0);
+    }
+    InterlockedExchange(&g_nbwCur, next);
+    if (g_nbwUsed[cur])
+    {
+        InterlockedIncrement(&g_nbwFrames);
+    }
+    static DWORD logT = 0;
+    const DWORD now = GetTickCount();
+    if (now - logT > 10000)
+    {
+        logT = now;
+        char line[200];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: water rays (lighting add-on, 10 s): frames with water requests %ld, water "
+            "draws reading answers %ld", (long)InterlockedExchange(&g_nbwFrames, 0), (long)InterlockedExchange(&g_nbwReads, 0));
+        log_core(line);
+    }
+}
+
+static ID3D11UnorderedAccessView* nbw_origin_uav(void)
+{
+    const LONG cur = g_nbwCur & 1;
+    if (!nbw_on() || g_nbwReqUav[cur] == NULL)
+    {
+        return NULL;
+    }
+    InterlockedExchange(&g_nbwUsed[cur], 1);
+    return g_nbwReqUav[cur];
+}
+
+static int nbw_result(ID3D11ShaderResourceView** lamp, ID3D11ShaderResourceView** pos, float cb[8], int writing)
+{
+    if (!nbw_on() || g_nbwW == 0)
+    {
+        return 0;
+    }
+    cb[4] = (float)g_nbwW;
+    cb[5] = (float)g_nbwH;
+    cb[6] = writing ? 1.0f : 0.0f;
+    cb[7] = 0.12f;   // as the old rays: a rippled surface's spread
+    static HMODULE addon = NULL;
+    typedef int (*ResultsFn)(ID3D11ShaderResourceView**, ID3D11ShaderResourceView**);
+    static ResultsFn results = NULL;
+    if (addon == NULL && (addon = GetModuleHandleW(L"NBGO-Lighting.addon64")) != NULL)
+    {
+        results = reinterpret_cast<ResultsFn>(GetProcAddress(addon, "NbgoWaterResults"));
+    }
+    ID3D11ShaderResourceView* light = NULL;
+    ID3D11ShaderResourceView* points = NULL;
+    if (results == NULL || !results(&light, &points) || light == NULL || points == NULL)
+    {
+        return 0;
+    }
+    cb[3] = 2.0f;   // the add-on's answers (WRtWaterRead's NBGO path)
+    *lamp = light;
+    *pos = points;
+    InterlockedIncrement(&g_nbwReads);
+    return 1;
+}
+
 // ---- for the water draws (declared in mgsvcs_water.h) ----
 
 // Where this frame's water draws leave their surface for the ray pass (u6), or NULL (rays off, the switch off, nothing ready).
 static ID3D11UnorderedAccessView* rt_water_origin_uav(void)
 {
+    if (g_companion)
+    {
+        return nbw_origin_uav();   // ADR-0071 am. 1: the lighting add-on's rays
+    }
     LONG s = g_rtPrepSlot;
     if (!water_rt_on() || !g_rtLive || g_rtFailed || !g_rtReady || !g_rtWaterOk || s < 0 || s >= kRtSlots)
     {
@@ -149,6 +326,10 @@ static int rt_water_result(ID3D11ShaderResourceView** lamp, ID3D11ShaderResource
     for (int k = 0; k < 8; ++k)
     {
         cb[k] = 0.0f;
+    }
+    if (g_companion)
+    {
+        return nbw_result(lamp, pos, cb, writing);   // ADR-0071 am. 1: the lighting add-on's rays
     }
     if (!water_rt_on() || !g_rtLive || g_rtFailed || !g_rtReady || !g_rtWaterOk)
     {

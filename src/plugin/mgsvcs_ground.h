@@ -1484,6 +1484,7 @@ static int ground_grass_draw(ID3D11DeviceContext* ctx, void* fn, int instanced, 
     ctx->VSSetConstantBuffers(12, 1, &g_gCb);
     ctx->VSSetShaderResources(5, 1, &g_gTrampleF.s);
     ctx->VSSetSamplers(0, 1, &g_gSmp[0]);
+    companion_alias(g_gGrassVs, foxVs);   // ADR-0070 am. 5: the add-on's ray-traced scene knows models by their VS
     ctx->VSSetShader(g_gGrassVs, NULL, 0);
     if (instanced)
     {
@@ -1707,6 +1708,7 @@ static int ground_terrain_draw(ID3D11DeviceContext* ctx, void* fn, int instanced
     ctx->HSSetConstantBuffers(11, 1, &rcb);
     ctx->DSSetConstantBuffers(11, 1, &rcb);
     ctx->DSSetConstantBuffers(3, 1, &g_gTerrPsCb);
+    companion_alias(g_gTessVs[v], foxVs);   // ADR-0070 am. 5: the lighting add-on's ray-traced scene knows the terrain by its VS
     ctx->VSSetShader(g_gTessVs[v], NULL, 0);
     ctx->HSSetShader(g_gTessHs[v], NULL, 0);
     ctx->DSSetShader(g_gTessDs[v], NULL, 0);
@@ -1721,6 +1723,7 @@ static int ground_terrain_draw(ID3D11DeviceContext* ctx, void* fn, int instanced
     {
         reinterpret_cast<DrawIndexedFn>(fn)(ctx, count, start, base);
     }
+    tblend_mask_replay(ctx, fn, instanced, count, instances, start, base, startInstance, 0);   // ADR-0072: the terrain mask on these stages
     ground_pom_restore(ctx, c1, pomSaved);
     InterlockedIncrement(&g_gTessDraws);
 
@@ -2508,8 +2511,15 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
         }
         // amendment 4: on the tessellated ground our pixel shader marches the detail finer than the triangles
         const int detailLive = reliefLive == 1 && g_gReliefTessDetail && ground_pom_prepare(dev, 1);
-        // the road mask drawn from above during this frame's G-buffer pass (frame - 1: counted before this draw)
-        int roadsNow = g_gRoadTopRtv != NULL && g_gRoadTopPrep == frame - 1 && g_gRoadTopDraws > 0;
+        // the road mask drawn from above during this frame's G-buffer pass (frame - 1: counted before this draw). The decals
+        // that draw it are recorded on another thread, so in 10-20 % of frames this check ran before they were counted and
+        // the roads lost their "keep flat" mask for one frame: the carved road jumped against the sun's shadow map and the
+        // whole ground flashed dark (ADR-0069 am. 6, measured: "roads" flipped 6-37 times in 5 s). Held for 30 frames once
+        // seen; the mask itself is complete every frame (the terrain reads the last frame's, before this frame's clear).
+        static int s_roadsHold = 0;
+        const int roadsSeen = g_gRoadTopRtv != NULL && g_gRoadTopPrep >= frame - 2 && g_gRoadTopPrep <= frame && g_gRoadTopDraws > 0;
+        s_roadsHold = roadsSeen ? 30 : (s_roadsHold > 0 ? s_roadsHold - 1 : 0);
+        int roadsNow = g_gRoadTopRtv != NULL && s_roadsHold > 0;
         float balance = (g_gRoadTopRtv != NULL && reliefLive == 1) ? (g_gReliefBalance < 0.0f ? 0.0f :
             (g_gReliefBalance > 1.0f ? 1.0f : g_gReliefBalance)) : 0.0f;
         if (g_gReliefCb != NULL)
@@ -2534,6 +2544,35 @@ static void ground_draw(ID3D11DeviceContext* ctx, DrawFn orig)
                 rp.lift[k] = g_gReliefSigmaOk ? balance * g_gReliefTop * g_gReliefSigma[k] : 0.0f;
             }
             ctx->UpdateSubresource(g_gReliefCb, 0, NULL, &rp, 0, 0);
+            // diagnosis (2026-10-26, ADR-0069 am. 6): the "dark ground in some frames" fault needs 3D Terrain + the shadow-map
+            // sun path; count how often each per-frame input of the carved surface flips, logged every 5 s
+            static int s_prev[4] = { -1, -1, -1, -1 };
+            static float s_prevLift = -1.0f;
+            static LONG s_flips[5] = { 0, 0, 0, 0, 0 };
+            static LONG s_frames = 0;
+            static DWORD s_logT = 0;
+            const int cur[4] = { reliefLive, roadsNow, g_gReliefSigmaOk, detailLive };
+            for (int k = 0; k < 4; ++k)
+            {
+                if (s_prev[k] >= 0 && s_prev[k] != cur[k]) ++s_flips[k];
+                s_prev[k] = cur[k];
+            }
+            if (s_prevLift >= 0.0f && fabsf(s_prevLift - rp.lift[0]) > 1e-4f) ++s_flips[4];
+            s_prevLift = rp.lift[0];
+            ++s_frames;
+            const DWORD nowT = GetTickCount();
+            if (nowT - s_logT > 5000u)
+            {
+                char line[300];
+                _snprintf_s(line, sizeof(line), _TRUNCATE,
+                    "mgsvcs_core: ground relief per-frame inputs, last %ld frames: flips: live %ld (now %d), roads %ld (now %d), lift "
+                    "stats %ld (now %d), detail %ld (now %d), lift value %ld (now %.4f m)", (long)s_frames, (long)s_flips[0], cur[0],
+                    (long)s_flips[1], cur[1], (long)s_flips[2], cur[2], (long)s_flips[3], cur[3], (long)s_flips[4], (double)rp.lift[0]);
+                log_core(line);
+                s_logT = nowT;
+                s_frames = 0;
+                memset(s_flips, 0, sizeof(s_flips));
+            }
         }
         // road mask log: a copy of the mask round the camera every 5 s, counted once it is read back
         ground_rb_tick(g_gRbRoad);

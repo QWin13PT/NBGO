@@ -115,8 +115,10 @@ static volatile LONG g_rtRadWith = 0;
 static volatile LONG g_rtRadWithout = 0;
 static ID3D11Buffer* g_rtStateBuf = NULL;               // rt_prep_cs u2: last frame's camera rows (sun direction)
 static ID3D11UnorderedAccessView* g_rtStateUav = NULL;
-static ID3D11Buffer* g_rtDrawCb[5] = { NULL, NULL, NULL, NULL, NULL };   // rt_so_gs b13: x = 1 one-sided static, 2 two-sided, 3 skinned,
-                                                                          // [4] 1.25 Fox's terrain (one-sided static; relief lift lids)
+static ID3D11Buffer* g_rtDrawCb[6] = { NULL, NULL, NULL, NULL, NULL, NULL };   // rt_so_gs b13: x = 1 one-sided static, 2 two-sided,
+                                                                          // 3 skinned, [4] 1.25 Fox's terrain (one-sided static; relief
+                                                                          // lift lids), [5] 3.5 skinned two-sided (bone-weighted leaf
+                                                                          // cards; 2026-10-21: a skinned draw's sidedness is kept)
 static ID3D11Buffer* g_rtSunCb = NULL;                  // sun PS b13 (ray sun shadows on)
 static ID3D11Buffer* g_rtSunOffCb = NULL;               // sun PS b13 (off: zeros)
 static std::unordered_map<void*, ID3D11GeometryShader*>* g_rtGsMap = NULL;
@@ -126,6 +128,8 @@ static __declspec(thread) ID3D11ShaderResourceView* t_rtSunOldSrv[2] = { NULL, N
 static __declspec(thread) int t_rtSunBound = 0;
 static __declspec(thread) ID3D11ShaderResourceView* t_rtSunOldT11 = NULL;
 static __declspec(thread) ID3D11ShaderResourceView* t_rtSunOldT16 = NULL;   // ADR-0044 B2: the clouds' shadow map slot
+static __declspec(thread) ID3D11Buffer* t_rtSunOldB11 = NULL;              // ADR-0056 S1: the cached far sun map (b11 / t18)
+static __declspec(thread) ID3D11ShaderResourceView* t_rtSunOldT18 = NULL;
 static ID3D11UnorderedAccessView* g_rtGeomUav = NULL;
 static ID3D11ShaderResourceView* g_rtOutSrv = NULL;
 // RT stage R1 (ray-traced reflections): the resolve (rt_refl_cs.hlsl), its output (half res, the combine's t23) and the light
@@ -420,9 +424,14 @@ static void* rt_compile11(ID3D11Device* dev, const char* file, const char* targe
 // first rt_prep call (Fox's full-res depth).
 #include "mgsvcs_rt_water.h"   // water session hook (ADR-0037 amendment 35): rays from the sea / river surface (t7 of the ray pass)
 #include "mgsvcs_rtgi2.h"      // RTGI v2 hook (ADR-0042 RT stage, 2026-10-20): screen probes + light memory v2 + contact rays
+#include "mgsvcs_rtgi3.h"      // RTGI v3 hook (ADR-0058 V3-2, 2026-10-22, NOW TESTING, off): round 3 in v2's place while on
 #include "mgsvcs_rt_lift.h"    // relief lift hook (2026-10-20): ray origins above Fox's flat ground under 3D ground relief
+#include "mgsvcs_rt_terrain.h" // terrain heightfield hook (2026-10-21): off-screen casters and reflections (t8 of the ray pass)
+static UINT rt_sun_rays_const(void);
+#include "mgsvcs_rt_sunhist.h" // steady far shadows hook (2026-10-21): the far sun shadows kept over a few passes
+#include "mgsvcs_rt_s1.h"      // cached far sun map hook (ADR-0056 S1, 2026-10-22): the far shadows from a world map
 
-// rt_vis_cs g_sunRays: bits 0..7 rays per pixel, bits 8..31 the distance (m) they start at. The archived ray sun shadows
+// rt_vis_cs g_sunRays: bits 0..7 rays per pixel, bits 8..19 the distance (m) they start at. The archived ray sun shadows
 // (g_rtSun) trace at every distance; R2a (g_rtSunFar) only from g_rtSunFarStart, where Fox's maps begin to fade out.
 static UINT rt_sun_rays_const(void)
 {
@@ -440,6 +449,23 @@ static UINT rt_sun_rays_const(void)
     {
         const float lf = g_rtSunFarLeaf < 0.0f ? 0.0f : g_rtSunFarLeaf;
         own = 0x10000000u | ((UINT)(lf * 255.0f + 0.5f) << 20);
+    }
+    // R2a far only (2026-10-21, [lighting] rt_sun_far_skinned): bone-weighted draws (flag 3 / 3.5: Fox's trees and props, not
+    // only characters) cast these rays too (bit 29); the near and lamp rays still skip them
+    if (!g_rtSun && g_rtSunFarSkinned)
+    {
+        own |= 0x20000000u;
+    }
+    // ... and each leaf card blocks them or not by where it is, the same every pass (bit 30, [lighting] rt_sun_far_leaf_fixed)
+    if (!g_rtSun && g_rtSunFarLeafFixed)
+    {
+        own |= 0x40000000u;
+    }
+    // ... and terrain casters are left to the terrain sun visibility while it is in the sun light (ADR-0056 T1, bit 31): the
+    // terrain triangles and the heightfield march skipped, so no terrain shadow is counted twice
+    if (!g_rtSun && sunvis_terrain_live())
+    {
+        own |= 0x80000000u;
     }
     return rays | (from << 8) | own;
 }
@@ -568,6 +594,11 @@ static int rt_init(ID3D11DeviceContext* ctx)
             rt_fail("water ray inputs (D3D12 buffer)");
             break;
         }
+        if (!rt_terrain_init(d5))   // terrain heightfield hook (2026-10-21): t8 of the ray pass
+        {
+            rt_fail("terrain heightfield (D3D12 buffer)");
+            break;
+        }
         // D3D12 working buffers
         const UINT64 pxBytes = (UINT64)g_rtPitch * g_rtHh * 16;
         g_rtVb = rt_buf12((UINT64)kRtSoBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_NONE);
@@ -694,7 +725,7 @@ static int rt_init(ID3D11DeviceContext* ctx)
             rt_fail("mgsvcs_shaders\\rt_vis_cs.cso missing (built by tools\\build_plugin.bat with dxc)");
             break;
         }
-        D3D12_ROOT_PARAMETER rp[12] = {};   // [11]: water session hook (ADR-0037 amendment 35), t7 water origins
+        D3D12_ROOT_PARAMETER rp[13] = {};   // [11]: water session hook (ADR-0037 amendment 35), t7 water origins; [12]: terrain t8
         for (int i = 0; i < 7; ++i)
         {
             rp[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -709,8 +740,10 @@ static int rt_init(ID3D11DeviceContext* ctx)
         rp[10].Descriptor.ShaderRegister = 2;
         rp[11].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;   // water session hook (ADR-0037 amendment 35): t7 water origins
         rp[11].Descriptor.ShaderRegister = 7;
+        rp[12].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;   // terrain heightfield hook (2026-10-21): t8
+        rp[12].Descriptor.ShaderRegister = 8;
         D3D12_ROOT_SIGNATURE_DESC rsd = {};
-        rsd.NumParameters = 12;
+        rsd.NumParameters = 13;
         rsd.pParameters = rp;
         ID3DBlob* rsBlob = NULL;
         ID3DBlob* rsErr = NULL;
@@ -931,9 +964,9 @@ static int rt_init(ID3D11DeviceContext* ctx)
             {
                 dev->CreateUnorderedAccessView(g_rtStateBuf, NULL, &g_rtStateUav);
             }
-            for (int i = 0; i < 5; ++i)
+            for (int i = 0; i < 6; ++i)
             {
-                const float flag[4] = { i == 4 ? 1.25f : (float)i, 0.0f, 0.0f, 0.0f };
+                const float flag[4] = { i == 4 ? 1.25f : (i == 5 ? 3.5f : (float)i), 0.0f, 0.0f, 0.0f };
                 D3D11_BUFFER_DESC cd = {};
                 cd.ByteWidth = 16;
                 cd.Usage = D3D11_USAGE_IMMUTABLE;
@@ -960,7 +993,10 @@ static int rt_init(ID3D11DeviceContext* ctx)
             break;
         }
         rtgi2_init(dev, d5, serializeRs);   // RTGI v2 hook: not fatal (without it RTGI v1 runs)
+        rtgi3_setup(serializeRs);           // RTGI v3 hook: its buffers come the first time it is switched on
         rt_lift_init(serializeRs);          // relief lift hook: not fatal
+        rt_sunhist_init(serializeRs);       // steady far shadows hook: not fatal
+        rt_s1_init(d5, serializeRs);        // cached far sun map hook: not fatal
         ok = 1;
     } while (0);
     gi_release((IUnknown**)&ad);
@@ -1073,7 +1109,7 @@ static void rt_stream_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, const fl
     ctx->GSGetConstantBuffers(13, 1, &oldGsCb);
     UINT soOff = (UINT)off;
     ctx->GSSetShader(gs, NULL, 0);
-    ctx->GSSetConstantBuffers(13, 1, &g_rtDrawCb[kind < 1 ? 1 : (kind > 4 ? 4 : kind)]);
+    ctx->GSSetConstantBuffers(13, 1, &g_rtDrawCb[kind < 1 ? 1 : (kind > 5 ? 5 : kind)]);
     ctx->SOSetTargets(1, &g_rtSo[s], &soOff);
     if (instanced)
     {
@@ -1320,6 +1356,8 @@ static void rt_kick(ID3D11DeviceContext* ctx, LONG k, UINT bytes, int same)
             g_rtQrb[a]->Unmap(0, &none);
         }
         rtgi2_read_stats(a);   // RTGI v2 hook: what this slot's last v2 pass counted
+        rtgi3_read_stats(a);   // RTGI v3 hook: the same for v3 (+ its camera, its GPU time)
+        diag_rt_pass(g_rtSlotTris[a], g_rtgi2Stat[5], g_rtgi2Stat[0], g_rtSkipped);   // diagnostics: GI input spread (photo mode)
         sprintf_s(g_rtStatus, sizeof(g_rtStatus),
             "running: %uk triangles, %ux%u x %d rays | GPU: copy %.2f ms, BLAS+TLAS+world %.2f ms (%s), rays+denoise %.2f ms | "
             "skipped %u | same-frame: %s",
@@ -1358,6 +1396,7 @@ static void rt_kick(ID3D11DeviceContext* ctx, LONG k, UINT bytes, int same)
         ctx->CopyResource(g_rtShowL11, g_rtOutL11[(g_rtKickN + 1) % 2]);
         ctx->CopyResource(g_rtShowPos11, g_rtPos11);   // still the previous pass's inputs: new ones are copied below
         memcpy(g_rtShowE, g_rtPassE[(g_rtKickN + 1) % 2], sizeof(g_rtShowE));
+        rt_s1_take(ctx, (g_rtKickN + 1) % 2);   // cached far sun map hook: what that pass published (into its private copy)
         InterlockedExchange(&g_rtHaveOut, 1);
     }
     if (g_rtPause)
@@ -1411,7 +1450,8 @@ static void rt_kick(ID3D11DeviceContext* ctx, LONG k, UINT bytes, int same)
     g_rtLampsOk = 0;
     // RT lamps hook (2026-10-20): RTGI v2's light memory uses the lamp memory too (rtgi2_lamps); without the voxel GI the core
     // captures and merges it for us while this is set (lamp_capture, rtlamp_merge)
-    InterlockedExchange(&g_rtWantsLamps, (g_rtLamp || (g_rtgi2Lamps && rtgi2_live())) ? 1 : 0);
+    InterlockedExchange(&g_rtWantsLamps, (g_rtLamp || (g_rtgi2Lamps && rtgi_gi_live())) ? 1 : 0);   // RTGI v2 / v3 hook
+    rt_terrain_kick(ctx);   // terrain heightfield hook (2026-10-21): bake around the slot's origin before the hand-over
     // RT capture census (log only): one frame sampled every 600 passes
     if (g_rtSkipProbe)
     {
@@ -1494,6 +1534,7 @@ static void rt_kick(ID3D11DeviceContext* ctx, LONG k, UINT bytes, int same)
     rt_copy_tex_to_buf(g_rtLampsBuf, g_rtLamps12, 768, 1);
     rt_water_copy12();   // water session hook (ADR-0037 amendment 35): water origins -> t7 (own barrier)
     rtgi2_copy12();      // RTGI v2 hook: albedo / direct light -> its buffer (own barrier)
+    rt_terrain_copy12(); // terrain heightfield hook: the grid -> t8 when it changed (own barrier)
     {
         D3D12_RESOURCE_BARRIER b[5] = {
             rt_transition(g_rtVb, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
@@ -1650,10 +1691,10 @@ static void rt_kick(ID3D11DeviceContext* ctx, LONG k, UINT bytes, int same)
         float leaf = g_rtLeaf;
         UINT leafBits = 0;
         memcpy(&leafBits, &leaf, 4);
-        // RTGI v2 hook: while v2 gathers the GI, rt_vis_cs traces no sky rays (shadows, R1 and the water rays stay)
-        UINT consts[16] = { g_rtPitch, g_rtHw, g_rtHh, rtgi2_live() ? 0u : (UINT)g_rtRays, g_rtKickN, rt_sun_rays_const(), coneBits,
+        // RTGI v2 / v3 hook: while v2 or v3 gathers the GI, rt_vis_cs traces no sky rays (shadows, R1 and the water rays stay)
+        UINT consts[16] = { g_rtPitch, g_rtHw, g_rtHh, rtgi_gi_live() ? 0u : (UINT)g_rtRays, g_rtKickN, rt_sun_rays_const(), coneBits,
             bounceBits, eBits[0], eBits[1], eBits[2], (g_rtLamp && g_rtLampsOk) ? (UINT)g_rtLampRays : 0u, leafBits,
-            (same && g_rtCharCast) ? 1u : 0u, (g_rtRefl ? 1u : 0u) | (water_rt_on() ? 2u : 0u), 0u };   // [14] bit 1: water rays (water session, amendment 35)
+            ((same && g_rtCharCast) ? 1u : 0u) | (g_rtLeafFixed ? 2u : 0u), (g_rtRefl ? 1u : 0u) | (water_rt_on() ? 2u : 0u), 0u };   // [14] bit 1: water rays (water session, amendment 35)
         memcpy(&consts[15], &g_rtReflMaxRough, 4);   // RT stage R1: the highest roughness reflected (rt_vis_cs g_reflMaxRough)
         g_rtCl->SetComputeRootSignature(g_rtRs);
         g_rtCl->SetComputeRootShaderResourceView(0, g_rtTlas->GetGPUVirtualAddress());
@@ -1668,13 +1709,16 @@ static void rt_kick(ID3D11DeviceContext* ctx, LONG k, UINT bytes, int same)
         g_rtCl->SetComputeRoot32BitConstants(9, 16, consts, 0);
         g_rtCl->SetComputeRootUnorderedAccessView(10, g_rtCache->GetGPUVirtualAddress());
         g_rtCl->SetComputeRootShaderResourceView(11, rt_water_buf_va());   // water session hook (ADR-0037 amendment 35): t7 water origins
+        g_rtCl->SetComputeRootShaderResourceView(12, rt_terrain_buf_va());   // terrain heightfield hook: t8
         g_rtCl->Dispatch((g_rtHw + 7) / 8, (g_rtHh + 7) / 8, 1);
+        rt_s1_kick(g_rtKickE, g_rtKickN % 2);   // cached far sun map hook: one level's jobs + its copy (sets its own pipeline)
         // RTGI v2 hook: the GI half of the output from the v2 passes (already smooth: the denoiser keeps to the shadows)
-        const int v2 = rtgi2_live();
+        const int v2 = rtgi_gi_live();   // RTGI v3 hook: v3 writes the same, already smooth GI half
         // RTGI v2 its own leaf share (rtgi2_leaf): the truth's cards let 20-60 % through; 1 = solid (the far sun rays keep g_rtLeaf)
         UINT leafBits2 = 0;
         memcpy(&leafBits2, &g_rtgi2Leaf, 4);
-        rtgi2_dispatch(a, eBits, leafBits2, bounceBits, (same && g_rtCharCast) ? 1u : 0u);
+        rtgi2_dispatch(a, eBits, leafBits2, bounceBits, ((same && g_rtCharCast) ? 1u : 0u) | (g_rtLeafFixed ? 2u : 0u));   // bit 1: rt_leaf_fixed
+        rtgi3_dispatch(a, eBits, leafBits2, bounceBits);   // RTGI v3 hook (NOW TESTING): round 3 in v2's place while it is on
         // edge-aware a-trous denoiser (rt_denoise_cs.hlsl): steps 1, 2, 4; shadows only in the first two (sharp edges)
         ID3D12Resource* finM = g_rtOutBuf;
         ID3D12Resource* finL = g_rtOutLBuf;
@@ -1716,6 +1760,7 @@ static void rt_kick(ID3D11DeviceContext* ctx, LONG k, UINT bytes, int same)
                 dstL = t;
             }
         }
+        rt_sunhist_dispatch(finM, g_rtKickE);   // steady far shadows hook: the sun half blended with the previous passes
         D3D12_RESOURCE_BARRIER b[2] = {
             rt_transition(finM, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
             rt_transition(g_rtOut12[g_rtKickN % 2], D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST) };
@@ -1771,6 +1816,8 @@ static void rt_kick(ID3D11DeviceContext* ctx, LONG k, UINT bytes, int same)
     }
     ctx4->Release();
     g_rtSlotTris[a] = n / 3;
+    InterlockedExchange(&g_rtSnapTris, (LONG)(n / 3));   // far sun shadow check: for the snapshot's RTSUN line
+    memcpy(g_rtSnapE, g_rtKickE, sizeof(g_rtSnapE));
     ++g_rtKickN;
 }
 
@@ -1835,6 +1882,7 @@ static void rt_before_execute(ID3D11DeviceContext* ctx, ID3D11CommandList* list)
             ctx->CopyResource(g_rtShowL11, g_rtOutL11[g_rtSameOutIdx]);
             ctx->CopyResource(g_rtShowPos11, g_rtPos11);
             memcpy(g_rtShowE, g_rtPassE[g_rtSameOutIdx], sizeof(g_rtShowE));
+            rt_s1_take(ctx, (UINT)g_rtSameOutIdx);   // cached far sun map hook
             InterlockedExchange(&g_rtHaveOut, 1);
             ctx4->Release();
             if (InterlockedExchange(&g_rtSameState, 1) != 1)
@@ -2195,14 +2243,46 @@ static void rt_sun_bind(ID3D11DeviceContext* ctx)
     rt_mark(ctx, kRtLight);
     // RT stage R2a (g_rtSunFar): w = 1, the rays only past the cascades (the archived g_rtSun, all distances, wins when on)
     const int on = g_rtLive && (g_rtSun || g_rtSunFar) && !g_rtFailed && g_rtReady && g_rtHaveOut && g_rtSunCb != NULL;
+    g_rtSunSnapTex[0] = g_rtShow11;
+    g_rtSunSnapTex[1] = g_rtShowPos11;
+    g_rtSunSnapTex[2] = g_rtGeom11;
+    g_rtSunSnapTex[3] = g_rtNrm11;
     if (on)
     {
         float v[8] = { g_rtShowE[0], g_rtShowE[1], g_rtShowE[2], g_rtShowE[3], 1.0f, (float)g_rtHw, (float)g_rtHh,
             g_rtSun ? 0.0f : 1.0f };
         ctx->UpdateSubresource(g_rtSunCb, 0, NULL, v, 0, 0);
         cb = g_rtSunCb;
+        memcpy(g_rtSunLastV, v, sizeof(v));
+        InterlockedIncrement(&g_rtSunBindOn);
     }
     else
+    {
+        InterlockedIncrement(&g_rtSunBindOff);
+        InterlockedExchange(&g_rtSunWhyOff, (!g_rtLive ? 1 : 0) | (!(g_rtSun || g_rtSunFar) ? 2 : 0) | (g_rtFailed ? 4 : 0) |
+            (!g_rtReady ? 8 : 0) | (!g_rtHaveOut ? 16 : 0) | (g_rtSunCb == NULL ? 32 : 0));
+    }
+    {
+        // far sun shadow check (2026-10-21): once a minute, how many sun draws got the ray result and with what b13
+        static volatile LONG s_logT = 0;
+        const LONG nowT = (LONG)GetTickCount();
+        const LONG lastT = s_logT;
+        if (nowT - lastT > 60000 && InterlockedCompareExchange(&s_logT, nowT, lastT) == lastT)
+        {
+            char line[400];
+            const LONG nOn = InterlockedExchange(&g_rtSunBindOn, 0);
+            const LONG nOff = InterlockedExchange(&g_rtSunBindOff, 0);
+            _snprintf_s(line, sizeof(line), _TRUNCATE,
+                "mgsvcs_core: RT sun inputs (last minute): %ld sun draws given the ray result, %ld not (last why %ld: 1 rays off, "
+                "2 switches off, 4 failed, 8 not ready, 16 no result, 32 no buffer) | b13 E (%.1f %.1f %.1f) w %.0f, on %.0f, "
+                "%.0f x %.0f, far only %.0f | t13 %p t14 %p", nOn, nOff, (long)g_rtSunWhyOff, (double)g_rtSunLastV[0],
+                (double)g_rtSunLastV[1], (double)g_rtSunLastV[2], (double)g_rtSunLastV[3], (double)g_rtSunLastV[4],
+                (double)g_rtSunLastV[5], (double)g_rtSunLastV[6], (double)g_rtSunLastV[7], (void*)g_rtOutSrv,
+                (void*)g_rtShowPosSrv);
+            log_core(line);
+        }
+    }
+    if (!on)
     {
         if (g_rtSunOffCb == NULL)
         {
@@ -2235,7 +2315,16 @@ static void rt_sun_bind(ID3D11DeviceContext* ctx)
     ctx->PSGetShaderResources(13, 2, t_rtSunOldSrv);
     ctx->PSGetShaderResources(11, 1, &t_rtSunOldT11);
     ctx->PSGetShaderResources(16, 1, &t_rtSunOldT16);
+    ctx->PSGetConstantBuffers(11, 1, &t_rtSunOldB11);
+    ctx->PSGetShaderResources(18, 1, &t_rtSunOldT18);
     ctx->PSSetConstantBuffers(13, 1, &cb);
+    {
+        // ADR-0056 S1: the cached far sun map (sunvis_s1.hlsli; zeros = off, the far rays then answer as before)
+        ID3D11Buffer* s1cb = rt_s1_cb(ctx, g_rtLive && !g_rtFailed && g_rtReady && g_rtHaveOut);
+        ID3D11ShaderResourceView* s1srv = g_s1Live ? g_s1Srv : NULL;
+        ctx->PSSetConstantBuffers(11, 1, &s1cb);
+        ctx->PSSetShaderResources(18, 1, &s1srv);
+    }
     // ADR-0044 B2: the volumetric clouds' shadow map (sun_light_ps t16; used when its settings say so)
     {
         ID3D11ShaderResourceView* cl = cloud_shadow_valid() ? g_cloudShadowSrv : NULL;
@@ -2262,8 +2351,12 @@ static void rt_sun_unbind(ID3D11DeviceContext* ctx)
     ctx->PSSetShaderResources(13, 2, t_rtSunOldSrv);
     ctx->PSSetShaderResources(11, 1, &t_rtSunOldT11);
     ctx->PSSetShaderResources(16, 1, &t_rtSunOldT16);
+    ctx->PSSetConstantBuffers(11, 1, &t_rtSunOldB11);
+    ctx->PSSetShaderResources(18, 1, &t_rtSunOldT18);
     gi_release((IUnknown**)&t_rtSunOldT11);
     gi_release((IUnknown**)&t_rtSunOldT16);
+    gi_release((IUnknown**)&t_rtSunOldB11);
+    gi_release((IUnknown**)&t_rtSunOldT18);
     gi_release((IUnknown**)&t_rtSunOldCb);
     gi_release((IUnknown**)&t_rtSunOldSrv[0]);
     gi_release((IUnknown**)&t_rtSunOldSrv[1]);
@@ -2274,7 +2367,7 @@ static void rt_sun_unbind(ID3D11DeviceContext* ctx)
 static void rt_radiance(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* albedo, ID3D11ShaderResourceView* diffuse)
 {
     LONG s = g_rtPrepSlot;
-    if (!g_rtLive || (!g_rtBounce && !g_rtRefl && !rtgi2_live()) || g_rtFailed || !g_rtReady || g_rtRadCs == NULL || s < 0 ||
+    if (!g_rtLive || (!g_rtBounce && !g_rtRefl && !rtgi_gi_live()) || g_rtFailed || !g_rtReady || g_rtRadCs == NULL || s < 0 ||
         albedo == NULL || diffuse == NULL)
     {
         return;
@@ -2302,7 +2395,7 @@ static void rt_radiance(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* albe
     const int adOut = rtgi2_rad_bind(ctx, s, capOk);
     if (g_rtReflMarkCb != NULL)
     {
-        const float mk[4] = { mark ? 1.0f : 0.0f, g_rtReflMaxRough, adOut ? 1.0f : 0.0f, 0.0f };
+        const float mk[4] = { mark ? 1.0f : 0.0f, g_rtReflMaxRough, adOut ? 1.0f : 0.0f, (adOut & 2) ? 1.0f : 0.0f };   // w: RTGI v3 hook (t5)
         ctx->UpdateSubresource(g_rtReflMarkCb, 0, NULL, mk, 0, 0);
     }
     ID3D11Buffer* oldB12 = NULL;

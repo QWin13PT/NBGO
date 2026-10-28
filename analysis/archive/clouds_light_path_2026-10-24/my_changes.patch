@@ -1,0 +1,3217 @@
+diff --git a/src/ini/mgsvcs.ini b/src/ini/mgsvcs.ini
+index b9196b2..42d6235 100644
+--- a/src/ini/mgsvcs.ini
++++ b/src/ini/mgsvcs.ini
+@@ -159,6 +159,19 @@ scale = 1
+ ; The haze is ours: 1 = while our clouds draw, the fog's sky light comes from our clouds over the clear sky, and the game's own
+ ; (weather-coloured) fog is not kept nor takes over in bad weather. 0 = the game's fog kept as [atmosphere] / menu says.
+ own_haze = 1
++; One light path (ADR-0044 amendment 2026-10-23, NOW TESTING, off): 1 = the clouds' light is the sky's physical level alone
++; (the sun's strength measured on clear days x the sky calibration; the moon's at night), lit by the real sun without the 4 deg
++; floor (glow after the ground's sunset until the earth's shadow reaches them) and by the moon at night. The values it measures
++; are kept per map in mgsvcs_measured.ini (the plugin writes it; safe to delete). 0 = as before.
++light_path = 0
++; Steadier image (2026-10-24, NOW TESTING, off; none changes a still frame's look): cut_reset = 1 drops last frame's picture
++; after a camera jump (cuts, loads); own_distance = 1 moves it by each cloud's own distance (no smear on towers / cirrus when
++; moving fast); blue_noise = 1 evenly spread sample positions (2 = golden-ratio variant, more flicker offline); noise_mips =
++; 1 coarser noise far away (less shimmer, slightly softer far detail). Offline the first two help most.
++cut_reset = 0
++own_distance = 0
++blue_noise = 0
++noise_mips = 0
+ 
+ [grass]
+ ; ADR-0065 G1 (WORK IN PROGRESS): our grass. Needs [ground] enable = 1 (Fox's grass shaders are recognised there).
+diff --git a/src/plugin/mgsvcs_atmo.h b/src/plugin/mgsvcs_atmo.h
+index 9a42ada..3d343f8 100644
+--- a/src/plugin/mgsvcs_atmo.h
++++ b/src/plugin/mgsvcs_atmo.h
+@@ -149,8 +149,10 @@ static void atmo_update(void)
+ static ID3D11ComputeShader* g_atmoCs[5] = {};
+ static ID3D11Buffer* g_atmoCb = NULL;
+ static ID3D11Buffer* g_atmoStateBuf = NULL;
+-static const int kAtmoStateRows = 35;   // [28] the physical sky level (for the haze under our clouds), [29..34] S6: the visible
+-                                        // sky's clear-weather level through bad weather (atmo_sky_cs pass 4)
++static const int kAtmoStateRows = 40;   // [28] the physical sky level (for the haze under our clouds), [29..34] S6: the visible
++                                        // sky's clear-weather level through bad weather (atmo_sky_cs pass 4), [35] the
++                                        // calibration measured at night (log), [36..39] the clouds' scale ([clouds] light_path:
++                                        // cloud_scale_cs.hlsl at the sky draw)
+                                         // float4 rows of the state ([24] sky calibration; [25] the sun the model is lit by,
+                                         // [26] the visible sky's sun, [27] anchor against both: [lighting] true_sun)
+ // The visible sky's sun: Fox's sky draw cPSMaterial (b4, 128 bytes; [3] = world direction toward its sun) copied at that draw
+@@ -169,6 +171,65 @@ static int g_atmoFailed = 0;
+ static ID3D11VertexShader* g_atmoViewVs = NULL;
+ static ID3D11PixelShader* g_atmoViewPs = NULL;
+ static ID3D11Buffer* g_atmoViewCb = NULL;
++// [clouds] light_path (ADR-0044 amendment 2026-10-23): the clouds' own sky view LUT, pass 3 with ATMO_SV_CLOUD_SUN (lit by the
++// visible sky's sun [26] without the land's floor), made after the land's passes while our clouds draw with the switch on. Its
++// own resources: a failure here leaves the land's sky and the old cloud path running.
++static ID3D11ComputeShader* g_atmoCloudCs = NULL;
++static ID3D11Texture2D* g_atmoCloudLut = NULL;
++static ID3D11UnorderedAccessView* g_atmoCloudLutUav = NULL;
++static ID3D11ShaderResourceView* g_atmoCloudLutSrv = NULL;   // set last: readers on other threads see all or nothing
++static DWORD g_atmoCloudLutTick = 0;   // the last frame the clouds' LUT was settled (made, or the land's taken: _Same)
++static int g_atmoCloudLutSame = 0;     // 1 = their sun is the land's this frame, so the land's LUT is theirs (not made)
++static int g_atmoCloudFailed = 0;
++
++// The clouds' sky view LUT for this frame, or NULL ([clouds] light_path waits)
++static ID3D11ShaderResourceView* atmo_cloud_lut(void)
++{
++    if (g_atmoCloudLutTick == 0 || GetTickCount() - g_atmoCloudLutTick >= 500)
++    {
++        return NULL;
++    }
++    return g_atmoCloudLutSame ? g_atmoLutSrv[2] : g_atmoCloudLutSrv;
++}
++
++static int atmo_cloud_lut_ensure(ID3D11Device* dev)
++{
++    if (g_atmoCloudLutSrv != NULL)
++    {
++        return 1;
++    }
++    if (g_atmoCloudFailed || dev == NULL)
++    {
++        return 0;
++    }
++    D3D_SHADER_MACRO m[3] = { { "ATMO_PASS", "3" }, { "ATMO_SV_CLOUD_SUN", "1" }, { NULL, NULL } };
++    g_atmoCloudCs = gi_compile_cs(dev, "atmo_sky_cs.hlsl", m);
++    D3D11_TEXTURE2D_DESC td = {};
++    td.Width = 192;
++    td.Height = 108;
++    td.MipLevels = 1;
++    td.ArraySize = 1;
++    td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
++    td.SampleDesc.Count = 1;
++    td.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
++    ID3D11ShaderResourceView* srv = NULL;
++    const int ok = g_atmoCloudCs != NULL && SUCCEEDED(dev->CreateTexture2D(&td, NULL, &g_atmoCloudLut)) &&
++        SUCCEEDED(dev->CreateUnorderedAccessView(g_atmoCloudLut, NULL, &g_atmoCloudLutUav)) &&
++        SUCCEEDED(dev->CreateShaderResourceView(g_atmoCloudLut, NULL, &srv));
++    if (!ok)
++    {
++        gi_release((IUnknown**)&srv);
++        gi_release((IUnknown**)&g_atmoCloudLutUav);
++        gi_release((IUnknown**)&g_atmoCloudLut);
++        gi_release((IUnknown**)&g_atmoCloudCs);
++        g_atmoCloudFailed = 1;
++        log_core("mgsvcs_core: clouds: their own sky view LUT failed (atmo_sky_cs ATMO_SV_CLOUD_SUN): the old light path stays");
++        return 0;
++    }
++    g_atmoCloudLutSrv = srv;
++    log_core("mgsvcs_core: clouds: their own sky view LUT ready (lit by the visible sky's sun, no floor: [clouds] light_path)");
++    return 1;
++}
+ 
+ static int atmo_ensure(ID3D11Device* dev)
+ {
+@@ -331,6 +392,39 @@ static int atmo_sky_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* skyM
+         ctx->CSSetUnorderedAccessViews(0, 2, null2, NULL);
+         ctx->CSSetShaderResources(0, 3, null3);
+     }
++    // [clouds] light_path: the clouds' own sky view, lit by their sun ([26], no floor; pass 0 wrote it above), from the land's
++    // transmittance and multiple-scattering LUTs. Made only while their sun differs from the land's ([26] under the 4 deg floor
++    // at twilight, or true_sun off), as the readback (at most ~1 s old) shows; else the land's LUT is theirs. Offline 0.109 ms
++    // per dispatch on the laptop, as the land's own pass (tests/cloud_preview.cpp lightpath, G3)
++    if (g_cloudsLightPath && clouds_drawing())
++    {
++        const float* us = g_atmoFox.useSun;
++        const float* ss = g_atmoFox.skySun;
++        const int fresh = g_atmoFox.tick != 0 && GetTickCount() - g_atmoFox.tick < 2000;
++        const int differ = !fresh || (ss[3] > 0.5f && fabsf(ss[0] - us[0]) + fabsf(ss[1] - us[1]) + fabsf(ss[2] - us[2]) > 1e-4f);
++        ID3D11Device* dv = NULL;
++        ctx->GetDevice(&dv);
++        const int lutOk = differ && atmo_cloud_lut_ensure(dv);
++        gi_release((IUnknown**)&dv);
++        if (!differ)
++        {
++            g_atmoCloudLutSame = 1;
++            g_atmoCloudLutTick = GetTickCount();
++        }
++        else if (lutOk)
++        {
++            ID3D11ShaderResourceView* in3[3] = { g_atmoLutSrv[0], g_atmoLutSrv[1], NULL };
++            ID3D11UnorderedAccessView* u2[2] = { g_atmoStateUav, g_atmoCloudLutUav };
++            ctx->CSSetShaderResources(0, 3, in3);
++            ctx->CSSetUnorderedAccessViews(0, 2, u2, NULL);
++            ctx->CSSetShader(g_atmoCloudCs, NULL, 0);
++            ctx->Dispatch(groups[3][0], groups[3][1], 1);
++            ctx->CSSetUnorderedAccessViews(0, 2, null2, NULL);
++            ctx->CSSetShaderResources(0, 3, null3);
++            g_atmoCloudLutSame = 0;
++            g_atmoCloudLutTick = GetTickCount();
++        }
++    }
+     ctx->CSSetConstantBuffers(0, 1, &oldCb[0]);
+     ctx->CSSetConstantBuffers(3, 1, &oldCb[1]);
+     ctx->CSSetConstantBuffers(10, 1, &oldCb[2]);
+@@ -391,6 +485,187 @@ static void atmo_log_anchor(DWORD now)
+     log_core(line);
+ }
+ 
++// [clouds] light_path: the sun anchor and the sky calibration last measured on each map, in mgsvcs_measured.ini (the game
++// folder; the plugin's own file, not deployed or merged, never mgsvcs.ini), so the clouds' scale exists from the first frame
++// of a session that starts at night or in bad weather (the GPU's held values replace them once this session measures).
++static const char* const kCloudMeasuredFile = "mgsvcs_measured.ini";
++
++static void cloud_measured_load(void)
++{
++    if (g_cloudSavedLoaded)
++    {
++        return;
++    }
++    g_cloudSavedLoaded = 1;
++    FILE* f = NULL;
++    if (fopen_s(&f, kCloudMeasuredFile, "r") != 0 || f == NULL)
++    {
++        return;
++    }
++    char line[160];
++    while (fgets(line, sizeof(line), f))
++    {
++        int r = 0;
++        float v = 0.0f;
++        if (sscanf_s(line, " anchor_%d = %f", &r, &v) == 2 && r >= 1 && r <= 3 && v > 0.0f && v < 1e9f)
++        {
++            g_cloudSavedAnchor[r] = v;
++        }
++        else if (sscanf_s(line, " calib_%d = %f", &r, &v) == 2 && r >= 1 && r <= 3 && v > 0.0f && v < 1e6f)
++        {
++            g_cloudSavedCal[r] = v;
++        }
++        else if (sscanf_s(line, " last = %d", &r) == 1 && r >= 1 && r <= 3)
++        {
++            g_cloudSavedLast = r;
++        }
++        else
++        {
++            // the match's ratios (cloud_scale_cs.hlsl): rday_<map> / rnight_<map> = r g b
++            float c3[3] = { 0.0f, 0.0f, 0.0f };
++            const int isDay = sscanf_s(line, " rday_%d = %f %f %f", &r, &c3[0], &c3[1], &c3[2]) == 4;
++            const int isNight = !isDay && sscanf_s(line, " rnight_%d = %f %f %f", &r, &c3[0], &c3[1], &c3[2]) == 4;
++            if ((isDay || isNight) && r >= 1 && r <= 3 && c3[0] > 0.0f && c3[1] > 0.0f && c3[2] > 0.0f && c3[0] < 1e9f &&
++                c3[1] < 1e9f && c3[2] < 1e9f)
++            {
++                memcpy(isDay ? g_cloudSavedRDay[r] : g_cloudSavedRNight[r], c3, sizeof(c3));
++            }
++        }
++    }
++    fclose(f);
++    char msg[240];
++    _snprintf_s(msg, sizeof(msg), _TRUNCATE, "mgsvcs_core: clouds: measured values read (%s): anchor %.5g / %.5g / %.5g, "
++        "calibration x%.4g / x%.4g / x%.4g (Afghanistan / Africa / Mother Base), last map %d", kCloudMeasuredFile,
++        (double)g_cloudSavedAnchor[1], (double)g_cloudSavedAnchor[2], (double)g_cloudSavedAnchor[3], (double)g_cloudSavedCal[1],
++        (double)g_cloudSavedCal[2], (double)g_cloudSavedCal[3], g_cloudSavedLast);
++    log_core(msg);
++}
++
++static void cloud_measured_save(void)
++{
++    FILE* f = NULL;
++    if (fopen_s(&f, kCloudMeasuredFile, "w") != 0 || f == NULL)
++    {
++        static int warned = 0;
++        if (!warned)
++        {
++            warned = 1;
++            log_core("mgsvcs_core: clouds: could not write mgsvcs_measured.ini (the clouds' scale waits for each session's clear day)");
++        }
++        return;
++    }
++    fputs("; mgsvcs_measured.ini - written by mgsvcs_core while you play (ADR-0044 amendment 2026-10-23, [clouds] light_path).\n"
++        "; The sun's strength (anchor) and the sky calibration it last measured on each map (1 Afghanistan, 2 Africa,\n"
++        "; 3 Mother Base), so the clouds have their light level from the first frame of a session. Safe to delete.\n", f);
++    for (int r = 1; r <= 3; ++r)
++    {
++        if (g_cloudSavedAnchor[r] > 0.0f && g_cloudSavedCal[r] > 0.0f)
++        {
++            fprintf(f, "anchor_%d = %.6g\ncalib_%d = %.6g\n", r, (double)g_cloudSavedAnchor[r], r, (double)g_cloudSavedCal[r]);
++        }
++        if (g_cloudSavedRDay[r][0] > 0.0f)
++        {
++            fprintf(f, "rday_%d = %.6g %.6g %.6g\n", r, (double)g_cloudSavedRDay[r][0], (double)g_cloudSavedRDay[r][1],
++                (double)g_cloudSavedRDay[r][2]);
++        }
++        if (g_cloudSavedRNight[r][0] > 0.0f)
++        {
++            fprintf(f, "rnight_%d = %.6g %.6g %.6g\n", r, (double)g_cloudSavedRNight[r][0], (double)g_cloudSavedRNight[r][1],
++                (double)g_cloudSavedRNight[r][2]);
++        }
++    }
++    fprintf(f, "last = %d\n", g_cloudSavedLast);
++    fclose(f);
++}
++
++// a measured ratio (rgb) into a saved one when it moved by > 0.5 % (luminance); 1 = changed
++static int cloud_ratio_keep(float* saved, const float* now)
++{
++    if (!(now[0] > 0.0f && now[1] > 0.0f && now[2] > 0.0f && now[0] < 1e9f && now[1] < 1e9f && now[2] < 1e9f))
++    {
++        return 0;
++    }
++    const float ln = 0.2126f * now[0] + 0.7152f * now[1] + 0.0722f * now[2];
++    const float ls = 0.2126f * saved[0] + 0.7152f * saved[1] + 0.0722f * saved[2];
++    if (ls > 0.0f && fabsf(ln / ls - 1.0f) < 0.005f)
++    {
++        return 0;
++    }
++    memcpy(saved, now, 3 * sizeof(float));
++    return 1;
++}
++
++// After a readback, while our clouds draw: keep this map's anchor and calibration when this session measured them (the anchor
++// updated in that frame, so a clear day; the calibration held), and the match's ratios (cloud_scale_cs.hlsl) when it measured
++// them that frame (mode 2 by day, 1 at night); at most once a minute and only what moved by > 0.5 %
++static void cloud_measured_update(DWORD now)
++{
++    static DWORD lastWrite = 0;
++    const LONG rg = g_skyRegion;
++    if (!clouds_drawing() || rg < 1 || rg > 3 || (lastWrite != 0 && now - lastWrite < 60000))
++    {
++        return;
++    }
++    cloud_measured_load();
++    const float* a = g_atmoFox.anchor;
++    const float* c = g_atmoFox.cal;
++    int changed = 0;
++    if (a[3] > 0.5f && a[2] > 0.5f && c[3] > 0.5f && a[0] > 0.0f && a[0] < 1e9f && c[0] > 0.0f && c[0] < 1e6f)
++    {
++        const float da = g_cloudSavedAnchor[rg] > 0.0f ? fabsf(a[0] / g_cloudSavedAnchor[rg] - 1.0f) : 1.0f;
++        const float dc = g_cloudSavedCal[rg] > 0.0f ? fabsf(c[0] / g_cloudSavedCal[rg] - 1.0f) : 1.0f;
++        if (da >= 0.005f || dc >= 0.005f || g_cloudSavedLast != (int)rg)
++        {
++            g_cloudSavedAnchor[rg] = a[0];
++            g_cloudSavedCal[rg] = c[0];
++            changed = 1;
++        }
++    }
++    const float mode = g_atmoFox.scaleNow[3];
++    if (mode > 1.5f && g_atmoFox.rDay[3] > 0.5f)
++    {
++        changed |= cloud_ratio_keep(g_cloudSavedRDay[rg], g_atmoFox.rDay);
++    }
++    else if (mode > 0.5f && mode < 1.5f && g_atmoFox.rNight[3] > 0.5f)
++    {
++        changed |= cloud_ratio_keep(g_cloudSavedRNight[rg], g_atmoFox.rNight);
++    }
++    if (!changed)
++    {
++        return;
++    }
++    g_cloudSavedLast = (int)rg;
++    lastWrite = now;
++    cloud_measured_save();
++}
++
++// The saved match ratios for the map the player is on (else the last map saved): rgb, w 1 = valid
++static void cloud_measured_ratios(float* rDay4, float* rNight4)
++{
++    cloud_measured_load();
++    const LONG rg = g_skyRegion;
++    const int r = (rg >= 1 && rg <= 3 && (g_cloudSavedRDay[rg][0] > 0.0f || g_cloudSavedRNight[rg][0] > 0.0f)) ? (int)rg :
++        g_cloudSavedLast;
++    const int ok = r >= 1 && r <= 3;
++    for (int k = 0; k < 3; ++k)
++    {
++        rDay4[k] = ok ? g_cloudSavedRDay[r][k] : 0.0f;
++        rNight4[k] = ok ? g_cloudSavedRNight[r][k] : 0.0f;
++    }
++    rDay4[3] = rDay4[0] > 0.0f ? 1.0f : 0.0f;
++    rNight4[3] = rNight4[0] > 0.0f ? 1.0f : 0.0f;
++}
++
++// The saved anchor and calibration for the map the player is on (else the last map saved); 0 = none
++static void cloud_measured_for_map(float* anchor, float* cal)
++{
++    cloud_measured_load();
++    const LONG rg = g_skyRegion;
++    const int r = (rg >= 1 && rg <= 3 && g_cloudSavedAnchor[rg] > 0.0f && g_cloudSavedCal[rg] > 0.0f) ? (int)rg : g_cloudSavedLast;
++    *anchor = (r >= 1 && r <= 3) ? g_cloudSavedAnchor[r] : 0.0f;
++    *cal = (r >= 1 && r <= 3) ? g_cloudSavedCal[r] : 0.0f;
++}
++
+ // Immediate context (with atmo_update): read back the gain for the menu every half second (copy now, map next time).
+ static void atmo_readback(ID3D11DeviceContext* ctx)
+ {
+@@ -423,9 +698,15 @@ static void atmo_readback(ID3D11DeviceContext* ctx)
+             memcpy(g_atmoFox.useSun, f + 25 * 4, sizeof(g_atmoFox.useSun));   // [lighting] true_sun
+             memcpy(g_atmoFox.skySun, f + 26 * 4, sizeof(g_atmoFox.skySun));
+             memcpy(g_atmoFox.kPair, f + 27 * 4, sizeof(g_atmoFox.kPair));
++            memcpy(g_atmoFox.nightCal, f + 35 * 4, sizeof(g_atmoFox.nightCal));   // [clouds] light_path (log)
++            memcpy(g_atmoFox.rDay, f + 36 * 4, sizeof(g_atmoFox.rDay));
++            memcpy(g_atmoFox.rNight, f + 37 * 4, sizeof(g_atmoFox.rNight));
++            memcpy(g_atmoFox.scaleNow, f + 38 * 4, sizeof(g_atmoFox.scaleNow));
++            memcpy(g_atmoFox.scaleLog, f + 39 * 4, sizeof(g_atmoFox.scaleLog));
+             g_atmoFox.tick = now;
+             ctx->Unmap(g_atmoStage, 0);
+             atmo_log_anchor(now);
++            cloud_measured_update(now);
+         }
+     }
+     D3D11_BOX box = { 0, 0, 0, kAtmoStateRows * 16, 1, 1 };
+diff --git a/src/plugin/mgsvcs_clouds.h b/src/plugin/mgsvcs_clouds.h
+index b3efba3..078d652 100644
+--- a/src/plugin/mgsvcs_clouds.h
++++ b/src/plugin/mgsvcs_clouds.h
+@@ -11,6 +11,8 @@
+ // The camera comes from Fox's cPSScene (b2 of the sky draw), the sun / moon from the atmosphere state, the weather from g_atmo.
+ // [clouds] enable = 0: nothing created or hooked.
+ 
++#include "mgsvcs_bluenoise.h"   // kCloudBlueNoise64 ([clouds] blue_noise)
++
+ static int g_cloudsEnable = 1;            // INI: create anything at all
+ static int g_cloudsOn = 0;                // live switch (menu), off by default: a new visual layer, A/B it on its own
+ static int g_cloudsFoxToo = 0;            // keep drawing Fox's cloud layers over ours (comparison)
+@@ -26,6 +28,8 @@ static float g_cloudsPowder = 1.0f;       // dark rims away from the sun
+ static float g_cloudsBright = 1.0f;       // overall brightness in Fox's units
+ static float g_cloudsStep = 300.0f;       // longest march step (m): smaller = finer, slower
+ static float g_cloudsFresh = 0.35f;       // share of a new sample taken by its pixel (lower = smoother, slower to react)
++// (steadier image: g_cloudsCutReset, g_cloudsOwnDistance, g_cloudsBlueNoise, g_cloudsNoiseMips in mgsvcs_lightmodel.h, so the
++// menu's safe defaults reach them)
+ // Lighting v1 S4 (formation v2, [clouds] formation, off by default): cells that form and dissolve, cumulus that boils, banks
+ // tens of km wide, towers in the densest parts, anvils, a mid-level sheet (altocumulus / altostratus, per weather), cumulus
+ // that builds through the afternoon (Fox's clock), clouds that lead a turn for the worse and lag a clearing
+@@ -78,6 +82,10 @@ static ID3D11UnorderedAccessView* g_cloudAmbUav = NULL;
+ static ID3D11Buffer* g_cloudCamBuf = NULL;
+ static ID3D11ShaderResourceView* g_cloudCamSrv = NULL;
+ static ID3D11UnorderedAccessView* g_cloudCamUav = NULL;
++static ID3D11Texture2D* g_cloudFreshDepthTex = NULL;   // own_distance: (opacity x distance, opacity) of this frame's samples
++static ID3D11ShaderResourceView* g_cloudFreshDepthSrv = NULL;
++static ID3D11UnorderedAccessView* g_cloudFreshDepthUav = NULL;
++static ID3D11ShaderResourceView* g_cloudBlueSrv = NULL;   // blue_noise: our 64 x 64 table (mgsvcs_bluenoise.h)
+ static ID3D11Texture2D* g_cloudFreshTex = NULL;     // this frame's samples (quarter resolution)
+ static ID3D11ShaderResourceView* g_cloudFreshSrv = NULL;
+ static ID3D11UnorderedAccessView* g_cloudFreshUav = NULL;
+@@ -107,12 +115,22 @@ static double g_cloudWindZ = 0.0;
+ static LARGE_INTEGER g_cloudLastQpc = {};
+ static DWORD g_cloudTick = 0;                       // last time our clouds were composited (Fox's layers skipped while recent)
+ static DWORD g_cloudLogTick = 0;
++// [clouds] light_path as clouds_run set it this frame (the sky draw that follows reads them)
++static int g_cloudPathLive = 0;
++static int g_cloudFoxDaySide = 1;
++static float g_cloudSkyW = 1.0f;
++static float g_cloudKeyW = 1.0f;
+ 
+ static void clouds_ini_line(const char* line, const char* val)
+ {
+     float f = (float)atof(val);
+     int i = atoi(val);
+-    if (strstr(line, "enable")) g_cloudsEnable = i != 0;
++    if (strstr(line, "light_path")) g_cloudsLightPath = i != 0;   // mgsvcs_lightmodel.h (ADR-0044 amendment 2026-10-23)
++    else if (strstr(line, "cut_reset")) g_cloudsCutReset = i != 0;
++    else if (strstr(line, "own_distance")) g_cloudsOwnDistance = i != 0;
++    else if (strstr(line, "blue_noise")) g_cloudsBlueNoise = i < 0 ? 0 : (i > 2 ? 2 : i);
++    else if (strstr(line, "noise_mips")) g_cloudsNoiseMips = i != 0;
++    else if (strstr(line, "enable")) g_cloudsEnable = i != 0;
+     else if (strstr(line, "clouds_on")) g_cloudsOn = i != 0;
+     else if (strstr(line, "fox_too")) g_cloudsFoxToo = i != 0;
+     else if (strstr(line, "stars")) g_cloudsStars = i != 0;
+@@ -219,13 +237,15 @@ static int clouds_make_tex2d(ID3D11Device* dev, UINT w, UINT h, DXGI_FORMAT fmt,
+ static int clouds_make_tex3d(ID3D11Device* dev, UINT n, ID3D11Texture3D** tex, ID3D11ShaderResourceView** srv,
+     ID3D11UnorderedAccessView** uav)
+ {
++    // with its mip chain (made once after the noise pass): noise_mips reads coarser levels far away; level 0 is as before
+     D3D11_TEXTURE3D_DESC td = {};
+     td.Width = n;
+     td.Height = n;
+     td.Depth = n;
+-    td.MipLevels = 1;
++    td.MipLevels = 0;
+     td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+-    td.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
++    td.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
++    td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+     return SUCCEEDED(dev->CreateTexture3D(&td, NULL, tex)) && SUCCEEDED(dev->CreateShaderResourceView(*tex, NULL, srv)) &&
+         SUCCEEDED(dev->CreateUnorderedAccessView(*tex, NULL, uav));
+ }
+@@ -270,7 +290,7 @@ static int clouds_ensure(ID3D11Device* dev)
+     if (ok)
+     {
+         D3D11_BUFFER_DESC cd = {};
+-        cd.ByteWidth = 15 * 16;   // + g_cHaze, g_cScale
++        cd.ByteWidth = 17 * 16;   // + g_cHaze, g_cScale, g_cPath, g_cStab
+         cd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+         D3D11_BUFFER_DESC nd = {};
+         nd.ByteWidth = 16;
+@@ -283,6 +303,26 @@ static int clouds_ensure(ID3D11Device* dev)
+     ok = ok && clouds_make_tex3d(dev, 32, &g_cloudDetailTex, &g_cloudNoiseSrv[1], &g_cloudNoiseUav[1]);
+     ok = ok && clouds_make_tex2d(dev, 512, 512, DXGI_FORMAT_R16G16B16A16_FLOAT, &g_cloudWeatherTex, &g_cloudNoiseSrv[2],
+         &g_cloudNoiseUav[2]);
++    if (ok)
++    {
++        // blue_noise: our 64 x 64 table (tools/make_bluenoise.py); without it the switch keeps white noise
++        D3D11_TEXTURE2D_DESC bd = {};
++        bd.Width = 64;
++        bd.Height = 64;
++        bd.MipLevels = 1;
++        bd.ArraySize = 1;
++        bd.Format = DXGI_FORMAT_R8_UNORM;
++        bd.SampleDesc.Count = 1;
++        bd.Usage = D3D11_USAGE_IMMUTABLE;
++        bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
++        D3D11_SUBRESOURCE_DATA bs = { kCloudBlueNoise64, 64, 0 };
++        ID3D11Texture2D* bt = NULL;
++        if (SUCCEEDED(dev->CreateTexture2D(&bd, &bs, &bt)) && bt != NULL)
++        {
++            dev->CreateShaderResourceView(bt, NULL, &g_cloudBlueSrv);
++            bt->Release();
++        }
++    }
+     ok = ok && clouds_make_buf(dev, 5, &g_cloudAmbBuf, &g_cloudAmbSrv, &g_cloudAmbUav);
+     g_cloudAmbShared = ok ? g_cloudAmbSrv : NULL;   // [3], [4]: the sky light under the clouds, for the fog and the shade
+     ok = ok && clouds_make_buf(dev, 8, &g_cloudCamBuf, &g_cloudCamSrv, &g_cloudCamUav);
+@@ -362,6 +402,9 @@ static int clouds_ensure(ID3D11Device* dev)
+ 
+ static void clouds_release_image(void)
+ {
++    gi_release((IUnknown**)&g_cloudFreshDepthSrv);
++    gi_release((IUnknown**)&g_cloudFreshDepthUav);
++    gi_release((IUnknown**)&g_cloudFreshDepthTex);
+     gi_release((IUnknown**)&g_cloudFreshSrv);
+     gi_release((IUnknown**)&g_cloudFreshUav);
+     gi_release((IUnknown**)&g_cloudFreshTex);
+@@ -386,6 +429,8 @@ static int clouds_ensure_image(ID3D11Device* dev, UINT fullW, UINT fullH)
+     clouds_release_image();
+     int ok = clouds_make_tex2d(dev, (w + 1) / 2, (h + 1) / 2, DXGI_FORMAT_R16G16B16A16_FLOAT, &g_cloudFreshTex,
+         &g_cloudFreshSrv, &g_cloudFreshUav);
++    ok = ok && clouds_make_tex2d(dev, (w + 1) / 2, (h + 1) / 2, DXGI_FORMAT_R32G32_FLOAT, &g_cloudFreshDepthTex,
++        &g_cloudFreshDepthSrv, &g_cloudFreshDepthUav);
+     for (int i = 0; i < 2 && ok; ++i)
+     {
+         ok = clouds_make_tex2d(dev, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, &g_cloudImgTex[i], &g_cloudImgSrv[i], &g_cloudImgUav[i]);
+@@ -559,7 +604,38 @@ static int clouds_run(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, UINT full
+             fogH = atmo_wx_mix(g_atmo, &AtmoWx::fogHeight);
+         }
+     }
+-    float cb[15][4] = {
++    // [clouds] light_path (ADR-0044 amendment 2026-10-23): on while the clouds' own sky view LUT is fresh (atmo_sky_run made it
++    // this frame), so the sun, the LUT and the scale switch together. Their sky light fades with Fox's day factor on its day
++    // side only: at Fox's sun-to-moon switch (~-4 deg) the earth's shadow already covers every layer we draw, and from then on
++    // the sky behind the clouds is Fox's night sky; at night the moon's sky light is full
++    // (the light path needs [lighting] true_sun: without it the land is lit by Fox's clamped light and the clouds by day would
++    // not be today's)
++    ID3D11ShaderResourceView* cloudLut = (g_cloudsLightPath && g_atmoTrueSun) ? atmo_cloud_lut() : NULL;
++    const int pathLive = cloudLut != NULL;
++    const int foxDaySide = g_atmo.todHours < 0.0f || (g_atmo.todHours >= g_atmoSunrise && g_atmo.todHours < g_atmoSunset);
++    float skyW = foxDaySide ? (g_atmo.day < 0.0f ? 0.0f : (g_atmo.day > 1.0f ? 1.0f : g_atmo.day)) : 1.0f;
++    // the key light (sun, then moon) crosses through 0 over 4 game minutes either side of each switch: the far cirrus toward
++    // the sun keeps a little sunlight at -4 deg (offline sweep 2026-10-23), which the ~3e-4 moon would otherwise cut at once
++    float keyW = 1.0f;
++    if (g_atmo.todHours >= 0.0f)
++    {
++        const float kFade = 4.0f / 60.0f;
++        const float hr = g_atmo.todHours;
++        const float sinceRise = hr >= g_atmoSunrise ? hr - g_atmoSunrise : hr + 24.0f - g_atmoSunrise;
++        const float sinceSet = hr >= g_atmoSunset ? hr - g_atmoSunset : hr + 24.0f - g_atmoSunset;
++        const float toNext = foxDaySide ? g_atmoSunset - hr : (hr >= g_atmoSunset ? g_atmoSunrise + 24.0f - hr : g_atmoSunrise - hr);
++        const float since = foxDaySide ? sinceRise : sinceSet;
++        const float nearest = since < toNext ? since : toNext;   // hours to the nearer switch
++        keyW = nearest / kFade;
++        keyW = keyW < 0.0f ? 0.0f : (keyW > 1.0f ? 1.0f : keyW);
++    }
++    // the moonlit sky's light on the clouds comes in with the moon (at Fox's switch it would otherwise start at full)
++    skyW = foxDaySide ? skyW : keyW;
++    g_cloudPathLive = pathLive;
++    g_cloudKeyW = keyW;
++    g_cloudFoxDaySide = foxDaySide;
++    g_cloudSkyW = skyW;
++    float cb[17][4] = {
+         { g_cloudBaseNow, 9000.0f, 32000.0f, 9000.0f },
+         { (float)g_cloudWindX, (float)g_cloudWindZ, (float)g_cloudWindX * 0.3f, (float)g_cloudWindZ * 0.3f },
+         { 7000.0f, 500.0f, g_cloudsErosion, 0.08f * g_cloudsDensity },
+@@ -575,6 +651,11 @@ static int clouds_run(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, UINT full
+         { (float)(g_cloudFrame & 3), g_cloudHistValid ? 1.0f : 0.0f, g_cloudsFresh, 0.06f },
+         { hazeExt, g_cloudsOwnHaze ? 1.0f : 0.0f, fogExt, fogH },                      // g_cHaze
+         { g_cloudsScale ? 1.0f : 0.0f, g_cloudSpacing, 0.0f, 0.0f },                    // g_cScale (cloud scale v3)
++        { pathLive ? 1.0f : 0.0f, skyW, keyW, 0.0f },                                   // g_cPath (one light path)
++        // g_cStab (steadier image): the shader's blue-noise modes are 1 golden ratio, 2 random shift (the INI's 2 and 1)
++        { g_cloudsCutReset ? 1.0f : 0.0f, (g_cloudsOwnDistance && g_cloudFreshDepthUav != NULL) ? 1.0f : 0.0f,
++            (g_cloudsBlueNoise > 0 && g_cloudBlueSrv != NULL) ? (g_cloudsBlueNoise == 1 ? 2.0f : 1.0f) : 0.0f,
++            g_cloudsNoiseMips ? 1.0f : 0.0f },
+     };
+     ctx->UpdateSubresource(g_cloudCb, 0, NULL, cb, 0, 0);
+ 
+@@ -583,21 +664,22 @@ static int clouds_run(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, UINT full
+     ID3D11ClassInstance* oldInst[16];
+     UINT oldInstN = 16;
+     ID3D11Buffer* oldCb[3] = { NULL, NULL, NULL };   // b0, b2, b4
+-    ID3D11ShaderResourceView* oldLo[3] = {};          // t0..t2
+-    ID3D11ShaderResourceView* oldHi[7] = {};          // t20..t26
++    ID3D11ShaderResourceView* oldLo[4] = {};          // t0..t3
++    ID3D11ShaderResourceView* oldHi[9] = {};          // t20..t28
+     ID3D11SamplerState* oldSmp[2] = { NULL, NULL };   // s4, s5
+-    ID3D11UnorderedAccessView* oldUav = NULL;
++    ID3D11UnorderedAccessView* oldUav[2] = { NULL, NULL };
+     ctx->CSGetShader(&oldCs, oldInst, &oldInstN);
+     ctx->CSGetConstantBuffers(0, 1, &oldCb[0]);
+     ctx->CSGetConstantBuffers(2, 1, &oldCb[1]);
+     ctx->CSGetConstantBuffers(4, 1, &oldCb[2]);
+-    ctx->CSGetShaderResources(0, 3, oldLo);
+-    ctx->CSGetShaderResources(20, 7, oldHi);
++    ctx->CSGetShaderResources(0, 4, oldLo);
++    ctx->CSGetShaderResources(20, 9, oldHi);
+     ctx->CSGetSamplers(4, 2, oldSmp);
+-    ctx->CSGetUnorderedAccessViews(0, 1, &oldUav);
++    ctx->CSGetUnorderedAccessViews(0, 2, oldUav);
+ 
+     ID3D11UnorderedAccessView* nullUav = NULL;
+-    ID3D11ShaderResourceView* null3[3] = { NULL, NULL, NULL };
++    ID3D11UnorderedAccessView* null2u[2] = { NULL, NULL };
++    ID3D11ShaderResourceView* null3[4] = { NULL, NULL, NULL, NULL };
+     ctx->CSSetSamplers(4, 2, g_cloudSmp);
+     if (!g_cloudNoiseDone)
+     {
+@@ -611,14 +693,17 @@ static int clouds_run(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, UINT full
+             ctx->Dispatch(groups[p][0], groups[p][1], groups[p][2]);
+         }
+         ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
++        ctx->GenerateMips(g_cloudNoiseSrv[0]);   // the noise volumes' mip chains (noise_mips)
++        ctx->GenerateMips(g_cloudNoiseSrv[1]);
+         g_cloudNoiseDone = 1;
+-        log_core("mgsvcs_core: clouds: noise volumes and weather map generated");
++        log_core("mgsvcs_core: clouds: noise volumes (with mip levels) and weather map generated");
+     }
+     ctx->CSSetConstantBuffers(2, 1, &sceneCb);
+     ctx->CSSetConstantBuffers(4, 1, &g_cloudCb);
+-    ID3D11ShaderResourceView* hi[7] = { g_cloudNoiseSrv[0], g_cloudNoiseSrv[1], g_cloudNoiseSrv[2], g_atmoLutSrv[0],
+-        g_atmoLutSrv[2], NULL, g_atmoStateSrv };
+-    ctx->CSSetShaderResources(20, 7, hi);
++    ID3D11ShaderResourceView* hi[9] = { g_cloudNoiseSrv[0], g_cloudNoiseSrv[1], g_cloudNoiseSrv[2], g_atmoLutSrv[0],
++        g_atmoLutSrv[2], NULL, g_atmoStateSrv, cloudLut,   // t27: the clouds' own sky view (or the land's when equal)
++        g_cloudBlueSrv };                                  // t28: blue_noise
++    ctx->CSSetShaderResources(20, 9, hi);
+     // 0 ambient
+     ctx->CSSetShader(g_cloudCs[0], NULL, 0);
+     ctx->CSSetUnorderedAccessViews(0, 1, &g_cloudAmbUav, NULL);
+@@ -629,19 +714,21 @@ static int clouds_run(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, UINT full
+     UINT qw = (g_cloudW + 1) / 2;
+     UINT qh = (g_cloudH + 1) / 2;
+     ctx->CSSetShader(g_cloudCs[1], NULL, 0);
+-    ctx->CSSetUnorderedAccessViews(0, 1, &g_cloudFreshUav, NULL);
++    ID3D11UnorderedAccessView* u2[2] = { g_cloudFreshUav, g_cloudsOwnDistance ? g_cloudFreshDepthUav : NULL };   // u1: own_distance
++    ctx->CSSetUnorderedAccessViews(0, 2, u2, NULL);
+     ctx->Dispatch((qw + 7) / 8, (qh + 7) / 8, 1);
+-    ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
++    ctx->CSSetUnorderedAccessViews(0, 2, null2u, NULL);
+     // 2 rebuild the image from last frame's (reprojected) + this frame's samples
+     int cur = g_cloudCur;
+     int prev = 1 - cur;
+-    ID3D11ShaderResourceView* lo[3] = { g_cloudFreshSrv, g_cloudImgSrv[prev], g_cloudCamSrv };
+-    ctx->CSSetShaderResources(0, 3, lo);
++    ID3D11ShaderResourceView* lo[4] = { g_cloudFreshSrv, g_cloudImgSrv[prev], g_cloudCamSrv,
++        g_cloudsOwnDistance ? g_cloudFreshDepthSrv : NULL };
++    ctx->CSSetShaderResources(0, 4, lo);
+     ctx->CSSetShader(g_cloudCs[2], NULL, 0);
+     ctx->CSSetUnorderedAccessViews(0, 1, &g_cloudImgUav[cur], NULL);
+     ctx->Dispatch((g_cloudW + 7) / 8, (g_cloudH + 7) / 8, 1);
+     ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
+-    ctx->CSSetShaderResources(0, 3, null3);
++    ctx->CSSetShaderResources(0, 4, null3);
+     // 3 this frame's camera, for the next rebuild
+     ctx->CSSetShader(g_cloudCs[3], NULL, 0);
+     ctx->CSSetUnorderedAccessViews(0, 1, &g_cloudCamUav, NULL);
+@@ -653,10 +740,10 @@ static int clouds_run(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, UINT full
+     ctx->CSSetConstantBuffers(0, 1, &oldCb[0]);
+     ctx->CSSetConstantBuffers(2, 1, &oldCb[1]);
+     ctx->CSSetConstantBuffers(4, 1, &oldCb[2]);
+-    ctx->CSSetShaderResources(0, 3, oldLo);
+-    ctx->CSSetShaderResources(20, 7, oldHi);
++    ctx->CSSetShaderResources(0, 4, oldLo);
++    ctx->CSSetShaderResources(20, 9, oldHi);
+     ctx->CSSetSamplers(4, 2, oldSmp);
+-    ctx->CSSetUnorderedAccessViews(0, 1, &oldUav, NULL);
++    ctx->CSSetUnorderedAccessViews(0, 2, oldUav, NULL);
+     gi_release((IUnknown**)&oldCs);
+     for (UINT i = 0; i < oldInstN && i < 16; ++i)
+     {
+@@ -665,15 +752,19 @@ static int clouds_run(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, UINT full
+     for (int i = 0; i < 3; ++i)
+     {
+         gi_release((IUnknown**)&oldCb[i]);
++    }
++    for (int i = 0; i < 4; ++i)
++    {
+         gi_release((IUnknown**)&oldLo[i]);
+     }
+-    for (int i = 0; i < 7; ++i)
++    for (int i = 0; i < 9; ++i)
+     {
+         gi_release((IUnknown**)&oldHi[i]);
+     }
+     gi_release((IUnknown**)&oldSmp[0]);
+     gi_release((IUnknown**)&oldSmp[1]);
+-    gi_release((IUnknown**)&oldUav);
++    gi_release((IUnknown**)&oldUav[0]);
++    gi_release((IUnknown**)&oldUav[1]);
+     g_cloudHistValid = 1;
+     g_cloudFrame++;
+     return 1;
+@@ -806,6 +897,140 @@ static void clouds_alpha_pass(ID3D11DeviceContext* ctx, int set, UINT w, UINT h)
+     gi_release((IUnknown**)&oldRs);
+ }
+ 
++// [clouds] light_path (ADR-0044 amendment 2026-10-24, "daytime stays exactly as now"): cloud_scale_cs.hlsl, one thread at the
++// sky draw before it. It computes today's match of the clouds to the game's visible sky (kk x sunI, the same code as the sky
++// copy: fox_sky.hlsli) and keeps its ratio to the physical level while the sun is 4 deg+ up (by day) or the moon 20 deg+ up
++// (at night), so below those heights the clouds keep the match's level (state [36..39]; the sky copy reads [38]). table: the
++// inscatter table the sky draw reads (Fox's t3, or our clear copy). 1 = ran (else the sky copy keeps today's z = 1).
++static ID3D11ComputeShader* g_cloudScaleCs = NULL;
++static ID3D11Buffer* g_cloudScaleCb = NULL;
++static int g_cloudScaleFailed = 0;
++
++static int clouds_scale_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* table, int clearT, int hold)
++{
++    if (g_cloudScaleFailed || g_atmoStateUav == NULL || g_atmoLutSrv[2] == NULL || table == NULL || g_cloudSmp[1] == NULL)
++    {
++        return 0;
++    }
++    if (g_cloudScaleCs == NULL)
++    {
++        ID3D11Device* dev = NULL;
++        ctx->GetDevice(&dev);
++        if (dev != NULL)
++        {
++            g_cloudScaleCs = gi_compile_cs(dev, "cloud_scale_cs.hlsl", NULL);
++            D3D11_BUFFER_DESC bd = {};
++            bd.ByteWidth = 5 * 16;
++            bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
++            if (g_cloudScaleCs != NULL && FAILED(dev->CreateBuffer(&bd, NULL, &g_cloudScaleCb)))
++            {
++                g_cloudScaleCb = NULL;
++            }
++            dev->Release();
++        }
++        if (g_cloudScaleCs == NULL || g_cloudScaleCb == NULL)
++        {
++            gi_release((IUnknown**)&g_cloudScaleCs);
++            g_cloudScaleFailed = 1;
++            log_core("mgsvcs_core: clouds: their scale pass failed (cloud_scale_cs.hlsl): the light path keeps today's match");
++            return 0;
++        }
++        log_core("mgsvcs_core: clouds: scale pass ready (today's match held below 4 deg sun / 20 deg moon: [clouds] light_path)");
++    }
++    {
++        // once: the table's mip levels (the pass reads level 0, the sky copy Samples it; the same while it has one)
++        static int mipLogged = 0;
++        if (!mipLogged)
++        {
++            mipLogged = 1;
++            ID3D11Resource* res = NULL;
++            table->GetResource(&res);
++            ID3D11Texture2D* tex = NULL;
++            if (res != NULL && SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex)) && tex != NULL)
++            {
++                D3D11_TEXTURE2D_DESC td = {};
++                tex->GetDesc(&td);
++                char line[160];
++                _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: clouds: the sky's inscatter table %ux%u, format %d, "
++                    "%u mip level(s)%s", td.Width, td.Height, (int)td.Format, td.MipLevels, td.MipLevels > 1 ?
++                    " (the scale pass reads level 0: its match may differ a little from the sky copy's)" : "");
++                log_core(line);
++                tex->Release();
++            }
++            gi_release((IUnknown**)&res);
++        }
++    }
++    ID3D11Buffer* mat = NULL;
++    ID3D11Buffer* scene = NULL;
++    ctx->PSGetConstantBuffers(4, 1, &mat);
++    ctx->PSGetConstantBuffers(2, 1, &scene);
++    if (mat == NULL || scene == NULL)
++    {
++        gi_release((IUnknown**)&mat);
++        gi_release((IUnknown**)&scene);
++        return 0;
++    }
++    float sa = 0.0f;
++    float sc = 0.0f;
++    cloud_measured_for_map(&sa, &sc);
++    float rd[4];
++    float rn[4];
++    cloud_measured_ratios(rd, rn);
++    // a new map forgets this session's ratios (the game's sky constants are per map); an unknown map (loads) keeps them
++    static LONG lastMap = 0;
++    const LONG rg = g_skyRegion;
++    const int reset = rg >= 1 && rg <= 3 && lastMap >= 1 && rg != lastMap;
++    lastMap = (rg >= 1 && rg <= 3) ? rg : lastMap;
++    const float cb[20] = { g_cloudFoxDaySide ? 1.0f : 0.0f, clearT ? 1.0f : 0.0f, g_atmoColour, hold ? 1.0f : 0.0f,
++        rd[0], rd[1], rd[2], rd[3], rn[0], rn[1], rn[2], rn[3],
++        sa, sc, sinf(g_atmoSunFloor * 0.01745329f), sinf(20.0f * 0.01745329f),
++        reset ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f };
++    ctx->UpdateSubresource(g_cloudScaleCb, 0, NULL, cb, 0, 0);
++    ID3D11ComputeShader* oldCs = NULL;
++    ID3D11ClassInstance* oldInst[16];
++    UINT oldInstN = 16;
++    ID3D11Buffer* oldCb[3] = { NULL, NULL, NULL };
++    ID3D11ShaderResourceView* oldSrv[2] = { NULL, NULL };
++    ID3D11SamplerState* oldSmp = NULL;
++    ID3D11UnorderedAccessView* oldUav = NULL;
++    ctx->CSGetShader(&oldCs, oldInst, &oldInstN);
++    ctx->CSGetConstantBuffers(0, 3, oldCb);
++    ctx->CSGetShaderResources(0, 2, oldSrv);
++    ctx->CSGetSamplers(0, 1, &oldSmp);
++    ctx->CSGetUnorderedAccessViews(0, 1, &oldUav);
++    ID3D11Buffer* cbs[3] = { mat, g_cloudScaleCb, scene };
++    ID3D11ShaderResourceView* srvs[2] = { table, g_atmoLutSrv[2] };
++    ctx->CSSetConstantBuffers(0, 3, cbs);
++    ctx->CSSetShaderResources(0, 2, srvs);
++    ctx->CSSetSamplers(0, 1, &g_cloudSmp[1]);
++    ctx->CSSetUnorderedAccessViews(0, 1, &g_atmoStateUav, NULL);
++    ctx->CSSetShader(g_cloudScaleCs, NULL, 0);
++    ctx->Dispatch(1, 1, 1);
++    ID3D11UnorderedAccessView* nullUav = NULL;
++    ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
++    ctx->CSSetShader(oldCs, oldInstN > 0 ? oldInst : NULL, oldInstN);
++    ctx->CSSetConstantBuffers(0, 3, oldCb);
++    ctx->CSSetShaderResources(0, 2, oldSrv);
++    ctx->CSSetSamplers(0, 1, &oldSmp);
++    ctx->CSSetUnorderedAccessViews(0, 1, &oldUav, NULL);
++    gi_release((IUnknown**)&oldCs);
++    for (UINT i = 0; i < oldInstN && i < 16; ++i)
++    {
++        gi_release((IUnknown**)&oldInst[i]);
++    }
++    for (int i = 0; i < 3; ++i)
++    {
++        gi_release((IUnknown**)&oldCb[i]);
++    }
++    gi_release((IUnknown**)&oldSrv[0]);
++    gi_release((IUnknown**)&oldSrv[1]);
++    gi_release((IUnknown**)&oldSmp);
++    gi_release((IUnknown**)&oldUav);
++    gi_release((IUnknown**)&mat);
++    gi_release((IUnknown**)&scene);
++    return 1;
++}
++
+ // Draw hooks (Draw / DrawIndexed), before Fox's draw. 1 = handled (the draw was issued or skipped here).
+ static int clouds_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c)
+ {
+@@ -895,7 +1120,18 @@ static int clouds_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT
+         gi_release((IUnknown**)&res);
+         rtv->Release();
+     }
+-    int ran = sceneCb != NULL && w >= 64 && h >= 64 && clouds_run(ctx, sceneCb, w, h);
++    int ran = 0;
++    if (sceneCb != NULL && w >= 64 && h >= 64)
++    {
++        // the menu's Performance list (PROF_CLOUDS): the clouds' light, march, rebuild and camera passes
++        ProfQuery pq;
++        const int pr = prof_begin(ctx, PROF_CLOUDS, &pq);
++        ran = clouds_run(ctx, sceneCb, w, h);
++        if (pr)
++        {
++            prof_end(ctx, &pq);
++        }
++    }
+     gi_release((IUnknown**)&sceneCb);
+     if (!ran)
+     {
+@@ -927,9 +1163,12 @@ static int clouds_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT
+     const int gameLvl = g_cloudGameLevel && foxT3 != NULL && g_cloudAmbSrv != NULL;
+     // ... and [lighting] cloud_horizon_haze (2026-10-21): the haze in front of our clouds takes the game's own sky (t9 too)
+     const int foxTab = foxT3 != NULL && g_cloudAmbSrv != NULL && (gameLvl || g_cloudHorizonHaze > 0.0f);
+-    float v[28] = { g_atmoDome, g_atmoColour, sunLevel ? 2.0f : 1.0f,
+-        g_cloudsBright * dayF * (sunLevel ? 3.14159265f * g_atmoFox.anchor[0] : 1.0f), useClear ? 1.0f : 0.0f,
+-        hold ? 1.0f : 0.0f, 0.0f, 0.0f };
++    // [clouds] light_path (z = 3): the scale pass picks the mode (state [38]); w = brightness, g_skyP2.z = the day factor (z = 1
++    // carries their product in w: the sky copy multiplies them back for today's match). Without the pass: z = 1.
++    const int path = g_cloudPathLive && clouds_scale_run(ctx, useClear ? g_skyClearSrv : foxT3, useClear, hold);
++    float v[28] = { g_atmoDome, g_atmoColour, path ? 3.0f : (sunLevel ? 2.0f : 1.0f),
++        path ? g_cloudsBright : g_cloudsBright * dayF * (sunLevel ? 3.14159265f * g_atmoFox.anchor[0] : 1.0f),
++        useClear ? 1.0f : 0.0f, hold ? 1.0f : 0.0f, path ? dayF : 0.0f, 0.0f };
+     skydome_s7(v);   // S7: as skydome_bind set it (t6 bound there)
+     skydome_p6(v, gameLvl, foxTab);
+     ctx->UpdateSubresource(g_skyDomeCb, 0, NULL, v, 0, 0);
+@@ -945,7 +1184,7 @@ static int clouds_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT
+     ctx->PSSetShaderResources(5, 1, &g_cloudImgSrv[g_cloudCur]);
+     ID3D11ShaderResourceView* oldT7 = NULL;
+     ctx->PSGetShaderResources(7, 1, &oldT7);
+-    ID3D11ShaderResourceView* st7 = hold ? g_atmoStateSrv : NULL;
++    ID3D11ShaderResourceView* st7 = (hold || path) ? g_atmoStateSrv : NULL;
+     ctx->PSSetShaderResources(7, 1, &st7);
+     if (useClear)
+     {
+@@ -974,15 +1213,44 @@ static int clouds_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT
+     ctx->UpdateSubresource(g_skyDomeCb, 0, NULL, v0, 0, 0);
+     g_cloudCur = 1 - g_cloudCur;
+     g_cloudTick = now;
+-    if (now - g_cloudLogTick > 60000)
++    static int lastPath = -1;
++    const int pathChanged = path != lastPath;
++    lastPath = path;
++    // ... and when the scale pass's mode changes (the sun passing 4 deg, the moon 20 deg, Fox's switch)
++    static int lastMode = -9;
++    const int modeNow = path ? (int)floorf(g_atmoFox.scaleNow[3] + 0.5f) : -9;
++    const int modeChanged = path && modeNow != lastMode;
++    lastMode = modeNow;
++    if (now - g_cloudLogTick > 60000 || pathChanged || modeChanged)
+     {
+         g_cloudLogTick = now;
+         float wxv[5];
+         clouds_weather(wxv);
+-        char line[200];
+-        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: clouds: drawing (image %ux%u, frame %u, cover %.2f type %.2f base "
+-            "%.0f m)", g_cloudW, g_cloudH, g_cloudFrame, (double)(wxv[0] * g_cloudsCover), (double)wxv[1],
+-            (double)(wxv[4] + g_cloudsBase));
++        // [clouds] light_path: the scale pass's mode and numbers (state [36..39], read back up to ~1 s late)
++        const float* sn = g_atmoFox.scaleNow;
++        const float* sl = g_atmoFox.scaleLog;
++        const float* rdd = g_atmoFox.rDay;
++        const float* rnn = g_atmoFox.rNight;
++        const float* nc = g_atmoFox.nightCal;
++        const char* modeName = sn[3] > 1.5f ? "today's match (sun 4 deg+ up)" : (sn[3] > 0.5f ? "the match to the moonlit sky "
++            "(moon 20 deg+ up)" : (sn[3] > -0.5f ? "the match's level held" : "no ratio yet: today's match with its fades"));
++        const double skyH = asin(sl[2] < -1.0f ? -1.0 : (sl[2] > 1.0f ? 1.0 : (double)sl[2])) * 57.29578;
++        const float lumHeld = 0.2126f * sn[0] + 0.7152f * sn[1] + 0.0722f * sn[2];
++        char line[720];
++        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: clouds: drawing (image %ux%u, frame %u; table cover %.2f type "
++            "%.2f base %.0f m; drawn cover %.2f base %.0f m) | light path %s%s: %s; key light %s (sky sun %.1f deg) x%.2f, sky "
++            "light x%.2f, day %.2f; match %.4g, physical level %.4g, held scale %.4g; ratio day %.4g %.4g %.4g (%s), night %.4g "
++            "%.4g %.4g (%s) | night calibration x%.4g (%s, moon %.1f deg) against the day's x%.4g", g_cloudW, g_cloudH,
++            g_cloudFrame, (double)(wxv[0] * g_cloudsCover), (double)wxv[1], (double)(wxv[4] + g_cloudsBase),
++            (double)g_cloudCoverShown, (double)g_cloudBaseNow, path ? "ON" : (g_cloudsLightPath ? (g_atmoTrueSun ?
++            "waiting (sky LUT or scale pass)" : "waiting: needs [lighting] true_sun") : "off"), pathChanged ? " (changed)" : "",
++            path ? modeName : "-", g_cloudFoxDaySide ? "sun" : "moon", skyH, (double)g_cloudKeyW, (double)g_cloudSkyW,
++            (double)dayF, (double)sl[0], (double)sl[1], (double)lumHeld, (double)rdd[0], (double)rdd[1], (double)rdd[2],
++            rdd[3] > 0.5f ? "this session" : "not yet", (double)rnn[0], (double)rnn[1], (double)rnn[2],
++            rnn[3] > 0.5f ? "this session" : "not yet", (double)nc[0],
++            nc[3] > 0.5f ? (nc[1] > 0.5f ? "measured now" : "last night") : "not measured yet",
++            nc[3] > 0.5f ? asin(nc[2] < -1.0f ? -1.0 : (nc[2] > 1.0f ? 1.0 : (double)nc[2])) * 57.29578 : -99.0,
++            (double)g_atmoFox.cal[0]);
+         log_core(line);
+     }
+     return 1;
+diff --git a/src/plugin/mgsvcs_core.cpp b/src/plugin/mgsvcs_core.cpp
+index 52993c1..7fe101e 100644
+--- a/src/plugin/mgsvcs_core.cpp
++++ b/src/plugin/mgsvcs_core.cpp
+@@ -6246,11 +6246,11 @@ static int smaa_draw(ID3D11DeviceContext* ctx, DrawFn draw, UINT count, UINT sta
+ // ---------------------------------------------------------------------------
+ // GPU profiler (ADR-0035 A3): timestamp queries around our own passes, read back a few frames later and shown in the
+ // menu (Performance). Fox records on deferred contexts; queries recorded there resolve once the command list ran.
+-enum { PROF_SUN, PROF_BEND, PROF_GI, PROF_SHAFTS, PROF_RC, PROF_VXAO, PROF_COMBINE, PROF_PROBES, PROF_PROBEAPPLY,
++enum { PROF_SUN, PROF_BEND, PROF_GI, PROF_SHAFTS, PROF_RC, PROF_VXAO, PROF_COMBINE, PROF_CLOUDS, PROF_PROBES, PROF_PROBEAPPLY,
+     PROF_COUNT };
+ static const char* const kProfNames[PROF_COUNT] = { "Sun pass (Fox's or ours)", "Contact-shadow mask (Bend)",
+     "Indirect light (GI)", "Light shafts", "Voxel RTGI (inject + light voxels + bounce rays)", "Voxel AO (density + rays + apply)", "Lighting combine (tonemap + extras)",
+-    "Probe GI: probes traced (blocks + rays)", "Probe GI: light on screen (apply)" };
++    "Volumetric clouds (light, march, rebuild)", "Probe GI: probes traced (blocks + rays)", "Probe GI: light on screen (apply)" };
+ struct ProfQuery
+ {
+     ID3D11Query* dj;
+diff --git a/src/plugin/mgsvcs_lightmodel.h b/src/plugin/mgsvcs_lightmodel.h
+index b186b2b..50cfead 100644
+--- a/src/plugin/mgsvcs_lightmodel.h
++++ b/src/plugin/mgsvcs_lightmodel.h
+@@ -203,6 +203,28 @@ static int g_cloudsSunLevel = 0;        // [lighting] cloud_sun_level: clouds li
+ // lowered), so the game's fog on the far land fits the sky behind it (sky_dome_ps.hlsl CloudGameLift); the largest lift
+ static int g_cloudGameLevel = 1;
+ static float g_cloudGameLiftMax = 16.0f;
++// [clouds] light_path (ADR-0044 amendments 2026-10-23 / 24, NOW TESTING, off): "daytime stays exactly as now; only add the
++// sunset glow and the moonlit clouds". While the sun is 4 deg+ up the clouds are today's (march and match to the game's
++// visible sky); below it, and at night, they are lit by the visible sky's sun without the land's 4 deg floor (the moon at
++// night) with their own sky view LUT (atmo_sky_cs ATMO_SV_CLOUD_SUN), at the match's level held by cloud_scale_cs.hlsl. The
++// anchor, the calibration and the match's ratios last measured per map are kept in mgsvcs_measured.ini, so a session that
++// starts at dusk or night has them.
++static int g_cloudsLightPath = 0;
++static float g_cloudSavedAnchor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };   // per map (1 Afghanistan, 2 Africa, 3 Mother Base; 0 unused)
++static float g_cloudSavedCal[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
++static float g_cloudSavedRDay[4][3] = {};                           // the match's ratio by day, per map (rgb; 0 = none)
++static float g_cloudSavedRNight[4][3] = {};                         // ... at night
++static int g_cloudSavedLast = 0;                                    // the map saved most recently (for an unknown map)
++// The clouds' image steadier (2026-10-24, review items 5-9; offline gates: tests/cloud_preview.cpp stability), each its own
++// [clouds] switch, off by default: cut_reset (the history is dropped when the camera jumps: cuts, loads), own_distance
++// (reprojection through each pixel's own cloud distance), blue_noise (0 off, 1 our blue noise shifted at random each frame,
++// 2 shifted by the golden ratio: more flicker offline, kept for reference), noise_mips (the noise's mip levels by the
++// pixel's footprint far away)
++static int g_cloudsCutReset = 0;
++static int g_cloudsOwnDistance = 0;
++static int g_cloudsBlueNoise = 0;
++static int g_cloudsNoiseMips = 0;
++static int g_cloudSavedLoaded = 0;
+ // [lighting] sky_night_game (2026-10-21): the visible sky hands back from the model sky (black at night: lit by the real sun)
+ // to the game's own night sky by Fox's day factor (sky_dome_ps.hlsl); with it the deck lift above also acts at night
+ static int g_skyNightGame = 1;
+@@ -319,6 +341,11 @@ struct AtmoFox
+     float useSun[4];      // state [25]: the sun the model is lit by (w 2 = the visible sky's sun, 1 = Fox's light)
+     float skySun[4];      // state [26]: the visible sky's sun (Fox's sky draw), w = valid
+     float kPair[4];       // state [27]: anchor against Fox's light / against the visible sun, light height, sky sun height (sin)
++    float nightCal[4];    // state [35]: the calibration measured at night (last value, this frame, moon height (sin), ever)
++    float rDay[4];        // state [36] ([clouds] light_path, cloud_scale_cs): today's match / the physical level, by day (w valid)
++    float rNight[4];      // state [37]: ... at night, the moon 20 deg+ up
++    float scaleNow[4];    // state [38]: the held scale (rgb), w the mode (2 day match, 1 night match, 0 held, -1 none)
++    float scaleLog[4];    // state [39]: the match's luminance, the physical level, the sky's sun height (sin), w ratio valid
+     DWORD tick;           // last readback that carried them (0 = never)
+ };
+ static AtmoFox g_atmoFox = {};
+@@ -884,6 +911,11 @@ static void lm_safe_defaults(void)
+     g_rtReliefLift = 0;
+     g_atmoTrueSun = 0;
+     g_cloudsSunLevel = 0;
++    g_cloudsLightPath = 0;
++    g_cloudsCutReset = 0;
++    g_cloudsOwnDistance = 0;
++    g_cloudsBlueNoise = 0;
++    g_cloudsNoiseMips = 0;
+     g_cloudGameLevel = 0;
+     g_skyNightGame = 0;
+     g_backdropExposure = 0;
+diff --git a/src/plugin/mgsvcs_menu.h b/src/plugin/mgsvcs_menu.h
+index 27b448e..d23ae1e 100644
+--- a/src/plugin/mgsvcs_menu.h
++++ b/src/plugin/mgsvcs_menu.h
+@@ -1059,6 +1059,61 @@ static void menu_draw_ui(void)
+             "with the game's own sky in that direction as its light (its white dawn horizon, its grey overcast, its night sky): "
+             "low clouds fade into the game's horizon, high ones keep their colour. 0.08 ~ 40 km visibility; x the weather's haze "
+             "(cloudy x2, rain x3). Needs our clouds. 0 = as before.");
++        // ADR-0044 amendment 2026-10-23: one light path for the clouds, off by default (mgsvcs_lightmodel.h g_cloudsLightPath)
++        bool clp = g_cloudsLightPath != 0;
++        if (ImGui::Checkbox("Clouds: one light path (the sky's level, their own sun, the moon at night)##clp", &clp))
++        {
++            g_cloudsLightPath = clp ? 1 : 0;
++        }
++        menu_help("NOW TESTING 2026-10-24 (ADR-0044 amendments; human: \"daytime stays exactly as now; only add the sunset glow "
++            "and the moonlit clouds\"; OFF BY DEFAULT). While the sun is at least 4 deg up nothing changes: the clouds are "
++            "today's, at today's brightness. Below 4 deg they are lit by the real sun down to the horizon and below it, until "
++            "the earth's shadow reaches them (low clouds ~1.5 deg after the ground's sunset, the 9 km tops ~3 deg): orange to "
++            "pink after the land is dark, at the brightness today's clouds had at 4 deg (it does not fade by the clock). At "
++            "night they are lit by the moon, at the game's moonlit-sky level while the moon is 20 deg+ up, and held there "
++            "below it. The levels it measures are kept per map in mgsvcs_measured.ini, so a session that starts at dusk or "
++            "night has them. Needs Volumetric clouds and [lighting] true_sun. Off: as before.");
++        {
++            const float m = g_atmoFox.scaleNow[3];
++            const int drawing = GetTickCount() - g_cloudTick < 1000;
++            ImGui::TextDisabled("Cloud light path: %s", !g_cloudsLightPath ? "off" : (!g_atmoTrueSun ?
++                "needs [lighting] true_sun" : ((g_atmoCloudFailed || g_cloudScaleFailed) ? "not available (see the log)" :
++                (!drawing || !g_cloudPathLive ? "waiting for our clouds to draw" : (m > 1.5f ? "on: daytime, today's clouds" :
++                (m > 0.5f ? "on: night, the moon's light at the game's moonlit-sky level" : (m > -0.5f ?
++                "on: dusk / low moon, the level held" : "on, no level measured yet: today's clouds until the sun is 4 deg+ up")))))));
++        }
++        // 2026-10-24, review items 5-9: the clouds' image steadier, each its own switch, off by default (mgsvcs_clouds.h)
++        ImGui::SeparatorText("Clouds: steadier image (offline: tests/cloud_preview.cpp stability)");
++        bool ccr = g_cloudsCutReset != 0;
++        if (ImGui::Checkbox("Clouds: fresh start after a camera cut (RECOMMENDED)##cst", &ccr))
++        {
++            g_cloudsCutReset = ccr ? 1 : 0;
++        }
++        bool cod = g_cloudsOwnDistance != 0;
++        if (ImGui::Checkbox("Clouds: follow each cloud's own distance when moving (RECOMMENDED)##cst", &cod))
++        {
++            g_cloudsOwnDistance = cod ? 1 : 0;
++        }
++        bool cbn = g_cloudsBlueNoise != 0;
++        if (ImGui::Checkbox("Clouds: blue-noise steps##cst", &cbn))
++        {
++            g_cloudsBlueNoise = cbn ? 1 : 0;
++        }
++        bool cnm = g_cloudsNoiseMips != 0;
++        if (ImGui::Checkbox("Clouds: smoother far detail (noise mip levels)##cst", &cnm))
++        {
++            g_cloudsNoiseMips = cnm ? 1 : 0;
++        }
++        menu_help("NOW TESTING 2026-10-24 (human: \"do it\" on the review's steadier-image items; OFF BY DEFAULT; none changes "
++            "a still frame's look). The clouds are rebuilt each frame from last frame's picture, moved to where it now is. "
++            "FRESH START: after a camera jump (cutscene cut, load, teleport: more than 25 m or 30 deg in one frame) last "
++            "frame's picture is dropped instead of being moved over the new shot; offline the leftover error just after a cut "
++            "between overlapping shots halves (8.2 -> 4.3 %), nothing else changes. OWN DISTANCE: the picture is moved by each "
++            "cloud's own distance, not the cloud base's, so towers, anvils, the high sheet and cirrus do not smear when you "
++            "move fast; offline -30 % after a cut, -6.5 % driving past storm towers. BLUE NOISE: evenly spread sample "
++            "positions; offline only 2-4 % less flicker (a golden-ratio variant flickered more: [clouds] blue_noise = 2). "
++            "SMOOTHER FAR DETAIL: far clouds read coarser noise; offline 5-7 % less flicker, ~2 % softer far detail. Off: as "
++            "before.");
+     }
+ 
+     // ADR-0060 (2026-10-23): its ray-traced part (RT STAGE: RTGI v2 / v3, relief lift, R2a, R1, the far rays' leaf share)
+diff --git a/src/shaders/common/cloud_common.hlsli b/src/shaders/common/cloud_common.hlsli
+index db0552b..90f4298 100644
+--- a/src/shaders/common/cloud_common.hlsli
++++ b/src/shaders/common/cloud_common.hlsli
+@@ -33,6 +33,16 @@ cbuffer cClouds : register(b4)
+                        // z ground fog extinction (1/m), w its scale height (m)
+     float4 g_cScale;   // cloud scale v3 ([clouds] scale): x 1 = on, y convective cell spacing (m: 2.5 x the base above the
+                        // ground), z test override of its weight (0 = none, 1 = everywhere, -1 = nowhere), w unused
++    float4 g_cPath;    // one light path ([clouds] light_path, ADR-0044 amendment 2026-10-23): x 1 = on (game: the clouds' own
++                       // sun [26] without the floor and their own sky view LUT at t27), y the weight of their sky light (Fox's
++                       // day factor on its day side, 1 at night: the twilight sky light fades out at Fox's sun-to-moon switch,
++                       // where the sky behind the clouds becomes Fox's night sky), z the weight of the key light (sun or
++                       // moon): 1 but for 4 game minutes either side of Fox's switch, where it crosses through 0 (far cirrus
++                       // toward the sun is still lit at -4 deg, the earth curving under it: offline 0.3-0.7 % of its +10 deg
++                       // light, which the switch to the ~3e-4 moon would cut in one frame), w unused
++    float4 g_cStab;    // steadier image (2026-10-24, review items 5-9, each its own [clouds] switch, 0 = as before): x cut reset
++                       // (the history is dropped when the camera jumps), y reprojection by each pixel's own cloud distance,
++                       // z blue-noise step offsets, w noise mip levels by the pixel's footprint (far clouds)
+ };
+ 
+ #ifdef CLOUD_GAME
+@@ -54,22 +64,60 @@ Texture2D<float4> g_cloudWeather : register(t22); // r coverage field, g type fi
+ Texture2D<float4> g_cloudTrans : register(t23);   // the atmosphere's transmittance LUT (atmo_sky_cs pass 1)
+ Texture2D<float4> g_cloudSky : register(t24);     // the atmosphere's sky view LUT (atmo_sky_cs pass 3)
+ StructuredBuffer<float4> g_cloudAmb : register(t25); // cloud_light_cs: [0] sky above, [1] light from below, [2] sun at the base
++Texture2D<float4> g_cloudSkyOwn : register(t27);  // game, g_cPath.x: the sky view LUT lit by the clouds' own sun (atmo_sky_cs
++                                                  // pass 3 with ATMO_SV_CLOUD_SUN)
++Texture2D<float> g_cloudBlue : register(t28);     // g_cStab.z: 64 x 64 blue noise (mgsvcs_bluenoise.h, tools/make_bluenoise.py)
+ SamplerState g_cloudWrap : register(s4);
+ SamplerState g_cloudClamp : register(s5);
+ 
+ static const float kCloudRg = kAtmoRg * 1000.0;   // ground radius (m)
+-static float3 s_cloudSun = float3(0.0, 1.0, 0.0);   // world direction to the sun (or moon): CloudInit()
++static float3 s_cloudSun = float3(0.0, 1.0, 0.0);   // world direction to the sun (or moon) the clouds are lit by: CloudInit()
++static float3 s_cloudSunLand = float3(0.0, 1.0, 0.0);   // ... the land's ([25]), for what the land reads (pass 0 [2]..[4])
++// g_cStab.w: the noise mip levels for the sample being lit (the march sets them from the pixel's footprint at that distance;
++// 0 = the full-resolution noise, as before and everywhere else: shadows, the sky light)
++static float s_cloudLodB = 0.0;   // base noise (128^3 over 7 km: 55 m texels)
++static float s_cloudLodD = 0.0;   // detail noise (32^3 over 500 m: 16 m texels)
++
++// one light path (g_cPath.x, game, the march's sun row only): the clouds take the visible sky's sun [26] (the moon at night)
++// without the land's 4 deg floor; their sky light then comes from their own LUT (t27)
++bool CloudOwnSun()
++{
++#if defined(CLOUD_GAME) && CLOUD_SUN_ROW == 25
++    return g_cPath.x > 0.5;
++#else
++    return false;
++#endif
++}
+ 
+ void CloudInit()
+ {
+ #ifdef CLOUD_GAME
+     float4 st = g_cloudAtmo[CLOUD_SUN_ROW];
+     s_cloudSun = st.w > 0.5 ? normalize(st.xyz) : float3(0.0, 1.0, 0.0);
++    s_cloudSunLand = s_cloudSun;
++    if (CloudOwnSun())
++    {
++        float4 own = g_cloudAtmo[26];
++        s_cloudSun = own.w > 0.5 ? normalize(own.xyz) : s_cloudSun;
++    }
+ #else
+     s_cloudSun = normalize(g_cSun.xyz);
++    s_cloudSunLand = s_cloudSun;
+ #endif
+ }
+ 
++// the weight of the clouds' sky light (g_cPath.y with the one light path, else 1)
++float CloudSkyW()
++{
++    return g_cPath.x > 0.5 ? saturate(g_cPath.y) : 1.0;
++}
++
++// the weight of their key light, the sun or the moon (g_cPath.z with the one light path, else 1); the march only
++float CloudKeyW()
++{
++    return g_cPath.x > 0.5 ? saturate(g_cPath.z) : 1.0;
++}
++
+ // the camera: position and the world vectors that turn a screen position (ndc x right, y UP) into a view ray F + x R + y U
+ void CloudCamera(out float3 pos, out float3 R, out float3 U, out float3 F)
+ {
+@@ -352,7 +400,7 @@ float CloudDensity(float3 p, float alt, CloudWx wx, float detail)
+     const float w3 = CloudV3W(wx.type, wx.cover);
+     float3 qs = q;
+     qs.y *= lerp(1.0, 1.6, w3);   // v3: billows flatter than tall (cumulus are wider than deep)
+-    float4 n = g_cloudBase.SampleLevel(g_cloudWrap, qs / g_cShape.x, 0);
++    float4 n = g_cloudBase.SampleLevel(g_cloudWrap, qs / g_cShape.x, s_cloudLodB);
+     float wfbm = n.g * 0.625 + n.b * 0.25 + n.a * 0.125;
+     // shape noise (stretched 0..1 at generation), its Worley fbm adds the billows
+     float shape = n.r * lerp(0.7, 1.0, wfbm);
+@@ -396,7 +444,7 @@ float CloudDensity(float3 p, float alt, CloudWx wx, float detail)
+         float3 dq = p;
+         dq.xz -= g_cWind.xy + g_cWind.zw;
+         dq.y -= v2 ? g_cSun.w * 1.4 : 0.0;   // the billows rise too (28 detail tiles per wrap)
+-        float3 dn = g_cloudDetail.SampleLevel(g_cloudWrap, dq / g_cShape.y, 0).rgb;
++        float3 dn = g_cloudDetail.SampleLevel(g_cloudWrap, dq / g_cShape.y, s_cloudLodD).rgb;
+         float dfbm = dn.r * 0.625 + dn.g * 0.25 + dn.b * 0.125;
+         // wispy (inverted) near the base, billowy near the top
+         float dmod = lerp(dfbm, 1.0 - dfbm, saturate(h * 6.0));
+@@ -554,7 +602,23 @@ float3 CloudAirHazeT(float3 pos, float3 d, float t)
+ 
+ float3 CloudSkyDir(float3 d)
+ {
+-    return AtmoSkyLut(g_cloudSky, g_cloudClamp, d, s_cloudSun) * g_cLight.z;
++    float3 L;
++    [branch]
++    if (CloudOwnSun())
++    {
++        L = AtmoSkyLut(g_cloudSkyOwn, g_cloudClamp, d, s_cloudSun);
++    }
++    else
++    {
++        L = AtmoSkyLut(g_cloudSky, g_cloudClamp, d, s_cloudSun);
++    }
++    return L * g_cLight.z;
++}
++
++// the land's sky (the LUT lit by [25]), whatever the clouds are lit by: pass 0's rows read by the shade and the fog
++float3 CloudSkyDirLand(float3 d)
++{
++    return AtmoSkyLut(g_cloudSky, g_cloudClamp, d, s_cloudSunLand) * g_cLight.z;
+ }
+ 
+ #endif
+diff --git a/src/shaders/custom/atmo_sky_cs.hlsl b/src/shaders/custom/atmo_sky_cs.hlsl
+index ca37879..c6d169a 100644
+--- a/src/shaders/custom/atmo_sky_cs.hlsl
++++ b/src/shaders/custom/atmo_sky_cs.hlsl
+@@ -5,13 +5,15 @@
+ //                       world state S0 (log only): Fox's raw light colour + exposure -> [17], cPSScene fog rows 24..27 -> [18..21]
+ //   1 TRANS  256 x 64 : transmittance to the top of the atmosphere
+ //   2 MS     32 x 32  : multiple scattering (paper section 5.5: second order, then the 1 / (1 - f_ms) geometric series)
+-//   3 VIEW   192 x 108: sky view (single scattering of the sun + multiple scattering), camera ATMO_CAM_H above the ground
++//   3 VIEW   192 x 108: sky view (single scattering of the sun + multiple scattering), camera ATMO_CAM_H above the ground;
++//                       with ATMO_SV_CLOUD_SUN the clouds' own copy, lit by [26] ([clouds] light_path)
+ //   4 MATCH  128 thr  : the model's sky as order-2 SH, cosine-convolved (/ pi: the same quantity as Fox's sky map) -> state
+ //                       [8..16]; the per-channel gain that makes it equal to Fox's sky map over the upper hemisphere, smoothed
+ //                       over frames -> [4]; Fox's and the model's levels -> [5], [6]; S1 brightness anchor -> [22] (held, now,
+ //                       updated this frame, valid); sky share of the light on open ground (M3) -> [23]; the physical sky's
+ //                       calibration to Fox's at clear, high sun -> [24] (held, now, correction in use, valid); the anchor
+-//                       against Fox's light direction and against the visible sky's sun -> [27] (log)
++//                       against Fox's light direction and against the visible sky's sun -> [27] (log); the calibration
++//                       measured at night -> [35] (log)
+ // The sun the model is lit by ([25], pass 0): Fox's light direction, or with [lighting] true_sun the visible sky's sun ([26],
+ // from Fox's sky draw). Fox keeps its light (the shadows) at least ~24 deg up and dims / reddens it by the clock, while its sky's
+ // sun goes down to the horizon; the sky view, the SH sky light, the anchor and the clouds' light follow [25]; what must agree
+@@ -305,7 +307,13 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
+         vz = zha + beta * c * c;
+     }
+     float az = uv.x * 2.0 * kAtmoPi;
++#ifdef ATMO_SV_CLOUD_SUN
++    // the clouds' own sky view ([clouds] light_path, ADR-0044 amendment 2026-10-23; written to its own target): lit by the
++    // visible sky's sun [26] without the land's 4 deg floor (the moon at night), [25] while Fox's sky constants are missing
++    float4 sunS = g_state[26].w > 0.5 ? g_state[26] : g_state[25];
++#else
+     float4 sunS = g_state[25];   // the sun the model is lit by (pass 0)
++#endif
+     float3 sunW = normalize(sunS.xyz);
+     // local frame: y up; the sun's azimuth is +x, the view direction is rotated by az from it
+     float sunEl = asin(clamp(sunW.y, -1.0, 1.0));
+@@ -469,6 +477,17 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
+         // w = the weight of its users (S6 shade, the clouds' haze): Fox's day factor, so at night (the model sky is black there)
+         // they hand back to the paths they replaced, as before S6
+         g_state[28] = float4(gPhys.xxx, (g_flags.x > 0.5 && gPhys == gPhys && gPhys > 0.0) ? saturate(g_sun3.x) : 0.0);
++        // [35] log only (ADR-0044 amendment 2026-10-23, the clouds' one light path, step 0 of the moon): the calibration above
++        // measured at night (Fox's sky map against our sky lit by the moon at the live moon's level, moon above ~6 deg), to
++        // read whether the day's held [24] also holds at night. x the last night value, y 1 = measured this frame, z the
++        // moon's height (sin), w 1 = measured at least once
++        {
++            float4 nc = g_state[35];
++            const bool ncUpd = g_sun3.x <= 0.0 && g_flags.x > 0.5 && g_flags.z > 0.5 && skyM > 0.0 && pUnitNow > 0.0 &&
++                lumRaw > 0.0 && g_state[25].y > 0.1;
++            nc = ncUpd ? float4(skyM / pUnitNow, 1.0, g_state[25].y, 1.0) : float4(nc.x, 0.0, nc.z, nc.w > 0.5 ? 1.0 : 0.0);
++            g_state[35] = all(nc == nc) ? nc : float4(0.0, 0.0, 0.0, 0.0);
++        }
+         // [29..34] S6: the visible sky's clear-weather level through bad weather. Fox scales its sky by weather (cPSMaterial:
+         // [3].w sun intensity, [0/4/6].w tint, [1].w + [5].w the fog over the sky, [7].x night glow; clear vs overcast day
+         // 1.57e5 / 2.36e5, 1.25 1.12 1.10 / 1, 0.3 / 1, 15 706 / 23 560) and by the clock (twilight 79). So the ratio clear /
+diff --git a/src/shaders/custom/cloud_march_cs.hlsl b/src/shaders/custom/cloud_march_cs.hlsl
+index e31c37b..5b2b846 100644
+--- a/src/shaders/custom/cloud_march_cs.hlsl
++++ b/src/shaders/custom/cloud_march_cs.hlsl
+@@ -42,9 +42,12 @@ void main(uint gi : SV_GroupIndex)
+     gs_dn[gi] = CloudSkyDir(d) * cz;   // cosine-weighted, for the light the ground receives from the sky
+     // [3] the sky light under our clouds (Lighting v1, human 2026-10-19: "our cloud system should dictate the haze, not the
+     // weather"): this direction seen from the camera through the cloud layer (coarse: 20 steps, no detail), the clear sky x the
+-    // clouds' transmittance + their own light, against the clear sky alone
++    // clouds' transmittance + their own light, against the clear sky alone. With the one light path ([clouds] light_path) the
++    // land's sun and sky here (the shade and the fog read [2]..[4]); the clouds' own sun and LUT only light their image
+     {
+-        float3 clr = CloudSkyDir(d);
++        const float3 sunOwn = s_cloudSun;
++        s_cloudSun = s_cloudSunLand;
++        float3 clr = CloudSkyDirLand(d);
+         float3 cam, cR, cU, cF;
+         CloudCamera(cam, cR, cU, cF);
+         float3 Lc = 0.0;
+@@ -58,7 +61,7 @@ void main(uint gi : SV_GroupIndex)
+             float ms = g_cPhase.w;
+             float ph0 = CloudPhase(cosT, 1.0);
+             float ph1 = CloudPhase(cosT, ms);
+-            float3 upC = CloudSkyDir(float3(0.0, 1.0, 0.0));
++            float3 upC = CloudSkyDirLand(float3(0.0, 1.0, 0.0));
+             [loop]
+             for (int i = 0; i < N && Tc > 0.01; ++i)
+             {
+@@ -84,6 +87,7 @@ void main(uint gi : SV_GroupIndex)
+         gs_cl[gi] = clr * cz;
+         gs_cc[gi] = (clr * Tc + Lc) * cz;
+         gs_cb[gi] = float4(Lc * cz, (1.0 - Tc) * cz);
++        s_cloudSun = sunOwn;   // [1] below: the ground under the clouds, lit by their sun
+     }
+     GroupMemoryBarrierWithGroupSync();
+     for (uint s = 32; s > 0; s >>= 1)
+@@ -146,8 +150,29 @@ float Rand(uint2 px, uint frame)
+     return (h & 0xffffffu) / 16777216.0;
+ }
+ 
+-// the clouds along one view ray: rgb premultiplied light, a transmittance
+-float4 CloudMarch(float3 cam, float3 dir, uint2 seedPx, uint frame)
++// the step offset along a ray, 0..1: white noise per pixel and frame, or our blue noise (noisePx: the pixel among this frame's
++// marched pixels), so neighbours' offsets are evenly spread and the image keeps less grain; shifted each frame (g_cStab.z = 1)
++// by the golden ratio (one pixel's offsets also spread evenly over its frames) or (2) by a random amount (its frames
++// independent, as white noise's)
++float CloudJitter(uint2 seedPx, uint2 noisePx, uint frame)
++{
++    float j;
++    [branch]
++    if (g_cStab.z > 0.5)
++    {
++        const float shift = g_cStab.z > 1.5 ? Rand(uint2(0u, 0u), frame) : 0.61803399 * (float)(frame & 4095u);
++        j = frac(g_cloudBlue.Load(int3(noisePx & 63u, 0)) + shift);
++    }
++    else
++    {
++        j = Rand(seedPx, frame);
++    }
++    return j;
++}
++
++// the clouds along one view ray: rgb premultiplied light, a transmittance; depthOut: (sum of opacity x distance, sum of
++// opacity) over every layer, for the reprojection by the cloud's own distance (g_cStab.y)
++float4 CloudMarch(float3 cam, float3 dir, uint2 seedPx, uint2 noisePx, uint frame, out float2 depthOut)
+ {
+     // opaque geometry: the ground sphere (in the game the clouds only land on sky pixels; the sky draw's depth test does that)
+     float3 o = CloudPlanet(cam);
+@@ -160,8 +185,11 @@ float4 CloudMarch(float3 cam, float3 dir, uint2 seedPx, uint frame)
+     float wSum = 0.0;
+     float tA, tB;
+     float cosT = dot(dir, s_cloudSun);
+-    float3 up = g_cloudAmb[0].rgb;
+-    float3 dn = g_cloudAmb[1].rgb;
++    // the sky light (x CloudSkyW: with the one light path its twilight part fades out at Fox's sun-to-moon switch)
++    const float skyW = CloudSkyW();
++    const float keyW = CloudKeyW();   // ... and the sun / moon (crossing through 0 at Fox's switch)
++    float3 up = g_cloudAmb[0].rgb * skyW;
++    float3 dn = g_cloudAmb[1].rgb * skyW;
+     if (CloudSegment(cam, dir, tMax, tA, tB))
+     {
+         float len = min(tB - tA, g_cView.w);
+@@ -172,7 +200,15 @@ float4 CloudMarch(float3 cam, float3 dir, uint2 seedPx, uint frame)
+         float ph2 = CloudPhase(cosT, ms * ms);
+         // steps grow with distance (a cloud far away covers few pixels): 1.2 % of the distance, 40..g_cView.z m
+         float ds = clamp(tA * 0.012, 40.0, g_cView.z);
+-        float t = tA + ds * Rand(seedPx, frame);
++        float t = tA + ds * CloudJitter(seedPx, noisePx, frame);
++        // g_cStab.w: the angle one pixel of this image covers (centre of the view), for the noise mip levels by distance
++        float pxAng = 0.0;
++        if (g_cStab.w > 0.5)
++        {
++            float3 c0, R0, U0, F0;
++            CloudCamera(c0, R0, U0, F0);
++            pxAng = 2.0 * length(R0) / max(g_cView.x, 1.0);
++        }
+         [loop]
+         for (int i = 0; i < 400; ++i)
+         {
+@@ -181,6 +217,13 @@ float4 CloudMarch(float3 cam, float3 dir, uint2 seedPx, uint frame)
+                 break;
+             }
+             ds = clamp(t * 0.012, 40.0, g_cView.z);
++            if (pxAng > 0.0)
++            {
++                // the pixel's footprint here against each noise's texel: a coarser level only where a texel is under a pixel
++                const float fp = t * pxAng;
++                s_cloudLodB = max(log2(fp / (g_cShape.x / 128.0)), 0.0);
++                s_cloudLodD = max(log2(fp / (g_cShape.y / 32.0)), 0.0);
++            }
+             float3 p = cam + dir * t;
+             float alt = CloudAltitude(p);
+             CloudWx wx = CloudWeatherAt(p.xz);
+@@ -189,7 +232,7 @@ float4 CloudMarch(float3 cam, float3 dir, uint2 seedPx, uint frame)
+             {
+                 float sigma = dens * g_cShape.w;
+                 float tauL = CloudSunDepth(p);
+-                float3 sunE = CloudSunAt(p);
++                float3 sunE = CloudSunAt(p) * keyW;
+                 // multiple scattering octaves: scattering a^i, extinction b^i, anisotropy c^i (a = b = c = ms)
+                 float sunP = ph0 * exp(-tauL) + ms * ph1 * exp(-ms * tauL) + ms * ms * ph2 * exp(-ms * ms * tauL);
+                 // deep inside thick cloud the octaves die out exponentially, but real decks pass diffused light: the two-stream
+@@ -215,7 +258,10 @@ float4 CloudMarch(float3 cam, float3 dir, uint2 seedPx, uint frame)
+             t += ds;
+         }
+         T = T < 0.004 ? 0.0 : T;   // the march stopped: opaque (else a sun disc behind shows through)
++        s_cloudLodB = 0.0;
++        s_cloudLodD = 0.0;
+     }
++    float2 dAcc = float2(depthW, wSum);
+     // the air between the camera and the clouds: their light dims, the sky's in-scatter (along this direction) fills in
+     float3 sky = CloudSkyDir(dir);
+     // under an overcast the air below the deck is lit by the deck's grey light, not the clear sky's blue
+@@ -232,6 +278,7 @@ float4 CloudMarch(float3 cam, float3 dir, uint2 seedPx, uint frame)
+     {
+         sky = lerp(sky, dot(sky, float3(0.2126, 0.7152, 0.0722)) * 0.7, overcast);
+     }
++    sky *= skyW;
+     if (wSum > 1e-4)
+     {
+         float3 Ta = CloudAirHazeT(cam, dir, depthW / wSum);
+@@ -264,10 +311,12 @@ float4 CloudMarch(float3 cam, float3 dir, uint2 seedPx, uint frame)
+                     // in wet weather the sheet is the upper part of a deep system: more cloud above it, less sun (a gap in a
+                     // rain deck showed a sunlit white sheet, preview 2026-10-18)
+                     float wetDim = 1.0 - 0.75 * g_cWeather.z;
+-                    float3 Lc = alpha * (CloudSunAt(p) * wetDim * (ph * exp(-tau * 0.5) + 0.06) + up * lerp(0.8, 0.5, g_cWeather.z));
++                    float3 Lc = alpha * (CloudSunAt(p) * keyW * wetDim * (ph * exp(-tau * 0.5) + 0.06) +
++                        up * lerp(0.8, 0.5, g_cWeather.z));
+                     float3 Ta = CloudAirHazeT(cam, dir, ta);
+                     Lc = Lc * Ta + sky * (1.0 - Ta) * alpha;
+                     L += T * Lc;
++                    dAcc += float2(ta, 1.0) * (T * alpha);
+                     T *= 1.0 - alpha;
+                 }
+             }
+@@ -292,16 +341,19 @@ float4 CloudMarch(float3 cam, float3 dir, uint2 seedPx, uint frame)
+                 if (tau > 0.0)
+                 {
+                     float alpha = 1.0 - exp(-tau);
+-                    float3 Lc = alpha * (CloudSunAt(p) * lerp(CloudHG(cosT, 0.65), CloudHG(cosT, -0.2), 0.25) + up * 0.9);
++                    float3 Lc = alpha * (CloudSunAt(p) * keyW * lerp(CloudHG(cosT, 0.65), CloudHG(cosT, -0.2), 0.25) +
++                        up * 0.9);
+                     float3 Ta = CloudAirHazeT(cam, dir, tc);
+                     Lc = Lc * Ta + sky * (1.0 - Ta) * alpha;
+                     L += T * Lc;
++                    dAcc += float2(tc, 1.0) * (T * alpha);
+                     T *= 1.0 - alpha;
+                 }
+             }
+         }
+     }
+     float4 r = float4(max(L, 0.0), T);
++    depthOut = all(dAcc == dAcc) ? dAcc : float2(0.0, 0.0);
+     return all(r == r) ? r : float4(0.0, 0.0, 0.0, 1.0);
+ }
+ 
+@@ -323,6 +375,9 @@ uint2 CloudPattern()
+ 
+ #if CLOUD_PASS == 1
+ RWTexture2D<float4> g_out : register(u0);
++#ifdef CLOUD_GAME
++RWTexture2D<float2> g_outDepth : register(u1);   // g_cStab.y: (opacity x distance, opacity) of each marched pixel (else unbound)
++#endif
+ 
+ [numthreads(8, 8, 1)]
+ void main(uint3 id : SV_DispatchThreadID)
+@@ -345,13 +400,22 @@ void main(uint3 id : SV_DispatchThreadID)
+ #endif
+     float3 cam;
+     float3 dir = CloudRay(float2(px) + 0.5, g_cView.xy, cam);
+-    g_out[id.xy] = CloudMarch(cam, dir, px, (uint)g_cCamPos.w);
++    float2 depth;
++    // the blue noise runs over this frame's marched pixels (id), so they are evenly spread among themselves
++    g_out[id.xy] = CloudMarch(cam, dir, px, id.xy, (uint)g_cCamPos.w, depth);
++#ifdef CLOUD_GAME
++    if (g_cStab.y > 0.5)
++    {
++        g_outDepth[id.xy] = depth;
++    }
++#endif
+ }
+ 
+ #elif CLOUD_PASS == 2
+ Texture2D<float4> g_fresh : register(t0);
+ Texture2D<float4> g_hist : register(t1);
+ StructuredBuffer<float4> g_prevCam : register(t2);
++Texture2D<float2> g_freshDepth : register(t3);   // g_cStab.y: pass 1's (opacity x distance, opacity) per marched pixel
+ RWTexture2D<float4> g_out : register(u0);
+ 
+ // distance used to reproject a direction: where the ray meets the cloud base (or top, from above / inside); the clouds are km
+@@ -385,8 +449,16 @@ void main(uint3 id : SV_DispatchThreadID)
+     float4 coarse = g_fresh.SampleLevel(g_cloudClamp, uv, 0);
+     bool marched = all((id.xy & 1u) == CloudPattern());
+     float4 fresh = marched ? g_fresh[id.xy >> 1] : coarse;
+-    // where this direction was on last frame's screen
+-    float3 X = cam + dir * CloudReprojDist(cam, dir);
++    // where this direction was on last frame's screen: through the cloud base (or top), or (g_cStab.y) through this pixel's
++    // own cloud distance from this frame's samples (its own where marched, else the nearest samples', opacity-weighted), so
++    // towers, anvils, the mid-level sheet and the cirrus move with their own parallax; the base where the sky is clear
++    float dist = CloudReprojDist(cam, dir);
++    if (g_cStab.y > 0.5)
++    {
++        float2 dq = marched ? g_freshDepth[id.xy >> 1] : g_freshDepth.SampleLevel(g_cloudClamp, uv, 0);
++        dist = dq.y > 0.05 ? clamp(dq.x / dq.y, 200.0, 400000.0) : dist;
++    }
++    float3 X = cam + dir * dist;
+     float4 r8 = g_prevCam[0];
+     float4 r9 = g_prevCam[1];
+     float4 r10 = g_prevCam[2];
+@@ -396,6 +468,17 @@ void main(uint3 id : SV_DispatchThreadID)
+         float2(v.x / (v.z * r21.x), v.y / (v.z * r21.y)) : float2(9.0, 9.0);
+     float2 puv = float2(pn.x * 0.5 + 0.5, 0.5 - pn.y * 0.5);
+     bool valid = g_cGame.y > 0.5 && r21.w > 0.5 && all(puv > 0.0) && all(puv < 1.0);
++    // g_cStab.x: a camera cut (a jump of more than 25 m or a turn of more than 30 deg since last frame: cutscene cuts, loads,
++    // teleports) drops the history, so the last shot's clouds do not fade over the new one
++    if (g_cStab.x > 0.5 && r21.w > 0.5)
++    {
++        float3 c1, R1, U1, F1;
++        CloudCamera(c1, R1, U1, F1);
++        const float3 prevF = g_prevCam[2].xyz;
++        const bool cut = length(c1 - g_prevCam[3].xyz) > 25.0 ||
++            dot(normalize(F1), prevF / max(length(prevF), 1e-6)) < 0.8660254;
++        valid = valid && !cut;
++    }
+     float4 hist = valid ? g_hist.SampleLevel(g_cloudClamp, puv, 0) : fresh;
+     // marched: take g_cGame.z of the new sample; not marched: drift g_cGame.w toward the coarse image so nothing goes stale
+     float4 o = valid ? lerp(hist, marched ? fresh : coarse, marched ? g_cGame.z : g_cGame.w) : fresh;
+diff --git a/src/shaders/custom/sky_dome_ps.hlsl b/src/shaders/custom/sky_dome_ps.hlsl
+index e922f7d..60c0abd 100644
+--- a/src/shaders/custom/sky_dome_ps.hlsl
++++ b/src/shaders/custom/sky_dome_ps.hlsl
+@@ -17,6 +17,7 @@
+ // the DOF bake read, and the clouds' opacity there glowed as L = 32 (fix 2026-10-19; mgsvcs_clouds.h puts the opacity in alpha
+ // only around the star draw, cloud_alpha.hlsl).
+ #include "atmo_sky.hlsli"
++#include "fox_sky.hlsli"
+ 
+ cbuffer cPSSystem : register(b0)
+ {
+@@ -36,11 +37,13 @@ cbuffer cPSObject : register(b5)
+ };
+ cbuffer cMgsvcsSkyDome : register(b13)
+ {
+-    float4 g_skyP;          // x blend to the model sky, y physical colour, z clouds on, w cloud brightness (z = 1) or the
+-                            // weather's overcast (z = 0, ADR-0044 A3)
++    float4 g_skyP;          // x blend to the model sky, y physical colour, z clouds on (1 matched to Fox's sky, 2 the archived
++                            // physical level, 3 the one light path), w cloud brightness (z >= 1) or the weather's overcast
++                            // (z = 0, ADR-0044 A3)
+     float4 g_skyP2;         // x 1 = t3 is our copy of Fox's clear-weather table (our clouds over another weather,
+                             // mgsvcs_clouds.h): the clear weather's constants with it; y 1 = the clear-weather level held
+-                            // through bad weather (t7 the atmosphere state [29], [30]: Fox's values now x clear / weather); zw unused
++                            // through bad weather (t7 the atmosphere state [29], [30]: Fox's values now x clear / weather);
++                            // z = 3 only: z Fox's day factor (today's match carries it), w unused
+     float4 g_skyP3;         // S7 (Lighting v1): x 1 = one air (t6 = the land's haze to the end of the air, atmo_fog_cs u1, in place
+                             // of Fox's fog column), y 1 = one curve (the land's eye adaptation and tone curve), z eye-adaptation
+                             // factor (0 = off), w hue-preserving shoulder amount (as the combine's MGSVCS_TONE_HUE)
+@@ -63,50 +66,19 @@ Texture2D inMoonTexture : register(t0);
+ Texture2D inInscattering : register(t3);
+ Texture2D<float4> g_modelSky : register(t4);
+ Texture2D<float4> g_clouds : register(t5);
+-StructuredBuffer<float4> g_atmoSt : register(t7);   // g_skyP2.y: the atmosphere state (atmo_sky_cs pass 4 [29], [30])
++StructuredBuffer<float4> g_atmoSt : register(t7);   // g_skyP2.y: the atmosphere state (atmo_sky_cs pass 4 [29], [30]);
++                                                    // g_skyP.z = 3: [38] the clouds' scale (cloud_scale_cs.hlsl)
+ Texture2D<float4> g_skyHaze : register(t6);         // S7 g_skyP3.x: the land's haze to the end of the air (half res)
+ Texture2D inMesh : register(t8);
+ Texture2D g_foxTab : register(t9);                   // g_skyP6.x: Fox's own inInscattering of this weather (t3 may be our copy)
+ StructuredBuffer<float4> g_cloudAmb : register(t10); // g_skyP6.x: the clouds' ambient (cloud_march_cs pass 0: [3], [4])
+ Texture2D g_tex_fog : register(t12);
+ 
+-// Fox's clear-sky scattering (Rayleigh + Mie, before the sun's intensity) for view direction v' (y clamped >= 0) with
+-// mu = max(view y, 0); exactly instructions 74..183. tab: the table; clearT: it is our copy of the clear weather's (below).
++// Fox's clear-sky scattering for view direction v' (y clamped >= 0) with mu = max(view y, 0): fox_sky.hlsli FoxScatterTab
++// (exactly instructions 74..183, shared with cloud_scale_cs.hlsl). tab: the table; clearT: it is our copy of the clear weather's.
+ void FoxScatterT(Texture2D tab, bool clearT, float3 v, float muV, out float3 ray, out float3 mie, out float3 glow)
+ {
+-    float3 sunDir = g_mat[3].xyz;
+-    float nu = dot(v, sunDir);
+-    float phR = (nu * nu + 1.0) * 0.059683;
+-    // with our clouds over a non-clear weather the sky behind them is the clear one (human 2026-10-19: "shouldn't the sky be
+-    // exactly the same as clear, but with our clouds covering all of it?"): Fox re-bakes its table with grey constants in
+-    // overcast (sky draw cPSMaterial: Rayleigh 0.04 grey, Mie g 0.077 vs 0.0058 / 0.0135 / 0.0331 and 0.873, VERIFIED in the
+-    // clear and overcast captures), so t3 is then our copy of its clear table and these are the clear constants
+-    float g = clearT ? 0.87308 : g_mat[2].x;
+-    float phM = (1.0 - g * g) * 0.079577 / ((1.0 - nu * g) * (1.0 - nu * g));
+-    float rmu = muV * 6360.009766;
+-    float d = -rmu + sqrt(rmu * rmu - 40449728.0 + 40449600.0 + 766800.0);
+-    float vMu = d / 886.949463 * 0.492188 + 0.503906;
+-    float muS = max(g_mat[3].y, -0.1975) * 5.349624;
+-    float a = abs(muS);
+-    float t = min(a, 1.0) / max(a, 1.0);
+-    float t2 = t * t;
+-    float p = ((((0.020835 * t2 - 0.085133) * t2 + 0.180141) * t2 - 0.330299) * t2 + 0.999866) * t;
+-    p = a > 1.0 ? p + (1.570796 - 2.0 * p) : p;   // atan for |x| > 1
+-    p = min(muS, 1.0) < -min(muS, 1.0) ? -p : p;   // sign (as instructions 137..142)
+-    float uMuS = ((p / 1.1 + 0.74) * 0.5) * 0.96875 + 0.015625;
+-    float nuF = (nu + 1.0) / 2.0 * 7.0;
+-    float nuI = floor(nuF);
+-    float fr = nuF - nuI;
+-    float4 s0 = tab.Sample(g_samplerLinear_Clamp, float2((uMuS + nuI) / 8.0, vMu));
+-    float4 s1 = tab.Sample(g_samplerLinear_Clamp, float2((uMuS + nuI + 1.0) / 8.0, vMu));
+-    float4 ins = max(s0 * (1.0 - fr) + s1 * fr, 0.0);
+-    float3 mieRaw = ins.rgb * ins.w / max(ins.r, 0.0001);
+-    float3 betaR = clearT ? float3(0.0058, 0.0135, 0.0331) : g_mat[0].xyz;
+-    float3 mieC = (betaR.xxx / betaR) * mieRaw;
+-    float l = length(ins.rgb) * 0.8;
+-    mie = phM * mieC;
+-    glow = (l + mie * 0.2) * 0.1;
+-    ray = phR * ins.rgb;
++    FoxScatterTab(tab, g_samplerLinear_Clamp, g_mat[0], g_mat[2], g_mat[3], clearT, v, muV, ray, mie, glow);
+ }
+ 
+ void FoxScatter(float3 v, float muV, out float3 ray, out float3 mie, out float3 glow)
+@@ -238,24 +210,10 @@ float4 main(float4 pos : SV_Position, float3 v1 : SKY_S1, float4 v2 : SKY_S2, fl
+     if (g_skyP.x > 0.0 || g_skyP.z > 0.5)
+     {
+         // the model sky, matched to Fox's clear sky at three reference directions
++        // (fox_sky.hlsli FoxModelGain, shared with cloud_scale_cs.hlsl)
+         float3 sunW = g_mat[3].xyz;
+-        float2 sh = sunW.xz;
+-        sh = dot(sh, sh) > 1e-8 ? normalize(sh) : float2(1.0, 0.0);
+-        float3 refD[3] = { float3(0.0, 1.0, 0.0), normalize(float3(sh.x, 0.08, sh.y)), normalize(float3(-sh.x, 0.08, -sh.y)) };
+-        float3 foxSum = 0.0;
+-        float3 modelSum = 0.0;
+-        [unroll]
+-        for (int k = 0; k < 3; ++k)
+-        {
+-            float3 r2, m2, g2;
+-            FoxScatter(refD[k], refD[k].y, r2, m2, g2);
+-            foxSum += r2 + m2;
+-            modelSum += AtmoSkyLut(g_modelSky, g_samplerLinear_Clamp, refD[k], sunW);
+-        }
+-        float3 kRgb = foxSum / max(modelSum, 1e-6);
+-        float kLum = Lum(foxSum) / max(Lum(modelSum), 1e-6);
+-        kk = lerp(kRgb, kLum.xxx, saturate(g_skyP.y));
+-        kk = all(kk == kk) ? kk : 1.0;
++        kk = FoxModelGain(inInscattering, g_modelSky, g_samplerLinear_Clamp, g_mat[0], g_mat[2], g_mat[3], g_skyP2.x > 0.5,
++            g_skyP.y);
+         float3 model = AtmoSkyLut(g_modelSky, g_samplerLinear_Clamp, normalize(float3(n.x, max(n.y, 0.0), n.z)), sunW) * kk;
+         model = all(model == model) ? max(model, 0.0) : ray + mie;
+         float3 Sm = model * (1.0 - cl) + cl * glow;
+@@ -290,8 +248,34 @@ float4 main(float4 pos : SV_Position, float3 v1 : SKY_S1, float4 v2 : SKY_S2, fl
+         // frame's exposure, so a sunlit cloud is as bright as a white thing in the same sun. z = 1: matched to Fox's sky like
+         // the model sky (kk x Fox's sun in the sky): in game "glowing white blobs" (human 2026-10-14).
+         float3 cloudK = g_skyP.z > 1.5 ? (g_skyP.w * g_scene[23].z).xxx : kk * sunI * g_skyP.w;
+-        float3 cloudL = max(cld.rgb, 0.0) * cloudK * sunUp + night * (1.0 - T) * 0.5;
+-        cloudL *= CloudGameLift(v, muV, clearNoMoon, tintO, cloudK * sunUp, night);
++        // z = 3 ([clouds] light_path, ADR-0044 amendments 2026-10-23 / 24: "daytime stays exactly as now"): the mode
++        // cloud_scale_cs.hlsl chose this frame (state [38].w). 2 (the sun 4 deg+ up) and -1 (no ratio yet): today's match,
++        // computed exactly as z = 1 (w = brightness, g_skyP2.z = the day factor z = 1 carries in w). 1 (the moon 20 deg+ up):
++        // the same match, to the game's moonlit sky, without the day factor and the sun-height fade. 0 (below those
++        // heights): the match's level as it last was ([38].rgb = the held ratio x this frame's physical level), so the
++        // clouds dim only by their own light (the march's earth shadow and air).
++        float sunUpC = sunUp;
++        if (g_skyP.z > 2.5)
++        {
++            const float4 sc = g_atmoSt[38];
++            const float wDay = g_skyP.w * g_skyP2.z;
++            if (sc.w > 1.5 || sc.w < -0.5)
++            {
++                cloudK = kk * sunI * wDay;
++            }
++            else if (sc.w > 0.5)
++            {
++                cloudK = kk * sunI * g_skyP.w;
++                sunUpC = 1.0;
++            }
++            else
++            {
++                cloudK = max(sc.rgb, 0.0) * g_skyP.w;
++                sunUpC = 1.0;
++            }
++        }
++        float3 cloudL = max(cld.rgb, 0.0) * cloudK * sunUpC + night * (1.0 - T) * 0.5;
++        cloudL *= CloudGameLift(v, muV, clearNoMoon, tintO, cloudK * sunUpC, night);
+         // Lighting v1 (2026-10-21, [lighting] cloud_horizon_haze): the haze between us and the clouds. Human (dawn, 06:54 pair,
+         // screenshots 20261021113037 game / 113039 ours): the far ridge sat in the game's near-white haze in its frame but
+         // under peach clouds in ours; our clear sky there was as white as the game's (251-253 vs 242-251), the clouds were not
+diff --git a/tests/cloud_preview.cpp b/tests/cloud_preview.cpp
+index e2cfb70..6ec612b 100644
+--- a/tests/cloud_preview.cpp
++++ b/tests/cloud_preview.cpp
+@@ -8,6 +8,7 @@
+ // Build + run: tests\run_cloud_preview.bat [shot name filter]
+ #include <d3d11.h>
+ #include <d3dcompiler.h>
++#include <algorithm>
+ #include <cmath>
+ #include <cstdio>
+ #include <cstring>
+@@ -17,6 +18,8 @@
+ #pragma comment(lib, "d3d11.lib")
+ #pragma comment(lib, "d3dcompiler.lib")
+ 
++#include "../src/plugin/mgsvcs_bluenoise.h"
++
+ static ID3D11Device* g_dev = nullptr;
+ static ID3D11DeviceContext* g_ctx = nullptr;
+ static const UINT W = 1280, H = 720;
+@@ -101,10 +104,12 @@ static Tex Tex2(UINT w, UINT h, DXGI_FORMAT fmt)
+ 
+ static Tex Tex3(UINT n, DXGI_FORMAT fmt)
+ {
++    // with its mip chain (GenerateMips after the noise pass): the clouds' g_cStab.w reads coarser levels far away
+     Tex t = {};
+     D3D11_TEXTURE3D_DESC d = {};
+-    d.Width = n; d.Height = n; d.Depth = n; d.MipLevels = 1; d.Format = fmt;
+-    d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
++    d.Width = n; d.Height = n; d.Depth = n; d.MipLevels = 0; d.Format = fmt;
++    d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET;
++    d.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+     ID3D11Texture3D* p = nullptr;
+     g_dev->CreateTexture3D(&d, nullptr, &p);
+     t.res = p;
+@@ -234,6 +239,20 @@ int main(int argc, char** argv)
+     g_ctx->CSSetUnorderedAccessViews(0, 1, &weather.uav, nullptr);
+     g_ctx->Dispatch(64, 64, 1);
+     Unbind();
++    g_ctx->GenerateMips(base.srv);
++    g_ctx->GenerateMips(detail.srv);
++    // our blue noise (tools/make_bluenoise.py), t28 for g_cStab.z
++    ID3D11ShaderResourceView* blueV = nullptr;
++    {
++        D3D11_TEXTURE2D_DESC bd = {};
++        bd.Width = 64; bd.Height = 64; bd.MipLevels = 1; bd.ArraySize = 1; bd.Format = DXGI_FORMAT_R8_UNORM; bd.SampleDesc.Count = 1;
++        bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
++        D3D11_SUBRESOURCE_DATA bs = { kCloudBlueNoise64, 64, 0 };
++        ID3D11Texture2D* bt = nullptr;
++        g_dev->CreateTexture2D(&bd, &bs, &bt);
++        g_dev->CreateShaderResourceView(bt, nullptr, &blueV);
++        bt->Release();
++    }
+     {
+         // noise statistics per channel (percentiles), to keep the shape noise's contrast in check
+         Tex* vols[2] = { &base, &detail };
+@@ -284,7 +303,7 @@ int main(int argc, char** argv)
+     Tex ldr = Tex2(W, H, DXGI_FORMAT_R8G8B8A8_UNORM);
+     Tex amb = Structured(5, nullptr);
+     ID3D11Buffer* atmoCb = Cb(96);
+-    ID3D11Buffer* cloudCb = Cb(15 * 16);
++    ID3D11Buffer* cloudCb = Cb(17 * 16);
+     // argv[6] = 1: cloud scale v3 (cloud_common.hlsli CloudV3); argv[7] = region as the plugin (0 none, 1 Afghanistan, 2 Africa,
+     // 3 the sea): cover x, base +, type + (mgsvcs_clouds.h kRegion), with v3 the clear-weather base at the region's condensation
+     // level and the camera on the region's ground (from the game's log)
+@@ -311,6 +330,596 @@ int main(int argc, char** argv)
+     g_dev->CreateQuery(&qd, &q1);
+     g_dev->CreateQuery(&qdj, &qj);
+ 
++    if (strcmp(filter, "stability") == 0)
++    {
++        // Stability gates for the clouds' image (2026-10-24, review items 5-9; human: "I want something stable with no
++        // artifacts"). The game path (CLOUD_GAME: a quarter of the half-resolution pixels marched per frame, the rest rebuilt
++        // from last frame's image) runs four scenes; each variant of g_cStab is measured against a reference (the full-
++        // resolution march averaged over many jittered frames at that camera, as before the change: the truth to keep):
++        //   still   48 frames of a still camera: flicker (% of pixels whose visible value changes > 3 % per frame, as the
++        //           in-game flicker meter counts) and the error against the reference
++        //   heli    a helicopter at 72 m/s turning 0.4 deg / frame: the error against per-frame references (smear)
++        //   cut     24 frames on one view, then a cut to another 3.6 km away and 120 deg round: the error just after it
++        //   far     the horizon (clouds 20-60+ km away), still: flicker and error
++        // "Visible value" = the clouds' light (luminance) + a sky of 0.1 x their transmittance (the sky's level in these
++        // units), so both light and opacity changes count.
++        Wx wx = { 0.28f, 0.45f, 0.0f, 0.3f, 1.0f, 2600.0f, 0.15f, 5000.0f };
++        const Wx wxFair = wx;
++        const Wx wxStorm = kWx[5];   // isolated storm cells: towers and anvils far taller than the base (+ cirrus, sheet)
++        const float ground = 350.0f;
++        const float spacing = 5625.0f;
++        const V3 sun = Dir(200.0f, 35.0f);
++        float state[28 * 4] = {};
++        state[0] = sun.x; state[1] = sun.y; state[2] = sun.z; state[3] = 1.0f;
++        state[100] = sun.x; state[101] = sun.y; state[102] = sun.z; state[103] = 1.0f;
++        state[104] = sun.x; state[105] = sun.y; state[106] = sun.z; state[107] = 1.0f;
++        Tex st = Structured(28, state);
++        {
++            float acb[24] = { wx.haze, 1.1f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.8f, 0, 0, 0, 0, 0, 0, 0, 0,
++                0, 0, 0, 0, 1.0f, 0.0698f, 0, 0 };
++            g_ctx->UpdateSubresource(atmoCb, 0, nullptr, acb, 0, 0);
++            g_ctx->CSSetConstantBuffers(0, 1, &atmoCb);
++            g_ctx->CSSetSamplers(0, 1, &clampS);
++            const UINT groups[4][2] = { { 0, 0 }, { 256 / 8, 64 / 8 }, { 32 / 8, 32 / 8 }, { 192 / 8, (108 + 7) / 8 } };
++            for (int p = 1; p <= 3; ++p)
++            {
++                ID3D11ShaderResourceView* in[3] = { p >= 2 ? lut[0].srv : nullptr, p >= 3 ? lut[1].srv : nullptr, nullptr };
++                ID3D11UnorderedAccessView* uu[2] = { st.uav, lut[p - 1].uav };
++                g_ctx->CSSetShaderResources(0, 3, in);
++                g_ctx->CSSetUnorderedAccessViews(0, 2, uu, nullptr);
++                g_ctx->CSSetShader(atmoCs[p], nullptr, 0);
++                g_ctx->Dispatch(groups[p][0], groups[p][1], 1);
++                Unbind();
++            }
++        }
++        const UINT cw = W / 2, ch = H / 2, qw = (cw + 1) / 2, qh = (ch + 1) / 2;
++        ID3D11ComputeShader* gcs[4] = {};
++        for (int p = 0; p < 4; ++p)
++        {
++            char d[4];
++            sprintf_s(d, sizeof(d), "%d", p);
++            gcs[p] = Cs(march, "CLOUD_PASS", d, "CLOUD_GAME", "1");
++        }
++        Tex fresh = Tex2(qw, qh, DXGI_FORMAT_R16G16B16A16_FLOAT);
++        Tex freshD = Tex2(qw, qh, DXGI_FORMAT_R32G32_FLOAT);
++        Tex img[2] = { Tex2(cw, ch, DXGI_FORMAT_R16G16B16A16_FLOAT), Tex2(cw, ch, DXGI_FORMAT_R16G16B16A16_FLOAT) };
++        Tex camB = Structured(8, nullptr);
++        Tex ambG = Structured(5, nullptr);
++        ID3D11Buffer* sceneCb = Cb(30 * 16);
++        D3D11_TEXTURE2D_DESC sd16 = {};
++        sd16.Width = cw; sd16.Height = ch; sd16.MipLevels = 1; sd16.ArraySize = 1; sd16.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
++        sd16.SampleDesc.Count = 1; sd16.Usage = D3D11_USAGE_STAGING; sd16.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
++        ID3D11Texture2D* rb16 = nullptr;
++        g_dev->CreateTexture2D(&sd16, nullptr, &rb16);
++        D3D11_TEXTURE2D_DESC sd32 = sd16;
++        sd32.Width = W; sd32.Height = H; sd32.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
++        ID3D11Texture2D* rb32 = nullptr;
++        g_dev->CreateTexture2D(&sd32, nullptr, &rb32);
++        const float tx = tanf(30.0f * kPi / 180.0f), ty = tx * H / W;
++        ID3D11SamplerState* smp2[2] = { wrapS, clampS };
++        auto half2f = [](unsigned short h) -> float
++        {
++            const unsigned s = (h >> 15) & 1, e = (h >> 10) & 31, m = h & 1023;
++            float v = e == 0 ? m / 1024.0f / 16384.0f : (e == 31 ? 65504.0f : (1.0f + m / 1024.0f) * powf(2.0f, (float)e - 15.0f));
++            return s ? -v : v;
++        };
++        struct Cam { V3 eye; float yaw, pitch; };
++        // the cloud constants for a camera; w, h: the image the rays are for; frame: jitter seed and sample pattern
++        auto cloudConsts = [&](const Cam& c, float w, float h, int frame, bool histValid, const float* stab)
++        {
++            V3 f = Dir(c.yaw, c.pitch);
++            V3 r = Norm(Cross(Mk(0, 1, 0), f));
++            V3 u = Cross(f, r);
++            float cc[17][4] = {
++                { wx.base, 9000.0f, 32000.0f, 9000.0f },
++                { 0.0f, 0.0f, 0.0f, 0.0f },
++                { 7000.0f, 500.0f, 0.55f, 0.08f },
++                { wx.cov, wx.type, wx.wet, wx.cirrus },
++                { 0.8f, -0.3f, 0.25f, 0.5f },
++                { 0.8f, 1.0f, 1.0f, wx.haze },
++                { sun.x, sun.y, sun.z, 0.0f },
++                { c.eye.x, c.eye.y, c.eye.z, (float)frame },
++                { r.x * tx, r.y * tx, r.z * tx, wx.sheet },
++                { u.x * ty, u.y * ty, u.z * ty, wx.sheetAlt },
++                { f.x, f.y, f.z, 1.0f },
++                { w, h, 300.0f, 60000.0f },
++                { (float)(frame & 3), histValid ? 1.0f : 0.0f, 0.35f, 0.06f },
++                { 0.0f, 0.0f, 0.0f, 50.0f },
++                { 1.0f, spacing, 0.0f, 0.0f },
++                { 0.0f, 1.0f, 1.0f, 0.0f },
++                { stab[0], stab[1], stab[2], stab[3] },
++            };
++            g_ctx->UpdateSubresource(cloudCb, 0, nullptr, cc, 0, 0);
++            // Fox-style camera rows for the game path (as the temporal test): view +x points left
++            auto dot3 = [](V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
++            float sc[30][4] = {};
++            const float r8[4] = { -r.x, -r.y, -r.z, dot3(r, c.eye) };
++            const float r9[4] = { u.x, u.y, u.z, -dot3(u, c.eye) };
++            const float r10[4] = { f.x, f.y, f.z, -dot3(f, c.eye) };
++            const float r20[4] = { c.eye.x, c.eye.y, c.eye.z, 1.0f };
++            const float r21[4] = { -tx, ty, 0.0f, 0.0f };
++            memcpy(sc[8], r8, 16); memcpy(sc[9], r9, 16); memcpy(sc[10], r10, 16); memcpy(sc[20], r20, 16); memcpy(sc[21], r21, 16);
++            g_ctx->UpdateSubresource(sceneCb, 0, nullptr, sc, 0, 0);
++        };
++        auto bindCommon = [&]()
++        {
++            g_ctx->CSSetConstantBuffers(2, 1, &sceneCb);
++            g_ctx->CSSetConstantBuffers(4, 1, &cloudCb);
++            g_ctx->CSSetSamplers(4, 2, smp2);
++            ID3D11ShaderResourceView* in5[5] = { base.srv, detail.srv, weather.srv, lut[0].srv, lut[2].srv };
++            g_ctx->CSSetShaderResources(20, 5, in5);
++            g_ctx->CSSetShaderResources(28, 1, &blueV);
++        };
++        const float stabOff[4] = { 0, 0, 0, 0 };
++        // the reference at a camera: the full-resolution march (as before the change), n jittered frames averaged, as half-res
++        auto reference = [&](const Cam& c, int n) -> std::vector<float>
++        {
++            ID3D11UnorderedAccessView* nu = nullptr;
++            for (int fr = 0; fr < n; ++fr)
++            {
++                cloudConsts(c, (float)W, (float)H, 1000 + fr, false, stabOff);
++                bindCommon();
++                if (fr == 0)
++                {
++                    g_ctx->CSSetShader(ambCs, nullptr, 0);
++                    g_ctx->CSSetUnorderedAccessViews(0, 1, &amb.uav, nullptr);
++                    g_ctx->Dispatch(1, 1, 1);
++                    g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
++                }
++                g_ctx->CSSetShaderResources(25, 1, &amb.srv);
++                g_ctx->CSSetShader(marchCs, nullptr, 0);
++                g_ctx->CSSetUnorderedAccessViews(0, 1, &clouds.uav, nullptr);
++                g_ctx->Dispatch((W + 7) / 8, (H + 7) / 8, 1);
++                g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
++                float pa[4] = { 0.0f, (float)n, fr > 0 ? 1.0f : 0.0f, 0.0f };
++                g_ctx->UpdateSubresource(prevCb, 0, nullptr, pa, 0, 0);
++                g_ctx->CSSetConstantBuffers(0, 1, &prevCb);
++                g_ctx->CSSetShaderResources(0, 1, &clouds.srv);
++                g_ctx->CSSetUnorderedAccessViews(0, 1, &acc.uav, nullptr);
++                g_ctx->CSSetShader(accCs, nullptr, 0);
++                g_ctx->Dispatch((W + 7) / 8, (H + 7) / 8, 1);
++                Unbind();
++            }
++            std::vector<float> out(cw * ch * 4, 0.0f);
++            g_ctx->CopyResource(rb32, acc.res);
++            D3D11_MAPPED_SUBRESOURCE m = {};
++            g_ctx->Map(rb32, 0, D3D11_MAP_READ, 0, &m);
++            for (UINT y = 0; y < ch; ++y)
++                for (UINT x = 0; x < cw; ++x)
++                    for (int k = 0; k < 4; ++k)
++                    {
++                        float s = 0.0f;
++                        for (int dy = 0; dy < 2; ++dy)
++                            for (int dx = 0; dx < 2; ++dx)
++                                s += ((const float*)((const char*)m.pData + (y * 2 + dy) * m.RowPitch))[(x * 2 + dx) * 4 + k];
++                        out[(y * cw + x) * 4 + k] = s * 0.25f;
++                    }
++            g_ctx->Unmap(rb32, 0);
++            return out;
++        };
++        int cur = 0;
++        // one game frame: sky light, march (a quarter), rebuild, camera store; returns the half-resolution image
++        auto gameFrame = [&](const Cam& c, int frame, bool histValid, const float* stab) -> std::vector<float>
++        {
++            ID3D11UnorderedAccessView* nu = nullptr;
++            cloudConsts(c, (float)cw, (float)ch, frame, histValid, stab);
++            bindCommon();
++            g_ctx->CSSetShaderResources(26, 1, &st.srv);
++            ID3D11ShaderResourceView* n25 = nullptr;
++            g_ctx->CSSetShaderResources(25, 1, &n25);
++            g_ctx->CSSetShader(gcs[0], nullptr, 0);
++            g_ctx->CSSetUnorderedAccessViews(0, 1, &ambG.uav, nullptr);
++            g_ctx->Dispatch(1, 1, 1);
++            g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
++            g_ctx->CSSetShaderResources(25, 1, &ambG.srv);
++            ID3D11UnorderedAccessView* u2[2] = { fresh.uav, freshD.uav };
++            g_ctx->CSSetShader(gcs[1], nullptr, 0);
++            g_ctx->CSSetUnorderedAccessViews(0, 2, u2, nullptr);
++            g_ctx->Dispatch((qw + 7) / 8, (qh + 7) / 8, 1);
++            ID3D11UnorderedAccessView* nu2[2] = { nullptr, nullptr };
++            g_ctx->CSSetUnorderedAccessViews(0, 2, nu2, nullptr);
++            ID3D11ShaderResourceView* lo[4] = { fresh.srv, img[1 - cur].srv, camB.srv, freshD.srv };
++            g_ctx->CSSetShaderResources(0, 4, lo);
++            g_ctx->CSSetShader(gcs[2], nullptr, 0);
++            g_ctx->CSSetUnorderedAccessViews(0, 1, &img[cur].uav, nullptr);
++            g_ctx->Dispatch((cw + 7) / 8, (ch + 7) / 8, 1);
++            g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
++            ID3D11ShaderResourceView* n4[4] = {};
++            g_ctx->CSSetShaderResources(0, 4, n4);
++            g_ctx->CSSetShader(gcs[3], nullptr, 0);
++            g_ctx->CSSetUnorderedAccessViews(0, 1, &camB.uav, nullptr);
++            g_ctx->Dispatch(1, 1, 1);
++            g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
++            Unbind();
++            std::vector<float> out(cw * ch * 4);
++            g_ctx->CopyResource(rb16, img[cur].res);
++            D3D11_MAPPED_SUBRESOURCE m = {};
++            g_ctx->Map(rb16, 0, D3D11_MAP_READ, 0, &m);
++            for (UINT y = 0; y < ch; ++y)
++            {
++                const unsigned short* row = (const unsigned short*)((const char*)m.pData + y * m.RowPitch);
++                for (UINT x = 0; x < cw * 4; ++x)
++                {
++                    out[y * cw * 4 + x] = half2f(row[x]);
++                }
++            }
++            g_ctx->Unmap(rb16, 0);
++            cur = 1 - cur;
++            return out;
++        };
++        auto visible = [](const std::vector<float>& a, size_t i) -> float
++        {
++            return 0.2126f * a[i * 4] + 0.7152f * a[i * 4 + 1] + 0.0722f * a[i * 4 + 2] + 0.1f * a[i * 4 + 3];
++        };
++        // mean |difference| of the visible value, relative to the reference's mean visible value (%)
++        auto errPct = [&](const std::vector<float>& a, const std::vector<float>& ref) -> double
++        {
++            double e = 0.0, s = 0.0;
++            const size_t n = a.size() / 4;
++            for (size_t i = 0; i < n; ++i)
++            {
++                e += fabs((double)visible(a, i) - (double)visible(ref, i));
++                s += visible(ref, i);
++            }
++            return 100.0 * e / (s > 0.0 ? s : 1.0);
++        };
++        // % of pixels whose visible value changed by more than 3 % (of its own, floored at 10 % of the image mean)
++        auto flickerPct = [&](const std::vector<float>& a, const std::vector<float>& b) -> double
++        {
++            const size_t n = a.size() / 4;
++            double mean = 0.0;
++            for (size_t i = 0; i < n; ++i) mean += visible(b, i);
++            mean /= (double)n;
++            size_t cnt = 0;
++            for (size_t i = 0; i < n; ++i)
++            {
++                const double vb = visible(b, i);
++                if (fabs(visible(a, i) - vb) > 0.03 * fmax(vb, 0.1 * mean)) ++cnt;
++            }
++            return 100.0 * (double)cnt / (double)n;
++        };
++        struct Variant { const char* name; float s[4]; };
++        const Variant vars[8] = { { "as before", { 0, 0, 0, 0 } }, { "cut reset", { 1, 0, 0, 0 } },
++            { "own distance", { 0, 1, 0, 0 } }, { "blue golden", { 0, 0, 1, 0 } }, { "blue random", { 0, 0, 2, 0 } },
++            { "noise mips", { 0, 0, 0, 1 } }, { "all, golden", { 1, 1, 1, 1 } }, { "all, random", { 1, 1, 2, 1 } } };
++        const Cam still = { Mk(0.0f, ground + 40.0f, 0.0f), 200.0f, 12.0f };
++        const Cam farC = { Mk(0.0f, ground + 40.0f, 0.0f), 30.0f, 2.0f };
++        const Cam cutB = { Mk(3000.0f, ground + 40.0f, -2000.0f), 320.0f, 18.0f };
++        // a cut between overlapping views (a cutscene's next shot: 800 m along, 300 m up, 15 deg round): most of the new view
++        // reprojects onto the old one
++        const Cam cutO = { Mk(800.0f, ground + 340.0f, 300.0f), 215.0f, 17.0f };
++        printf("references...\n");
++        const std::vector<float> refStill = reference(still, 64);
++        const std::vector<float> refFar = reference(farC, 64);
++        const std::vector<float> refCut = reference(cutB, 64);
++        const std::vector<float> refCutO = reference(cutO, 64);
++        // a fast low drive past storm towers (30 m/s, 40 m up, turning 1 deg / frame): their tops, the anvils, the sheet and
++        // the cirrus are far from the base's distance
++        auto driveCam = [&](int f) -> Cam { return { Mk(0.5f * f, ground + 40.0f, 0.0f), 200.0f + 1.0f * f, 14.0f }; };
++        wx = wxStorm;
++        std::vector<std::vector<float>> refDrive;
++        for (int f = 40; f < 48; ++f) refDrive.push_back(reference(driveCam(f), 16));
++        wx = wxFair;
++        auto heliCam = [&](int f) -> Cam { return { Mk(1.2f * f, ground + 300.0f, 0.4f * f), 150.0f + 0.4f * f, 8.0f }; };
++        std::vector<std::vector<float>> refHeli;
++        for (int f = 40; f < 48; ++f) refHeli.push_back(reference(heliCam(f), 16));
++        printf("%-12s | %-21s | %-11s | %-11s | %-19s | %-19s | %-21s\n", "variant", "still: flicker / error", "heli: error",
++            "storm drive", "cut 120: f+1 / f+4", "cut overlap: f+1/f+4", "far: flicker / error");
++        for (const Variant& v : vars)
++        {
++            // still
++            double flS = 0.0, erS = 0.0;
++            std::vector<float> prev;
++            for (int f = 0; f < 48; ++f)
++            {
++                std::vector<float> im = gameFrame(still, f, f > 0, v.s);
++                if (f >= 24) flS += flickerPct(im, prev) / 24.0;
++                if (f >= 40) erS += errPct(im, refStill) / 8.0;
++                prev.swap(im);
++            }
++            // heli
++            double erH = 0.0;
++            for (int f = 0; f < 48; ++f)
++            {
++                std::vector<float> im = gameFrame(heliCam(f), f, f > 0, v.s);
++                if (f >= 40) erH += errPct(im, refHeli[f - 40]) / 8.0;
++            }
++            // cut
++            double erC[3] = { 0, 0, 0 };
++            for (int f = 0; f < 32; ++f)
++            {
++                std::vector<float> im = gameFrame(f < 24 ? still : cutB, f, f > 0, v.s);
++                if (f == 24) erC[0] = errPct(im, refCut);
++                if (f == 27) erC[1] = errPct(im, refCut);
++                if (f == 31) erC[2] = errPct(im, refCut);
++            }
++            // cut between overlapping views
++            double erO[2] = { 0, 0 };
++            for (int f = 0; f < 28; ++f)
++            {
++                std::vector<float> im = gameFrame(f < 24 ? still : cutO, f, f > 0, v.s);
++                if (f == 24) erO[0] = errPct(im, refCutO);
++                if (f == 27) erO[1] = errPct(im, refCutO);
++            }
++            // the storm drive
++            double erD = 0.0;
++            wx = wxStorm;
++            for (int f = 0; f < 48; ++f)
++            {
++                std::vector<float> im = gameFrame(driveCam(f), f, f > 0, v.s);
++                if (f >= 40) erD += errPct(im, refDrive[f - 40]) / 8.0;
++            }
++            wx = wxFair;
++            // far
++            double flF = 0.0, erF = 0.0;
++            prev.clear();
++            for (int f = 0; f < 48; ++f)
++            {
++                std::vector<float> im = gameFrame(farC, f, f > 0, v.s);
++                if (f >= 24) flF += flickerPct(im, prev) / 24.0;
++                if (f >= 40) erF += errPct(im, refFar) / 8.0;
++                prev.swap(im);
++            }
++            printf("%-12s | %8.2f %% / %6.2f %% | %8.2f %% | %8.2f %% | %7.2f / %7.2f %% | %7.2f / %7.2f %% | %8.2f %% / %6.2f %%\n",
++                v.name, flS, erS, erH, erD, erC[0], erC[1], erO[0], erO[1], flF, erF);
++        }
++        printf("DONE\n");
++        return 0;
++    }
++
++    if (strcmp(filter, "lightpath") == 0)
++    {
++        // ADR-0044 amendment 2026-10-23 ([clouds] light_path), gates G1-G3. Here the march is lit as in the game with the switch
++        // on: by the shot's own sun with its own sky view LUT (no floor). G1, a dusk sweep (sun +10 .. -4 deg) toward and away
++        // from the sun, cumulus at 1.6 and 2.6 km bases and cirrus at 9 km, each with the sky light (g_cPath.y = 1) and
++        // without it (0: the direct sun alone, which must end where the earth's shadow reaches the layer: dip sqrt(2h / R)).
++        // G2, a moonlit night (the key light at 30 deg): the spread of the clouds' light. G3, the extra sky view pass timed.
++        ID3D11ComputeShader* svCloud = Cs(atmo, "ATMO_PASS", "3", "ATMO_SV_CLOUD_SUN", "1");
++        Tex lutC = Tex2(192, 108, DXGI_FORMAT_R16G16B16A16_FLOAT);
++        D3D11_TEXTURE2D_DESC rdf = {};
++        rdf.Width = W; rdf.Height = H; rdf.MipLevels = 1; rdf.ArraySize = 1; rdf.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
++        rdf.SampleDesc.Count = 1; rdf.Usage = D3D11_USAGE_STAGING; rdf.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
++        ID3D11Texture2D* rbF = nullptr;
++        g_dev->CreateTexture2D(&rdf, nullptr, &rbF);
++        struct St { int n; double lum, r, b, p10, p50, p90; };
++        const UINT groups[4][2] = { { 0, 0 }, { 256 / 8, 64 / 8 }, { 32 / 8, 32 / 8 }, { 192 / 8, (108 + 7) / 8 } };
++        auto luts = [&](V3 sun, float haze) -> Tex
++        {
++            float state[28 * 4] = {};
++            state[0] = sun.x; state[1] = sun.y; state[2] = sun.z; state[3] = 1.0f;
++            state[100] = sun.x; state[101] = sun.y; state[102] = sun.z; state[103] = 1.0f;
++            Tex st = Structured(28, state);
++            float acb[24] = { haze, 1.1f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.8f, 0, 0, 0, 0, 0, 0, 0, 0,
++                0, 0, 0, 0, 1.0f, 0.0698f, 0, 0 };
++            g_ctx->UpdateSubresource(atmoCb, 0, nullptr, acb, 0, 0);
++            g_ctx->CSSetConstantBuffers(0, 1, &atmoCb);
++            g_ctx->CSSetSamplers(0, 1, &clampS);
++            for (int p = 1; p <= 3; ++p)
++            {
++                ID3D11ShaderResourceView* in[3] = { p >= 2 ? lut[0].srv : nullptr, p >= 3 ? lut[1].srv : nullptr, nullptr };
++                ID3D11UnorderedAccessView* uu[2] = { st.uav, lut[p - 1].uav };
++                g_ctx->CSSetShaderResources(0, 3, in);
++                g_ctx->CSSetUnorderedAccessViews(0, 2, uu, nullptr);
++                g_ctx->CSSetShader(atmoCs[p], nullptr, 0);
++                g_ctx->Dispatch(groups[p][0], groups[p][1], 1);
++                Unbind();
++            }
++            return st;
++        };
++        // one shot: the clouds' sky light, 8 jittered march frames averaged; the cloud pixels' radiance (premultiplied light /
++        // opacity, opacity >= minA) as luminance mean, red and blue means and percentiles; an image when img is set
++        auto shot = [&](Wx wx, float spacing, float ground, float sunAz, float sunEl, float camYaw, float camPitch, float skyW,
++            float minA, float exposure, const char* img) -> St
++        {
++            V3 sun = Dir(sunAz, sunEl);
++            Tex st = luts(sun, wx.haze);
++            V3 f = Dir(camYaw, camPitch);
++            V3 r = Norm(Cross(Mk(0, 1, 0), f));
++            V3 u = Cross(f, r);
++            float tx = tanf(30.0f * kPi / 180.0f), ty = tx * H / W;
++            float cc[17][4] = {
++                { wx.base, 9000.0f, 32000.0f, 9000.0f },
++                { 0.0f, 0.0f, 0.0f, 0.0f },
++                { 7000.0f, 500.0f, 0.55f, 0.08f },
++                { wx.cov, wx.type, wx.wet, wx.cirrus },
++                { 0.8f, -0.3f, 0.25f, 0.5f },
++                { 0.8f, 1.0f, 1.0f, wx.haze },
++                { sun.x, sun.y, sun.z, 0.0f },
++                { 0.0f, ground + 40.0f, 0.0f, 0.0f },
++                { r.x * tx, r.y * tx, r.z * tx, 0.0f },
++                { u.x * ty, u.y * ty, u.z * ty, wx.sheetAlt },
++                { f.x, f.y, f.z, 1.0f },                               // formation v2, as in the game
++                { (float)W, (float)H, 300.0f, 60000.0f },
++                { 0.0f, 0.0f, 0.0f, 0.0f },
++                { 0.0f, 0.0f, 0.0f, 50.0f },                           // the model's air only (the game's composite adds its haze)
++                { 1.0f, spacing, 0.0f, 0.0f },                         // cloud scale v3
++                { 1.0f, skyW, 1.0f, 0.0f },                            // g_cPath: the sky light's weight, the key light's
++                { 0.0f, 0.0f, 0.0f, 0.0f },                            // g_cStab: as before
++            };
++            g_ctx->UpdateSubresource(cloudCb, 0, nullptr, cc, 0, 0);
++            g_ctx->CSSetConstantBuffers(4, 1, &cloudCb);
++            ID3D11SamplerState* smp2[2] = { wrapS, clampS };
++            g_ctx->CSSetSamplers(4, 2, smp2);
++            ID3D11ShaderResourceView* in5[5] = { base.srv, detail.srv, weather.srv, lut[0].srv, lut[2].srv };
++            g_ctx->CSSetShaderResources(20, 5, in5);
++            ID3D11UnorderedAccessView* nu = nullptr;
++            g_ctx->CSSetShader(ambCs, nullptr, 0);
++            g_ctx->CSSetUnorderedAccessViews(0, 1, &amb.uav, nullptr);
++            g_ctx->Dispatch(1, 1, 1);
++            g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
++            g_ctx->CSSetShaderResources(25, 1, &amb.srv);
++            for (int fr = 0; fr < kFrames; ++fr)
++            {
++                cc[7][3] = (float)fr;
++                g_ctx->UpdateSubresource(cloudCb, 0, nullptr, cc, 0, 0);
++                g_ctx->CSSetShader(marchCs, nullptr, 0);
++                g_ctx->CSSetUnorderedAccessViews(0, 1, &clouds.uav, nullptr);
++                g_ctx->Dispatch((W + 7) / 8, (H + 7) / 8, 1);
++                g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
++                float pa[4] = { 0.0f, (float)kFrames, fr > 0 ? 1.0f : 0.0f, 0.0f };
++                g_ctx->UpdateSubresource(prevCb, 0, nullptr, pa, 0, 0);
++                g_ctx->CSSetConstantBuffers(0, 1, &prevCb);
++                g_ctx->CSSetShaderResources(0, 1, &clouds.srv);
++                g_ctx->CSSetUnorderedAccessViews(0, 1, &acc.uav, nullptr);
++                g_ctx->CSSetShader(accCs, nullptr, 0);
++                g_ctx->Dispatch((W + 7) / 8, (H + 7) / 8, 1);
++                g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
++                ID3D11ShaderResourceView* ns0 = nullptr;
++                g_ctx->CSSetShaderResources(0, 1, &ns0);
++            }
++            St o = {};
++            g_ctx->CopyResource(rbF, acc.res);
++            D3D11_MAPPED_SUBRESOURCE m = {};
++            std::vector<float> lums;
++            if (SUCCEEDED(g_ctx->Map(rbF, 0, D3D11_MAP_READ, 0, &m)))
++            {
++                for (UINT y = 0; y < H; ++y)
++                {
++                    const float* row = (const float*)((const char*)m.pData + y * m.RowPitch);
++                    for (UINT x = 0; x < W; ++x)
++                    {
++                        const float* px = row + x * 4;
++                        const float a = 1.0f - px[3];
++                        if (a < minA)
++                        {
++                            continue;
++                        }
++                        const double rr = px[0] / a, gg = px[1] / a, bb = px[2] / a;
++                        const double l = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
++                        o.lum += l;
++                        o.r += rr;
++                        o.b += bb;
++                        lums.push_back((float)l);
++                    }
++                }
++                g_ctx->Unmap(rbF, 0);
++            }
++            o.n = (int)lums.size();
++            if (o.n > 0)
++            {
++                o.lum /= o.n;
++                o.r /= o.n;
++                o.b /= o.n;
++                std::sort(lums.begin(), lums.end());
++                o.p10 = lums[(size_t)(0.1 * (o.n - 1))];
++                o.p50 = lums[(size_t)(0.5 * (o.n - 1))];
++                o.p90 = lums[(size_t)(0.9 * (o.n - 1))];
++            }
++            if (img)
++            {
++                float pv[4] = { exposure, 0, 0, 0 };
++                g_ctx->UpdateSubresource(prevCb, 0, nullptr, pv, 0, 0);
++                g_ctx->CSSetConstantBuffers(0, 1, &prevCb);
++                g_ctx->CSSetShaderResources(0, 1, &acc.srv);
++                g_ctx->CSSetUnorderedAccessViews(0, 1, &ldr.uav, nullptr);
++                g_ctx->CSSetShader(prevCs[0], nullptr, 0);
++                g_ctx->Dispatch((W + 7) / 8, (H + 7) / 8, 1);
++                g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
++                ID3D11ShaderResourceView* ns = nullptr;
++                g_ctx->CSSetShaderResources(0, 1, &ns);
++                g_ctx->CopyResource(readback, ldr.res);
++                D3D11_MAPPED_SUBRESOURCE mi = {};
++                g_ctx->Map(readback, 0, D3D11_MAP_READ, 0, &mi);
++                std::string path = std::string(outDir) + "\\cloud_lp_" + img + ".bgra";
++                FILE* fo = nullptr;
++                fopen_s(&fo, path.c_str(), "wb");
++                for (UINT y = 0; y < H; ++y)
++                {
++                    fwrite((const char*)mi.pData + y * mi.RowPitch, 4, W, fo);
++                }
++                fclose(fo);
++                g_ctx->Unmap(readback, 0);
++            }
++            Unbind();
++            st.res->Release();
++            return o;
++        };
++        // G1: the dusk sweep
++        struct Scene { const char* name; float base, ground, cov, cirrus, yawOff, pitch, minA; };
++        const Scene scenes[4] = {
++            { "cumulus_base1.6km_toward_sun", 1600.0f, 0.0f, 0.28f, 0.0f, 0.0f, 10.0f, 0.5f },
++            { "cumulus_base1.6km_away", 1600.0f, 0.0f, 0.28f, 0.0f, 180.0f, 10.0f, 0.5f },
++            { "cumulus_base2.6km_toward_sun", 2600.0f, 350.0f, 0.28f, 0.0f, 0.0f, 10.0f, 0.5f },
++            { "cirrus_9km_toward_sun", 1600.0f, 0.0f, 0.0f, 1.0f, 0.0f, 15.0f, 0.1f },
++        };
++        // 0.25 deg near the horizon (~1.2 game minutes: the step a human could see as a jump)
++        std::vector<float> els = { 10.0f, 6.0f, 4.0f, 3.0f };
++        for (int k = 0; k <= 24; ++k)
++        {
++            els.push_back(2.0f - 0.25f * k);
++        }
++        const float sunAz = 270.0f;
++        printf("G1 dusk sweep (model units: radiance per unit sun above the air; 'direct' = the sky light weighted 0)\n");
++        for (const Scene& sc : scenes)
++        {
++            Wx wx = { sc.cov, 0.45f, 0.0f, sc.cirrus, 1.0f, sc.base, 0.0f, 6000.0f };
++            const float agl = sc.base - sc.ground;
++            const float spacing = agl * 2.5f < 2500.0f ? 2500.0f : (agl * 2.5f > 7000.0f ? 7000.0f : agl * 2.5f);
++            printf("  %s\n    %6s %10s %10s %8s %7s %7s %6s\n", sc.name, "sun", "full", "direct", "dir/full", "R/B", "step", "n");
++            double prev = -1.0;
++            for (float el : els)
++            {
++                char nm[96];
++                const bool pic = (el == 4.0f || el == 1.0f || el == 0.0f || el == -1.0f || el == -2.0f || el == -3.0f) &&
++                    sc.cov > 0.0f && sc.base < 2000.0f;
++                sprintf_s(nm, sizeof(nm), "%s_%+.1f", sc.name, el);
++                St full = shot(wx, spacing, sc.ground, sunAz, el, sunAz + sc.yawOff, sc.pitch, 1.0f, sc.minA, 14.0f,
++                    pic ? nm : nullptr);
++                St dir = shot(wx, spacing, sc.ground, sunAz, el, sunAz + sc.yawOff, sc.pitch, 0.0f, sc.minA, 14.0f, nullptr);
++                const double step = prev > 0.0 ? full.lum / prev : 0.0;
++                printf("    %+6.2f %10.4g %10.4g %8.3f %7.2f %7.3f %6d\n", el, full.lum, dir.lum,
++                    full.lum > 0.0 ? dir.lum / full.lum : 0.0, full.b > 0.0 ? full.r / full.b : 0.0, step, full.n);
++                prev = full.lum;
++            }
++        }
++        // G2: a moonlit night (the key light at 30 deg; the march is per unit light, so this is the moon's shape of light)
++        printf("G2 moonlit cumulus (key light at 30 deg): cloud radiance percentiles, model units\n");
++        {
++            Wx wx = { 0.28f, 0.45f, 0.0f, 0.0f, 1.0f, 1600.0f, 0.0f, 6000.0f };
++            for (int k = 0; k < 2; ++k)
++            {
++                St s = shot(wx, 4000.0f, 0.0f, 120.0f, 30.0f, 120.0f + (k ? 0.0f : 180.0f), 12.0f, 1.0f, 0.5f, 6.0f,
++                    k ? "night_toward_moon" : "night_away_from_moon");
++                printf("  %-22s p10 %.4g p50 %.4g p90 %.4g (p90 / p10 %.2f), n %d\n", k ? "toward the moon" : "away from the moon",
++                    s.p10, s.p50, s.p90, s.p10 > 0.0 ? s.p90 / s.p10 : 0.0, s.n);
++            }
++        }
++        // G3: the clouds' sky view pass (and the land's, for reference), 64 dispatches each
++        {
++            Tex st = luts(Dir(270.0f, 2.0f), 1.0f);
++            for (int which = 0; which < 2; ++which)
++            {
++                ID3D11ShaderResourceView* in[3] = { lut[0].srv, lut[1].srv, nullptr };
++                ID3D11UnorderedAccessView* uu[2] = { st.uav, which ? lutC.uav : lut[2].uav };
++                g_ctx->CSSetConstantBuffers(0, 1, &atmoCb);
++                g_ctx->CSSetSamplers(0, 1, &clampS);
++                g_ctx->CSSetShaderResources(0, 3, in);
++                g_ctx->CSSetUnorderedAccessViews(0, 2, uu, nullptr);
++                g_ctx->CSSetShader(which ? svCloud : atmoCs[3], nullptr, 0);
++                g_ctx->Dispatch(groups[3][0], groups[3][1], 1);   // warm up
++                g_ctx->Begin(qj);
++                g_ctx->End(q0);
++                for (int i = 0; i < 64; ++i)
++                {
++                    g_ctx->Dispatch(groups[3][0], groups[3][1], 1);
++                }
++                g_ctx->End(q1);
++                g_ctx->End(qj);
++                Unbind();
++                D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj = {};
++                UINT64 t0 = 0, t1 = 0;
++                while (g_ctx->GetData(qj, &dj, sizeof(dj), 0) != S_OK) {}
++                while (g_ctx->GetData(q0, &t0, sizeof(t0), 0) != S_OK) {}
++                while (g_ctx->GetData(q1, &t1, sizeof(t1), 0) != S_OK) {}
++                printf("G3 %s sky view pass (192 x 108): %.4f ms per dispatch (64 timed)\n", which ? "the clouds' own" : "the land's",
++                    dj.Disjoint ? -1.0 : (double)(t1 - t0) * 1000.0 / (double)dj.Frequency / 64.0);
++            }
++            st.res->Release();
++        }
++        printf("DONE\n");
++        return 0;
++    }
++
+     for (const Shot& s : kShots)
+     {
+         if (filter[0] && !strstr(s.name, filter))
+@@ -364,7 +973,7 @@ int main(int argc, char** argv)
+         V3 u = Cross(f, r);
+         float tx = tanf(30.0f * kPi / 180.0f), ty = tx * H / W;
+         const bool hazeOn = argc > 5 ? atoi(argv[5]) != 0 : true;
+-        float cc[15][4] = {
++        float cc[17][4] = {
+             { wx.base, 9000.0f, 32000.0f, 9000.0f },              // base, top, weather tile, cirrus altitude
+             { 0.0f, 0.0f, 0.0f, 0.0f },                           // wind offsets
+             { 7000.0f, 500.0f, 0.55f, 0.08f },                    // base tile, detail tile, erosion, extinction
+@@ -380,6 +989,8 @@ int main(int argc, char** argv)
+             { 0.0f, 0.0f, 0.0f, 0.0f },                           // game only (sample pattern, history)
+             { hazeOn ? 3e-5f * wx.haze : 0.0f, hazeOn ? 1.0f : 0.0f, 0.0f, 50.0f },   // g_cHaze
+             { scaleShader ? 1.0f : 0.0f, spacing, scaleForce, 0.0f },                  // g_cScale (cloud scale v3)
++            { 0.0f, 1.0f, 0.0f, 0.0f },                           // g_cPath (one light path: game only; off here)
++            { 0.0f, 0.0f, 0.0f, 0.0f },                           // g_cStab (steadier image: off here)
+         };
+         g_ctx->UpdateSubresource(cloudCb, 0, nullptr, cc, 0, 0);
+         g_ctx->CSSetConstantBuffers(4, 1, &cloudCb);
+@@ -496,8 +1107,13 @@ int main(int argc, char** argv)
+             float stG[28 * 4] = {};
+             stG[0] = sun.x; stG[1] = sun.y; stG[2] = sun.z; stG[3] = 1.0f;
+             stG[100] = sun.x; stG[101] = sun.y; stG[102] = sun.z; stG[103] = 1.0f;   // [25] (CloudInit reads it in the game)
++            // argv[10] = 1: [clouds] light_path on (its own sun [26] = the visible sun, the land's LUT at t27 as the game binds
++            // it while the sun is above the floor): by day the image must equal the run without it
++            const bool pathOn = argc > 10 && atoi(argv[10]) != 0;
++            stG[104] = sun.x; stG[105] = sun.y; stG[106] = sun.z; stG[107] = 1.0f;   // [26] the visible sky's sun
+             Tex stB = Structured(28, stG);
+             ID3D11Buffer* sceneCb = Cb(30 * 16);
++            ID3D11ShaderResourceView* n25dummy = nullptr;
+             int cur = 0;
+             const int kTurnFrames = 24;
+             for (int fr = 0; fr < kTurnFrames; ++fr)
+@@ -516,19 +1132,22 @@ int main(int argc, char** argv)
+                 float r21[4] = { -tx, ty, 0.0f, 0.0f };
+                 memcpy(sc[8], r8, 16); memcpy(sc[9], r9, 16); memcpy(sc[10], r10, 16); memcpy(sc[20], r20, 16); memcpy(sc[21], r21, 16);
+                 g_ctx->UpdateSubresource(sceneCb, 0, nullptr, sc, 0, 0);
+-                float gc[15][4];
++                float gc[17][4];
+                 memcpy(gc, cc, sizeof(gc));
+                 gc[7][3] = (float)fr;
+                 float v11[4] = { (float)cw, (float)ch, 300.0f, 60000.0f };
+                 float v12[4] = { (float)(fr & 3), fr > 0 ? 1.0f : 0.0f, 0.35f, 0.06f };
+                 memcpy(gc[11], v11, 16);
+                 memcpy(gc[12], v12, 16);
++                const float v15[4] = { pathOn ? 1.0f : 0.0f, 1.0f, 1.0f, 0.0f };
++                memcpy(gc[15], v15, 16);
+                 g_ctx->UpdateSubresource(cloudCb, 0, nullptr, gc, 0, 0);
+                 g_ctx->CSSetConstantBuffers(2, 1, &sceneCb);
+                 g_ctx->CSSetConstantBuffers(4, 1, &cloudCb);
+                 g_ctx->CSSetSamplers(4, 2, smp);
+                 g_ctx->CSSetShaderResources(20, 5, in6);
+                 g_ctx->CSSetShaderResources(26, 1, &stB.srv);
++                g_ctx->CSSetShaderResources(27, 1, pathOn ? &lut[2].srv : &n25dummy);
+                 ID3D11ShaderResourceView* n25 = nullptr;
+                 g_ctx->CSSetShaderResources(25, 1, &n25);
+                 g_ctx->CSSetShader(gcs[0], nullptr, 0);
+diff --git a/tools/build_plugin.bat b/tools/build_plugin.bat
+index 0906949..115bfb6 100644
+--- a/tools/build_plugin.bat
++++ b/tools/build_plugin.bat
+@@ -142,6 +142,9 @@ copy /Y "%ROOT%\src\shaders\common\atmo_sky.hlsli" "%ROOT%\dist\mgsvcs_shaders\"
+ copy /Y "%ROOT%\src\shaders\common\cloud_common.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
+ copy /Y "%ROOT%\src\shaders\custom\cloud_noise_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+ copy /Y "%ROOT%\src\shaders\custom\cloud_march_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
++REM [clouds] light_path (ADR-0044 amendment 2026-10-24): the clouds' scale pass and the game-sky match it shares with sky_dome_ps
++copy /Y "%ROOT%\src\shaders\custom\cloud_scale_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
++copy /Y "%ROOT%\src\shaders\common\fox_sky.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
+ REM ADR-0044 B2: the volumetric clouds' shadow map for the sun pass (mgsvcs_cloudlight.h)
+ copy /Y "%ROOT%\src\shaders\custom\atmo_cloudshadow_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+ REM ADR-0047 film print: the print timing meter (mgsvcs_film.h); the film path lives in 47d41359f6b415ce-ps_replace.hlsl
+diff --git a/src/plugin/mgsvcs_bluenoise.h b/src/plugin/mgsvcs_bluenoise.h
+new file mode 100644
+index 0000000..7a0c5f8
+--- /dev/null
++++ b/src/plugin/mgsvcs_bluenoise.h
+@@ -0,0 +1,133 @@
++// 64 x 64 blue noise (void-and-cluster, generated by tools/make_bluenoise.py: our own, seed 7, sigma 1.5). Values 0..255,
++// each used 16 times. The volumetric clouds' step offsets ([clouds] blue_noise, cloud_march_cs.hlsl CloudJitter).
++#pragma once
++static const unsigned char kCloudBlueNoise64[64 * 64] = {
++    89, 195, 235, 160, 10, 208, 66, 234, 114, 148, 231, 210, 164, 102, 7, 151, 44, 122, 171, 201, 20, 241, 39, 168, 87, 106, 30, 214, 118, 0, 85, 121,
++    212, 178, 132, 157, 45, 225, 67, 147, 184, 97, 199, 249, 10, 136, 37, 183, 218, 81, 1, 61, 185, 146, 200, 69, 4, 183, 250, 143, 118, 179, 37, 222,
++    27, 141, 46, 78, 132, 99, 154, 46, 199, 22, 98, 37, 67, 191, 54, 226, 208, 92, 0, 58, 160, 70, 139, 217, 51, 246, 146, 63, 159, 250, 194, 150,
++    50, 11, 66, 218, 96, 176, 122, 14, 229, 28, 142, 65, 188, 108, 228, 56, 21, 140, 170, 248, 87, 16, 105, 239, 157, 94, 28, 54, 210, 237, 148, 69,
++    252, 116, 207, 174, 225, 25, 255, 87, 130, 170, 247, 183, 138, 242, 84, 112, 28, 185, 245, 114, 223, 98, 189, 23, 122, 197, 12, 222, 43, 100, 24, 72,
++    168, 240, 114, 195, 2, 235, 80, 166, 60, 209, 86, 168, 32, 207, 154, 91, 243, 195, 34, 123, 153, 227, 38, 134, 51, 223, 113, 162, 81, 5, 101, 167,
++    186, 13, 97, 33, 60, 112, 180, 2, 222, 51, 79, 8, 114, 21, 202, 136, 164, 72, 147, 42, 131, 11, 253, 83, 164, 68, 174, 86, 128, 182, 228, 138,
++    216, 87, 37, 151, 56, 142, 32, 255, 109, 134, 3, 235, 125, 74, 12, 177, 116, 66, 99, 209, 53, 174, 203, 80, 192, 14, 181, 241, 39, 135, 206, 54,
++    82, 221, 156, 238, 190, 142, 212, 69, 161, 107, 205, 154, 218, 167, 40, 61, 234, 12, 218, 85, 207, 176, 48, 144, 214, 38, 111, 242, 202, 7, 57, 107,
++    30, 126, 177, 244, 101, 211, 127, 192, 47, 221, 179, 104, 53, 251, 133, 223, 43, 162, 229, 22, 76, 109, 8, 255, 120, 151, 60, 92, 188, 227, 24, 123,
++    143, 44, 66, 125, 9, 83, 43, 122, 235, 29, 135, 45, 69, 97, 245, 189, 100, 126, 194, 26, 161, 67, 234, 105, 8, 229, 154, 26, 75, 150, 171, 254,
++    192, 9, 209, 73, 18, 181, 88, 22, 161, 72, 33, 204, 152, 173, 28, 86, 200, 10, 144, 186, 245, 135, 159, 36, 95, 219, 26, 144, 116, 71, 170, 243,
++    2, 208, 166, 102, 201, 243, 155, 17, 192, 93, 249, 184, 228, 130, 2, 149, 34, 170, 53, 248, 95, 122, 31, 204, 128, 91, 191, 48, 116, 233, 91, 40,
++    79, 142, 51, 164, 120, 218, 64, 238, 100, 141, 243, 84, 10, 99, 215, 57, 123, 237, 89, 119, 44, 212, 63, 227, 172, 73, 207, 250, 8, 202, 41, 104,
++    185, 86, 250, 21, 175, 53, 99, 215, 170, 61, 11, 111, 27, 172, 87, 205, 76, 225, 108, 141, 5, 197, 151, 75, 180, 58, 250, 141, 217, 20, 132, 211,
++    159, 224, 104, 248, 41, 150, 6, 173, 199, 17, 120, 183, 48, 236, 139, 189, 157, 34, 62, 174, 4, 99, 189, 18, 138, 44, 124, 166, 56, 89, 155, 232,
++    60, 133, 38, 145, 73, 221, 135, 33, 76, 145, 208, 159, 65, 215, 50, 255, 122, 21, 191, 64, 167, 220, 50, 237, 24, 161, 5, 85, 175, 68, 184, 2,
++    117, 63, 15, 187, 86, 228, 108, 131, 45, 224, 61, 146, 208, 112, 72, 2, 254, 108, 219, 201, 142, 239, 79, 110, 243, 198, 16, 103, 185, 220, 117, 23,
++    173, 105, 203, 231, 118, 3, 189, 253, 108, 231, 43, 124, 240, 99, 143, 12, 181, 155, 41, 241, 83, 20, 109, 137, 214, 101, 125, 207, 38, 111, 247, 49,
++    195, 238, 169, 134, 26, 197, 57, 245, 82, 159, 98, 249, 20, 163, 41, 175, 83, 137, 15, 76, 164, 26, 129, 176, 57, 152, 77, 231, 30, 141, 73, 210,
++    239, 26, 158, 57, 95, 168, 47, 125, 23, 181, 86, 6, 186, 32, 199, 110, 68, 234, 98, 203, 119, 185, 251, 86, 43, 190, 235, 62, 165, 219, 95, 143,
++    81, 35, 95, 216, 75, 146, 170, 31, 211, 9, 192, 38, 79, 126, 200, 222, 52, 193, 232, 115, 54, 212, 42, 226, 5, 95, 206, 161, 51, 248, 9, 128,
++    44, 81, 186, 14, 209, 241, 86, 156, 201, 59, 162, 216, 137, 75, 161, 228, 45, 132, 2, 145, 33, 61, 155, 16, 173, 72, 30, 148, 11, 130, 27, 173,
++    227, 156, 122, 50, 253, 0, 124, 95, 182, 117, 138, 218, 172, 240, 90, 17, 151, 99, 25, 180, 250, 96, 156, 192, 117, 253, 25, 129, 108, 169, 197, 95,
++    221, 140, 252, 122, 146, 34, 65, 229, 14, 101, 243, 112, 47, 248, 16, 86, 206, 177, 77, 215, 169, 225, 124, 201, 228, 140, 113, 253, 202, 78, 240, 63,
++    7, 208, 21, 182, 104, 200, 224, 58, 236, 45, 68, 103, 6, 57, 145, 113, 247, 168, 41, 127, 66, 138, 19, 83, 62, 140, 183, 69, 216, 36, 64, 155,
++    0, 103, 66, 23, 193, 103, 177, 135, 213, 148, 28, 67, 172, 123, 187, 145, 29, 112, 247, 51, 103, 9, 80, 47, 99, 3, 169, 87, 51, 182, 117, 198,
++    105, 136, 239, 68, 153, 30, 77, 158, 19, 144, 252, 196, 156, 230, 36, 211, 59, 79, 228, 208, 0, 198, 238, 169, 209, 44, 236, 6, 90, 242, 116, 184,
++    54, 206, 172, 218, 80, 237, 4, 115, 41, 80, 196, 231, 0, 211, 102, 56, 237, 156, 18, 194, 136, 235, 186, 149, 246, 61, 192, 219, 18, 150, 34, 163,
++    48, 85, 169, 38, 231, 134, 190, 106, 213, 171, 89, 31, 121, 74, 190, 128, 8, 186, 143, 90, 159, 108, 40, 122, 25, 153, 107, 173, 203, 142, 20, 232,
++    124, 150, 35, 115, 50, 157, 187, 62, 251, 166, 128, 95, 152, 78, 36, 217, 126, 67, 96, 163, 72, 41, 113, 22, 207, 125, 37, 106, 136, 228, 93, 211,
++    251, 14, 193, 121, 93, 9, 247, 43, 126, 3, 60, 224, 176, 20, 93, 159, 241, 106, 22, 51, 246, 72, 185, 219, 94, 229, 72, 128, 32, 59, 166, 84,
++    28, 224, 89, 247, 137, 20, 221, 92, 200, 13, 50, 183, 23, 253, 193, 164, 13, 225, 202, 28, 254, 177, 220, 89, 167, 75, 157, 243, 58, 190, 1, 71,
++    114, 141, 228, 55, 213, 167, 65, 183, 95, 240, 204, 133, 102, 245, 207, 38, 62, 202, 122, 179, 211, 16, 133, 60, 9, 164, 49, 189, 224, 103, 255, 196,
++    69, 181, 12, 167, 199, 75, 130, 32, 149, 117, 230, 213, 109, 58, 131, 84, 106, 175, 50, 130, 104, 10, 141, 49, 240, 9, 196, 25, 84, 123, 235, 152,
++    32, 179, 77, 22, 149, 112, 32, 227, 151, 73, 40, 160, 11, 54, 140, 181, 88, 153, 232, 32, 145, 104, 171, 250, 195, 137, 242, 17, 77, 155, 6, 135,
++    109, 235, 58, 100, 41, 236, 110, 174, 242, 66, 85, 35, 147, 178, 7, 238, 41, 142, 232, 82, 210, 159, 69, 202, 132, 96, 224, 141, 180, 42, 168, 206,
++    58, 244, 106, 221, 191, 80, 203, 136, 14, 178, 114, 194, 81, 219, 115, 24, 222, 6, 78, 55, 90, 225, 42, 82, 115, 30, 97, 209, 117, 186, 51, 213,
++    39, 151, 123, 208, 144, 15, 192, 56, 3, 205, 169, 126, 244, 73, 210, 154, 197, 74, 9, 184, 34, 242, 116, 26, 182, 40, 115, 65, 255, 103, 18, 82,
++    133, 9, 160, 43, 130, 2, 254, 53, 86, 220, 23, 247, 144, 170, 65, 255, 102, 168, 133, 242, 161, 199, 3, 152, 231, 69, 175, 148, 35, 230, 93, 170,
++    79, 193, 2, 252, 70, 164, 91, 220, 140, 104, 27, 193, 17, 100, 47, 118, 26, 251, 114, 150, 96, 58, 171, 231, 81, 213, 165, 4, 199, 148, 217, 119,
++    186, 210, 90, 239, 66, 172, 99, 164, 122, 198, 59, 98, 43, 5, 199, 129, 49, 191, 212, 18, 107, 66, 124, 183, 52, 201, 8, 250, 61, 134, 12, 243,
++    24, 219, 90, 177, 48, 228, 125, 36, 76, 255, 154, 61, 218, 141, 231, 186, 89, 166, 52, 222, 199, 0, 139, 106, 20, 148, 240, 52, 92, 36, 67, 246,
++    47, 147, 33, 184, 111, 214, 25, 233, 37, 154, 236, 132, 188, 229, 89, 156, 30, 70, 116, 41, 174, 252, 29, 218, 99, 142, 125, 89, 166, 203, 112, 147,
++    183, 120, 36, 138, 107, 19, 201, 151, 183, 46, 225, 117, 81, 167, 2, 64, 139, 204, 18, 131, 75, 245, 188, 49, 204, 68, 102, 131, 183, 233, 163, 6,
++    108, 75, 222, 12, 151, 51, 135, 191, 71, 109, 13, 78, 165, 117, 19, 215, 241, 144, 231, 81, 204, 139, 87, 163, 17, 239, 46, 219, 21, 74, 225, 54,
++    249, 70, 159, 238, 191, 81, 246, 6, 113, 92, 12, 188, 37, 205, 106, 243, 30, 226, 105, 178, 39, 156, 87, 125, 251, 10, 168, 221, 18, 110, 138, 195,
++    228, 171, 130, 95, 203, 243, 83, 5, 226, 176, 215, 35, 248, 53, 73, 172, 94, 3, 184, 157, 11, 57, 234, 42, 209, 76, 177, 104, 187, 40, 160, 98,
++    140, 10, 213, 57, 28, 120, 167, 64, 231, 209, 161, 136, 248, 55, 152, 127, 84, 158, 61, 238, 119, 16, 223, 34, 145, 190, 83, 42, 203, 71, 31, 88,
++    55, 25, 253, 62, 37, 119, 173, 101, 147, 57, 138, 195, 100, 147, 207, 127, 44, 111, 60, 221, 101, 127, 191, 109, 151, 122, 0, 144, 244, 128, 193, 29,
++    201, 109, 178, 94, 222, 143, 40, 193, 130, 50, 78, 25, 96, 179, 11, 214, 44, 192, 6, 92, 211, 190, 65, 173, 109, 57, 237, 121, 156, 248, 179, 213,
++    149, 121, 194, 156, 181, 16, 221, 45, 252, 19, 82, 124, 4, 235, 29, 182, 252, 198, 135, 35, 247, 22, 166, 62, 26, 254, 199, 49, 82, 12, 229, 85,
++    235, 45, 132, 17, 188, 69, 241, 96, 27, 173, 234, 196, 121, 222, 76, 172, 102, 249, 133, 168, 49, 140, 101, 234, 23, 206, 139, 1, 91, 51, 114, 13,
++    231, 99, 3, 82, 239, 137, 73, 162, 116, 209, 180, 228, 49, 161, 88, 64, 14, 155, 74, 208, 174, 82, 202, 229, 96, 161, 67, 223, 166, 118, 51, 150,
++    2, 163, 79, 254, 152, 111, 12, 160, 216, 110, 0, 143, 60, 31, 240, 137, 19, 71, 219, 28, 80, 255, 4, 158, 77, 181, 38, 220, 167, 198, 135, 43,
++    164, 66, 206, 39, 103, 213, 25, 202, 92, 36, 157, 68, 108, 190, 220, 144, 102, 232, 23, 117, 52, 145, 14, 134, 46, 186, 112, 29, 94, 216, 176, 67,
++    113, 217, 182, 59, 34, 196, 229, 81, 136, 64, 253, 91, 210, 160, 114, 52, 203, 154, 108, 184, 126, 200, 46, 219, 130, 97, 241, 112, 72, 22, 217, 82,
++    245, 184, 132, 233, 152, 53, 126, 185, 63, 239, 11, 141, 249, 17, 125, 46, 200, 177, 90, 159, 218, 103, 236, 77, 207, 6, 139, 245, 194, 17, 131, 247,
++    88, 27, 122, 225, 96, 130, 52, 177, 31, 189, 153, 45, 182, 13, 88, 188, 230, 37, 58, 241, 14, 155, 113, 188, 60, 10, 150, 55, 187, 254, 148, 108,
++    26, 52, 111, 19, 176, 88, 249, 1, 149, 119, 214, 98, 39, 171, 72, 242, 0, 130, 42, 244, 7, 184, 35, 119, 155, 221, 71, 43, 153, 78, 37, 188,
++    56, 203, 148, 15, 170, 209, 5, 246, 105, 223, 18, 123, 226, 71, 250, 145, 16, 124, 169, 94, 223, 65, 87, 28, 246, 165, 211, 30, 127, 95, 5, 177,
++    211, 159, 223, 73, 200, 33, 166, 106, 230, 48, 183, 75, 198, 217, 113, 165, 84, 214, 64, 195, 137, 67, 167, 249, 55, 97, 177, 120, 230, 103, 213, 143,
++    235, 101, 45, 247, 63, 84, 155, 121, 58, 79, 206, 94, 167, 135, 39, 100, 177, 83, 207, 141, 34, 181, 230, 139, 199, 117, 85, 234, 171, 46, 227, 64,
++    129, 92, 7, 144, 239, 128, 65, 198, 82, 18, 160, 128, 21, 142, 52, 29, 230, 150, 114, 27, 99, 226, 89, 16, 202, 31, 239, 10, 190, 59, 169, 9,
++    75, 163, 185, 110, 136, 236, 23, 201, 172, 144, 36, 245, 57, 4, 196, 215, 63, 245, 2, 53, 214, 121, 13, 98, 43, 69, 21, 141, 205, 75, 118, 198,
++    37, 249, 190, 48, 96, 12, 224, 39, 138, 208, 251, 59, 228, 93, 245, 189, 103, 15, 180, 253, 159, 47, 191, 127, 146, 107, 161, 84, 135, 26, 250, 123,
++    31, 225, 1, 212, 32, 179, 101, 46, 234, 9, 118, 186, 106, 234, 151, 116, 23, 133, 194, 103, 164, 78, 252, 174, 156, 240, 188, 103, 10, 161, 237, 23,
++    150, 80, 168, 121, 208, 178, 152, 112, 175, 97, 35, 114, 177, 7, 157, 74, 136, 56, 210, 74, 129, 8, 219, 73, 233, 57, 197, 42, 227, 154, 87, 197,
++    149, 129, 92, 55, 151, 74, 216, 128, 89, 194, 156, 73, 20, 175, 81, 50, 221, 157, 74, 237, 24, 145, 59, 203, 1, 123, 55, 215, 40, 137, 86, 181,
++    112, 57, 223, 30, 76, 254, 21, 72, 238, 5, 153, 195, 81, 127, 204, 41, 220, 166, 94, 34, 236, 182, 115, 29, 170, 1, 254, 119, 70, 208, 109, 48,
++    180, 68, 250, 199, 113, 231, 6, 165, 62, 255, 39, 207, 224, 124, 33, 252, 97, 187, 36, 118, 180, 220, 38, 112, 83, 223, 149, 175, 251, 63, 209, 2,
++    244, 194, 13, 142, 104, 46, 132, 197, 50, 213, 70, 242, 46, 224, 25, 110, 248, 4, 193, 148, 104, 59, 154, 90, 214, 129, 93, 187, 20, 173, 7, 240,
++    115, 14, 165, 24, 184, 43, 140, 203, 28, 112, 138, 96, 59, 145, 192, 162, 8, 129, 61, 207, 6, 95, 135, 243, 185, 32, 74, 15, 96, 120, 170, 46,
++    97, 128, 163, 238, 202, 169, 230, 90, 160, 129, 107, 22, 147, 173, 64, 159, 87, 131, 53, 227, 16, 206, 246, 44, 184, 66, 147, 38, 223, 138, 59, 216,
++    38, 204, 99, 131, 71, 241, 105, 84, 230, 183, 17, 170, 245, 13, 105, 54, 212, 238, 87, 153, 250, 70, 166, 18, 145, 102, 238, 134, 196, 29, 233, 139,
++    213, 70, 35, 87, 61, 1, 115, 30, 190, 13, 222, 187, 89, 116, 232, 192, 21, 215, 116, 170, 70, 135, 22, 123, 227, 15, 165, 238, 80, 104, 160, 78,
++    144, 237, 52, 220, 157, 13, 173, 52, 151, 71, 220, 47, 84, 202, 233, 77, 140, 25, 170, 42, 126, 194, 48, 213, 64, 204, 171, 54, 220, 78, 153, 60,
++    17, 180, 223, 119, 186, 150, 214, 64, 248, 85, 143, 60, 253, 15, 44, 142, 76, 180, 37, 252, 90, 196, 174, 72, 107, 198, 55, 115, 191, 27, 251, 193,
++    88, 121, 178, 31, 92, 214, 124, 248, 1, 132, 193, 113, 164, 127, 32, 177, 114, 199, 101, 218, 12, 109, 234, 88, 122, 4, 38, 114, 161, 8, 111, 197,
++    252, 103, 155, 23, 244, 39, 94, 164, 127, 45, 180, 31, 202, 133, 216, 104, 240, 57, 146, 11, 113, 48, 237, 156, 33, 247, 137, 8, 216, 51, 128, 4,
++    230, 20, 75, 253, 142, 60, 188, 39, 205, 97, 34, 235, 9, 66, 151, 226, 0, 64, 246, 78, 185, 150, 29, 174, 226, 157, 255, 193, 90, 242, 174, 39,
++    84, 134, 52, 204, 81, 140, 228, 9, 200, 236, 111, 157, 97, 73, 171, 1, 199, 86, 229, 165, 206, 140, 3, 96, 209, 84, 175, 94, 146, 181, 68, 166,
++    45, 197, 160, 107, 200, 22, 82, 115, 156, 224, 79, 143, 185, 252, 98, 48, 188, 158, 28, 138, 47, 243, 69, 134, 45, 100, 75, 139, 26, 63, 125, 227,
++    14, 171, 238, 7, 122, 55, 176, 105, 77, 21, 63, 225, 10, 242, 54, 120, 158, 24, 103, 68, 33, 224, 63, 182, 130, 19, 60, 230, 33, 242, 110, 212,
++    95, 130, 57, 3, 232, 134, 169, 236, 62, 20, 173, 50, 109, 24, 214, 133, 80, 233, 120, 178, 210, 105, 16, 205, 184, 11, 210, 49, 232, 185, 97, 146,
++    212, 69, 100, 187, 160, 254, 27, 212, 134, 191, 168, 123, 194, 145, 182, 35, 248, 134, 213, 188, 126, 171, 107, 251, 43, 221, 155, 197, 123, 83, 13, 149,
++    27, 245, 216, 180, 91, 47, 215, 8, 102, 196, 124, 240, 204, 72, 169, 35, 201, 103, 56, 7, 87, 166, 229, 78, 118, 241, 150, 108, 165, 1, 204, 53,
++    25, 119, 225, 36, 91, 196, 68, 153, 40, 247, 93, 49, 26, 78, 222, 92, 65, 169, 48, 7, 236, 82, 17, 147, 190, 80, 111, 3, 170, 49, 225, 183,
++    118, 80, 146, 34, 123, 193, 73, 146, 251, 160, 32, 91, 3, 154, 120, 245, 14, 148, 217, 253, 129, 30, 147, 49, 168, 22, 63, 195, 37, 132, 76, 236,
++    167, 195, 148, 59, 133, 14, 115, 233, 85, 8, 141, 210, 239, 113, 137, 200, 19, 230, 121, 93, 156, 40, 214, 59, 124, 24, 232, 67, 255, 137, 201, 63,
++    237, 14, 171, 67, 247, 158, 27, 116, 54, 79, 219, 139, 191, 223, 53, 92, 174, 74, 38, 184, 61, 201, 109, 249, 93, 212, 127, 228, 92, 247, 157, 104,
++    40, 84, 4, 235, 206, 165, 218, 52, 181, 112, 163, 67, 175, 44, 5, 157, 106, 185, 72, 250, 202, 110, 179, 242, 90, 204, 174, 149, 102, 35, 93, 162,
++    46, 210, 110, 200, 7, 104, 226, 181, 205, 11, 175, 42, 67, 111, 25, 234, 131, 195, 110, 158, 85, 226, 10, 176, 36, 142, 81, 9, 182, 58, 24, 209,
++    126, 249, 174, 110, 77, 32, 96, 145, 200, 33, 221, 17, 96, 205, 254, 56, 215, 35, 146, 18, 54, 131, 1, 160, 33, 132, 53, 15, 195, 218, 18, 130,
++    181, 91, 141, 53, 234, 84, 41, 141, 90, 128, 229, 100, 255, 183, 147, 206, 61, 2, 232, 23, 140, 46, 124, 70, 197, 236, 52, 162, 117, 219, 143, 178,
++    65, 19, 140, 48, 190, 243, 127, 0, 251, 77, 130, 236, 149, 120, 76, 177, 88, 128, 224, 165, 194, 80, 217, 66, 105, 211, 244, 82, 118, 176, 61, 227,
++    0, 251, 30, 178, 129, 162, 209, 18, 246, 48, 161, 24, 136, 8, 85, 40, 163, 124, 210, 94, 246, 179, 218, 155, 16, 99, 186, 244, 35, 98, 5, 86,
++    230, 202, 94, 222, 14, 156, 67, 172, 47, 105, 186, 60, 37, 168, 22, 138, 241, 7, 65, 97, 244, 22, 144, 238, 182, 10, 165, 144, 41, 247, 148, 83,
++    124, 158, 72, 213, 21, 58, 188, 107, 68, 183, 114, 75, 211, 167, 229, 106, 249, 79, 36, 168, 63, 6, 83, 112, 210, 134, 23, 73, 149, 195, 253, 119,
++    42, 152, 59, 170, 115, 38, 230, 91, 214, 143, 12, 209, 88, 194, 227, 47, 201, 112, 189, 38, 117, 178, 88, 36, 121, 58, 94, 222, 71, 22, 105, 194,
++    54, 205, 106, 241, 118, 79, 232, 152, 217, 1, 199, 234, 47, 122, 62, 200, 11, 185, 144, 107, 197, 132, 235, 33, 59, 172, 225, 126, 215, 49, 71, 164,
++    192, 27, 131, 246, 74, 206, 137, 182, 27, 241, 166, 114, 246, 2, 101, 70, 162, 28, 149, 218, 137, 53, 227, 157, 190, 231, 29, 201, 123, 163, 215, 34,
++    236, 143, 10, 45, 172, 138, 11, 39, 126, 88, 147, 30, 98, 192, 21, 153, 129, 51, 238, 19, 221, 52, 187, 162, 254, 86, 45, 106, 16, 179, 133, 21,
++    239, 99, 217, 4, 187, 100, 17, 58, 121, 83, 43, 71, 136, 155, 182, 127, 230, 89, 252, 71, 19, 209, 109, 6, 78, 139, 104, 175, 5, 239, 79, 177,
++    94, 63, 189, 91, 220, 196, 100, 250, 171, 54, 240, 178, 133, 246, 77, 225, 93, 212, 71, 158, 86, 116, 17, 98, 140, 4, 185, 242, 159, 92, 205, 110,
++    58, 175, 81, 120, 50, 162, 255, 211, 154, 197, 232, 18, 215, 55, 36, 208, 12, 55, 171, 101, 187, 153, 68, 251, 199, 47, 243, 66, 153, 50, 134, 20,
++    162, 120, 254, 151, 16, 57, 164, 70, 201, 21, 111, 68, 12, 158, 44, 176, 32, 118, 193, 41, 245, 146, 215, 68, 222, 114, 205, 76, 33, 224, 1, 232,
++    139, 39, 207, 149, 233, 31, 129, 69, 3, 100, 175, 118, 189, 95, 250, 110, 146, 195, 121, 2, 237, 45, 129, 26, 167, 115, 15, 189, 90, 205, 108, 226,
++    3, 208, 34, 74, 131, 236, 29, 119, 224, 138, 191, 219, 91, 203, 107, 139, 253, 16, 172, 134, 0, 201, 44, 176, 29, 155, 56, 125, 146, 65, 191, 83,
++    162, 251, 13, 66, 198, 88, 179, 111, 240, 49, 143, 31, 229, 77, 169, 24, 69, 240, 41, 136, 207, 83, 180, 219, 90, 150, 212, 125, 28, 249, 39, 187,
++    86, 55, 178, 223, 107, 204, 84, 154, 4, 95, 42, 163, 55, 237, 3, 190, 62, 88, 224, 101, 76, 163, 107, 249, 85, 232, 13, 178, 252, 106, 45, 127,
++    26, 97, 186, 109, 135, 10, 217, 36, 159, 221, 89, 62, 157, 5, 137, 222, 179, 94, 214, 65, 163, 24, 113, 56, 238, 37, 74, 226, 172, 141, 69, 149,
++    245, 129, 96, 20, 165, 43, 189, 244, 61, 176, 254, 25, 144, 125, 73, 216, 161, 127, 49, 198, 239, 24, 127, 58, 138, 191, 97, 210, 23, 167, 222, 182,
++    211, 56, 153, 226, 44, 246, 147, 80, 203, 15, 187, 244, 125, 205, 50, 116, 35, 150, 19, 186, 102, 248, 145, 190, 13, 110, 161, 54, 100, 11, 117, 216,
++    25, 196, 152, 242, 64, 139, 15, 99, 131, 207, 77, 113, 226, 173, 39, 102, 29, 243, 13, 142, 65, 188, 212, 9, 169, 35, 119, 51, 79, 137, 11, 72,
++    113, 233, 19, 83, 168, 64, 193, 123, 56, 136, 105, 23, 174, 97, 237, 192, 85, 254, 118, 225, 49, 7, 217, 71, 131, 203, 255, 22, 196, 231, 181, 46,
++    108, 73, 7, 206, 115, 234, 178, 217, 47, 20, 151, 194, 14, 89, 246, 184, 147, 203, 110, 179, 33, 152, 94, 227, 78, 204, 241, 160, 227, 100, 244, 147,
++    32, 173, 131, 206, 119, 29, 98, 7, 253, 167, 70, 219, 40, 75, 15, 163, 60, 4, 176, 76, 155, 125, 89, 158, 42, 176, 79, 126, 152, 62, 91, 159,
++    233, 142, 180, 48, 91, 31, 75, 117, 165, 239, 98, 43, 211, 63, 135, 8, 80, 59, 227, 87, 121, 235, 46, 116, 148, 62, 3, 132, 31, 176, 55, 198,
++    93, 249, 69, 8, 223, 180, 233, 152, 210, 44, 197, 121, 248, 154, 132, 216, 105, 206, 133, 33, 195, 235, 28, 208, 232, 1, 98, 220, 34, 243, 5, 207,
++    55, 27, 253, 124, 163, 226, 149, 6, 192, 66, 130, 175, 108, 160, 220, 118, 237, 42, 165, 4, 198, 71, 172, 18, 255, 180, 91, 196, 70, 212, 123, 6,
++    162, 40, 196, 101, 143, 38, 68, 111, 25, 90, 146, 0, 101, 187, 51, 233, 27, 148, 92, 244, 56, 101, 181, 67, 117, 56, 145, 191, 70, 113, 174, 131,
++    200, 102, 76, 212, 16, 198, 54, 250, 93, 34, 226, 1, 249, 50, 30, 193, 154, 106, 189, 132, 248, 27, 218, 136, 102, 40, 220, 115, 153, 21, 240, 80,
++    221, 116, 153, 53, 241, 88, 216, 173, 133, 239, 179, 64, 211, 29, 85, 119, 179, 65, 217, 15, 171, 135, 10, 148, 194, 242, 168, 20, 136, 214, 42, 82,
++    152, 228, 172, 40, 139, 82, 108, 134, 215, 158, 189, 85, 143, 200, 74, 93, 17, 216, 31, 85, 52, 154, 81, 204, 60, 158, 15, 244, 50, 102, 169, 140,
++    61, 187, 15, 208, 126, 162, 5, 56, 205, 78, 19, 223, 126, 164, 202, 8, 251, 42, 158, 111, 77, 213, 252, 87, 30, 104, 44, 229, 92, 162, 248, 19,
++    125, 0, 62, 111, 244, 184, 31, 175, 12, 76, 53, 120, 24, 234, 129, 178, 254, 67, 142, 229, 105, 185, 120, 5, 233, 189, 133, 77, 179, 205, 41, 233,
++    28, 98, 252, 79, 26, 192, 107, 247, 37, 119, 158, 48, 93, 237, 70, 150, 100, 128, 198, 231, 32, 120, 47, 166, 217, 128, 74, 197, 11, 62, 109, 188,
++};
+diff --git a/src/shaders/common/fox_sky.hlsli b/src/shaders/common/fox_sky.hlsli
+new file mode 100644
+index 0000000..428a704
+--- /dev/null
++++ b/src/shaders/common/fox_sky.hlsli
+@@ -0,0 +1,83 @@
++// Fox's visible sky (Sky_Draw_TppBaked_ps), shared by our sky copy (sky_dome_ps.hlsl) and the clouds' scale pass
++// (cloud_scale_cs.hlsl, [clouds] light_path), so both compute the same match of the model sky to Fox's sky.
++// mat0 / mat2 / mat3: Fox's sky draw cPSMaterial[0] (xyz Rayleigh beta), [2] (x Mie g), [3] (xyz direction toward its sun or
++// moon, w intensity). smp: linear clamp.
++#ifndef FOX_SKY_HLSLI
++#define FOX_SKY_HLSLI
++
++#include "atmo_sky.hlsli"
++
++// How the table is read: Sample in the sky copy (as Fox's shader); a compute shader has no derivatives, so cloud_scale_cs.hlsl
++// defines SampleLevel 0 (the same while the table has one mip level: Fox's is a 512 x 288 BGRA8 render target, the plugin
++// logs its mip count once)
++#ifndef FOX_SKY_SAMPLE
++#define FOX_SKY_SAMPLE(t, s, uv) t.Sample(s, uv)
++#endif
++
++// Fox's clear-sky scattering (Rayleigh + Mie, before the sun's intensity) for view direction v' (y clamped >= 0) with
++// mu = max(view y, 0); exactly instructions 74..183. tab: the table; clearT: it is our copy of the clear weather's (below).
++void FoxScatterTab(Texture2D tab, SamplerState smp, float4 mat0, float4 mat2, float4 mat3, bool clearT, float3 v, float muV,
++    out float3 ray, out float3 mie, out float3 glow)
++{
++    float3 sunDir = mat3.xyz;
++    float nu = dot(v, sunDir);
++    float phR = (nu * nu + 1.0) * 0.059683;
++    // with our clouds over a non-clear weather the sky behind them is the clear one (human 2026-10-19: "shouldn't the sky be
++    // exactly the same as clear, but with our clouds covering all of it?"): Fox re-bakes its table with grey constants in
++    // overcast (sky draw cPSMaterial: Rayleigh 0.04 grey, Mie g 0.077 vs 0.0058 / 0.0135 / 0.0331 and 0.873, VERIFIED in the
++    // clear and overcast captures), so t3 is then our copy of its clear table and these are the clear constants
++    float g = clearT ? 0.87308 : mat2.x;
++    float phM = (1.0 - g * g) * 0.079577 / ((1.0 - nu * g) * (1.0 - nu * g));
++    float rmu = muV * 6360.009766;
++    float d = -rmu + sqrt(rmu * rmu - 40449728.0 + 40449600.0 + 766800.0);
++    float vMu = d / 886.949463 * 0.492188 + 0.503906;
++    float muS = max(mat3.y, -0.1975) * 5.349624;
++    float a = abs(muS);
++    float t = min(a, 1.0) / max(a, 1.0);
++    float t2 = t * t;
++    float p = ((((0.020835 * t2 - 0.085133) * t2 + 0.180141) * t2 - 0.330299) * t2 + 0.999866) * t;
++    p = a > 1.0 ? p + (1.570796 - 2.0 * p) : p;   // atan for |x| > 1
++    p = min(muS, 1.0) < -min(muS, 1.0) ? -p : p;   // sign (as instructions 137..142)
++    float uMuS = ((p / 1.1 + 0.74) * 0.5) * 0.96875 + 0.015625;
++    float nuF = (nu + 1.0) / 2.0 * 7.0;
++    float nuI = floor(nuF);
++    float fr = nuF - nuI;
++    float4 s0 = FOX_SKY_SAMPLE(tab, smp, float2((uMuS + nuI) / 8.0, vMu));
++    float4 s1 = FOX_SKY_SAMPLE(tab, smp, float2((uMuS + nuI + 1.0) / 8.0, vMu));
++    float4 ins = max(s0 * (1.0 - fr) + s1 * fr, 0.0);
++    float3 mieRaw = ins.rgb * ins.w / max(ins.r, 0.0001);
++    float3 betaR = clearT ? float3(0.0058, 0.0135, 0.0331) : mat0.xyz;
++    float3 mieC = (betaR.xxx / betaR) * mieRaw;
++    float l = length(ins.rgb) * 0.8;
++    mie = phM * mieC;
++    glow = (l + mie * 0.2) * 0.1;
++    ray = phR * ins.rgb;
++}
++
++// The model sky matched to Fox's at three reference directions (zenith, horizon toward and away from the sun): the per-channel
++// gain, or the luminance one by physColour (0 = Fox's colour .. 1 = the model's). modelLut: the sky view LUT (atmo_sky_cs).
++float3 FoxModelGain(Texture2D tab, Texture2D<float4> modelLut, SamplerState smp, float4 mat0, float4 mat2, float4 mat3,
++    bool clearT, float physColour)
++{
++    float3 sunW = mat3.xyz;
++    float2 sh = sunW.xz;
++    sh = dot(sh, sh) > 1e-8 ? normalize(sh) : float2(1.0, 0.0);
++    float3 refD[3] = { float3(0.0, 1.0, 0.0), normalize(float3(sh.x, 0.08, sh.y)), normalize(float3(-sh.x, 0.08, -sh.y)) };
++    float3 foxSum = 0.0;
++    float3 modelSum = 0.0;
++    [unroll]
++    for (int k = 0; k < 3; ++k)
++    {
++        float3 r2, m2, g2;
++        FoxScatterTab(tab, smp, mat0, mat2, mat3, clearT, refD[k], refD[k].y, r2, m2, g2);
++        foxSum += r2 + m2;
++        modelSum += AtmoSkyLut(modelLut, smp, refD[k], sunW);
++    }
++    const float3 kL = float3(0.2126, 0.7152, 0.0722);
++    float3 kRgb = foxSum / max(modelSum, 1e-6);
++    float kLum = dot(foxSum, kL) / max(dot(modelSum, kL), 1e-6);
++    float3 kk = lerp(kRgb, kLum.xxx, saturate(physColour));
++    return all(kk == kk) ? kk : 1.0;
++}
++
++#endif
+diff --git a/src/shaders/custom/cloud_scale_cs.hlsl b/src/shaders/custom/cloud_scale_cs.hlsl
+new file mode 100644
+index 0000000..727a85b
+--- /dev/null
++++ b/src/shaders/custom/cloud_scale_cs.hlsl
+@@ -0,0 +1,75 @@
++// The clouds' light scale through dusk and night ([clouds] light_path, ADR-0044 amendment 2026-10-24: "daytime stays exactly as
++// now; only add the sunset glow and the moonlit clouds"). One thread at Fox's sky draw, just before it.
++// While the sun is at least 4 deg up in Fox's day, the sky copy keeps today's match of our clouds to Fox's VISIBLE sky
++// (kk x sunI, as sky_dome_ps.hlsl computes it; mode 2), and while the moon is at least 20 deg up in Fox's night the same match
++// to its moonlit sky (mode 1). This pass keeps the ratio of that match to the physical level of S1 (the sun above the air x
++// the calibration x exposure; at night the live moon), so below those heights the clouds keep the match's level as it last
++// was (mode 0) and dim only by their own light: the earth's shadow and the air in the march. Without a ratio yet (this
++// session's or the saved one for this map) the sky copy keeps today's match with its fades (mode -1).
++// b0 Fox's sky draw cPSMaterial, b1 ours, b2 the sky draw's cPSScene; t0 the inscatter table the sky draw reads (Fox's, or our
++// copy of the clear one), t1 the model sky view LUT (the land's: the sky copy's t4); s0 linear clamp; u0 the atmosphere state
++// (atmo_sky_cs.hlsl): reads [22] anchor, [24] calibration, [29] the clear-weather hold; writes [36] the day ratio, [37] the
++// night ratio (rgb, w 1 = measured this session), [38] this frame (rgb the held scale for mode 0, w the mode), [39] log (the
++// match's luminance, the physical level, the sky's sun height (sin), w 1 = the ratio valid this frame).
++#define FOX_SKY_SAMPLE(t, s, uv) t.SampleLevel(s, uv, 0)
++#include "fox_sky.hlsli"
++
++cbuffer cFoxMat : register(b0)
++{
++    float4 g_mat[8];   // Fox's sky draw cPSMaterial: [0] Rayleigh beta, [2].x Mie g, [3] sun (or moon) direction + intensity
++};
++cbuffer cMgsvcsCloudScale : register(b1)
++{
++    float4 g_s0;   // x 1 = Fox's day (the sun lights; 0 = the moon), y 1 = t0 is our copy of the clear table, z physical colour
++                   // (as the sky copy's g_skyP.y), w 1 = the clear-weather hold (state [29], as the sky copy's g_skyP2.y)
++    float4 g_s1;   // the saved day ratio for this map (rgb, w 1 = valid; mgsvcs_measured.ini)
++    float4 g_s2;   // the saved night ratio (rgb, w 1 = valid)
++    float4 g_s3;   // x the saved anchor, y the saved calibration (0 = none), z sin of the sun's height where the day match
++                   // stops (4 deg), w the moon's (20 deg)
++    float4 g_s4;   // x 1 = forget this session's ratios (the map changed), yzw unused
++};
++cbuffer cPSScene : register(b2)
++{
++    float4 g_scene[30];
++};
++
++Texture2D g_tab : register(t0);
++Texture2D<float4> g_model : register(t1);
++SamplerState g_lin : register(s0);
++RWStructuredBuffer<float4> g_state : register(u0);
++
++[numthreads(1, 1, 1)]
++void main()
++{
++    const bool day = g_s0.x > 0.5;
++    // today's match (sky_dome_ps.hlsl): kk x sunI, sunI = Fox's sky intensity x the clear-weather hold x exposure
++    float4 holdA = g_s0.w > 0.5 ? g_state[29] : float4(1.0, 1.0, 1.0, 1.0);
++    holdA = all(holdA == holdA) && holdA.x > 0.0 ? holdA : float4(1.0, 1.0, 1.0, 1.0);
++    const float e = g_scene[23].z;
++    const float sunI = min(g_mat[3].w * holdA.x * e, 1000.0);
++    const float3 kk = FoxModelGain(g_tab, g_model, g_lin, g_mat[0], g_mat[2], g_mat[3], g_s0.y > 0.5, g_s0.z);
++    // the physical level: by Fox's day the held sun above the air (this session's, else the saved one), by its night the live
++    // moon; the held calibration (else the saved one)
++    const float4 an = g_state[22];
++    const float4 ca = g_state[24];
++    const float aK = day ? (an.w > 0.5 ? an.x : g_s3.x) : an.y;
++    const float cK = ca.w > 0.5 ? ca.x : g_s3.y;
++    const float K = aK * cK * e;
++    const bool kOk = K == K && K > 0.0 && K < 1e30;
++    const float3 rNow = kk * sunI / (kOk ? K : 1.0);
++    const bool rOk = kOk && all(rNow == rNow) && all(rNow > 0.0) && all(rNow < 1e30);
++    const float sy = g_mat[3].y;   // the sky's sun height (sin), the moon's at night (as the sky copy's sunUp reads it)
++    const bool dayLive = day && sy >= g_s3.z && rOk;
++    const bool nightLive = !day && sy >= g_s3.w && rOk;
++    float4 rd = g_s4.x > 0.5 ? float4(0.0, 0.0, 0.0, 0.0) : g_state[36];
++    float4 rn = g_s4.x > 0.5 ? float4(0.0, 0.0, 0.0, 0.0) : g_state[37];
++    rd = dayLive ? float4(rNow, 1.0) : rd;
++    rn = nightLive ? float4(rNow, 1.0) : rn;
++    const float4 rh = day ? (rd.w > 0.5 ? rd : g_s1) : (rn.w > 0.5 ? rn : g_s2);
++    const bool held = rh.w > 0.5 && kOk && all(rh.rgb == rh.rgb) && all(rh.rgb > 0.0);
++    const float mode = dayLive ? 2.0 : (nightLive ? 1.0 : (held ? 0.0 : -1.0));
++    g_state[36] = rd;
++    g_state[37] = rn;
++    g_state[38] = float4(mode > -0.5 && mode < 0.5 ? rh.rgb * K : float3(0.0, 0.0, 0.0), mode);
++    g_state[39] = float4(dot(kk * sunI, float3(0.2126, 0.7152, 0.0722)), kOk ? K : 0.0, sy, rOk ? 1.0 : 0.0);
++}
+diff --git a/tests/sky_dome_check.cpp b/tests/sky_dome_check.cpp
+new file mode 100644
+index 0000000..a421e56
+--- /dev/null
++++ b/tests/sky_dome_check.cpp
+@@ -0,0 +1,461 @@
++// Offline check of our sky copy (src/shaders/custom/sky_dome_ps.hlsl) and the clouds' scale pass (cloud_scale_cs.hlsl) for
++// [clouds] light_path (ADR-0044 amendment 2026-10-24: "daytime stays exactly as now"). The real pixel shader runs on a hardware
++// D3D11 device over a sky of directions with synthetic inputs (Fox's inscatter table, the model sky LUT, a cloud image with
++// every opacity, Fox's clear-day / night material constants from world_state_research 1.3), into a float target, and the
++// outputs are compared number for number:
++//   G0   the switch off (z = 1) against the sky copy before the light path (argv[1]): must be identical
++//   day  the switch on with the scale pass's mode 2 (sun 4 deg+ up) against today's z = 1: must be identical
++//   night the switch on, mode 1 (moon 20 deg+ up) against z = 1 without the day factor: must be identical
++//   hand-over: the scale pass run on the same inputs (sun 30 deg: mode 2, the ratio kept), then its held scale (mode 0) in the
++//        sky copy against today's z = 1 in that frame: the two compute the match in different shaders (compute: level 0)
++//   lift: the same comparisons with the deck lift (cloud_game_level) on
++// Build + run: cl /O2 /EHsc tests\sky_dome_check.cpp, then sky_dome_check.exe <old sky_dome_ps.hlsl> from the repo root.
++#include <d3d11.h>
++#include <d3dcompiler.h>
++#include <cmath>
++#include <cstdio>
++#include <cstring>
++#include <string>
++#include <vector>
++
++#pragma comment(lib, "d3d11.lib")
++#pragma comment(lib, "d3dcompiler.lib")
++
++static ID3D11Device* g_dev = nullptr;
++static ID3D11DeviceContext* g_ctx = nullptr;
++static const UINT W = 256, H = 144;
++
++struct Inc : ID3DInclude
++{
++    HRESULT __stdcall Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID, LPCVOID* data, UINT* bytes) override
++    {
++        const char* roots[] = { "src/shaders/custom/", "src/shaders/common/", "tests/" };
++        for (const char* r : roots)
++        {
++            std::string path = std::string(r) + name;
++            FILE* f = nullptr;
++            if (fopen_s(&f, path.c_str(), "rb") == 0 && f)
++            {
++                fseek(f, 0, SEEK_END);
++                long n = ftell(f);
++                fseek(f, 0, SEEK_SET);
++                char* buf = new char[n];
++                fread(buf, 1, n, f);
++                fclose(f);
++                *data = buf;
++                *bytes = (UINT)n;
++                return S_OK;
++            }
++        }
++        return E_FAIL;
++    }
++    HRESULT __stdcall Close(LPCVOID data) override
++    {
++        delete[] (const char*)data;
++        return S_OK;
++    }
++};
++static Inc g_inc;
++
++static ID3DBlob* Compile(const wchar_t* path, const char* src, const char* target)
++{
++    ID3DBlob* b = nullptr;
++    ID3DBlob* e = nullptr;
++    HRESULT hr = src ? D3DCompile(src, strlen(src), "inline", nullptr, &g_inc, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &e)
++                     : D3DCompileFromFile(path, nullptr, &g_inc, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &e);
++    if (FAILED(hr))
++    {
++        printf("compile failed %ls\n%s\n", path ? path : L"inline", e ? (const char*)e->GetBufferPointer() : "");
++        exit(1);
++    }
++    return b;
++}
++
++static const char* kVs = R"(
++struct O { float4 pos : SV_Position; float3 v1 : TEXCOORD0; float4 v2 : TEXCOORD1; float4 v3 : TEXCOORD2; };
++O main(uint id : SV_VertexID)
++{
++    float2 uv = float2((id << 1) & 2, id & 2);
++    O o;
++    o.pos = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
++    // a wide view toward +z (linear in the screen, so the interpolation is exact): ~112 deg across, ~50 deg up to ~11 deg
++    // down; the sun's azimuth (0.7 rad) is in it
++    o.v1 = float3((uv.x - 0.5) * 3.0, 1.2 - uv.y * 1.4, 1.0);
++    o.v2 = float4(0.0, 0.0, 5.0, 5.0);   // the moon's uv outside its quad: no moon
++    o.v3 = 0.0;
++    return o;
++}
++)";
++
++static ID3D11Buffer* Cb(UINT bytes, const void* init)
++{
++    D3D11_BUFFER_DESC d = {};
++    d.ByteWidth = (bytes + 15) & ~15u;
++    d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
++    std::vector<char> z(d.ByteWidth, 0);
++    memcpy(z.data(), init, bytes);
++    D3D11_SUBRESOURCE_DATA sd = { z.data(), 0, 0 };
++    ID3D11Buffer* b = nullptr;
++    g_dev->CreateBuffer(&d, &sd, &b);
++    return b;
++}
++
++static void SetCb(ID3D11Buffer* b, const void* data, UINT bytes)
++{
++    D3D11_BUFFER_DESC d = {};
++    b->GetDesc(&d);
++    std::vector<char> z(d.ByteWidth, 0);
++    memcpy(z.data(), data, bytes);
++    g_ctx->UpdateSubresource(b, 0, nullptr, z.data(), 0, 0);
++}
++
++static ID3D11ShaderResourceView* Tex(UINT w, UINT h, DXGI_FORMAT fmt, const void* data, UINT pitch)
++{
++    D3D11_TEXTURE2D_DESC d = {};
++    d.Width = w; d.Height = h; d.MipLevels = 1; d.ArraySize = 1; d.Format = fmt; d.SampleDesc.Count = 1;
++    d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
++    D3D11_SUBRESOURCE_DATA sd = { data, pitch, 0 };
++    ID3D11Texture2D* t = nullptr;
++    g_dev->CreateTexture2D(&d, &sd, &t);
++    ID3D11ShaderResourceView* v = nullptr;
++    g_dev->CreateShaderResourceView(t, nullptr, &v);
++    t->Release();
++    return v;
++}
++
++static unsigned short F16(float f)
++{
++    unsigned int x;
++    memcpy(&x, &f, 4);
++    unsigned int s = (x >> 16) & 0x8000, e = ((x >> 23) & 0xff), m = x & 0x7fffff;
++    if (e < 103) return (unsigned short)s;
++    if (e > 142) return (unsigned short)(s | 0x7bff);
++    if (e < 113) return (unsigned short)(s | ((m | 0x800000) >> (126 - e)));
++    return (unsigned short)(s | ((e - 112) << 10) | (m >> 13));
++}
++
++struct Buf { ID3D11Buffer* b; ID3D11ShaderResourceView* srv; ID3D11UnorderedAccessView* uav; };
++static Buf Structured(UINT rows, const float* init)
++{
++    Buf o = {};
++    D3D11_BUFFER_DESC d = {};
++    d.ByteWidth = rows * 16; d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
++    d.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED; d.StructureByteStride = 16;
++    D3D11_SUBRESOURCE_DATA sd = { init, 0, 0 };
++    g_dev->CreateBuffer(&d, &sd, &o.b);
++    g_dev->CreateShaderResourceView(o.b, nullptr, &o.srv);
++    g_dev->CreateUnorderedAccessView(o.b, nullptr, &o.uav);
++    return o;
++}
++
++static void ReadBuf(ID3D11Buffer* b, float* out, UINT rows)
++{
++    D3D11_BUFFER_DESC d = {};
++    d.ByteWidth = rows * 16; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
++    ID3D11Buffer* s = nullptr;
++    g_dev->CreateBuffer(&d, nullptr, &s);
++    g_ctx->CopyResource(s, b);
++    D3D11_MAPPED_SUBRESOURCE m = {};
++    g_ctx->Map(s, 0, D3D11_MAP_READ, 0, &m);
++    memcpy(out, m.pData, rows * 16);
++    g_ctx->Unmap(s, 0);
++    s->Release();
++}
++
++int main(int argc, char** argv)
++{
++    if (argc < 2)
++    {
++        printf("usage: sky_dome_check <the sky copy before the light path (.hlsl)>\n");
++        return 1;
++    }
++    D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
++    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &g_dev, nullptr, &g_ctx)))
++    {
++        printf("no device\n");
++        return 1;
++    }
++    std::wstring oldPath(argv[1], argv[1] + strlen(argv[1]));
++    ID3DBlob* vsB = Compile(nullptr, kVs, "vs_5_0");
++    ID3DBlob* psOldB = Compile(oldPath.c_str(), nullptr, "ps_5_0");
++    ID3DBlob* psNewB = Compile(L"src\\shaders\\custom\\sky_dome_ps.hlsl", nullptr, "ps_5_0");
++    ID3DBlob* csB = Compile(L"src\\shaders\\custom\\cloud_scale_cs.hlsl", nullptr, "cs_5_0");
++    ID3D11VertexShader* vs = nullptr;
++    ID3D11PixelShader* psOld = nullptr;
++    ID3D11PixelShader* psNew = nullptr;
++    ID3D11ComputeShader* cs = nullptr;
++    g_dev->CreateVertexShader(vsB->GetBufferPointer(), vsB->GetBufferSize(), nullptr, &vs);
++    g_dev->CreatePixelShader(psOldB->GetBufferPointer(), psOldB->GetBufferSize(), nullptr, &psOld);
++    g_dev->CreatePixelShader(psNewB->GetBufferPointer(), psNewB->GetBufferSize(), nullptr, &psNew);
++    g_dev->CreateComputeShader(csB->GetBufferPointer(), csB->GetBufferSize(), nullptr, &cs);
++
++    // ---- inputs ----
++    std::vector<unsigned int> tab(512 * 288);   // Fox's inscatter table (BGRA8 in the game): smooth, every channel used
++    for (UINT y = 0; y < 288; ++y)
++        for (UINT x = 0; x < 512; ++x)
++        {
++            const float u = x / 511.0f, v = y / 287.0f;
++            const unsigned r = (unsigned)(255 * (0.15f + 0.5f * v * (0.6f + 0.4f * sinf(u * 9.0f))));
++            const unsigned g = (unsigned)(255 * (0.25f + 0.55f * v * (0.7f + 0.3f * cosf(u * 7.0f))));
++            const unsigned b = (unsigned)(255 * (0.4f + 0.55f * v));
++            const unsigned a = (unsigned)(255 * (0.1f + 0.3f * u * v));
++            tab[y * 512 + x] = r | (g << 8) | (b << 16) | (a << 24);
++        }
++    ID3D11ShaderResourceView* tabV = Tex(512, 288, DXGI_FORMAT_R8G8B8A8_UNORM, tab.data(), 512 * 4);
++    std::vector<unsigned short> lut(192 * 108 * 4);   // the model sky view LUT
++    for (UINT y = 0; y < 108; ++y)
++        for (UINT x = 0; x < 192; ++x)
++        {
++            const float u = x / 191.0f, v = y / 107.0f;
++            const float c[4] = { 0.03f + 0.08f * (1.0f - v) + 0.02f * u, 0.05f + 0.12f * (1.0f - v), 0.09f + 0.2f * (1.0f - v), 1.0f };
++            for (int k = 0; k < 4; ++k) lut[(y * 192 + x) * 4 + k] = F16(c[k]);
++        }
++    ID3D11ShaderResourceView* lutV = Tex(192, 108, DXGI_FORMAT_R16G16B16A16_FLOAT, lut.data(), 192 * 8);
++    std::vector<unsigned short> cl(W * H * 4);   // the cloud image: light (model units) and every transmittance
++    for (UINT y = 0; y < H; ++y)
++        for (UINT x = 0; x < W; ++x)
++        {
++            const float u = x / (float)(W - 1), v = y / (float)(H - 1);
++            const float c[4] = { 0.02f + 0.1f * u, 0.025f + 0.09f * v, 0.03f + 0.05f * u * v, 0.5f + 0.5f * sinf(u * 25.0f) * cosf(v * 13.0f) };
++            for (int k = 0; k < 4; ++k) cl[(y * W + x) * 4 + k] = F16(c[k]);
++        }
++    ID3D11ShaderResourceView* clV = Tex(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT, cl.data(), W * 8);
++    unsigned int white[16];
++    for (int i = 0; i < 16; ++i) white[i] = 0xffffffffu;
++    ID3D11ShaderResourceView* moonV = Tex(4, 4, DXGI_FORMAT_R8G8B8A8_UNORM, white, 16);
++    unsigned char dith[64];
++    for (int i = 0; i < 64; ++i) dith[i] = (unsigned char)((i * 37) & 255);
++    ID3D11ShaderResourceView* dithV = Tex(8, 8, DXGI_FORMAT_R8_UNORM, dith, 8);
++    unsigned int fogT[64 * 64];
++    for (int i = 0; i < 64 * 64; ++i) fogT[i] = 0x80808080u;
++    ID3D11ShaderResourceView* fogV = Tex(64, 64, DXGI_FORMAT_R8G8B8A8_UNORM, fogT, 64 * 4);
++    float amb[5 * 4] = { 0, 0, 0, 0,  0, 0, 0, 0,  0.08f, 0.09f, 0.1f, 0.35f,  0.6f, 0.62f, 0.66f, 1.0f,  0.4f, 0.12f, 0.0f, 1.0f };
++    Buf ambB = Structured(5, amb);
++
++    D3D11_SAMPLER_DESC sd = {};
++    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
++    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
++    sd.MaxLOD = D3D11_FLOAT32_MAX;
++    ID3D11SamplerState* linClamp = nullptr;
++    g_dev->CreateSamplerState(&sd, &linClamp);
++    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
++    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
++    ID3D11SamplerState* ptWrap = nullptr;
++    g_dev->CreateSamplerState(&sd, &ptWrap);
++
++    D3D11_TEXTURE2D_DESC td = {};
++    td.Width = W; td.Height = H; td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
++    td.SampleDesc.Count = 1; td.BindFlags = D3D11_BIND_RENDER_TARGET;
++    ID3D11Texture2D* rt = nullptr;
++    g_dev->CreateTexture2D(&td, nullptr, &rt);
++    ID3D11RenderTargetView* rtv = nullptr;
++    g_dev->CreateRenderTargetView(rt, nullptr, &rtv);
++    td.BindFlags = 0; td.Usage = D3D11_USAGE_STAGING; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
++    ID3D11Texture2D* rb = nullptr;
++    g_dev->CreateTexture2D(&td, nullptr, &rb);
++
++    // Fox's sky draw constants (world_state_research 1.3: clear day and night AFGH); the sun / moon direction set per case
++    float sys[16] = { 0, 0, 0, 0,  (float)W, (float)H, 0, 0 };
++    float scene[30 * 4] = {};
++    scene[20 * 4 + 1] = 120.0f;                 // eye y
++    scene[23 * 4 + 2] = 8.4e-5f;                // exposure (clear noon)
++    scene[25 * 4 + 1] = 1.0f;
++    float obj[11 * 4] = {};
++    ID3D11Buffer* sysB = Cb(sizeof(sys), sys);
++    ID3D11Buffer* sceneB = Cb(sizeof(scene), scene);
++    ID3D11Buffer* objB = Cb(sizeof(obj), obj);
++    float mat[8 * 4] = {};
++    ID3D11Buffer* matB = Cb(sizeof(mat), mat);
++    float sky[28] = {};
++    ID3D11Buffer* skyB = Cb(sizeof(sky), sky);
++    float scb[20] = {};
++    ID3D11Buffer* scaleB = Cb(sizeof(scb), scb);
++    float state[40 * 4] = {};
++    Buf stB = Structured(40, state);
++
++    auto setMat = [&](float elDeg, bool night)
++    {
++        const float e = elDeg * 3.14159265f / 180.0f, az = 0.7f;
++        const float m[8 * 4] = {
++            0.0058f, 0.0135f, 0.0331f, night ? 2.0f : 1.25f,
++            4.866f, 0.6f, 0.453f, 0.0f,
++            0.873f, 1.2f, 0.0f, 0.0f,
++            cosf(e) * sinf(az), sinf(e), cosf(e) * cosf(az), night ? 31.4f : 1.57e5f,
++            night ? 338.0f : 2.9e6f, night ? 283.0f : 2.52e6f, night ? 237.0f : 1.86e6f, night ? 3.5f : 1.12f,
++            0.0f, 0.0f, 0.0f, 0.0f,
++            0.0f, 0.5f, 0.0f, night ? 4.0f : 1.10f,
++            night ? 104.0f : 15706.0f, 0.0f, 0.0f, 0.0f };
++        memcpy(mat, m, sizeof(m));
++        SetCb(matB, mat, sizeof(mat));
++        scene[23 * 4 + 2] = night ? 0.0115f : 8.4e-5f;
++        SetCb(sceneB, scene, sizeof(scene));
++    };
++    auto setState = [&](float mode, float r, float g, float b)
++    {
++        for (int i = 0; i < 40 * 4; ++i) state[i] = 0.0f;
++        for (int k = 0; k < 4; ++k) { state[29 * 4 + k] = 1.0f; state[30 * 4 + k] = 1.0f; }
++        state[22 * 4 + 0] = 26800.0f; state[22 * 4 + 1] = 9.1f; state[22 * 4 + 3] = 1.0f;   // anchor held, live moon
++        state[24 * 4 + 0] = 9.2f; state[24 * 4 + 3] = 1.0f;                                  // calibration held
++        state[38 * 4 + 0] = r; state[38 * 4 + 1] = g; state[38 * 4 + 2] = b; state[38 * 4 + 3] = mode;
++        g_ctx->UpdateSubresource(stB.b, 0, nullptr, state, 0, 0);
++    };
++    // the sky copy's settings: blend 1 (model sky), physical colour 0.5, z, w, clear copy 0, hold 1, P2.z day factor
++    auto setSky = [&](float z, float w, float dayF, bool lift)
++    {
++        for (int i = 0; i < 28; ++i) sky[i] = 0.0f;
++        sky[0] = 1.0f; sky[1] = 0.5f; sky[2] = z; sky[3] = w;
++        sky[4] = 0.0f; sky[5] = 1.0f; sky[6] = dayF;
++        sky[20] = lift ? 1.0f : 0.0f; sky[21] = 1.0f; sky[22] = 16.0f; sky[23] = 1.0f;   // P6: lift, night game sky, max, day
++        SetCb(skyB, sky, sizeof(sky));
++    };
++    std::vector<float> img(W * H * 4);
++    auto render = [&](ID3D11PixelShader* ps) -> std::vector<float>
++    {
++        D3D11_VIEWPORT vp = { 0, 0, (float)W, (float)H, 0, 1 };
++        g_ctx->RSSetViewports(1, &vp);
++        g_ctx->OMSetRenderTargets(1, &rtv, nullptr);
++        g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++        g_ctx->IASetInputLayout(nullptr);
++        g_ctx->VSSetShader(vs, nullptr, 0);
++        g_ctx->PSSetShader(ps, nullptr, 0);
++        ID3D11Buffer* cbs[14] = { sysB, nullptr, sceneB, nullptr, matB, objB, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, skyB };
++        g_ctx->PSSetConstantBuffers(0, 14, cbs);
++        ID3D11ShaderResourceView* srvs[13] = { moonV, nullptr, nullptr, tabV, lutV, clV, nullptr, stB.srv, dithV, tabV, ambB.srv, nullptr, fogV };
++        g_ctx->PSSetShaderResources(0, 13, srvs);
++        ID3D11SamplerState* smp[12] = { linClamp, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, ptWrap, nullptr, nullptr, linClamp };
++        g_ctx->PSSetSamplers(0, 12, smp);
++        g_ctx->Draw(3, 0);
++        ID3D11ShaderResourceView* ns[13] = {};
++        g_ctx->PSSetShaderResources(0, 13, ns);
++        g_ctx->CopyResource(rb, rt);
++        D3D11_MAPPED_SUBRESOURCE m = {};
++        g_ctx->Map(rb, 0, D3D11_MAP_READ, 0, &m);
++        std::vector<float> out(W * H * 4);
++        for (UINT y = 0; y < H; ++y) memcpy(&out[y * W * 4], (const char*)m.pData + y * m.RowPitch, W * 16);
++        g_ctx->Unmap(rb, 0);
++        return out;
++    };
++    // identical = every float bit the same; else the largest difference (outputs are 0..1, sRGB-encoded)
++    auto compare = [&](const char* name, const std::vector<float>& a, const std::vector<float>& b, bool mustMatch) -> bool
++    {
++        double worst = 0.0;
++        size_t diffs = 0;
++        for (size_t i = 0; i < a.size(); ++i)
++        {
++            if (memcmp(&a[i], &b[i], 4) != 0)
++            {
++                ++diffs;
++                worst = fmax(worst, fabs((double)a[i] - (double)b[i]));
++            }
++        }
++        const bool ok = mustMatch ? diffs == 0 : worst * 255.0 < 0.5;
++        printf("  %-62s %s (%zu values differ, worst %.3g = %.3f / 255)\n", name, ok ? "PASS" : "FAIL", diffs, worst, worst * 255.0);
++        return ok;
++    };
++    auto runScale = [&](bool day, float sinStop4, float sinStop20)
++    {
++        const float c[20] = { day ? 1.0f : 0.0f, 0.0f, 0.5f, 1.0f,  0, 0, 0, 0,  0, 0, 0, 0,  0, 0, sinStop4, sinStop20,  0, 0, 0, 0 };
++        SetCb(scaleB, c, sizeof(c));
++        ID3D11Buffer* cbs[3] = { matB, scaleB, sceneB };
++        g_ctx->CSSetConstantBuffers(0, 3, cbs);
++        ID3D11ShaderResourceView* srvs[2] = { tabV, lutV };
++        g_ctx->CSSetShaderResources(0, 2, srvs);
++        g_ctx->CSSetSamplers(0, 1, &linClamp);
++        g_ctx->CSSetUnorderedAccessViews(0, 1, &stB.uav, nullptr);
++        g_ctx->CSSetShader(cs, nullptr, 0);
++        g_ctx->Dispatch(1, 1, 1);
++        ID3D11UnorderedAccessView* nu = nullptr;
++        g_ctx->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
++    };
++
++    bool all = true;
++    const float b = 0.49f;
++    for (int lift = 0; lift < 2; ++lift)
++    {
++        printf("deck lift (cloud_game_level) %s\n", lift ? "ON" : "off");
++        // G0: the switch off, before vs now (day noon; a dusk day factor; night)
++        const struct { float el; bool night; float dayF; const char* name; } g0[3] = {
++            { 30.0f, false, 1.0f, "G0 switch off = before: noon (sun 30 deg)" },
++            { 2.0f, false, 0.6f, "G0 switch off = before: dusk (sun 2 deg, day factor 0.6)" },
++            { 40.0f, true, 0.0f, "G0 switch off = before: night (moon 40 deg)" } };
++        for (const auto& c : g0)
++        {
++            setMat(c.el, c.night);
++            setState(-1.0f, 0, 0, 0);
++            setSky(1.0f, b * c.dayF, c.dayF, lift != 0);
++            std::vector<float> a = render(psOld);
++            std::vector<float> n = render(psNew);
++            all &= compare(c.name, a, n, true);
++        }
++        // day: mode 2 against today's z = 1 (sun 30 deg and 5 deg)
++        for (float el : { 30.0f, 5.0f })
++        {
++            setMat(el, false);
++            setState(-1.0f, 0, 0, 0);
++            setSky(1.0f, b, 1.0f, lift != 0);
++            std::vector<float> today = render(psNew);
++            setState(2.0f, 0, 0, 0);
++            setSky(3.0f, b, 1.0f, lift != 0);
++            std::vector<float> on = render(psNew);
++            char nm[96];
++            sprintf_s(nm, "day: switch on (mode 2) = today, sun %.0f deg", el);
++            all &= compare(nm, today, on, true);
++        }
++        // no ratio yet (mode -1) at dusk: today's match with its fades
++        {
++            setMat(2.0f, false);
++            setState(-1.0f, 0, 0, 0);
++            setSky(1.0f, b * 0.6f, 0.6f, lift != 0);
++            std::vector<float> today = render(psNew);
++            setSky(3.0f, b, 0.6f, lift != 0);
++            std::vector<float> on = render(psNew);
++            all &= compare("no ratio yet (mode -1) = today, sun 2 deg, day factor 0.6", today, on, false);
++        }
++        // night: mode 1 against z = 1 without the day factor (moon 40 deg)
++        {
++            setMat(40.0f, true);
++            setState(-1.0f, 0, 0, 0);
++            setSky(1.0f, b, 1.0f, lift != 0);
++            std::vector<float> match = render(psNew);
++            setState(1.0f, 0, 0, 0);
++            setSky(3.0f, b, 0.0f, lift != 0);
++            std::vector<float> on = render(psNew);
++            all &= compare("night: switch on (mode 1) = the match without the fades, moon 40", match, on, true);
++        }
++        // hand-over: the scale pass at sun 30 deg keeps the ratio (mode 2); its held scale (mode 0) in the sky copy against
++        // today's z = 1 in that same frame
++        {
++            setMat(30.0f, false);
++            setState(-1.0f, 0, 0, 0);
++            runScale(true, sinf(4.0f * 3.14159265f / 180.0f), sinf(20.0f * 3.14159265f / 180.0f));
++            float st[40 * 4];
++            ReadBuf(stB.b, st, 40);
++            const float K = 26800.0f * 9.2f * scene[23 * 4 + 2];
++            printf("  scale pass at sun 30 deg: mode %.0f, ratio %.6g %.6g %.6g (valid %.0f), match lum %.6g, physical %.6g\n",
++                st[38 * 4 + 3], st[36 * 4 + 0], st[36 * 4 + 1], st[36 * 4 + 2], st[36 * 4 + 3], st[39 * 4 + 0], st[39 * 4 + 1]);
++            setState(-1.0f, 0, 0, 0);
++            setSky(1.0f, b, 1.0f, lift != 0);
++            std::vector<float> today = render(psNew);
++            setState(0.0f, st[36 * 4 + 0] * K, st[36 * 4 + 1] * K, st[36 * 4 + 2] * K);
++            setSky(3.0f, b, 1.0f, lift != 0);
++            std::vector<float> held = render(psNew);
++            all &= compare("hand-over: held scale (mode 0) = today's match, same frame", today, held, false);
++            // then the sun at 2 deg: the pass must hold (mode 0) and keep the ratio
++            setMat(2.0f, false);
++            float keep[40 * 4];
++            memcpy(keep, st, sizeof(keep));
++            keep[38 * 4 + 3] = 2.0f;
++            g_ctx->UpdateSubresource(stB.b, 0, nullptr, keep, 0, 0);
++            runScale(true, sinf(4.0f * 3.14159265f / 180.0f), sinf(20.0f * 3.14159265f / 180.0f));
++            float st2[40 * 4];
++            ReadBuf(stB.b, st2, 40);
++            const bool heldOk = fabsf(st2[38 * 4 + 3]) < 0.5f && memcmp(&st2[36 * 4], &st[36 * 4], 16) == 0 &&
++                fabsf(st2[38 * 4 + 1] / (st[36 * 4 + 1] * K) - 1.0f) < 1e-6f;
++            printf("  %-62s %s (mode %.0f, ratio kept %s, scale %.6g)\n", "below 4 deg: the pass holds the ratio", heldOk ? "PASS" : "FAIL",
++                st2[38 * 4 + 3], memcmp(&st2[36 * 4], &st[36 * 4], 16) == 0 ? "bit for bit" : "CHANGED", st2[38 * 4 + 1]);
++            all &= heldOk;
++        }
++    }
++    printf("%s\n", all ? "ALL PASS" : "SOME FAILED");
++    return all ? 0 : 2;
++}
+diff --git a/tools/make_bluenoise.py b/tools/make_bluenoise.py
+new file mode 100644
+index 0000000..4192345
+--- /dev/null
++++ b/tools/make_bluenoise.py
+@@ -0,0 +1,100 @@
++"""Generate our own 64 x 64 blue-noise table (void-and-cluster, Ulichney 1993; written from the paper, no third-party data)
++and write it as a C header for the plugin and the offline tools: src/plugin/mgsvcs_bluenoise.h.
++
++Used by the volumetric clouds' march ([clouds] blue_noise): each pixel's step offset = frac(table + golden ratio x frame),
++which spreads the offsets evenly over space and time, so the temporal blend converges with less grain than white noise.
++Deterministic (seed 7). Usage: python tools/make_bluenoise.py
++"""
++from __future__ import annotations
++
++from pathlib import Path
++
++import numpy as np
++
++N_SIDE = 64
++SIGMA = 1.5
++SEED = 7
++
++
++def kernel_fft(n: int, sigma: float) -> np.ndarray:
++    x = np.arange(n)
++    x = np.minimum(x, n - x)   # toroidal distance: the table tiles
++    g = np.exp(-(x[:, None] ** 2 + x[None, :] ** 2) / (2.0 * sigma * sigma))
++    return np.fft.fft2(g)
++
++
++def energy(mask: np.ndarray, k: np.ndarray) -> np.ndarray:
++    return np.real(np.fft.ifft2(np.fft.fft2(mask.astype(np.float64)) * k))
++
++
++def void_and_cluster(n: int, sigma: float, seed: int) -> np.ndarray:
++    total = n * n
++    k = kernel_fft(n, sigma)
++    rng = np.random.default_rng(seed)
++    mask = np.zeros((n, n), dtype=bool)
++    mask.flat[rng.choice(total, total // 10, replace=False)] = True
++    # initial binary pattern: move the tightest cluster into the largest void until they coincide
++    while True:
++        e = energy(mask, k)
++        tc = int(np.argmax(np.where(mask, e, -np.inf)))
++        mask.flat[tc] = False
++        e = energy(mask, k)
++        lv = int(np.argmin(np.where(~mask, e, np.inf)))
++        mask.flat[lv] = True
++        if lv == tc:
++            break
++    rank = np.zeros(total, dtype=np.int64)
++    ones = int(mask.sum())
++    # phase 1: rank the initial ones by removing the tightest cluster
++    m = mask.copy()
++    for r in range(ones - 1, -1, -1):
++        e = energy(m, k)
++        tc = int(np.argmax(np.where(m, e, -np.inf)))
++        m.flat[tc] = False
++        rank[tc] = r
++    # phase 2: fill the largest voids up to half
++    m = mask.copy()
++    for r in range(ones, total // 2):
++        e = energy(m, k)
++        lv = int(np.argmin(np.where(~m, e, np.inf)))
++        m.flat[lv] = True
++        rank[lv] = r
++    # phase 3: the rest, by the tightest clusters of the remaining zeros
++    z = ~m
++    for r in range(total // 2, total):
++        e = energy(z, k)
++        tc = int(np.argmax(np.where(z, e, -np.inf)))
++        z.flat[tc] = False
++        rank[tc] = r
++    return (rank * 256 // total).astype(np.uint8).reshape(n, n)
++
++
++def main() -> None:
++    t = void_and_cluster(N_SIDE, SIGMA, SEED)
++    # check: every value 0..255 used equally (16 times each), low-frequency energy far below white noise's
++    counts = np.bincount(t.ravel(), minlength=256)
++    spec = np.abs(np.fft.fft2(t.astype(np.float64) - t.mean())) ** 2
++    fy = np.minimum(np.arange(N_SIDE), N_SIDE - np.arange(N_SIDE))
++    low = (fy[:, None] ** 2 + fy[None, :] ** 2) <= 8 ** 2
++    low[0, 0] = False
++    w = np.random.default_rng(1).integers(0, 256, (N_SIDE, N_SIDE)).astype(np.float64)
++    spec_w = np.abs(np.fft.fft2(w - w.mean())) ** 2
++    print(f"values used {counts.min()}..{counts.max()} times; low-frequency energy vs white noise: "
++          f"{spec[low].sum() / spec_w[low].sum():.3f}")
++    out = Path(__file__).resolve().parent.parent / "src" / "plugin" / "mgsvcs_bluenoise.h"
++    lines = [
++        "// 64 x 64 blue noise (void-and-cluster, generated by tools/make_bluenoise.py: our own, seed 7, sigma 1.5). Values 0..255,",
++        "// each used 16 times. The volumetric clouds' step offsets ([clouds] blue_noise, cloud_march_cs.hlsl CloudJitter).",
++        "#pragma once",
++        "static const unsigned char kCloudBlueNoise64[64 * 64] = {",
++    ]
++    flat = t.ravel()
++    for i in range(0, flat.size, 32):
++        lines.append("    " + ", ".join(str(int(v)) for v in flat[i:i + 32]) + ",")
++    lines.append("};")
++    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
++    print("wrote", out)
++
++
++if __name__ == "__main__":
++    main()

@@ -13,7 +13,7 @@ from PIL import Image
 
 def main(folder: str) -> int:
     made = 0
-    for a in sorted(glob.glob(os.path.join(folder, "w4_*_a_fox.ppm"))):
+    for a in sorted(glob.glob(os.path.join(folder, "*_a_fox.ppm"))):   # w4_* (wall relief), rt_* (rock tessellation)
         b = a.replace("_a_fox.ppm", "_b_pom.ppm")
         if not os.path.exists(b):
             continue

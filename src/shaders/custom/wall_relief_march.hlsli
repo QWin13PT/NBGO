@@ -11,6 +11,30 @@
 // along -dP/dv, as the terrain's, and its normal maps have y along -dP/dv, which the build assumes (emulator frame
 // check, 4wd_night: every draw, 98-100 % of pixels). Mirrored uv islands flip both (eid 3272: 26 %), so the march
 // takes the two signs per pixel from the screen derivatives of the view position and the uv.
+// WR_MODE 1 / 2 (amendment 5): Fox's layered rock (fox3ddf_blin_lym_subnm*) and cliff (fox3ddf_blin_ly_sbl_2snm*)
+// shaders. Their relief is in tiling detail normal maps (g_tex_subNormal, and g_tex_subNormal_Small on cliffs) read at
+// the normal map's uv set (inBaseUV.zw) x a scale from Fox's material (m_materials[2 / 3].yz), weighted by a layer mask
+// channel and a strength (.x); the albedo is on inBaseUV.xy (the node's uv), the layer albedo on inSubUV. The march
+// runs in the zw set over those detail heights; its shift then moves all three sets together, converted through the
+// screen derivatives of each (zw -> screen -> xy / sub). The patch adds the zw and sub shifts where ps_main reads them.
+
+#ifndef WR_MODE
+#define WR_MODE 0   // 0 walls: the parallax uv's own normal map; 1 rocks, 2 cliffs: Fox's layered detail maps
+#endif
+#if WR_MODE == 0
+#define WR_CALLSITE_PREP
+#define WR_HEIGHT_UV NGetParallaxUV_getParallaxUV_inTexcoord
+#define WR_DZW float2(0.0, 0.0)
+#define WR_DSUB float2(0.0, 0.0)
+#define WR_ALBEDO_POST
+#else
+#define WR_CALLSITE_PREP WrPrepare(inBaseUV, inSubUV);
+#define WR_HEIGHT_UV inBaseUV.zw
+#define WR_DZW g_wrDzw
+#define WR_DSUB g_wrDsub
+// amendment 7: the crevice shading, on the albedo Fox hands to its G-buffer
+#define WR_ALBEDO_POST NNormalGBufferOut_ourGBuffer_Albedo *= (half)g_wrCavity;
+#endif
 
 cbuffer cWallReliefFrame : register(b12)
 {
@@ -19,14 +43,42 @@ cbuffer cWallReliefFrame : register(b12)
     float4 wrf2;   // x full depth up to (m), y gone at (m), z deepest carve (grid texels, x strength x gain), w gone at
                    // height mip (full two mips finer: further out the heights are blurred flat and a march would only
                    // slide the texture)
+    float4 wrf3;   // layered: x deepest carve in metres (the main map spans a whole rock or cliff: its texels can be
+                   // tens of cm); crevice shading (amendment 7): y strength (0 = off), z the depth below the
+                   // neighbourhood that is fully dark (m), w the neighbourhood (height mips coarser)
 };
 cbuffer cWallReliefTex : register(b11)
 {
-    float4 wrt0;   // x live (heights built), y slice in the pool, z gain, w grid n
-    float4 wrt1;   // x texture aspect (height / width), yzw unused
+    float4 wrt0;   // x live (heights built), y slice in the pool (layered: of g_tex_subNormal), z gain, w grid n
+    float4 wrt1;   // walls: x texture aspect (height / width); layered: x slice of g_tex_subNormal_Small (cliffs), y its
+                   // live, z slice of the main normal map g_tex_normal (unique per model, 0..1 on zw), w its weight (0 off)
 };
 Texture2DArray<float> t_wrHeight : register(t13);
 SamplerState s_wrWrap : register(s13);
+
+#if WR_MODE > 0
+// the uv sets at the call site and their screen derivatives (WrPrepare), and the shifts the march leaves for the
+// reads of zw and sub
+static float2 g_wrH, g_wrHdx, g_wrHdy, g_wrXYdx, g_wrXYdy, g_wrSdx, g_wrSdy;
+static float g_wrMaskLod;
+static float g_wrMetresPerU = 0.0;   // |dP/du| of the zw set (WrRay), for the carve cap in metres
+static float g_wrDist = 0.0;         // the pixel's distance (WrFade)
+static float g_wrCavity = 1.0;       // amendment 7: albedo x this (crevice shading), 1 = none
+static float2 g_wrDzw = float2(0.0, 0.0);
+static float2 g_wrDsub = float2(0.0, 0.0);
+
+void WrPrepare(float4 base, float2 sub)
+{
+    g_wrH = base.zw;
+    g_wrHdx = ddx(base.zw);
+    g_wrHdy = ddy(base.zw);
+    g_wrXYdx = ddx(base.xy);
+    g_wrXYdy = ddy(base.xy);
+    g_wrSdx = ddx(sub);
+    g_wrSdy = ddy(sub);
+    g_wrMaskLod = g_tex_layerMask.CalculateLevelOfDetail(g_sampler_layerMask, base.zw);
+}
+#endif
 
 #ifdef WR_DEBUG
 // Emulator only: frame check counters (tests/emu/blinn_ps_emu.cpp), the first draw target after Fox's three.
@@ -59,6 +111,9 @@ float3 WrRay(float4 vpos, HTANGENT2VIEW t2v, float2 uv)
     float3 pv = (py * ux.x - px * uy.x) * det;
     float su = dot(t, pu) < 0.0 ? -1.0 : 1.0;    // Fox's tangent along +u (mirrored islands: -u)
     float sv = dot(b, pv) > 0.0 ? 1.0 : -1.0;    // Fox's binormal along -v (mirrored: +v)
+#if WR_MODE > 0
+    g_wrMetresPerU = length(pu) / max(det * det, 1e-36);   // pu is dP/du x det^2 (before any early return: the crevices)
+#endif
 #ifdef WR_DEBUG
     // Fox's frame against dP/du, dP/dv and the face normal
     if (abs(det) > 1e-12)
@@ -88,6 +143,10 @@ float3 WrRay(float4 vpos, HTANGENT2VIEW t2v, float2 uv)
     float2 side = float2(dot(ray, t) * su, dot(ray, b) * sv) / down;
     float sl = length(side);
     side *= min(sl, wrf0.w) / max(sl, 1e-4);
+#if WR_MODE > 0
+    // the zw set may be stretched (a cliff's v runs along its height): v per unit of u from the derivatives
+    side.y *= clamp(length(pu) / max(length(pv), 1e-30), 1.0 / 64.0, 64.0);
+#endif
     return float3(side, down);
 }
 
@@ -97,9 +156,13 @@ float3 WrFade(float4 vpos)
     float3 viewPos;
     float3 ray = WrViewRay(vpos, viewPos);
     float dist = length(viewPos);
+#if WR_MODE > 0
+    g_wrDist = dist;
+#endif
     return float3(saturate((wrf2.y - dist) / max(wrf2.y - wrf2.x, 0.01)), 0.0, 0.0);
 }
 
+#if WR_MODE == 0
 // Depth of the carved surface below Fox's surface at a uv (grid texels, >= 0).
 float WrDepth(float2 uv, float lod, float scale, float deepest)
 {
@@ -161,3 +224,135 @@ float2 WrParallaxUV(float2 uv, float3 ray, float3 fade)
 #endif
     return uv + perDepth * hit;
 }
+#else
+// Layered: depth below Fox's surface at a zw uv, in zw units (along u): each detail map's carved heights (grid texels
+// of that map) x 1 / (n x its repeats per zw unit), x Fox's strength for it and its mask channel there; plus, when
+// wrt1.w > 0, the main normal map's own (one repeat over zw: the model's big shapes, slabs and cracks).
+float WrDepthLayered(float2 H, float lod0, float lod1, float lodM, float scale, float deepest)
+{
+    const float n = wrt0.w;
+    const float4 m2 = g_psMaterial.m_materials[2];
+    const float3 mask = (float3)g_tex_layerMask.SampleLevel(g_sampler_layerMask, H, g_wrMaskLod).xyz;
+#if WR_MODE == 1   // rocks: g_tex_subNormal x mask.y
+    float d = mask.y * m2.x * -t_wrHeight.SampleLevel(s_wrWrap, float3(H * m2.yz, wrt0.y), lod0) / (n * max(m2.y, 1e-3));
+#else              // cliffs: g_tex_subNormal x mask.x + g_tex_subNormal_Small x mask.y
+    const float4 m3 = g_psMaterial.m_materials[3];
+    float d = mask.x * m2.x * -t_wrHeight.SampleLevel(s_wrWrap, float3(H * m2.yz, wrt0.y), lod0) / (n * max(m2.y, 1e-3));
+    if (wrt1.y > 0.5)
+    {
+        d += mask.y * m3.x * -t_wrHeight.SampleLevel(s_wrWrap, float3(H * m3.yz, wrt1.x), lod1) / (n * max(m3.y, 1e-3));
+    }
+#endif
+    if (wrt1.w > 0.0)
+    {
+        d += wrt1.w * -t_wrHeight.SampleLevel(s_wrWrap, float3(H, wrt1.z), lodM) / n;
+    }
+    return min(d * scale, deepest);
+}
+
+// Amendment 7, crevice shading: how much darker this point is, from how far it lies below its neighbourhood (the same
+// heights wrf3.w mips coarser, i.e. their local mean), in metres against wrf3.z (half dark), x the strength wrf3.y.
+// Unlike the march it reads at any distance; it fades out from twice the march's "gone at" distance on.
+float WrCavity(float2 H, float lod0, float lod1, float lodM)
+{
+    if (wrf3.y <= 0.0)
+    {
+        return 1.0;
+    }
+    const float fadeC = saturate((2.0 * wrf2.y - g_wrDist) / max(wrf2.y, 1.0));
+    if (fadeC <= 0.0)
+    {
+        return 1.0;
+    }
+    const float here = WrDepthLayered(H, lod0, lod1, lodM, 1.0, 1e9);
+    const float around = WrDepthLayered(H, lod0 + wrf3.w, lod1 + wrf3.w, lodM + wrf3.w, 1.0, 1e9);
+    const float below = max(here - around, 0.0) * g_wrMetresPerU / max(wrf3.z, 1e-4);
+    return 1.0 - wrf3.y * fadeC * below / (1.0 + below);   // soft: half dark at wrf3.z, no hard patch edges
+}
+
+float WrLod(float2 dx, float2 dy)
+{
+    return max(0.0, 0.5 * log2(max(dot(dx, dx), dot(dy, dy))));
+}
+
+// The march in the zw set; its shift goes to the zw and sub reads (g_wrDzw, g_wrDsub) and, returned, to the node's uv.
+float2 WrParallaxUV(float2 uv, float3 ray, float3 fade)
+{
+    const float n = wrt0.w;
+    const float4 m2 = g_psMaterial.m_materials[2];
+    const float lod0 = WrLod(g_wrHdx * m2.yz * n, g_wrHdy * m2.yz * n);
+#if WR_MODE == 2
+    const float4 m3 = g_psMaterial.m_materials[3];
+    const float lod1 = WrLod(g_wrHdx * m3.yz * n, g_wrHdy * m3.yz * n);
+#else
+    const float lod1 = 0.0;
+#endif
+    const float lodM = WrLod(g_wrHdx * n, g_wrHdy * n);
+    // amendment 7: crevices also where the march does not run (far, grazing, rocks' parallax off = strength 0)
+    if (wrt0.x >= 0.5)
+    {
+        g_wrCavity = WrCavity(g_wrH, lod0, lod1, lodM);
+    }
+#ifdef WR_DEBUG
+    if (wrf0.x >= 0.5 && wrt0.x >= 0.5)
+    {
+        u_wrDbg.InterlockedAdd(36, fade.x <= 0.0 ? 1 : 0);
+        u_wrDbg.InterlockedAdd(40, ray.z <= 0.02 ? 1 : 0);
+    }
+#endif
+    [branch]
+    if (wrf0.x < 0.5 || wrt0.x < 0.5 || fade.x <= 0.0 || ray.z <= 0.02)
+    {
+        return uv;
+    }
+    // the finest heights in play set the fade by mip and the deepest carve: the main map's texels when it counts
+    const bool useMain = wrt1.w > 0.0;
+    // wrt0.z: the rocks' own strength (the walls' wrf0.y is theirs alone)
+    float k = wrt0.z * fade.x * saturate((wrf2.w - (useMain ? lodM : lod0)) * 0.5);
+    float scale = k * saturate(ray.z * 4.0);
+    float deepest = wrf2.z * k / (n * (useMain ? 1.0 : max(m2.y, 1e-3)));   // grid texels, in zw units
+    deepest = min(deepest, wrf3.x * k / max(g_wrMetresPerU, 1e-6));            // and at most wrf3.x metres
+    if (deepest <= 1e-9)
+    {
+        return uv;
+    }
+    int steps = (int)clamp(wrf0.z * (1.0 - 0.5 * ray.z), 4.0, 64.0);
+    float stepDepth = deepest / steps;
+    float prevRay = 0.0, prevSurf = WrDepthLayered(g_wrH, lod0, lod1, lodM, scale, deepest);
+    float hit = deepest;
+    [loop]
+    for (int s = 1; s <= steps; ++s)
+    {
+        float rayDepth = s * stepDepth;
+        float surf = WrDepthLayered(g_wrH + ray.xy * rayDepth, lod0, lod1, lodM, scale, deepest);
+        if (rayDepth >= surf)
+        {
+            float a = prevSurf - prevRay, b = rayDepth - surf;
+            hit = prevRay + stepDepth * saturate(a / max(a + b, 1e-12));
+            break;
+        }
+        prevRay = rayDepth;
+        prevSurf = surf;
+    }
+    // zw -> screen -> xy and sub: the shift as screen steps of the zw set, then those steps in the other sets
+    float2 dH = ray.xy * hit;
+    g_wrCavity = WrCavity(g_wrH + dH, lod0, lod1, lodM);   // where the ray landed
+    float det = g_wrHdx.x * g_wrHdy.y - g_wrHdy.x * g_wrHdx.y;
+    if (abs(det) < 1e-24)
+    {
+        return uv;
+    }
+    float sx = (dH.x * g_wrHdy.y - g_wrHdy.x * dH.y) / det;
+    float sy = (g_wrHdx.x * dH.y - dH.x * g_wrHdx.y) / det;
+#ifdef WR_DEBUG
+    u_wrDbg.InterlockedAdd(44, 1);
+    u_wrDbg.InterlockedAdd(48, (uint)round(hit * n * m2.y * 1000.0));                   // grid texels of map 0
+    u_wrDbg.InterlockedAdd(52, (uint)round(length(dH * m2.yz * n) * 1000.0));           // grid texels of map 0
+    u_wrDbg.InterlockedAdd(56, (uint)round(lod0 * 1000.0));
+    u_wrDbg.InterlockedAdd(60, (uint)round(min(length(float2(sx, sy)), 1000.0) * 1000.0));   // pixels
+#endif
+    g_wrDzw = dH;
+    g_wrDsub = g_wrSdx * sx + g_wrSdy * sy;
+    return uv + g_wrXYdx * sx + g_wrXYdy * sy;
+}
+#endif

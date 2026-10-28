@@ -8,6 +8,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include <d3d12.h>
 #include <dxgi1_6.h>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -315,6 +316,184 @@ int main(int argc, char** argv)
         barrier(nrmB, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         printf("relief lift run on %s (longest lift %.3f m)\n", posName ? posName : "ig_pos.bin", liftLen);
     }
+    // ADR-0056 S1 check (2026-10-22): MGSVCS_IG_S1 = trace the cached far sun map with the game's shader (rt_s1_cs.cso, the root
+    // signature of mgsvcs_rt_s1.h) for both levels in full, as a new generation would, with the light of the positions' extra row
+    // (row H, as rt_prep_cs writes it), the camera at E (MGSVCS_IG_EOFF, else the eye: 0), leaf share MGSVCS_IG_SUNLEAF (0.5),
+    // bone-weighted casters with MGSVCS_IG_SUNSKIN; writes <folder>/s1_<tag>.bin (2 levels x 2048^2 uint codes) and s1_<tag>.txt
+    // (each level's axes, reference, window), prints the GPU time per 1/16 job, and exits (tools/s1_check.py reads them)
+    if (getenv("MGSVCS_IG_S1"))
+    {
+        const UINT N = 2048u;
+        const float cells[2] = { 0.5f, 2.0f };
+        const float top = 3000.0f;
+        float E[3] = { 0.0f, 0.0f, 0.0f };
+        if (getenv("MGSVCS_IG_EOFF"))
+        {
+            sscanf(getenv("MGSVCS_IG_EOFF"), "%f %f %f", &E[0], &E[1], &E[2]);
+        }
+        const float* er = (const float*)posData.data() + (size_t)H * pitch * 4;   // extra row, element 0: toward the sun
+        float L[3] = { er[0], er[1], er[2] };
+        const float ll = sqrtf(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
+        if (!(er[3] > 0.5f) || !(ll > 0.5f))
+        {
+            printf("no sun direction in the positions' extra row\n");
+            return 1;
+        }
+        for (float& v : L)
+        {
+            v /= ll;
+        }
+        float leaf = getenv("MGSVCS_IG_SUNLEAF") ? (float)atof(getenv("MGSVCS_IG_SUNLEAF")) : 0.5f;
+        const UINT flags = (getenv("MGSVCS_IG_SUNSKIN") ? 1u : 0u) | 2u;
+        D3D12_ROOT_PARAMETER sp[5] = {};
+        for (int i = 0; i < 3; ++i)
+        {
+            sp[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+            sp[i].Descriptor.ShaderRegister = i;
+        }
+        sp[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+        sp[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        sp[4].Constants.Num32BitValues = 26;
+        D3D12_ROOT_SIGNATURE_DESC ssd = {};
+        ssd.NumParameters = 5;
+        ssd.pParameters = sp;
+        ID3DBlob* sb = nullptr;
+        ID3DBlob* se = nullptr;
+        CHECK(D3D12SerializeRootSignature(&ssd, D3D_ROOT_SIGNATURE_VERSION_1, &sb, &se));
+        ID3D12RootSignature* srs;
+        CHECK(g_dev->CreateRootSignature(0, sb->GetBufferPointer(), sb->GetBufferSize(), IID_PPV_ARGS(&srs)));
+        std::vector<char> code = readFile(cso + "rt_s1_cs.cso");
+        D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
+        pd.pRootSignature = srs;
+        pd.CS.pShaderBytecode = code.data();
+        pd.CS.BytecodeLength = code.size();
+        ID3D12PipelineState* spso;
+        CHECK(g_dev->CreateComputePipelineState(&pd, IID_PPV_ARGS(&spso)));
+        const UINT64 mapBytes = (UINT64)N * N * 4u * 4u;   // 4 slots, as the game's
+        ID3D12Resource* s1 = makeBuffer(mapBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        ID3D12Resource* rb = makeBuffer(mapBytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+        submitWait();   // the inputs and the TLAS first
+        ID3D12QueryHeap* sq;
+        D3D12_QUERY_HEAP_DESC sqd = {};
+        sqd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+        sqd.Count = 64;
+        CHECK(g_dev->CreateQueryHeap(&sqd, IID_PPV_ARGS(&sq)));
+        ID3D12Resource* sqrb = makeBuffer(64 * 8, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+        // the game's basis (mgsvcs_rt_s1.h s1_basis) and window (s1_window)
+        float X[3] = { L[2], 0.0f, -L[0] };
+        {
+            float xl = sqrtf(X[0] * X[0] + X[2] * X[2]);
+            if (xl < 1e-4f)
+            {
+                X[0] = 1.0f;
+                X[2] = 0.0f;
+                xl = 1.0f;
+            }
+            X[0] /= xl;
+            X[2] /= xl;
+        }
+        float Y[3] = { L[1] * X[2] - L[2] * X[1], L[2] * X[0] - L[0] * X[2], L[0] * X[1] - L[1] * X[0] };
+        const float dref = floorf(E[0] * L[0] + E[1] * L[1] + E[2] * L[2]);
+        // MGSVCS_IG_S1CAM "x y z": the camera elsewhere (the window round it), the world where it is: a camera move
+        float C[3] = { E[0], E[1], E[2] };
+        if (getenv("MGSVCS_IG_S1CAM"))
+        {
+            float cm[3] = { 0.0f, 0.0f, 0.0f };
+            sscanf(getenv("MGSVCS_IG_S1CAM"), "%f %f %f", &cm[0], &cm[1], &cm[2]);
+            for (int i = 0; i < 3; ++i)
+            {
+                C[i] += cm[i];
+            }
+        }
+        int win[2][2];
+        g_cl->SetPipelineState(spso);
+        g_cl->SetComputeRootSignature(srs);
+        g_cl->SetComputeRootShaderResourceView(0, tlas->GetGPUVirtualAddress());
+        g_cl->SetComputeRootShaderResourceView(1, vb->GetGPUVirtualAddress());
+        g_cl->SetComputeRootShaderResourceView(2, tab->GetGPUVirtualAddress());
+        g_cl->SetComputeRootUnorderedAccessView(3, s1->GetGPUVirtualAddress());
+        UINT q = 0;
+        for (int k = 0; k < 2; ++k)
+        {
+            const float cell = cells[k];
+            const float u = (C[0] * X[0] + C[1] * X[1] + C[2] * X[2]) / cell;
+            const float v = (C[0] * Y[0] + C[1] * Y[1] + C[2] * Y[2]) / cell;
+            win[k][0] = (int)floorf(u / 16.0f) * 16 - (int)(N / 2u);
+            win[k][1] = (int)floorf(v / 16.0f) * 16 - (int)(N / 2u);
+            for (UINT job = 0; job < 16u; ++job)
+            {
+                UINT c[26] = {};
+                memcpy(&c[0], X, 12);
+                memcpy(&c[3], &cell, 4);
+                memcpy(&c[4], Y, 12);
+                memcpy(&c[7], &dref, 4);
+                memcpy(&c[8], L, 12);
+                memcpy(&c[11], &top, 4);
+                memcpy(&c[12], E, 12);
+                memcpy(&c[15], &leaf, 4);
+                memcpy(&c[16], &win[k][0], 4);
+                memcpy(&c[17], &win[k][1], 4);
+                c[18] = N;
+                c[19] = N / 16u;
+                c[20] = 16u;
+                c[21] = job;
+                c[22] = 0u;
+                c[23] = (UINT)(k * 2) * N * N;
+                c[24] = N;
+                c[25] = flags;
+                g_cl->EndQuery(sq, D3D12_QUERY_TYPE_TIMESTAMP, q++);
+                g_cl->SetComputeRoot32BitConstants(4, 26, c, 0);
+                g_cl->Dispatch(N / 8u, (N / 16u + 7u) / 8u, 1);
+                g_cl->EndQuery(sq, D3D12_QUERY_TYPE_TIMESTAMP, q++);
+            }
+        }
+        g_cl->ResolveQueryData(sq, D3D12_QUERY_TYPE_TIMESTAMP, 0, q, sqrb, 0);
+        barrier(s1, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        g_cl->CopyResource(rb, s1);
+        submitWait();
+        UINT64 f = 0;
+        CHECK(queue->GetTimestampFrequency(&f));
+        UINT64* ts = nullptr;
+        CHECK(sqrb->Map(0, nullptr, (void**)&ts));
+        double worst = 0.0, sum = 0.0;
+        for (UINT j = 0; j < q / 2u; ++j)
+        {
+            const double ms = (double)(ts[j * 2 + 1] - ts[j * 2]) * 1000.0 / (double)f;
+            worst = ms > worst ? ms : worst;
+            sum += ms;
+        }
+        sqrb->Unmap(0, nullptr);
+        const unsigned int* m = nullptr;
+        CHECK(rb->Map(0, nullptr, (void**)&m));
+        std::string outPath = folder + "/s1_" + tag + ".bin";
+        FILE* fo = fopen(outPath.c_str(), "wb");
+        UINT hits[2] = { 0u, 0u };
+        for (int k = 0; k < 2; ++k)
+        {
+            const unsigned int* lv = m + (size_t)(k * 2) * N * N;
+            fwrite(lv, 4, (size_t)N * N, fo);
+            for (size_t i = 0; i < (size_t)N * N; ++i)
+            {
+                hits[k] += (lv[i] & 0x3fffffffu) != 0u ? 1u : 0u;
+            }
+        }
+        fclose(fo);
+        rb->Unmap(0, nullptr);
+        std::string metaPath = folder + "/s1_" + tag + ".txt";
+        FILE* fm = fopen(metaPath.c_str(), "w");
+        fprintf(fm, "E %.6f %.6f %.6f\nL %.8f %.8f %.8f\nX %.8f %.8f %.8f\nY %.8f %.8f %.8f\ndref %.6f\ntop %.3f\nn %u\n", E[0], E[1],
+            E[2], L[0], L[1], L[2], X[0], X[1], X[2], Y[0], Y[1], Y[2], dref, top, N);
+        for (int k = 0; k < 2; ++k)
+        {
+            fprintf(fm, "level %d cell %.3f window %d %d\n", k, cells[k], win[k][0], win[k][1]);
+        }
+        fclose(fm);
+        printf("S1: 2 levels x %u^2, light (%.3f %.3f %.3f), texels with a caster %.1f %% / %.1f %%; job (1/16 level) mean %.3f ms, "
+            "worst %.3f ms -> %s\n", N, L[0], L[1], L[2], 100.0 * hits[0] / ((double)N * N), 100.0 * hits[1] / ((double)N * N),
+            sum / (q / 2u), worst, outPath.c_str());
+        return 0;
+    }
     // RT stage R2 check (2026-10-20): MGSVCS_IG_SUN = run the game's ray pass (rt_vis_cs.cso, its root signature in
     // mgsvcs_rt.h rt_init) once with that many sun rays and nothing else (no sky rays, lamps, reflections, water), cone
     // MGSVCS_IG_CONE (radians, default the game's 0.01) and leaf share MGSVCS_IG_LEAF (default 1 = solid); writes
@@ -328,11 +507,15 @@ int main(int argc, char** argv)
         ID3D12Resource* radB = srvBuf(std::vector<char>((size_t)pxB, 0));
         ID3D12Resource* lampsB = srvBuf(std::vector<char>(768 * 16, 0));
         ID3D12Resource* waterB = srvBuf(std::vector<char>((size_t)pxB, 0));
+        // MGSVCS_IG_TERR (2026-10-21): the terrain heightfield file in ref_in for t8 (tests/rt/rt_terrain_grid.py; the game's
+        // mgsvcs_rt_terrain.h layout, 128 x 521 float4), else zeros (no grid)
+        ID3D12Resource* terrB = srvBuf(getenv("MGSVCS_IG_TERR") ? readFile(in + getenv("MGSVCS_IG_TERR")) :
+            std::vector<char>((size_t)128 * 521 * 16, 0));
         ID3D12Resource* outV = uavBuf(pxB);
         ID3D12Resource* outL = uavBuf(pxB);
         ID3D12Resource* cacheV = uavBuf((UINT64)(1u << 20) * 16);
         ID3D12Resource* rbV = makeBuffer(pxB, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
-        D3D12_ROOT_PARAMETER vp[12] = {};
+        D3D12_ROOT_PARAMETER vp[13] = {};
         for (int i = 0; i < 7; ++i)
         {
             vp[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -347,8 +530,10 @@ int main(int argc, char** argv)
         vp[10].Descriptor.ShaderRegister = 2;
         vp[11].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
         vp[11].Descriptor.ShaderRegister = 7;
+        vp[12].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        vp[12].Descriptor.ShaderRegister = 8;
         D3D12_ROOT_SIGNATURE_DESC vsd = {};
-        vsd.NumParameters = 12;
+        vsd.NumParameters = 13;
         vsd.pParameters = vp;
         ID3DBlob* vb2 = nullptr;
         ID3DBlob* ve = nullptr;
@@ -371,10 +556,39 @@ int main(int argc, char** argv)
             sl = sl < 0.0f ? 0.0f : (sl > 1.0f ? 1.0f : sl);
             sunC |= 0x10000000u | ((UINT)(sl * 255.0f + 0.5f) << 20);
         }
+        // MGSVCS_IG_SUNSKIN (2026-10-21): the game's [lighting] rt_sun_far_skinned, bone-weighted triangles (flag 3 / 3.5) cast the
+        // sun rays (bit 29); with MGSVCS_IG_VB = the game's own triangles (snapshot RTGEOM) to check the in-game far shadows
+        if (getenv("MGSVCS_IG_SUNSKIN"))
+        {
+            sunC |= 0x20000000u;
+        }
+        // MGSVCS_IG_SUNFIXED (2026-10-21): [lighting] rt_sun_far_leaf_fixed, each leaf card's choice fixed by where it is (bit 30)
+        if (getenv("MGSVCS_IG_SUNFIXED"))
+        {
+            sunC |= 0x40000000u;
+        }
         const UINT seedS = getenv("MGSVCS_IG_SEED") ? (UINT)atoi(getenv("MGSVCS_IG_SEED")) : 1u;
-        UINT c[16] = { pitch, W, H, 0u, seedS, sunC, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
+        UINT c[16] = { pitch, W, H, 0u, seedS, sunC, 0u, 0u, 0u, 0u, 0u, 0u, 0u, getenv("MGSVCS_IG_LEAFFIXED") ? 2u : 0u, 0u, 0u };   // [13] bit 1: rt_leaf_fixed
         memcpy(&c[6], &cone, 4);
         memcpy(&c[12], &leafS, 4);   // E = 0 (positions are eye-relative), bounce 0, lamps 0, characters 0, R1 / water off
+        // MGSVCS_IG_EOFF "x y z" (2026-10-21): a non-zero E. The positions and triangles stay eye-relative, so only what is keyed by
+        // the world position moves (the steady sun samples, the fixed leaves): the same scene with every key shifted, as a
+        // camera move re-samples it
+        if (getenv("MGSVCS_IG_EOFF"))
+        {
+            float eo[3] = { 0.0f, 0.0f, 0.0f };
+            sscanf(getenv("MGSVCS_IG_EOFF"), "%f %f %f", &eo[0], &eo[1], &eo[2]);
+            memcpy(&c[8], eo, 12);
+        }
+        // MGSVCS_IG_REFL (2026-10-21): R1 on with every pixel a mirror (the radiance buffer is zero: roughness 0), so the share of
+        // reflection rays that come back with an answer can be counted (rtrefl_<tag>.bin: a per pixel, 1 = answered)
+        const int reflTest = getenv("MGSVCS_IG_REFL") != nullptr;
+        if (reflTest)
+        {
+            const float maxRough = 1.0f;
+            c[14] = 1u;
+            memcpy(&c[15], &maxRough, 4);
+        }
         submitWait();   // the inputs and the TLAS first, so the timing below is the sun rays alone
         ID3D12QueryHeap* sq;
         D3D12_QUERY_HEAP_DESC sqd = {};
@@ -397,12 +611,47 @@ int main(int argc, char** argv)
         g_cl->SetComputeRoot32BitConstants(9, 16, c, 0);
         g_cl->SetComputeRootUnorderedAccessView(10, cacheV->GetGPUVirtualAddress());
         g_cl->SetComputeRootShaderResourceView(11, waterB->GetGPUVirtualAddress());
+        g_cl->SetComputeRootShaderResourceView(12, terrB->GetGPUVirtualAddress());
         g_cl->Dispatch((W + 7) / 8, (H + 7) / 8, 1);
         g_cl->EndQuery(sq, D3D12_QUERY_TYPE_TIMESTAMP, 1);
         g_cl->ResolveQueryData(sq, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, sqrb, 0);
         barrier(outV, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
         g_cl->CopyResource(rbV, outV);
+        ID3D12Resource* rbL = reflTest ? makeBuffer(pxB, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST) : nullptr;
+        if (reflTest)
+        {
+            barrier(outL, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            g_cl->CopyResource(rbL, outL);
+        }
         submitWait();
+        if (reflTest)
+        {
+            const unsigned int* ol = nullptr;
+            CHECK(rbL->Map(0, nullptr, (void**)&ol));
+            std::vector<float> av((size_t)W * H * 2);
+            auto h2f = [](unsigned int hh) {
+                unsigned int s2 = (hh >> 15) & 1u, e2 = (hh >> 10) & 31u, m2 = hh & 1023u;
+                float v2 = e2 == 0 ? (m2 / 1024.0f) * (1.0f / 16384.0f) : ldexpf(1.0f + m2 / 1024.0f, (int)e2 - 15);
+                return s2 ? -v2 : v2;
+            };
+            UINT answered = 0;
+            for (UINT y = 0; y < H; ++y)
+                for (UINT x = 0; x < W; ++x)
+                {
+                    const size_t k = ((size_t)y * pitch + x) * 4;
+                    const float r = h2f(ol[k + 2] & 0xffffu), g = h2f(ol[k + 2] >> 16), b = h2f(ol[k + 3] & 0xffffu);
+                    const float a = h2f(ol[k + 3] >> 16);
+                    av[((size_t)y * W + x) * 2] = a;
+                    av[((size_t)y * W + x) * 2 + 1] = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                    answered += a > 0.5f ? 1u : 0u;
+                }
+            rbL->Unmap(0, nullptr);
+            std::string rp = folder + "/rtrefl_" + tag + ".bin";
+            FILE* fr = fopen(rp.c_str(), "wb");
+            fwrite(av.data(), 4, av.size(), fr);
+            fclose(fr);
+            printf("reflection rays: %u of %u pixels answered -> %s\n", answered, W * H, rp.c_str());
+        }
         UINT64 f = 0;
         CHECK(queue->GetTimestampFrequency(&f));
         UINT64* ts = nullptr;
@@ -510,6 +759,15 @@ int main(int argc, char** argv)
     memcpy(&lb, &leaf, 4);
     memcpy(&bob, &bounce, 4);
     memcpy(eb, eye, 12);
+    // MGSVCS_IG_EOFF (2026-10-21, tools/rt_stability.py): the origin moved by "x y z" as in the sun test, so every world-keyed
+    // choice (light memory cells, steady ray patterns) is re-sampled while the geometry stays
+    if (getenv("MGSVCS_IG_EOFF"))
+    {
+        float eo[3] = { 0.0f, 0.0f, 0.0f };
+        sscanf(getenv("MGSVCS_IG_EOFF"), "%f %f %f", &eo[0], &eo[1], &eo[2]);
+        const float e2[3] = { eye[0] + eo[0], eye[1] + eo[1], eye[2] + eo[2] };
+        memcpy(eb, e2, 12);
+    }
     ID3D12QueryHeap* qh;
     D3D12_QUERY_HEAP_DESC qhd = {};
     qhd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
@@ -521,7 +779,7 @@ int main(int argc, char** argv)
     double lastMs = 0.0;
     for (UINT frame = 1; frame <= frames + 1; ++frame)
     {
-        UINT c[24] = { pitch, W, H, frame, tile, probeRays, 1u, 2u, eb[0], eb[1], eb[2], lb, 0u, bob, 0u, 1u, 4u, nb, cellRays,
+        UINT c[24] = { pitch, W, H, frame, tile, probeRays, 1u, 2u, eb[0], eb[1], eb[2], lb, getenv("MGSVCS_IG_LEAFFIXED") ? 2u : 0u, bob, 0u, 1u, 4u, nb, cellRays,
             cellEvery, fb, 300u, 1u | (getenv("MGSVCS_IG_STEADY") ? 2u : 0u) | (getenv("MGSVCS_IG_STRICT") ? 4u : 0u) | (getenv("MGSVCS_IG_LAMPS") ? 8u : 0u), nBase };   // MGSVCS_IG_STEADY / _STRICT: bits 1 / 2
         g_cl->EndQuery(qh, D3D12_QUERY_TYPE_TIMESTAMP, 0);
         g_cl->SetComputeRootSignature(rs);

@@ -32,6 +32,17 @@ static float g_wrNear = 20.0f;        // fade_start (m): full depth up to
 static float g_wrFar = 50.0f;         // fade_end (m): gone at
 static float g_wrLodGone = 4.0f;      // lod_gone: gone at this height mip, full two mips finer
 static int g_wrGrid = 256;            // grid: heights per texture, n x n (64 .. 512, read at start)
+// amendment 5: the Afghan rocks and cliffs ([wall_relief] rock_*), off by default
+static volatile int g_wrRockVisual = 0;   // rock_visual: the parallax on Fox's layered rock / cliff shaders
+static float g_wrRockStrength = 1.0f;     // rock_strength: x the depth their normal maps describe
+static float g_wrRockMain = 1.0f;         // rock_main: weight of the main normal map's heights (0 = detail maps only)
+static float g_wrRockCap = 0.05f;         // rock_cap (m): the deepest carve (the main map's texels span tens of cm)
+// amendment 7: crevice shading on the same rocks (their albedo darker where the heights lie below their neighbourhood)
+static volatile int g_wrRockCavity = 0;   // rock_crevices: on / off (ARCHIVED 2026-10-28: developer tools only, off)
+static float g_wrCavStrength = 0.5f;      // rock_crevice_strength: how dark at most
+static float g_wrCavDepth = 0.03f;        // rock_crevice_depth (m): half dark this far below the neighbourhood
+static float g_wrCavBlur = 1.5f;          // rock_crevice_blur: the neighbourhood, in height mips
+#define WR_ROCK_SLOTS 128                 // pool slices for rock / cliff textures, after the wall list's
 
 struct WallReliefEntry
 {
@@ -45,26 +56,31 @@ static int g_wrCount = 0;
 static volatile LONG g_wrLoaded = 0;   // 0 not read, 1 read, -1 missing / failed
 
 // The Blinn families (PS hashes from analysis/frames/rdc_family_*.txt): normal map t1, detail normal t3 (subnorm).
-static const struct { uint64_t hash; int fam; const char* name; } kWallReliefPs[] = {
-    { 0x216ecb4da0982682ull, 0, "fox3ddf_blin" },
-    { 0x221ccccf39f95d84ull, 0, "fox3ddf_blin_clone" },
-    { 0xdcf053eddda7772bull, 0, "fox3ddf_blin_nc" },
-    { 0x3e68e4739c410e76ull, 1, "fox3ddf_blin_subnorm" },
-    { 0x47a3710029508468ull, 1, "fox3ddf_blin_subnorm_nu" },
-    { 0x25d6456f87b7799full, 1, "fox3ddf_blin_subnorm_nmu" },
-    { 0xf35dbee02ba20683ull, 2, "fox3ddf_blin_decal" },
+// Amendment 5: Fox's layered Afghan rock and cliff shaders (fam 3 / 4, march mode 1 / 2 of wall_relief_march.hlsli):
+// no list, their own switch; heights from their detail normal maps (t5, cliffs also t6) and main normal map (t1).
+static const struct { uint64_t hash; int fam; int mode; const char* name; } kWallReliefPs[] = {
+    { 0x216ecb4da0982682ull, 0, 0, "fox3ddf_blin" },
+    { 0x221ccccf39f95d84ull, 0, 0, "fox3ddf_blin_clone" },
+    { 0xdcf053eddda7772bull, 0, 0, "fox3ddf_blin_nc" },
+    { 0x3e68e4739c410e76ull, 1, 0, "fox3ddf_blin_subnorm" },
+    { 0x47a3710029508468ull, 1, 0, "fox3ddf_blin_subnorm_nu" },
+    { 0x25d6456f87b7799full, 1, 0, "fox3ddf_blin_subnorm_nmu" },
+    { 0xf35dbee02ba20683ull, 2, 0, "fox3ddf_blin_decal" },
+    { 0x9eb0160f77826c1aull, 3, 1, "fox3ddf_blin_lym_subnm_nu" },     // field rocks
+    { 0x709aad56cac3109aull, 4, 2, "fox3ddf_blin_ly_sbl_2snm_nu" },   // hill cliffs
 };
 #define WR_PS_KINDS (sizeof(kWallReliefPs) / sizeof(kWallReliefPs[0]))
 #define WR_PS_MAX 32
+#define WR_FAMS 5
 static ID3D11PixelShader* g_wrPs[WR_PS_MAX];   // every instance Fox creates of those shaders
 static int g_wrPsKind[WR_PS_MAX];               // index into kWallReliefPs
 static volatile LONG g_wrPsCount = 0;
-static volatile LONG g_wrFamDraws[3] = {};
+static volatile LONG g_wrFamDraws[WR_FAMS] = {};
 
 // W4: the compile line of each kind (tests/emu/blinn_ps_emu.cpp: the defines that rebuilt Fox's bytecode bit for bit
 // from its source); NULL = not verified (fox3ddf_blin_nc: its Mother Base draws render nothing in the emulator), never
 // patched.
-static const char* const kWrDefines[WR_PS_KINDS] = { "", "", NULL, "", "", "USE_NRMMASKUV", "USE_DECAL" };
+static const char* const kWrDefines[WR_PS_KINDS] = { "", "", NULL, "", "", "USE_NRMMASKUV", "USE_DECAL", "", "USE_SRGB_BLEND" };
 static void* volatile g_wrFoxCode[WR_PS_KINDS];   // Fox's bytecode of each kind (its first instance), for the source
 static SIZE_T g_wrFoxLen[WR_PS_KINDS];
 static ID3D11PixelShader* g_wrPatched[WR_PS_KINDS];
@@ -85,11 +101,31 @@ static float g_wrProj[4];                         // Fox's projectionParam.xy an
 static ULONGLONG g_wrProjAt = 0;
 static ID3D11Buffer* g_wrFrameRing[WR_FRAME_RING];
 static ID3D11Buffer* g_wrFrameCb = NULL;
-static float g_wrFrameVals[12];
+static float g_wrFrameVals[16];
 static int g_wrFrameNext = 0;
 static SRWLOCK g_wrFrameLock = SRWLOCK_INIT;
 static volatile LONG g_wrSwaps = 0;               // draws given the patched shader
 static volatile LONG g_wrNoProj = 0;              // listed draws skipped: Fox's projection not known there
+// amendment 5: rock / cliff textures -> pool slices (keyed by the texture object, under g_wrLock; a creation at the
+// address forgets it), and cWallReliefTex buffers per distinct set of constants
+#define WR_ROCK_TEX 512
+struct WallReliefRockTex
+{
+    void* key;             // NULL empty, WR_TOMB deleted
+    int slice;             // pool slice, -1 none yet
+    int state;             // 0 not built, 1 building, 2 built, -1 failed
+};
+static WallReliefRockTex g_wrRockTab[WR_ROCK_TEX];
+static volatile LONG g_wrRockNext = 0;            // slices handed out (the wall list's come first)
+static int g_wrRockFree[WR_ROCK_SLOTS];           // slices of textures since gone (under g_wrLock)
+static int g_wrRockFreeN = 0;
+static volatile LONG g_wrRockBuilt = 0;
+static volatile LONG g_wrRockSwaps = 0;
+#define WR_ROCK_CBS 64
+static float g_wrRockCbKey[WR_ROCK_CBS][8];
+static ID3D11Buffer* g_wrRockCb[WR_ROCK_CBS];
+static int g_wrRockCbCount = 0;
+static SRWLOCK g_wrRockCbLock = SRWLOCK_INIT;
 
 // Textures seen, keyed by the texture object: open addressing, linear probing, tombstones. State: >= 0 listed (list
 // index), WR_NOT unlisted, WR_PENDING a read-back in flight. No entry = unknown. A creation at an address resets it.
@@ -135,6 +171,18 @@ static ULONGLONG g_wrLogT = 0;
 static void wall_relief_ini_line(const char* line, const char* val)
 {
     const float f = (float)atof(val);
+    if (strstr(line, "rock_"))   // first: the wall keys below are parts of these
+    {
+        if (strstr(line, "rock_crevice_strength")) g_wrCavStrength = f;
+        else if (strstr(line, "rock_crevice_depth")) g_wrCavDepth = f;
+        else if (strstr(line, "rock_crevice_blur")) g_wrCavBlur = f;
+        else if (strstr(line, "rock_crevices")) g_wrRockCavity = atoi(val) != 0;
+        else if (strstr(line, "rock_visual")) g_wrRockVisual = atoi(val) != 0;
+        else if (strstr(line, "rock_strength")) g_wrRockStrength = f;
+        else if (strstr(line, "rock_main")) g_wrRockMain = f;
+        else if (strstr(line, "rock_cap")) g_wrRockCap = f;
+        return;
+    }
     if (strstr(line, "enable")) g_wrEnable = atoi(val) != 0;
     else if (strstr(line, "visual")) g_wrVisual = atoi(val) != 0;
     else if (strstr(line, "strength")) g_wrStrength = f;
@@ -213,6 +261,39 @@ static WallReliefSlot* wall_relief_slot(const void* key)
         WallReliefSlot& s = g_wrTab[(b + n) & (WR_SLOTS - 1)];
         if (s.key == key) return &s;
         if (s.key == NULL) return NULL;
+    }
+    return NULL;
+}
+
+// Under g_wrLock: the rock / cliff texture entry of key, or NULL.
+static WallReliefRockTex* wall_relief_rock(const void* key)
+{
+    unsigned b = wall_relief_bucket(key) & (WR_ROCK_TEX - 1);
+    for (unsigned n = 0; n < WR_ROCK_TEX; ++n)
+    {
+        WallReliefRockTex& t = g_wrRockTab[(b + n) & (WR_ROCK_TEX - 1)];
+        if (t.key == key) return &t;
+        if (t.key == NULL) return NULL;
+    }
+    return NULL;
+}
+
+// Under g_wrLock (exclusive): the rock / cliff entry for key, made if missing (NULL when the table is full).
+static WallReliefRockTex* wall_relief_rock_make(void* key)
+{
+    WallReliefRockTex* t = wall_relief_rock(key);
+    if (t != NULL) return t;
+    unsigned b = wall_relief_bucket(key) & (WR_ROCK_TEX - 1);
+    for (unsigned n = 0; n < WR_ROCK_TEX; ++n)
+    {
+        WallReliefRockTex& e = g_wrRockTab[(b + n) & (WR_ROCK_TEX - 1)];
+        if (e.key == NULL || e.key == WR_TOMB)
+        {
+            e.key = key;
+            e.slice = -1;
+            e.state = 0;
+            return &e;
+        }
     }
     return NULL;
 }
@@ -365,6 +446,15 @@ static void wall_relief_on_create(const D3D11_TEXTURE2D_DESC* d, const D3D11_SUB
     {
         s->key = WR_TOMB;   // the old texture at this address is gone
     }
+    WallReliefRockTex* rt = wall_relief_rock(tex);
+    if (rt != NULL)
+    {
+        if (rt->state != 1 && rt->slice >= 0 && g_wrRockFreeN < WR_ROCK_SLOTS)
+        {
+            g_wrRockFree[g_wrRockFreeN++] = rt->slice;   // its slice is free for another texture (one mid-build is
+        }                                                 // given back by the build)
+        rt->key = WR_TOMB;
+    }
     if (data)
     {
         const UINT w = (d->Width >> mip) ? (d->Width >> mip) : 1, h = (d->Height >> mip) ? (d->Height >> mip) : 1;
@@ -443,6 +533,7 @@ static int wall_relief_request(ID3D11DeviceContext* ctx, ID3D11Texture2D* tex, i
 
 // ------------------------------------------------------------------------------------------------------- W4: the march
 #ifndef WR_NO_MARCH
+static int menu_all_off_now(void);   // mgsvcs_menu.h
 // The patched copy of one kind of Fox's shader, compiled at its first use (any thread; the others skip the swap until
 // it is ready). NULL when not ready or failed.
 static ID3D11PixelShader* wall_relief_patched(ID3D11Device* dev, int kind)
@@ -475,11 +566,18 @@ static ID3D11PixelShader* wall_relief_patched(ID3D11Device* dev, int kind)
     }
     else
     {
-        D3D_SHADER_MACRO mac[2] = { { NULL, NULL }, { NULL, NULL } };
+        static const char* const kModes[3] = { "0", "1", "2" };
+        D3D_SHADER_MACRO mac[3] = { { NULL, NULL }, { NULL, NULL }, { NULL, NULL } };
+        int m = 0;
         if (kWrDefines[kind][0] != 0)
         {
-            mac[0].Name = kWrDefines[kind];
-            mac[0].Definition = "1";
+            mac[m].Name = kWrDefines[kind];
+            mac[m++].Definition = "1";
+        }
+        if (kWallReliefPs[kind].mode > 0)   // amendment 5: the layered march (rocks 1, cliffs 2)
+        {
+            mac[m].Name = "WR_MODE";
+            mac[m++].Definition = kModes[kWallReliefPs[kind].mode];
         }
         char name[64];
         _snprintf_s(name, sizeof(name), _TRUNCATE, "wall_relief_%016llx.hlsl", (unsigned long long)kWallReliefPs[kind].hash);
@@ -515,7 +613,8 @@ static ID3D11PixelShader* wall_relief_patched(ID3D11Device* dev, int kind)
     return ps;
 }
 
-// The heights pool (under the g_wrBuilding claim): the relief build's compute shaders and grid x grid x list slices.
+// The heights pool (under the g_wrBuilding claim): the relief build's compute shaders and grid x grid slices, one per
+// list entry and WR_ROCK_SLOTS after them for rock / cliff textures (amendment 5).
 static int wall_relief_pool(ID3D11Device* dev)
 {
     if (g_wrGpuState != 0)
@@ -525,48 +624,36 @@ static int wall_relief_pool(ID3D11Device* dev)
     g_wrGpuState = 1;
     UINT n = 64;
     while (n * 2 <= (UINT)g_wrGrid && n * 2 <= RELIEF_MAXN) n *= 2;
-    int ok = g_wrCount > 0;
+    int ok = 1;
     for (int i = 0; i < RELIEF_CS_COUNT && ok; ++i)
     {
         ID3DBlob* b = water_compile_entry("ground_relief_cs.hlsl", "cs_5_0", NULL, kReliefEntries[i]);
         ok = b != NULL && SUCCEEDED(dev->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), NULL, &g_wrGpu.cs[i]));
         if (b != NULL) b->Release();
     }
-    ok = ok && relief_create_pool(dev, g_wrGpu, n, (UINT)g_wrCount);
+    ok = ok && relief_create_pool(dev, g_wrGpu, n, (UINT)(g_wrCount + WR_ROCK_SLOTS));
     char msg[160];
-    _snprintf_s(msg, sizeof(msg), _TRUNCATE, "mgsvcs_core: wall relief: heights pool %s (%u x %u x %d)", ok ? "made" : "FAILED", n, n,
-        g_wrCount);
+    _snprintf_s(msg, sizeof(msg), _TRUNCATE, "mgsvcs_core: wall relief: heights pool %s (%u x %u x %d walls + %d rocks)",
+        ok ? "made" : "FAILED", n, n, g_wrCount, WR_ROCK_SLOTS);
     log_core(msg);
     g_wrGpuState = ok ? 2 : -1;
     return ok;
 }
 
-// At a listed wall's draw, on its context: the heights of list entry idx from the draw's normal map, the slice's mips
-// and the entry's constants. One build at a time, one per 50 ms; Fox's compute bindings put back.
-static void wall_relief_build(ID3D11DeviceContext* ctx, int idx, ID3D11ShaderResourceView* srv)
+// Under the g_wrBuilding claim, on the draw's context (no wall relief lock held: the pool's creation comes back through
+// our CreateTexture2D hook): the heights of the texture behind srv into pool slice `slice`, and that slice's mips. w, h:
+// the texture as sampled. 0 when it cannot.
+static int wall_relief_heights(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11ShaderResourceView* srv, UINT slice, UINT& w,
+    UINT& h)
 {
-    if (g_wrHState[idx] != 0 || InterlockedCompareExchange(&g_wrBuilding, 1, 0) != 0)
-    {
-        return;
-    }
-    const ULONGLONG now = GetTickCount64();
-    if (now - g_wrBuildAt < 50 || g_wrHState[idx] != 0)
-    {
-        InterlockedExchange(&g_wrBuilding, 0);
-        return;
-    }
-    g_wrBuildAt = now;
-    ID3D11Device* dev = NULL;
     ID3D11Resource* res = NULL;
-    ctx->GetDevice(&dev);
     srv->GetResource(&res);
     D3D11_SHADER_RESOURCE_VIEW_DESC vd = {};
     srv->GetDesc(&vd);
     D3D11_RESOURCE_DIMENSION dim = D3D11_RESOURCE_DIMENSION_UNKNOWN;
     if (res != NULL) res->GetType(&dim);
-    int ok = dev != NULL && dim == D3D11_RESOURCE_DIMENSION_TEXTURE2D && vd.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D &&
-        wall_relief_pool(dev);
-    UINT w = 0, h = 0;
+    int ok = dim == D3D11_RESOURCE_DIMENSION_TEXTURE2D && vd.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D && wall_relief_pool(dev) &&
+        slice < g_wrGpu.slots;
     if (ok)
     {
         D3D11_TEXTURE2D_DESC d = {};
@@ -577,12 +664,12 @@ static void wall_relief_build(ID3D11DeviceContext* ctx, int idx, ID3D11ShaderRes
         GroundSaved sv;
         ground_save(ctx, sv);
         const ReliefParams rp = { 2.0f, 0.25f, 2.0f, 0.5f };   // slope max, cutoff, top, soft: as W2 and the emulators
-        relief_build_texture(ctx, g_wrGpu, srv, w, h, wall_relief_bc(d.Format) == 1, (UINT)idx, rp);
+        relief_build_texture(ctx, g_wrGpu, srv, w, h, wall_relief_bc(d.Format) == 1, slice, rp);
         D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
         sd.Format = DXGI_FORMAT_R16_FLOAT;
         sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
         sd.Texture2DArray.MipLevels = (UINT)-1;
-        sd.Texture2DArray.FirstArraySlice = (UINT)idx;
+        sd.Texture2DArray.FirstArraySlice = slice;
         sd.Texture2DArray.ArraySize = 1;
         ID3D11ShaderResourceView* one = NULL;
         if (SUCCEEDED(dev->CreateShaderResourceView(g_wrGpu.tex, &sd, &one)) && one != NULL)
@@ -591,6 +678,52 @@ static void wall_relief_build(ID3D11DeviceContext* ctx, int idx, ID3D11ShaderRes
             one->Release();
         }
         ground_restore(ctx, sv);
+    }
+    if (res != NULL) res->Release();
+    return ok;
+}
+
+// One build at a time, one per 50 ms: 1 when this caller may build now (then wall_relief_build_done after).
+static int wall_relief_build_claim(void)
+{
+    if (InterlockedCompareExchange(&g_wrBuilding, 1, 0) != 0)
+    {
+        return 0;
+    }
+    const ULONGLONG now = GetTickCount64();
+    if (now - g_wrBuildAt < 50)
+    {
+        InterlockedExchange(&g_wrBuilding, 0);
+        return 0;
+    }
+    g_wrBuildAt = now;
+    return 1;
+}
+
+static void wall_relief_build_done(void)
+{
+    InterlockedExchange(&g_wrBuilding, 0);
+}
+
+// At a listed wall's draw, on its context: the heights of list entry idx from the draw's normal map, the slice's mips
+// and the entry's constants. One build at a time, one per 50 ms; Fox's compute bindings put back.
+static void wall_relief_build(ID3D11DeviceContext* ctx, int idx, ID3D11ShaderResourceView* srv)
+{
+    if (g_wrHState[idx] != 0 || !wall_relief_build_claim())
+    {
+        return;
+    }
+    if (g_wrHState[idx] != 0)
+    {
+        wall_relief_build_done();
+        return;
+    }
+    ID3D11Device* dev = NULL;
+    ctx->GetDevice(&dev);
+    UINT w = 0, h = 0;
+    int ok = dev != NULL && wall_relief_heights(ctx, dev, srv, (UINT)idx, w, h);
+    if (ok)
+    {
         const float c[8] = { 1.0f, (float)idx, g_wrList[idx].gain, (float)g_wrGpu.n, (float)h / (float)w, 0.0f, 0.0f, 0.0f };
         D3D11_BUFFER_DESC bd = {};
         bd.ByteWidth = sizeof(c);
@@ -608,9 +741,135 @@ static void wall_relief_build(ID3D11DeviceContext* ctx, int idx, ID3D11ShaderRes
     }
     if (ok) InterlockedIncrement(&g_wrBuilt);
     InterlockedExchange(&g_wrHState[idx], ok ? 2 : -1);
-    if (res != NULL) res->Release();
     if (dev != NULL) dev->Release();
-    InterlockedExchange(&g_wrBuilding, 0);
+    wall_relief_build_done();
+}
+
+// Amendment 5, at a rock / cliff draw on its context: the pool slice of one of its textures (t5, t6, t1), built here if
+// it is not yet (when the one-build-per-50-ms claim allows; g_wrLock is never held across the D3D calls). -1 until built.
+static int wall_relief_rock_slice(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* srv)
+{
+    ID3D11Resource* res = NULL;
+    srv->GetResource(&res);
+    if (res == NULL)
+    {
+        return -1;
+    }
+    int slice = -1, build = 0;
+    AcquireSRWLockShared(&g_wrLock);
+    const WallReliefRockTex* t = wall_relief_rock(res);
+    if (t != NULL && t->state == 2) slice = t->slice;
+    build = t == NULL || t->state == 0;
+    ReleaseSRWLockShared(&g_wrLock);
+    if (build && wall_relief_build_claim())
+    {
+        int mine = 0;
+        AcquireSRWLockExclusive(&g_wrLock);
+        WallReliefRockTex* e = wall_relief_rock_make(res);
+        if (e != NULL && e->state == 0)
+        {
+            if (e->slice < 0)
+            {
+                if (g_wrRockFreeN > 0) e->slice = g_wrRockFree[--g_wrRockFreeN];
+                else if (g_wrRockNext < WR_ROCK_SLOTS) e->slice = g_wrCount + (int)g_wrRockNext++;
+            }
+            if (e->slice >= 0)
+            {
+                e->state = 1;
+                mine = e->slice + 1;
+            }
+            else
+            {
+                e->state = -1;   // the rock slices are all taken
+            }
+        }
+        ReleaseSRWLockExclusive(&g_wrLock);
+        if (mine)
+        {
+            ID3D11Device* dev = NULL;
+            ctx->GetDevice(&dev);
+            UINT w = 0, h = 0;
+            const int ok = dev != NULL && wall_relief_heights(ctx, dev, srv, (UINT)(mine - 1), w, h);
+            if (dev != NULL) dev->Release();
+            AcquireSRWLockExclusive(&g_wrLock);
+            WallReliefRockTex* again = wall_relief_rock(res);
+            if (again != NULL && again->state == 1)
+            {
+                again->state = ok ? 2 : -1;
+            }
+            else if (g_wrRockFreeN < WR_ROCK_SLOTS)
+            {
+                g_wrRockFree[g_wrRockFreeN++] = mine - 1;   // its texture went away meanwhile
+            }
+            ReleaseSRWLockExclusive(&g_wrLock);
+            if (ok)
+            {
+                InterlockedIncrement(&g_wrRockBuilt);
+            }
+            if (g_wrLog)
+            {
+                char msg[160];
+                _snprintf_s(msg, sizeof(msg), _TRUNCATE, "mgsvcs_core: wall relief: rock heights %s (%ux%u as sampled, slice %d)",
+                    ok ? "built" : "FAILED", w, h, mine - 1);
+                log_core(msg);
+            }
+        }
+        wall_relief_build_done();
+    }
+    res->Release();
+    return slice;
+}
+
+// The cWallReliefTex buffer (b11) holding these 8 values: made once per distinct set, kept for the session.
+static ID3D11Buffer* wall_relief_rock_cb(ID3D11Device* dev, const float v[8])
+{
+    AcquireSRWLockShared(&g_wrRockCbLock);
+    for (int i = 0; i < g_wrRockCbCount; ++i)
+    {
+        if (memcmp(g_wrRockCbKey[i], v, sizeof(float) * 8) == 0)
+        {
+            ID3D11Buffer* cb = g_wrRockCb[i];
+            ReleaseSRWLockShared(&g_wrRockCbLock);
+            return cb;
+        }
+    }
+    const int full = g_wrRockCbCount >= WR_ROCK_CBS;
+    ReleaseSRWLockShared(&g_wrRockCbLock);
+    if (full)
+    {
+        return NULL;
+    }
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = sizeof(float) * 8;
+    bd.Usage = D3D11_USAGE_IMMUTABLE;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    D3D11_SUBRESOURCE_DATA init = { v, 0, 0 };
+    ID3D11Buffer* nb = NULL;
+    if (FAILED(dev->CreateBuffer(&bd, &init, &nb)) || nb == NULL)
+    {
+        return NULL;
+    }
+    AcquireSRWLockExclusive(&g_wrRockCbLock);
+    for (int i = 0; i < g_wrRockCbCount; ++i)   // made by another thread meanwhile
+    {
+        if (memcmp(g_wrRockCbKey[i], v, sizeof(float) * 8) == 0)
+        {
+            ID3D11Buffer* cb = g_wrRockCb[i];
+            ReleaseSRWLockExclusive(&g_wrRockCbLock);
+            nb->Release();
+            return cb;
+        }
+    }
+    ID3D11Buffer* cb = NULL;
+    if (g_wrRockCbCount < WR_ROCK_CBS)
+    {
+        memcpy(g_wrRockCbKey[g_wrRockCbCount], v, sizeof(float) * 8);
+        g_wrRockCb[g_wrRockCbCount++] = nb;
+        cb = nb;
+    }
+    ReleaseSRWLockExclusive(&g_wrRockCbLock);
+    if (cb == NULL) nb->Release();
+    return cb;
 }
 
 // The frame's constants (b12) for a draw on ctx: Fox's projection refreshed from the draw's VS scene constants (at most
@@ -650,8 +909,11 @@ static ID3D11Buffer* wall_relief_frame_cb(ID3D11DeviceContext* ctx)
     AcquireSRWLockExclusive(&g_wrFrameLock);
     if (g_wrProj[2] > 0.0f)
     {
-        const float v[12] = { 1.0f, g_wrStrength, (float)g_wrSteps, g_wrSideMax, g_wrProj[0], g_wrProj[1], 1.0f / g_wrProj[2],
-            1.0f / g_wrProj[3], g_wrNear, g_wrFar, g_wrDeepest, g_wrLodGone };
+        // wrf3 (amendments 5, 7), rocks / cliffs only: x the deepest carve (m); the crevice shading's strength (0 = off),
+        // half-dark depth (m) and neighbourhood (height mips)
+        const float v[16] = { 1.0f, g_wrStrength, (float)g_wrSteps, g_wrSideMax, g_wrProj[0], g_wrProj[1], 1.0f / g_wrProj[2],
+            1.0f / g_wrProj[3], g_wrNear, g_wrFar, g_wrDeepest, g_wrLodGone, g_wrRockCap, g_wrRockCavity ? g_wrCavStrength : 0.0f,
+            g_wrCavDepth, g_wrCavBlur };
         if (g_wrFrameCb == NULL || memcmp(v, g_wrFrameVals, sizeof(v)) != 0)
         {
             ID3D11Device* dev = NULL;
@@ -680,6 +942,8 @@ static ID3D11Buffer* wall_relief_frame_cb(ID3D11DeviceContext* ctx)
     return cb;
 }
 
+static int wall_relief_bind(ID3D11DeviceContext* ctx, int kind, ID3D11Buffer* tcb, WallReliefSaved& s);
+
 // Before Fox's draw of a wall whose normal map (srv, texture tex) is listed: its heights built if they are not yet, then
 // the patched shader and the relief's bindings in place of Fox's (saved in s, put back by wall_relief_after_draw).
 static void wall_relief_swap(ID3D11DeviceContext* ctx, int kind, ID3D11ShaderResourceView* srv, void* tex, WallReliefSaved& s)
@@ -697,19 +961,70 @@ static void wall_relief_swap(ID3D11DeviceContext* ctx, int kind, ID3D11ShaderRes
     {
         return;
     }
+    if (wall_relief_bind(ctx, kind, g_wrTexCb[idx], s))
+    {
+        InterlockedIncrement(&g_wrSwaps);
+    }
+}
+
+// Amendment 5, before Fox's draw of an Afghan rock / cliff: the heights of its detail maps (t5, cliffs t6) and main
+// normal map (t1) built if they are not yet, then the patched shader with their slices in b11.
+static void wall_relief_swap_rock(ID3D11DeviceContext* ctx, int kind, WallReliefSaved& s)
+{
+    if (g_origPSSet == NULL)
+    {
+        return;
+    }
+    const int mode = kWallReliefPs[kind].mode;
+    ID3D11ShaderResourceView* v[3] = { NULL, NULL, NULL };   // t5, t6, t1
+    ctx->PSGetShaderResources(5, 1, &v[0]);
+    if (mode == 2) ctx->PSGetShaderResources(6, 1, &v[1]);
+    if (g_wrRockMain > 0.0f) ctx->PSGetShaderResources(1, 1, &v[2]);
+    int sl[3] = { -1, -1, -1 };
+    for (int k = 0; k < 3; ++k)
+    {
+        if (v[k] != NULL) sl[k] = wall_relief_rock_slice(ctx, v[k]);
+    }
+    // every texture it has, built (a missing t6 or main map only leaves its part out)
+    const int ready = sl[0] >= 0 && (v[1] == NULL || sl[1] >= 0) && (v[2] == NULL || sl[2] >= 0);
+    for (int k = 0; k < 3; ++k)
+    {
+        if (v[k] != NULL) v[k]->Release();
+    }
+    if (!ready || g_wrGpuState != 2)
+    {
+        return;
+    }
+    // strength 0 = no march (crevice shading alone)
+    const float c[8] = { 1.0f, (float)sl[0], g_wrRockVisual ? g_wrRockStrength : 0.0f, (float)g_wrGpu.n, sl[1] >= 0 ? (float)sl[1] : 0.0f,
+        sl[1] >= 0 ? 1.0f : 0.0f, sl[2] >= 0 ? (float)sl[2] : 0.0f, sl[2] >= 0 ? g_wrRockMain : 0.0f };
+    ID3D11Device* dev = NULL;
+    ctx->GetDevice(&dev);
+    ID3D11Buffer* tcb = dev != NULL ? wall_relief_rock_cb(dev, c) : NULL;
+    if (dev != NULL) dev->Release();
+    if (tcb != NULL && wall_relief_bind(ctx, kind, tcb, s))
+    {
+        InterlockedIncrement(&g_wrRockSwaps);
+    }
+}
+
+// The patched shader of `kind` and the relief's bindings (b11 = tcb, b12 the frame's, t13 / s13 the heights) in place of
+// Fox's for this draw; Fox's saved in s for wall_relief_after_draw. 0 when the shader or Fox's projection is not ready.
+static int wall_relief_bind(ID3D11DeviceContext* ctx, int kind, ID3D11Buffer* tcb, WallReliefSaved& s)
+{
     ID3D11Device* dev = NULL;
     ctx->GetDevice(&dev);
     ID3D11PixelShader* ps = dev != NULL ? wall_relief_patched(dev, kind) : NULL;
     if (dev != NULL) dev->Release();
     if (ps == NULL)
     {
-        return;
+        return 0;
     }
     ID3D11Buffer* fcb = wall_relief_frame_cb(ctx);
     if (fcb == NULL)
     {
         InterlockedIncrement(&g_wrNoProj);
-        return;
+        return 0;
     }
     ctx->PSGetShader(&s.ps, NULL, NULL);   // Fox's model shaders use no class instances
     ID3D11DeviceContext1* c1 = NULL;
@@ -725,13 +1040,13 @@ static void wall_relief_swap(ID3D11DeviceContext* ctx, int kind, ID3D11ShaderRes
     ctx->PSGetShaderResources(13, 1, &s.srv);
     ctx->PSGetSamplers(13, 1, &s.smp);
     g_origPSSet(ctx, ps, NULL, 0);   // past the hook: t_lastPs stays Fox's for the rest of this draw's hooks
-    ID3D11Buffer* cbs[2] = { g_wrTexCb[idx], fcb };
+    ID3D11Buffer* cbs[2] = { tcb, fcb };
     ctx->PSSetConstantBuffers(11, 2, cbs);
     ctx->PSSetShaderResources(13, 1, &g_wrGpu.texS);
     ctx->PSSetSamplers(13, 1, &g_wrGpu.smp);
     fcb->Release();   // bound: the context holds it
     s.on = 1;
-    InterlockedIncrement(&g_wrSwaps);
+    return 1;
 }
 
 // After Fox's draw (WallReliefScope): Fox's shader and the bindings the relief took put back.
@@ -774,8 +1089,70 @@ static void wall_relief_after_draw(ID3D11DeviceContext*, WallReliefSaved& s)
 // From the draw hooks (WallReliefScope), before Fox's draw: at a Blinn-family draw, its normal maps (t1, and t3 for
 // subnorm) are looked up and, when unknown or due a second look, read back (W1b); with the relief on and t1 listed,
 // the patched shader takes the draw (W4).
+static void wall_relief_after_execute(ID3D11DeviceContext* ctx);
+
+// The log's summary every 30 s, from whichever thread gets there first (the draw hooks and the read-back step).
+static volatile LONG g_wrLogging = 0;
+static void wall_relief_summary(void)
+{
+    const ULONGLONG now = GetTickCount64();
+    if (!g_wrLog || now - g_wrLogT <= 30000 ||
+        !(g_wrFamDraws[0] | g_wrFamDraws[1] | g_wrFamDraws[2] | g_wrFamDraws[3] | g_wrFamDraws[4]) ||
+        InterlockedCompareExchange(&g_wrLogging, 1, 0) != 0)
+    {
+        return;
+    }
+    if (now - g_wrLogT > 30000)
+    {
+        g_wrLogT = now;
+        int waiting = 0;   // read-backs copied but not yet read (stuck when the read-back step never runs)
+        for (int i = 0; i < WR_RB; ++i) waiting += g_wrRb[i].state != 0;
+        char msg[560];
+        _snprintf_s(msg, sizeof(msg), _TRUNCATE, "mgsvcs_core: wall relief: draws blin %ld, subnorm %ld, decal %ld | normal maps "
+            "checked %ld, listed found %ld, read-backs waiting %d | compressed textures created with data %ld, without %ld | "
+            "relief %s: heights built %ld, draws with the march %ld, skipped for no projection %ld | rocks %s, crevices %s: draws "
+            "rocks %ld, cliffs %ld, heights built %ld, draws patched %ld", (long)g_wrFamDraws[0], (long)g_wrFamDraws[1],
+            (long)g_wrFamDraws[2], (long)g_wrChecked, (long)g_wrHits, waiting, (long)g_wrWithData, (long)g_wrWithoutData,
+            g_wrVisual ? "on" : "off", (long)g_wrBuilt, (long)g_wrSwaps, (long)g_wrNoProj, g_wrRockVisual ? "on" : "off",
+            g_wrRockCavity ? "on" : "off", (long)g_wrFamDraws[3], (long)g_wrFamDraws[4], (long)g_wrRockBuilt, (long)g_wrRockSwaps);
+        log_core(msg);
+    }
+    InterlockedExchange(&g_wrLogging, 0);
+}
+
+// The read-backs of the wall recognition and of the ground relief (fingerprints, sigmas) are mapped on the immediate
+// context after Fox's command lists (HookExecuteCommandList). Under the lighting add-on (ADR-0070 companion mode) that
+// point is never reached on the immediate context (2026-10-28: no wall recognised and the ground's lift statistics never
+// arrived since the switch), so they are also tried at Fox's own draws on the immediate context, once per 16 ms.
+static void wall_relief_immediate_tick(ID3D11DeviceContext* ctx)
+{
+    static ULONGLONG s_last = 0;   // the immediate context: one thread
+    const ULONGLONG now = GetTickCount64();
+    if (now - s_last < 16 || ctx->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE)
+    {
+        return;
+    }
+    s_last = now;
+    static int s_logged = 0;
+    if (!s_logged)
+    {
+        s_logged = 1;
+        log_core("mgsvcs_core: wall relief: read-backs also run at Fox's immediate-context draws (every 16 ms)");
+    }
+#ifndef WR_NO_MARCH
+    ground_after_execute(ctx);
+#endif
+    wall_relief_after_execute(ctx);
+}
+
 static void wall_relief_note_draw(ID3D11DeviceContext* ctx, WallReliefSaved& sv)
 {
+    if (ctx == NULL)
+    {
+        return;
+    }
+    wall_relief_immediate_tick(ctx);
+    wall_relief_summary();
     if (!g_wrEnable || t_lastPsCtx != ctx || t_lastPs == NULL || g_wrPsCount == 0)
     {
         return;
@@ -786,11 +1163,26 @@ static void wall_relief_note_draw(ID3D11DeviceContext* ctx, WallReliefSaved& sv)
     {
         if (g_wrPs[i] == t_lastPs) kind = g_wrPsKind[i];
     }
-    if (kind < 0 || !wall_relief_ready())
+    if (kind < 0)
     {
         return;
     }
     const int fam = kWallReliefPs[kind].fam;
+    if (kWallReliefPs[kind].mode > 0)   // amendment 5: an Afghan rock / cliff, no list and no recognition
+    {
+        InterlockedIncrement(&g_wrFamDraws[fam]);
+#ifndef WR_NO_MARCH
+        if ((g_wrRockVisual || g_wrRockCavity) && !menu_all_off_now())   // not live switches (companion mode keeps them)
+        {
+            wall_relief_swap_rock(ctx, kind, sv);
+        }
+#endif
+        return;
+    }
+    if (!wall_relief_ready())
+    {
+        return;
+    }
     InterlockedIncrement(&g_wrFamDraws[fam]);
     ID3D11ShaderResourceView* nrmSrv = NULL;   // t1, for W4
     void* nrmTex = NULL;
@@ -890,17 +1282,7 @@ static void wall_relief_after_execute(ID3D11DeviceContext* ctx)
         ReleaseSRWLockExclusive(&g_wrLock);
         InterlockedExchange(&r.state, 0);
     }
-    if (g_wrLog && now - g_wrLogT > 30000 && (g_wrFamDraws[0] | g_wrFamDraws[1] | g_wrFamDraws[2]))
-    {
-        g_wrLogT = now;
-        char msg[360];
-        _snprintf_s(msg, sizeof(msg), _TRUNCATE, "mgsvcs_core: wall relief: draws blin %ld, subnorm %ld, decal %ld | normal maps "
-            "checked %ld, listed found %ld | compressed textures created with data %ld, without %ld | relief %s: heights built %ld, "
-            "draws with the march %ld, skipped for no projection %ld", (long)g_wrFamDraws[0], (long)g_wrFamDraws[1],
-            (long)g_wrFamDraws[2], (long)g_wrChecked, (long)g_wrHits, (long)g_wrWithData, (long)g_wrWithoutData,
-            g_wrVisual ? "on" : "off", (long)g_wrBuilt, (long)g_wrSwaps, (long)g_wrNoProj);
-        log_core(msg);
-    }
+    wall_relief_summary();
 }
 
 #ifndef WR_NO_MARCH
@@ -925,5 +1307,40 @@ static void wall_relief_menu_section(void)
     ImGui::SliderFloat("Gone at (m)##wr", &g_wrFar, 2.0f, 150.0f, "%.0f");
     if (g_wrFar < g_wrNear + 1.0f) g_wrFar = g_wrNear + 1.0f;
     ImGui::Text("Heights built %ld | draws with the march %ld | no projection %ld", (long)g_wrBuilt, (long)g_wrSwaps, (long)g_wrNoProj);
+    ImGui::SeparatorText("Afghan rocks and cliffs (amendment 5, WIP)");
+    bool rock = g_wrRockVisual != 0;
+    if (ImGui::Checkbox("Parallax on rocks and cliffs##wrr", &rock))
+    {
+        g_wrRockVisual = rock ? 1 : 0;
+    }
+    menu_help("Fox's layered rock (field boulders) and cliff (hills) shaders in Afghanistan: the march over their tiling detail "
+        "normal maps and, weighted below, the main normal map's big shapes. Africa's rocks are not covered yet. Shares the "
+        "steps, grazing limit and distances above.");
+    ImGui::SliderFloat("Strength##wrr", &g_wrRockStrength, 0.0f, 3.0f, "%.2f");
+    ImGui::SliderFloat("Main map weight##wrr", &g_wrRockMain, 0.0f, 2.0f, "%.2f");
+    menu_help("0 = only the fine detail maps (grain, little visible change). 1 = the rock's slabs and cracks too.");
+    float capCm = g_wrRockCap * 100.0f;
+    if (ImGui::SliderFloat("Deepest carve (cm)##wrr", &capCm, 1.0f, 20.0f, "%.1f"))
+    {
+        g_wrRockCap = capCm * 0.01f;
+    }
+    menu_help("Deeper smears: a parallax march cannot show more than a few cm (offline: 3-8 cm clean, uncapped ~1 m smeared).");
+    bool cav = g_wrRockCavity != 0;
+    if (ImGui::Checkbox("Crevice shading on rocks and cliffs (archived 2026-10-28)##wrc", &cav))
+    {
+        g_wrRockCavity = cav ? 1 : 0;
+    }
+    menu_help("ARCHIVED (human: \"Crevice shading is not the answer, you can remove it\"); kept off, here only. Amendment 7: "
+        "the rocks' colour darker where the same heights lie below their neighbourhood (cracks, gullies, gaps between "
+        "slabs). Reads at any distance (out to twice 'Gone at'); works with the parallax off.");
+    ImGui::SliderFloat("Crevice strength##wrc", &g_wrCavStrength, 0.0f, 1.0f, "%.2f");
+    float cavCm = g_wrCavDepth * 100.0f;
+    if (ImGui::SliderFloat("Half dark at (cm below)##wrc", &cavCm, 0.5f, 10.0f, "%.1f"))
+    {
+        g_wrCavDepth = cavCm * 0.01f;
+    }
+    ImGui::SliderFloat("Neighbourhood (height mips)##wrc", &g_wrCavBlur, 0.5f, 3.0f, "%.1f");
+    menu_help("Wider = broad dips darken too (offline: 2.5 gave blotches on cliffs; 1-1.5 follows the cracks).");
+    ImGui::Text("Rock heights built %ld | rock / cliff draws patched %ld", (long)g_wrRockBuilt, (long)g_wrRockSwaps);
 }
 #endif   // WR_NO_MARCH

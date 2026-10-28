@@ -6,6 +6,8 @@
 //
 // The input struct must match the vertex shader's output signature register for register: the plugin builds it per Fox VS
 // from reflection and passes it as VSOUT_FIELDS ("float4 f0 : TEXCOORD0; ...") with VSOUT_POS = the SV_Position field.
+// VXGS_BRICK (ADR-0064 P4-1, probe GI on; mgsvcs_probes.h): levels 0-1 are sent once more to viewport 3 + axis, four times the
+// resolution, with VXLEVEL | 0x80: voxel_occ_ps.hlsl (VXPS_BRICK) sets the 6 cm sub-cell bits from those.
 #include "voxel_gi.hlsli"
 
 #ifndef VSOUT_FIELDS
@@ -49,7 +51,11 @@ float2 TargetSize(int axis)
     return axis == 0 ? float2(VG_DIMZ, VG_DIMY) : (axis == 1 ? float2(VG_DIMX, VG_DIMZ) : float2(VG_DIMX, VG_DIMY));
 }
 
+#ifdef VXGS_BRICK
+[maxvertexcount(24)]
+#else
 [maxvertexcount(18)]
+#endif
 void main(triangle VsOut tri[3], inout TriangleStream<GsOut> stream)
 {
     float3 p[3];
@@ -93,5 +99,24 @@ void main(triangle VsOut tri[3], inout TriangleStream<GsOut> stream)
             stream.Append(v);
         }
         stream.RestartStrip();
+#ifdef VXGS_BRICK
+        if (level < 2)
+        {
+            // the bricks: the same triangle on the 4x target, widened by ~0.75 sub-cell (so a sub-cell it touches is covered)
+            [unroll]
+            for (int j2 = 0; j2 < 3; ++j2)
+            {
+                GsOut v;
+                float2 d = q[j2].xy - c;
+                float len = length(d * ts * 4.0);
+                float2 xy = q[j2].xy + (len > 1e-5 ? d * (0.75 / len) : 0.0);
+                v.pos = float4(xy * 2.0 - 1.0, q[j2].z, 1.0);
+                v.level = (uint)level | 0x80u;
+                v.vp = 3u + (uint)axis;
+                stream.Append(v);
+            }
+            stream.RestartStrip();
+        }
+#endif
     }
 }

@@ -244,9 +244,9 @@ def copy_with_parents(src: Path, dest: Path, dry_run: bool) -> None:
 MENU_SAVED_KEYS = {
     # ADR-0044: the end-user menu's choices (src/plugin/mgsvcs_ui.h), saved as they are made
     *{("ui", k) for k in (
-        "sun_shadows", "contact_shadows", "ambient_occlusion", "bounce_light", "lamp_shadows", "surface_highlights",
+        "sun_shadows", "contact_shadows", "distant_shadows", "ambient_occlusion", "bounce_light", "lamp_shadows", "surface_highlights",
         "eye_adaptation", "shadow_softness", "occlusion_strength", "bounce_strength", "lamp_shadow_darkness",
-        "adaptation_strength", "night_darkness", "weather_light", "sky", "sunlight_colour", "fog_and_sunbeams", "clouds",
+        "adaptation_strength", "night_darkness", "night_stops", "weather_light", "sky", "sunlight_colour", "fog_and_sunbeams", "clouds",
         "sky_colour", "fog_strength", "clear_air_haze", "game_fog_kept", "cloud_amount", "cloud_brightness", "water",
         "tone_curve", "anti_aliasing", "colour_grade", "status_text",
         # ADR-0047 film print
@@ -257,9 +257,22 @@ MENU_SAVED_KEYS = {
         "hitmarker", "hitmarker_size", "hitmarker_opacity",
         # Ridgeback side project (GAMEPLAY page, BUDDY section)
         "buddy_dog",
+        # ADR-0069 am. 19: Phantom FX in the player menu (Light > Lamp Lighting, Atmosphere > Advanced > Physical fog haze)
+        "lamp_lighting", "atmosphere_haze", "cloud_light",
         # ADR-0048 / 0049 / 0052 hair: archived 2026-10-17 (out of the end-user menu, so no saved keys)
     )},
     ("core", "status_hud"),
+    # ADR-0070: companion mode and the idle switch (the baseline session), set for the human
+    ("core", "idle"),
+    ("phantom_fx", "companion"),
+    ("clouds", "weather_exposure"),   # ADR-0070 am. 8: SKY & WEATHER > Clouds Darken the Land
+    # ADR-0064 P4-1 (2026-10-25): probe GI's switch (Developer tools > NOW TESTING), saved by the menu
+    ("probe_gi", "enable"),
+    ("probe_gi", "light"),
+    ("probe_gi", "quality"),
+    ("probe_gi", "strength"),
+    ("ssgi2", "enable"),
+    ("vgi2", "enable"),
     # motorcycle side project: the bike menu saves to [bike] as it changes (src/plugin/mgsvcs_bike.h bike_check / bike_slider)
     *{("bike", k) for k in (
         "lean", "lean_gain", "lean_max", "lean_smooth", "lean_passengers", "legs", "rev_pose", "spin", "grip", "grip_side", "slip_time",
@@ -279,6 +292,38 @@ MENU_SAVED_KEYS = {
     ("sun_shadow", "blocker_taps"),
     ("sun_shadow", "filter_taps"),
     ("sun_shadow", "bias"),
+    # INI-only, set by the player (2026-10-23): the game's own shadow range (ADR-0056 N1) and the screen-space far shadows
+    # (ADR-0061 X1) survive redeploys
+    ("sun_shadow", "range_mult"),
+    ("rt_world", "rt4"),
+    ("rt_world", "rt4_sun_rays"),
+    ("rt_world", "rt4_sun_apply"),
+    ("rt_world", "rt4_gi"),
+    ("rt_world", "rt4_gi_strength"),
+    ("rt_world", "rt4_gi_rays"),
+    ("rt_world", "rt4_debug"),
+    ("rt_world", "rt4_sun_size"),
+    ("rt_world", "rt4_pfx_look"),
+    ("rt_world", "rt4_lights"),
+    ("rt_world", "rt4_smooth_sun"),
+    ("phantom_fx", "unlock_fps"),
+    ("phantom_fx", "draw_distance"),
+    ("phantom_fx", "upscale_mode"),
+    ("phantom_fx", "upscaler"),
+    ("phantom_fx", "dlss_preset"),
+    ("phantom_fx", "sharpness"),
+    ("phantom_fx", "custom_scale"),
+    ("phantom_fx", "mip_bias_offset"),
+    ("phantom_fx", "volumetric_fog"),
+    ("phantom_fx", "atmosphere_look"),
+    ("phantom_fx", "atmosphere_haze"),
+    ("autotest", "enable"),
+    ("autotest", "variants"),
+    ("autotest", "hotkey"),
+    ("autotest", "max_runs"),
+    ("autotest", "frames"),
+    ("autotest", "settle_ms"),
+    *{("sun_shadow", k) for k in ("screen_far", "screen_far_samples", "screen_far_start", "screen_far_ramp", "screen_far_strength")},
     ("shafts", "intensity"),
     ("voxel_gi", "rt_ao_strength"),
     ("voxel_gi", "rt_ao_radius"),
@@ -294,6 +339,7 @@ MENU_SAVED_KEYS = {
     ("exposure", "max_darken"),
     ("exposure", "night_strength"),
     ("exposure", "night_allow"),
+    ("exposure", "night_darkness"),
     ("voxel_gi", "rt_gi_ss_share"),
     ("voxel_gi", "multi_bounce"),
     ("voxel_gi", "rt_refl_strength"),
@@ -487,6 +533,10 @@ MENU_SAVED_KEYS = {
     ("ground", "relief_tech"),   # ADR-0054 amendment 2: its Technique (kept while Ground detail is off)
     ("wall_relief", "visual"),   # ADR-0062 W5: the WORLD menu's 3D Walls (WIP) switch
     ("wall_relief", "strength"),   # ... and its Intensity
+    ("wall_relief", "rock_visual"),   # ADR-0062 am. 5: the WORLD menu's 3D Rocks (WIP) switch
+    ("wall_relief", "rock_strength"),   # ... and its Intensity
+    ("terrain_blend", "visual"),   # ADR-0072: the WORLD menu's Terrain Blend (WIP) switch
+    ("terrain_blend", "band"),   # ... and its Height
 }
 
 

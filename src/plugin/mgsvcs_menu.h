@@ -293,6 +293,7 @@ static MenuFloatSetting g_menuFloats[] = {
     { "clouds", "ambient", &g_cloudsAmbient, 0.0f },
     { "clouds", "powder", &g_cloudsPowder, 0.0f },
     { "clouds", "brightness", &g_cloudsBright, 0.0f },
+    { "probe_gi", "strength", &g_pgStrength, 1.0f },   // ADR-0064
     { "clouds", "step", &g_cloudsStep, 0.0f },
     { "clouds", "fresh", &g_cloudsFresh, 0.0f },
     { "ground", "rim", &g_gRim, 0.0f },
@@ -351,6 +352,7 @@ static MenuFloatSetting g_menuFloats[] = {
     { "exposure", "max_darken", &g_expMinK, 0.15f },
     { "exposure", "night_strength", &g_expNight, 0.0f },
     { "exposure", "night_allow", &g_expNightAllow, 3.0f },
+    { "exposure", "night_darkness", &g_expNightDark, 3.0f },   // ADR-0063 am. 3 (also the menu's [ui] night_stops)
     { "voxel_gi", "rt_gi_ss_share", &g_vxSsShare, 0.6f },
     { "voxel_gi", "multi_bounce", &g_vxMultiBounce, 0.6f },
     { "voxel_gi", "rt_refl_strength", &g_vxReflStrength, 1.0f },
@@ -497,6 +499,11 @@ static MenuFloatSetting g_menuFloats[] = {
 };
 
 static MenuIntSetting g_menuInts[] = {
+    { "ssgi2", "enable", &g_ss2Enable, 0 },     // ADR-0066 S1 (NOW TESTING, off)
+    { "probe_gi", "enable", &g_pgEnable, 0 },   // ADR-0064 P4-1 (archived, off)
+    { "vgi2", "enable", &g_vg2Enable, 0 },      // ADR-0068 V2 (Light > Global Illumination: VOXEL 2, off)
+    { "probe_gi", "light", &g_pgLight, 0 },     // ADR-0064: the probes' light on screen (NOW TESTING, off)
+    { "probe_gi", "quality", &g_pgQuality, 1 },
     { "ground", "footprints", &g_groundOn, 0 },
     { "ground", "tessellation", &g_gTess, 0 },
     { "ground", "grass_bend", &g_gGrass, 0 },
@@ -718,9 +725,17 @@ static void menu_reset_button(const char* section)
 // (its 0 / 1 / 2 mode is saved and put back as is; the build is kept unless the ground goes idle, then ~17 frames to rebuild)
 static volatile int* const g_menuLiveSwitches[] = { &g_aoLive, &g_csLive, &g_giLive, &g_waterLive, &g_toneLive,
     &g_gradeLive, &g_smaaLive, &g_dlaaLive, &g_bloomLive, &g_sunLive, &g_shaftLive, &g_llsLive, &g_rcLive, &g_svLive, &g_vxLive, &g_vxAoLive, &g_vxGiLive, &g_vxLightLive, &g_vxReflLive,
-    &g_rtLive, &g_atmoOn, &g_atmoFogOn, &g_cloudsOn, &g_expEnable, &g_groundOn, &g_gRelief, &g_filmOn, &g_e3On,
-    &g_wrVisual };
+    &g_rtLive, &g_atmoOn, &g_atmoFogOn, &g_cloudsOn, &g_expEnable, &g_expFixed, &g_expHuman, &g_groundOn, &g_gRelief, &g_filmOn, &g_e3On,
+    &g_wrVisual,
+    &g_rt4Gi, &g_rt4SunApply, &g_rt4Debug, &g_rt4Lights };   // ADR-0069 (2026-10-26, human: "cant disable the effects to test")
 static int g_menuAllOff = 0;
+
+// ADR-0062 am. 5: the rock relief (mgsvcs_wall_relief.h, included before this file) follows the all-off state without
+// being one of the live switches above
+static int menu_all_off_now(void)
+{
+    return g_menuAllOff;
+}
 static int g_menuSavedLive[sizeof(g_menuLiveSwitches) / sizeof(g_menuLiveSwitches[0])];
 
 static void menu_set_all_off(int off)
@@ -742,6 +757,7 @@ static void menu_set_all_off(int off)
         }
     }
     g_menuAllOff = off;
+    companion_set_enhancements(off ? 0 : 1);   // ADR-0070: the lighting add-on goes off and on with ours
 }
 
 // RenderDoc capture cycle (ADR-0040 U2, mgsvcs_lightmodel.h): called by the feature thread every 50 ms.
@@ -898,12 +914,453 @@ static void menu_draw_ui(void)
     {
         wall_relief_menu_section();
     }
+    // ADR-0072 (2026-10-28): terrain blending, work in progress, off by default (mgsvcs_terrain_blend.h); end-user menu:
+    // WORLD > Terrain Blend (WIP)
+    if (ImGui::CollapsingHeader("TERRAIN BLEND (WIP, ADR-0072): rock and wall feet take the ground's material"))
+    {
+        tblend_menu_section();
+    }
 
     // Lighting v1, frozen 2026-10-21 (ADR-0044 amendment): every switch here as ticked is the frozen look (code defaults = INI).
     // The next step's switches under test go in a new NOW TESTING block above this one; everything else stays collapsed.
     if (ImGui::CollapsingHeader("NOW TESTING (after the Lighting v1 freeze): the recommended state ticked",
             ImGuiTreeNodeFlags_DefaultOpen))
     {
+        // ADR-0069 (2026-10-26): ray-traced lighting v4, Phantom FX's core (MIT) inside our pipeline
+        {
+            char st[260];
+            rt4_menu_status(st, sizeof(st));
+            ImGui::TextUnformatted("RAY-TRACED LIGHTING v4 (Phantom FX core, ADR-0069): ARCHIVED 2026-10-27 (ADR-0070: their own add-on in its place)");
+            if (g_companion)
+            {
+                ImGui::TextDisabled("  Companion mode: Phantom FX is installed, this built-in copy stays off.");
+            }
+            ImGui::TextDisabled("Status: %s", st);
+            // 2026-10-27: the box shows what the NEXT start uses (it showed this session's, so a click looked like nothing and
+            // the human clicked it 8 times: rt4 = 0 each time)
+            int& s_rt4Next = g_rt4Next;   // am. 19: shared with the player menu's Ray Tracing row
+            if (s_rt4Next < 0)
+            {
+                s_rt4Next = g_rt4On != 0;
+            }
+            bool on = s_rt4Next != 0;
+            if (s_rt4Next != (g_rt4On != 0))
+            {
+                ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "  Ray tracing core: %s from the next start (restart the game)",
+                    s_rt4Next ? "ON" : "OFF");
+            }
+            if (ImGui::Checkbox("Ray tracing core (from the NEXT start: to compare, untick PHANTOM FX LIGHTING or press End)##rt4", &on))
+            {
+                s_rt4Next = on ? 1 : 0;
+                ini_set_int("rt_world", "rt4", on ? 1 : 0);   // the hooks go in at start-up: the switch takes a restart
+                // 2026-10-26: found 0 three times without the human meaning to (keyboard / pad navigation toggles the
+                // focused row): every write is logged
+                log_core(on ? "mgsvcs_core: menu: ray tracing core ticked (rt4 = 1 from the next start)"
+                            : "mgsvcs_core: menu: ray tracing core UNticked (rt4 = 0 from the next start)");
+            }
+            menu_help("The ray tracing of Phantom FX (Nexus 2672, MIT) in our mod: every model the game has loaded, on screen or "
+                "not, its vegetation, characters and terrain, traced on your RTX card. Needs a DXR GPU. Saved to the INI; the game "
+                "reads it at start-up, so restart after changing. Off: none of it runs.");
+            ImGui::BeginDisabled(!g_rt4On);
+            bool pfxLook = g_rt4PfxLook != 0;
+            if (ImGui::Checkbox("PHANTOM FX LIGHTING: their lighting, ours off##rt4pfx", &pfxLook))
+            {
+                g_rt4PfxLook = pfxLook ? 1 : 0;
+                ini_set_int("rt_world", "rt4_pfx_look", g_rt4PfxLook);
+            }
+            menu_help("ADR-0069 am. 14, for testing. One switch: the sun's shadow from the rays and the ray-traced GI, as in Phantom "
+                "FX, their ray-traced lamps, and our own lighting off (GI, GTAO, voxel world, contact / lamp / far shadows, light "
+                "shafts, sky shadowing, weather light and fog). The game's own light fills what is not copied from them yet: their "
+                "sun shader and fog. Your settings come back when it is off. Live, no restart.");
+            bool smooth = (g_rt4SmoothNext < 0 ? g_rt4SmoothSun : g_rt4SmoothNext) != 0;   // am. 19: the next start's
+            if (ImGui::Checkbox("Smooth sun movement (restart the game after changing)##rt4smooth", &smooth))
+            {
+                g_rt4SmoothNext = smooth ? 1 : 0;
+                ini_set_int("rt_world", "rt4_smooth_sun", smooth ? 1 : 0);   // a patch made once at start-up
+            }
+            menu_help("ADR-0069 am. 15, Phantom FX's patch: the game moves its sun and moon in steps, so every shadow ticks forward "
+                "about once a second; with this they follow the sky every frame. Exe 1.0.15.4 only (checked first). Restart.");
+            ImGui::BeginDisabled(g_rt4PfxLook != 0);   // the switches below are set by it while it is on
+            bool lamps = g_rt4Lights != 0;
+            if (ImGui::Checkbox("Ray-traced lamps and flashlights##rt4lamps", &lamps))
+            {
+                g_rt4Lights = lamps ? 1 : 0;
+                ini_set_int("rt_world", "rt4_lights", g_rt4Lights);
+                rt4_configure();
+            }
+            menu_help("ADR-0069 am. 15 (L3), Phantom FX's ray-traced lights: the game's point and spot lights, flashlights among them, "
+                "shadowed by rays through the whole scene in place of their shadow maps (or of none), with specular. Up to the "
+                "rays' limit of lights a frame, the largest on screen first. Live.");
+            bool gi = g_rt4Gi != 0;
+            if (ImGui::Checkbox("Ray-traced GI: bounce light from the rays (our GI and AO step aside)##rt4gi", &gi))
+            {
+                g_rt4Gi = gi ? 1 : 0;
+                ini_set_int("rt_world", "rt4_gi", g_rt4Gi);
+                rt4_configure();
+            }
+            menu_help("NOW TESTING (ADR-0069 L4). The light that bounces off surfaces, traced with rays (NVIDIA NRD denoiser) in "
+                "place of the game's baked probe light and its occlusion, as in Phantom FX. While it is on our own GI (Light > "
+                "Global Illumination), GTAO and the voxel world are switched off so the light is not counted twice; they come back "
+                "as you had them when it is off. Live, no restart.");
+            if (g_rt4Gi)
+            {
+                if (ImGui::SliderFloat("GI strength##rt4gis", &g_rt4GiStrength, 0.0f, 2.0f, "%.2f"))
+                {
+                    ini_set_float("rt_world", "rt4_gi_strength", g_rt4GiStrength);
+                }
+                ImGui::TextUnformatted("GI rays per pixel:");
+                for (int r = 1; r <= 4; r *= 2)
+                {
+                    char label[24];
+                    _snprintf_s(label, sizeof(label), _TRUNCATE, "%d##rt4gr%d", r, r);
+                    ImGui::SameLine();
+                    if (ImGui::RadioButton(label, g_rt4GiRays == r))
+                    {
+                        g_rt4GiRays = r;
+                        ini_set_int("rt_world", "rt4_gi_rays", r);
+                    }
+                }
+                menu_help("Rays traced for each light pixel (a 2 x 2 of screen pixels). The light's GPU cost grows with it (measured "
+                    "2026-10-26 at 2560 x 1440 on the RTX 4060 Laptop: 18-20 ms at 2). Fewer rays = more noise for the denoiser.");
+            }
+            ImGui::TextUnformatted("Sun shadows:");
+            ImGui::SameLine();
+            int mode = g_rt4SunApply;
+            const bool m0 = ImGui::RadioButton("game##rt4s0", &mode, 0);
+            ImGui::SameLine();
+            const bool m1 = ImGui::RadioButton("ray-traced##rt4s1", &mode, 1);
+            ImGui::SameLine();
+            const bool m2 = ImGui::RadioButton("darker of both##rt4s2", &mode, 2);
+            if (m0 || m1 || m2)
+            {
+                g_rt4SunApply = mode;
+                ini_set_int("rt_world", "rt4_sun_apply", mode);
+                if (mode > 0 && !g_sunLive && sun_armed())
+                {
+                    g_sunLive = 1;   // the rays shade through our sun pass: Light > PCSS Soft Shadows = Soft
+                    ini_set_int("ui", "sun_shadows", 1);
+                }
+            }
+            if (g_rt4SunApply > 0 && !g_sunLive)
+            {
+                ImGui::TextDisabled("  (the ray-traced sun needs Light > PCSS Soft Shadows = Soft; it is Game now)");
+            }
+            menu_help("ADR-0069 L2b. ray-traced: the sun's shadow from the rays (every object on or off screen, leaves with their real "
+                "shapes, terrain to 16 km) in place of the game's shadow map and our far / terrain shadows. darker of both: keeps the "
+                "map's fine contact detail near you. game: today's shadows. Live.");
+            ImGui::EndDisabled();
+            bool dbg = g_rt4Debug != 0;
+            if (ImGui::Checkbox("Show what blocks the sun (debug tint)##rt4d", &dbg))
+            {
+                g_rt4Debug = dbg ? 1 : 0;
+                ini_set_int("rt_world", "rt4_debug", g_rt4Debug);
+                rt4_configure();
+            }
+            ImGui::EndDisabled();
+            ImGui::Separator();
+        }
+        // ADR-0069 am. 16: Phantom FX's game hooks beyond the lighting
+        {
+            ImGui::TextUnformatted("PHANTOM FX EXTRAS (ADR-0069 am. 16)");
+            if (!g_pfxHooked)
+            {
+                ImGui::TextDisabled("  not hooked this session: turn one on, then restart (live after that)");
+            }
+            bool fps = g_pfxFps != 0;
+            if (ImGui::Checkbox("Uncapped frame rate##pfxfps", &fps))
+            {
+                g_pfxFps = fps ? 1 : 0;
+                ini_set_int("phantom_fx", "unlock_fps", g_pfxFps);
+                if (g_pfxHooked)
+                {
+                    pfx_set_fps(g_pfxFps);
+                }
+            }
+            menu_help("Phantom FX's hook on the game's frame wait: the main loop runs as with the game's framerate_control "
+                "\"Variable\" instead of waiting for the next 60 fps tick, without editing its config file. Off gives the wait back.");
+            ImGui::TextUnformatted("Draw distance:");
+            const char* const dd[] = { "game##pfxdd0", "Extended##pfxdd1", "Far##pfxdd2" };
+            for (int i = 0; i < 3; ++i)
+            {
+                ImGui::SameLine();
+                if (ImGui::RadioButton(dd[i], g_pfxDrawDist == i))
+                {
+                    g_pfxDrawDist = i;
+                    ini_set_int("phantom_fx", "draw_distance", i);
+                    if (g_pfxHooked)
+                    {
+                        pfx_set_draw_distance(i);
+                    }
+                }
+            }
+            if (g_pfxHooked)
+            {
+                char why[200];
+                pfx_draw_distance_problem(why, sizeof(why));
+                if (why[0] != 0)
+                {
+                    ImGui::TextDisabled("  %s", why);
+                }
+            }
+            menu_help("Phantom FX's draw distance: Extended loads full detail in 7 x 7 blocks of 128 m (the game: 5 x 5) and both "
+                "coarser copies of the world 7 x 7, with more detail and longer draw lengths for models and plants; Far loads the "
+                "coarser copies 9 x 9. The detail applies at once; the loaded area when a location loads (Continue). More memory "
+                "and GPU time.");
+            // am. 16 step 2: their upscaler
+            ImGui::TextUnformatted("Upscaling (Phantom FX's DLSS / FSR, in place of the game's FXAA):");
+            const char* const um[] = { "off##pfxum0", "DLAA##pfxum1", "Quality##pfxum2", "Balanced##pfxum3", "Performance##pfxum4",
+                "Ultra Perf.##pfxum5", "Custom##pfxum6" };
+            bool upChanged = false;
+            for (int i = 0; i < 7; ++i)
+            {
+                if (i != 0 && i != 4)
+                {
+                    ImGui::SameLine();
+                }
+                if (ImGui::RadioButton(um[i], g_upMode == i))
+                {
+                    g_upMode = i;
+                    ini_set_int("phantom_fx", "upscale_mode", i);
+                    upChanged = true;
+                }
+            }
+            bool fsr = g_upFsr != 0;
+            if (ImGui::Checkbox("FSR in place of DLSS##pfxfsr", &fsr))
+            {
+                g_upFsr = fsr ? 1 : 0;
+                ini_set_int("phantom_fx", "upscaler", g_upFsr);
+                upChanged = true;
+            }
+            if (ImGui::SliderFloat("Sharpening##pfxsharp", &g_upSharpness, 0.0f, 1.0f, "%.2f"))
+            {
+                ini_set_float("phantom_fx", "sharpness", g_upSharpness);
+                upChanged = true;
+            }
+            if (g_upMode == 6 && ImGui::SliderFloat("Render scale (Custom)##pfxscale", &g_upScale, 0.33f, 1.0f, "%.2f"))
+            {
+                ini_set_float("phantom_fx", "custom_scale", g_upScale);
+                upChanged = true;
+            }
+            if (upChanged && g_upOn)
+            {
+                pfx_up_options();
+            }
+            if (!g_upOn)
+            {
+                ImGui::TextDisabled("  not started this session: pick a mode, then restart (live after that; our DLAA steps aside)");
+            }
+            else
+            {
+                char st[400];
+                pfx_up_status(st, sizeof(st));
+                ImGui::TextWrapped("  %s", st);
+            }
+            menu_help("Phantom FX's upscaler (MIT), copied unchanged: DLSS (NVIDIA RTX) or FSR (any GPU) after the game's depth of "
+                "field and before its grading, in place of its FXAA. DLAA keeps the full resolution; the other modes render smaller "
+                "and upscale, with the HUD kept at full size. Starting it takes a restart (our DLAA is off that session); the mode, "
+                "DLSS / FSR and sharpening then switch live.");
+            // am. 16 step 3: their volumetric fog, light shafts and physical sky
+            bool fog = g_pfxFog != 0;
+            if (ImGui::Checkbox("Volumetric fog + light shafts##pfxfog", &fog))
+            {
+                g_pfxFog = fog ? 1 : 0;
+                ini_set_int("phantom_fx", "volumetric_fog", g_pfxFog);
+                log_core(g_pfxFog ? "mgsvcs_core: menu: Phantom FX volumetric fog ticked" : "mgsvcs_core: menu: Phantom FX volumetric fog UNticked");
+                pfx_atmo_options();
+            }
+            ImGui::TextUnformatted("Fog look:");
+            ImGui::SameLine();
+            if (ImGui::RadioButton("the game's colours##pfxlook0", g_pfxFogLook == 0))
+            {
+                g_pfxFogLook = 0;
+                ini_set_int("phantom_fx", "atmosphere_look", 0);
+                pfx_atmo_options();
+            }
+            ImGui::SameLine();
+            if (ImGui::RadioButton("physical sky and air##pfxlook1", g_pfxFogLook == 1))
+            {
+                g_pfxFogLook = 1;
+                ini_set_int("phantom_fx", "atmosphere_look", 1);
+                pfx_atmo_options();
+            }
+            if (g_pfxFogLook == 1 && ImGui::SliderFloat("Haze (physical)##pfxhaze", &g_pfxFogHaze, 0.0f, 1.0f, "%.2f"))
+            {
+                ini_set_float("phantom_fx", "atmosphere_haze", g_pfxFogHaze);
+                pfx_atmo_options();
+            }
+            {
+                char why[200];
+                pfx_atmo_problem(why, sizeof(why));
+                if (why[0] != 0)
+                {
+                    ImGui::TextDisabled("  %s", why);
+                }
+                else if (g_pfxFogArmed && g_pfxFog)
+                {
+                    ImGui::TextDisabled("  running (our fog steps aside while it is on)");
+                }
+            }
+            menu_help("Phantom FX's volumetric fog (MIT), copied unchanged: the game's fog texture is made larger, then filled again "
+                "at the resolve with the sun's share shadowed by its shadow map, which gives light shafts. The physical look uses "
+                "Hillaire's sky and air (2020) for the fog and draws the sky from the same atmosphere in place of the game's sky; "
+                "Haze is how much of the game's haze it keeps on a clear day. The first tick takes a restart (the fog texture is "
+                "made larger as the game creates it); after that on / off, the look and the haze switch live.");
+            ImGui::Separator();
+        }
+        // ADR-0068 V2 (2026-10-26): voxel GI v2 is Light > Global Illumination: VOXEL 2 (off by default); its status and views
+        ImGui::TextDisabled("Voxel GI v2 (ADR-0068): Light > Global Illumination: VOXEL 2 (%s; %ld updates, %ld of %u cells)%s%s",
+            vg2_wanted() ? "on" : "off", (long)g_vg2Updates, (long)g_vg2Used, g_vg2Capacity,
+            g_vg2WhyNot[0] != 0 && g_vg2Enable ? " - waiting: " : "", g_vg2Enable ? g_vg2WhyNot : "");
+        if (vg2_wanted())
+        {
+            ImGui::RadioButton("normal##vg2v", &g_vg2View, 0);
+            ImGui::SameLine();
+            ImGui::RadioButton("its light alone##vg2v", &g_vg2View, 1);
+            ImGui::SameLine();
+            ImGui::RadioButton("its light on grey##vg2v", &g_vg2View, 2);
+        }
+        // ADR-0066 (2026-10-25): screen-space GI v2 moved to the Light menu (Global Illumination: SCREEN), off by default
+        ImGui::TextDisabled("Screen-space GI v2: now in Light > Global Illumination: SCREEN (%s, %ld frames)%s",
+            g_ss2Enable && g_giLive ? "on" : "off", (long)g_ss2Runs, g_ss2WhyNot[0] != 0 && g_ss2Enable ? " - waiting" : "");
+        // ADR-0064 probe GI: ARCHIVED 2026-10-25 (human: "Is nto working propelrly ... Lets instead just have a screenspace
+        // solution"): kept, off by default, folded away here (keep old work); amendments 10-15
+        if (ImGui::TreeNode("Probe GI (ADR-0064): ARCHIVED 2026-10-25, off##pgarch"))
+        {
+            bool pg = g_pgEnable != 0;
+            if (ImGui::Checkbox("Probe GI, step 1: 6 cm voxel bricks (ADR-0064 P4-1)##pg", &pg))
+            {
+                g_pgEnable = pg ? 1 : 0;
+            }
+            menu_help("ARCHIVED 2026-10-25 (ADR-0064 P4-1), OFF BY DEFAULT. The first step of the new indoor / outdoor light "
+                "(probe GI): nothing changes in the picture yet. On: the voxel world (the game's world as blocks, for our "
+                "light) also stores which 6 cm pieces of each 25 cm and 50 cm block near you are filled, so window bars and narrow "
+                "gaps stay open for the light later. Also (2026-10-25): buildings and props the game draws with its bone-capable mesh "
+                "shaders (all of Mother Base) join the lasting voxel world once they have kept their place and pose for 3 frames; "
+                "before, only what was on screen that frame. Needs the voxel world on. Costs some GPU time (see Performance: "
+                "whole frame on the GPU, on vs off). Off: exactly as before.");
+            if (g_pgEnable)
+            {
+                static int pgPrevGi = -1;
+                bool view = g_pgBrickView != 0;
+                if (ImGui::Checkbox("Show the bricks (debug view)##pg", &view))
+                {
+                    g_pgBrickView = view ? 1 : 0;
+                    if (view)
+                    {
+                        pgPrevGi = g_giLive;
+                        g_vxDebug = 1;
+                        g_giLive = 2;   // the debug view paints into the GI's bounce-only view
+                    }
+                    else
+                    {
+                        g_vxDebug = 0;
+                        if (pgPrevGi >= 0)
+                        {
+                            g_giLive = pgPrevGi;
+                        }
+                    }
+                }
+                ImGui::TextDisabled("Bricks: %s, %ld draws wrote bricks%s", g_pgBrickFailed ? "failed (see the log)" :
+                    (g_pgBrickBuf != NULL ? "on" : "starting"), (long)g_pgBrickDraws, g_vxLive ? "" : " (the voxel world is off)");
+                menu_help("The debug view, near you (the two finest block sizes): GREEN = the 6 cm piece under the surface is filled "
+                    "(right), CYAN = a neighbouring piece of the same block is (close), BLUE = the block is filled but has no "
+                    "pieces yet (filled before the bricks were on, a character, or ground drawn with tessellation: it counts as "
+                    "solid), RED = a hole. Farther away: grey. The view replaces the picture; untick to get it back. Walk round a "
+                    "window or a fence: its bars should show green with gaps between them.");
+                // ADR-0064 (2026-10-25): probe GI, the first visible version (mgsvcs_probe_light.h), OFF BY DEFAULT
+                bool pgl = g_pgLight != 0;
+                if (ImGui::Checkbox("Probe GI, step 2: the probes' light on screen (ADR-0064)##pgl", &pgl))
+                {
+                    g_pgLight = pgl ? 1 : 0;
+                }
+                menu_help("ARCHIVED 2026-10-25 (ADR-0064), OFF BY DEFAULT. Light points (probes) fixed in the world around you, "
+                    "1 m apart up close, 2 m and 4 m farther out (up to ~64 m away), shoot rays through the voxel world and its 6 cm "
+                    "pieces to measure the light coming from every direction: the sky through windows and doors, sunlit walls and "
+                    "floors bouncing their colour. Where they reach, their light REPLACES the game's flat ambient light (the sun and "
+                    "lamps stay the game's), and the screen-space AO and the older bounce are not added on top. Needs the voxel "
+                    "lighting (Voxel GI) on: the rays read its lit voxels. It settles over about 2 seconds when you arrive somewhere "
+                    "new. Off: exactly as before. First version: walls the camera never saw are not known yet.");
+                if (g_pgLight)
+                {
+                    static const char* const kPgQ[3] = { "Low (1024 probes a frame)", "Medium (2048)", "High (4096)" };
+                    int q = g_pgQuality < 0 ? 0 : (g_pgQuality > 2 ? 2 : g_pgQuality);
+                    if (ImGui::Combo("Probe updates per frame##pgl", &q, kPgQ, 3))
+                    {
+                        g_pgQuality = q;
+                    }
+                    menu_help("How many probes get new rays each frame (128 rays each). More = the light catches up faster after a "
+                        "change (about 1 s at High, 4 s at Low) and costs more GPU time (see Performance: Probe GI). The look when "
+                        "nothing changes is the same.");
+                    ImGui::SliderFloat("Probe light strength##pgl", &g_pgStrength, 0.25f, 2.0f, "%.2f");
+                    menu_help("1 = as measured. Only for comparing; tell me if you needed to move it, and where.");
+                    ImGui::Text("View:");
+                    ImGui::SameLine();
+                    ImGui::RadioButton("Normal##pgv", &g_pgView, 0);
+                    ImGui::SameLine();
+                    ImGui::RadioButton("Probe light alone##pgv", &g_pgView, 1);
+                    ImGui::SameLine();
+                    ImGui::RadioButton("... on grey##pgv", &g_pgView, 2);
+                    menu_help("Developer views (not saved): the probes' light alone, on the surfaces' own colours or on plain grey. "
+                        "Black = no probe reaches there (the game's ambient is used there).");
+                    const DWORD age = GetTickCount() - g_pgUpdateTick;
+                    if (g_pgLightFailed)
+                    {
+                        ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "Probe GI: failed to build (see the log).");
+                    }
+                    else if (g_pgWhyNot[0] != 0)
+                    {
+                        ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "Probe GI waiting: %s", g_pgWhyNot);
+                    }
+                    else
+                    {
+                        ImGui::TextDisabled("Probes: %ld updates, %ld frames drawn%s", (long)g_pgUpdates, (long)g_pgApplies,
+                            g_pgUpdateTick != 0 && age < 500 ? "" : " (not running)");
+                    }
+                }
+            }
+            ImGui::TreePop();
+        }
+        // ADR-0061 X1 (2026-10-23): screen-space far sun shadows, off by default (mgsvcs_ssfar.h)
+        bool ssf = g_ssfOn != 0;
+        if (ImGui::Checkbox("Far sun shadows from the screen (ADR-0061 X1)##ssf", &ssf))
+        {
+            g_ssfOn = ssf ? 1 : 0;
+        }
+        ImGui::SliderFloat("Far shadows start at (m)##ssf", &g_ssfStart, 20.0f, 200.0f, "%.0f");
+        ImGui::SliderFloat("Far shadow strength##ssf", &g_ssfStrength, 0.0f, 1.0f, "%.2f");
+        menu_help("NOW TESTING 2026-10-23 (ADR-0061 X1; human: \"build the screen-space far sun shadows ... so I can judge them "
+            "in game\"; OFF BY DEFAULT). Past the game's own shadow maps nothing but the terrain casts a sun shadow. On: the "
+            "contact shadows' screen-space march runs once more with a longer reach, and from 'start at' on (fading in over the "
+            "next 40 m) the darker of it and the sun pass's own shadow is used: buildings, rocks and trees on screen shade the "
+            "land behind them. Offline (path-traced truth, canyon at 100-200 m): 72 -> 82 % of the far shade right (its gate was "
+            "90 %), most of the missing far shadows appear, about 4 % new false ones. Only what is on screen can cast: a caster "
+            "leaving the picture takes its shadow with it, and the hidden parts of rocks do not count. About 0.7 ms on this "
+            "laptop; the first switch-on compiles it (~0.3 s). Needs Sun shadows: SOFT. Off: as before. Human 2026-10-23: \"The "
+            "far shadows work great!\"; since then also the end-user menu's Light > Screen-Space Shadows > Distant Shadows "
+            "(the same switch, saved there as [ui] distant_shadows).");
+        ImGui::TextDisabled("Screen-space far shadows: %s (%ld masks made)", g_ssfFailed ? "not available (see the log)" :
+            (!g_ssfOn ? "off" : (GetTickCount() - g_ssfTick < 1000 ? "running" : "waiting for our sun pass (Sun shadows: SOFT)")),
+            (long)g_ssfRuns);
+        ImGui::Separator();
+        ImGui::TextDisabled("The game's own sun shadow range: x %.2f (ADR-0056 N1, [sun_shadow] range_mult, read at start-up)",
+            (double)(g_spRangeMul > 0.0f ? g_spRangeMul : 1.0f));
+        // diagnostics build 2026-10-22 (tests/human/stability_bisection_card.md)
+        ImGui::Text("Game's sun shadow set-up: fade %.0f -> %.0f m, nearest cascade %.1f m, FOV %.1f deg (changed %ld times)",
+            (double)g_diagLast.fadeStart, (double)g_diagLast.fadeGone, (double)g_diagLast.casc0, (double)g_diagLast.fov,
+            (long)g_diagChanges);
+        if (!g_photoActive)
+        {
+            ImGui::TextDisabled("Flicker meter: open photo mode and keep the camera still");
+        }
+        else if (g_diagReadingTick == 0 || GetTickCount() - g_diagReadingTick > 2500)
+        {
+            ImGui::Text("Flicker meter: measuring (keep the camera still for a second)...");
+        }
+        else
+        {
+            ImGui::Text("Flicker meter: %.2f %% of the picture changes per frame (> 3 %%), %.2f %% strongly (> 10 %%)%s",
+                (double)g_diagPct3, (double)g_diagPct10, g_diagJitterMode ? "" : " [no DLAA jitter]");
+        }
         bool svt = g_svtTerrain != 0;
         if (ImGui::Checkbox("Terrain shadows at every distance (ADR-0056 T1)##svt", &svt))
         {
@@ -926,8 +1383,26 @@ static void menu_draw_ui(void)
             "starting (or see the log)" : "off") : (!g_svtTerrain ? "off" : (sunvis_terrain_live() ? "in the light" :
             kSvtState[svtSt >= 0 && svtSt < 5 ? (svtSt == 3 ? 0 : svtSt) : 0])), (long)g_svtBuilds, (long)g_svtBakes,
             (long)g_svtResets);
+        bool ssv = g_sunSourceView != 0;
+        if (ImGui::Checkbox("Test view: where each sun shadow comes from##ssv", &ssv))
+        {
+            g_sunSourceView = ssv ? 1 : 0;
+        }
+        menu_help("Developer test view, not saved (2026-10-22). Sun shade by source: RED = the far shadows (the cached world map, or the far rays where it does not reach), GREEN = the "
+            "game's own shadow map, BLUE = the terrain (T1), WHITE = the far rays were wanted there but had no answer (that "
+            "part shows lit, which is what flickers). Sunlit ground stays dark. Mixed colours = two sources blending (yellow: "
+            "the hand-over from the game's map to the rays). Take a screenshot (F12) where it flickers and tell me the colours.");
+        ImGui::SliderFloat("Haze in front of our clouds (0 = off)##hzc", &g_cloudHorizonHaze, 0.0f, 0.3f, "%.3f");
+        menu_help("NOW TESTING 2026-10-21 (dawn seam: at 06:54 the far ridge sat in the game's near-white haze in its frame, "
+            "under peach clouds in ours). Our clear sky there was as white as the game's; the clouds were not: a cloud deck 1-3 deg "
+            "up is 30-50 km away and was as crisp as overhead. On: the haze below the clouds' base, exp(-depth / sin(elevation)), "
+            "with the game's own sky in that direction as its light (its white dawn horizon, its grey overcast, its night sky): "
+            "low clouds fade into the game's horizon, high ones keep their colour. 0.08 ~ 40 km visibility; x the weather's haze "
+            "(cloudy x2, rain x3). Needs our clouds. 0 = as before.");
     }
 
+    // ADR-0060 (2026-10-23): its ray-traced part (RT STAGE: RTGI v2 / v3, relief lift, R2a, R1, the far rays' leaf share)
+    // is under ARCHIVED > Ray-traced lighting
     if (ImGui::CollapsingHeader("LIGHTING V1 (frozen 2026-10-21): every switch as ticked here is the frozen look",
             ImGuiTreeNodeFlags_DefaultOpen))
     {
@@ -974,111 +1449,6 @@ static void menu_draw_ui(void)
             "never lowered, so a bright noon deck stays as it was; a clear day is unchanged. Our clouds keep their shapes. Off: as "
             "before 2026-10-21.");
         ImGui::SliderFloat("Largest lift##cgl", &g_cloudGameLiftMax, 1.0f, 32.0f, "x%.1f");
-        ImGui::SliderFloat("Leaves stop this share of the far sun rays (R2a; 1 = solid)##cgl", &g_rtSunFarLeaf, 0.0f, 1.0f, "%.2f");
-        menu_help("NOW TESTING 2026-10-21 (freeze card: cloudy 17:49, trees 50-200 m away near black). Past ~50 m the sun is "
-            "traced (R2a) and leaf cards were solid, so a canopy shaded itself: on the pixels leaves decide, the path-traced truth "
-            "(cards at their real opacity) is 23-41 % sunlit (30 % on average, four snapshots), solid cards gave 2-4 %, 0.5 gives "
-            "29-34 % (30 %). Below 1 the rays are also steady (fixed per surface point, so a still view does not shimmer). "
-            "1 = solid, as before.");
-        ImGui::SeparatorText("RT STAGE: RTGI v2 (screen probes + light memory v2 + contact rays)");
-        bool v2 = g_rtgi2 != 0;
-        if (ImGui::Checkbox("RTGI v2: the ray-traced GI from screen probes##rtgi2", &v2))
-        {
-            g_rtgi2 = v2 ? 1 : 0;
-        }
-        menu_help("Replaces the RTGI v1 gather (8 rays per pixel, then a blur: blotches, grey bounce) with three parts: probes every "
-            "16 screen pixels, 256 rays each, sharing with their neighbours on the same surface (clean light, no blotches); a "
-            "light memory that keeps each surface's own colour and direct light and relights itself every few frames, so light "
-            "bouncing between walls carries their colour (the warm bounce of a wooden room, from our light, not the game's flat "
-            "ambient); short contact rays per pixel for corners and things standing on surfaces. Scored offline against a "
-            "path-traced truth on three snapshots: the shed 45 -> 96 % of the light within 25 %, the truth's colour; outdoors "
-            "unchanged. Needs Global illumination: RAY TRACED. Off = the RTGI v1 gather (ARCHIVED).");
-        bool v2n = g_rtgi2Near != 0;
-        ImGui::SliderFloat("Leaves stop this share of RTGI v2's rays##rtgi2", &g_rtgi2Leaf, 0.0f, 1.0f, "%.2f");
-        menu_help("NOW TESTING 2026-10-21. 1 = leaf and grass cards block every ray (solid canopies: dark under trees). The path-traced truth lets 20-60 % through by the cards' own opacity; 0.6 placed 90 % of the light right among trees at dusk (64 % at 1). Costs ~1-2 ms (cards need the slower ray kind).");
-        bool v2l = g_rtgi2Lamps != 0;
-        if (ImGui::Checkbox("Lamps light the surfaces the camera does not see (light memory)##rtgi2", &v2l))
-        {
-            g_rtgi2Lamps = v2l ? 1 : 0;
-        }
-        menu_help("NOW TESTING 2026-10-20 (night). The light memory knew the lamps' light only from the pixels on screen; a surface out of view (a crate's back, the inside of a fire barrel, a tent's underside) had the sun only, so at night lamps brought no bounce from there. On: the 4 lamps lighting such a surface most, a shadow ray each. Needs the lamp memory (it is filled with the ray-traced lamp shadows on).");
-        bool v2t = g_rtgi2Strict != 0;
-        if (ImGui::Checkbox("Strict hits: a ray takes a visible pixel's light only on the same surface##rtgi2", &v2t))
-        {
-            g_rtgi2Strict = v2t ? 1 : 0;
-        }
-        menu_help("NOW TESTING 2026-10-20 (night, fire and lamp snapshot). A ray landing on a surface the frame shows reads that pixel's light; the match allowed 5 cm + 2 % of the distance and any facing, so a hidden face next to a lit one (the outside of a fire barrel by its rim, the back of a crate) took the lit face's light: orange glows and smudges. On: 2 cm + 1 % and the same facing; otherwise the light memory answers. Off: the loose match (before 2026-10-20).");
-        bool v2s = g_rtgi2Steady != 0;
-        if (ImGui::Checkbox("Steady rays: the same ray pattern every frame (no flicker)##rtgi2", &v2s))
-        {
-            g_rtgi2Steady = v2s ? 1 : 0;
-        }
-        menu_help("NOW TESTING 2026-10-20 (light flickering, dark scenes). On: the probes, contact rays and leaf decisions use one fixed ray pattern, so a still view gets the same light every frame (any noise stays put instead of flickering), and the light memory averages its last ~12 relights instead of ~4 (a lamp switched on settles in about half a second). Off: new random rays every frame (before 2026-10-20). No history on screen either way.");
-        if (ImGui::Checkbox("Contact rays (corners, things on surfaces)##rtgi2", &v2n))
-        {
-            g_rtgi2Near = v2n ? 1 : 0;
-        }
-        ImGui::SliderInt("Probe rays (x 64)##rtgi2", &g_rtgi2ProbeRays, 1, 8);
-        ImGui::SliderInt("Contact rays per pixel##rtgi2", &g_rtgi2NearRays, 1, 8);
-        ImGui::SliderFloat("Contact radius (probe tiles)##rtgi2", &g_rtgi2NearRadius, 2.0f, 30.0f, "%.0f");
-        ImGui::SliderInt("Light memory: rays per cell##rtgi2", &g_rtgi2CellRays, 1, 16);
-        ImGui::SliderInt("Light memory: relight every N frames##rtgi2", &g_rtgi2CellEvery, 1, 8);
-        menu_help("Probe rays: 4 (256) scored clean; fewer shows blotches. Contact radius: 10 tiles is about 25 cm at 2 m, growing "
-            "with distance. Light memory: each used cell is relit every N frames with this many rays; a change of light (a lamp "
-            "switched on) reaches the bounce over a few relights.");
-        ImGui::TextWrapped("RTGI v2: %s", GetTickCount() - g_rtgi2Tick < 500 ? g_rtgi2Status :
-            (!g_rtgi2Ok && strcmp(g_rtgi2Status, "not started") != 0 ? g_rtgi2Status : (g_rtgi2 ? "waiting (needs Global illumination: RAY TRACED, and a ray result)" :
-            "off (the RTGI v1 gather)")));
-        {
-            bool lift = g_rtReliefLift != 0;
-            if (ImGui::Checkbox("Rays start above the game's flat ground under 3D ground relief##lift", &lift))
-            {
-                g_rtReliefLift = lift ? 1 : 0;
-            }
-            menu_help("NOW TESTING 2026-10-20. The rays trace the game's own ground, which stays flat; WORLD > Ground relief: 3D "
-                "GEOMETRY carves the ground you see up to a few cm below it, so rays from the dips started under the flat ground "
-                "and saw no sky (dark blotches in the shape of the dips). On: before the rays, each pixel within the relief's "
-                "reach that has the flat ground just over it starts its rays from just above it. Does nothing with the relief "
-                "off or on PARALLAX (v1 and v2 alike).");
-            ImGui::TextDisabled("Relief lift: %s", !g_rtLiftOk ? "not available (see the log)" : (g_gReliefLive == 1 ?
-                (g_rtReliefLift ? "running (3D relief live)" : "off") : "idle (no 3D relief live)"));
-        }
-
-        ImGui::SeparatorText("RT STAGE R2a: ray-traced sun shadows past the shadow maps");
-        {
-            bool far2 = g_rtSunFar != 0;
-            if (ImGui::Checkbox("Ray-traced sun shadows where the game has none (past ~100 m)##r2a", &far2))
-            {
-                g_rtSunFar = far2 ? 1 : 0;
-            }
-            ImGui::SliderFloat("Rays start at (m)##r2a", &g_rtSunFarStart, 20.0f, 150.0f, "%.0f");
-            menu_help("NOW TESTING 2026-10-20 (RT stage R2a). The game's sun shadows end ~100 m away (its 4 shadow maps cover 13-97 m; past them its distant pass has no shadow at all). On: past that, the sun is traced (4 rays per pixel against the frame's buildings, rocks, terrain and leaves), so far cliffs, ridges and buildings shade what lies behind them; where the game fades its shadows out, it fades to the rays' shadow instead of to sunlit, so near and far join without stacking. Offline (path-traced truth, canyon at 100-200 m): 72 -> 98 % of the far pixels right. Needs Global illumination: RAY TRACED and 'Cloud shadows past ~100 m' (our copy of the game's distant sun). Leaves: the far sun rays' leaf share at the top of NOW TESTING (no exact cut-outs yet); casters behind the camera are not seen yet.");
-            if (g_rtSunFar && !g_sunDistantCopy)
-            {
-                ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "Past the shadow maps it needs 'Cloud shadows past ~100 m' on.");
-            }
-            if (g_rtSun)
-            {
-                ImGui::TextDisabled("The archived all-distance ray sun shadows are on: they take over (darker of rays and maps).");
-            }
-        }
-
-        ImGui::SeparatorText("RT STAGE R1: ray-traced reflections");
-        bool rtRefl = g_rtRefl != 0;
-        if (ImGui::Checkbox("Ray-traced reflections (water, wet ground, glass, metal, vehicles)##r1", &rtRefl))
-        {
-            g_rtRefl = rtRefl ? 1 : 0;
-        }
-        menu_help("One ray per reflective pixel (half resolution) along the mirror direction, spread by the surface's roughness. "
-            "Where it lands on something the frame sees (or the light memory has seen in the last ~30 s), that thing's light "
-            "replaces the game's sky / cubemap reflection through the game's own material factor; a miss keeps the game's sky. "
-            "Rough surfaces average their neighbours' rays (no history, no smear). Needs Global illumination: RAY TRACED.");
-        ImGui::SliderFloat("Strength##r1", &g_rtReflStrength, 0.0f, 2.0f, "%.2f");
-        ImGui::SliderFloat("Roughest surface reflected##r1", &g_rtReflMaxRough, 0.05f, 1.0f, "%.2f");
-        ImGui::SliderFloat("Blur of rough reflections##r1", &g_rtReflBlur, 0.0f, 1.5f, "%.2f");
-        ImGui::Text("Reflections: %s", GetTickCount() - g_rtReflTick < 500 ? "running" :
-            (g_rtRefl ? "waiting (needs Global illumination: RAY TRACED, and a ray result)" : "off (the game's reflections)"));
-
         ImGui::SeparatorText("S7: one curve (the sky finished like the land)");
         menu_help("The 'one air' half of S7 (our haze on the sky, from the game's fog thickness and light) needs our volumetric "
             "fog, archived 2026-10-19: see ARCHIVED > Our volumetric fog. With the game's fog the sky has the game's own fog over it.");
@@ -1383,6 +1753,7 @@ static void menu_draw_ui(void)
                 "light reference. Stand still while it runs. Hotkey: [lighting] snapshot_hotkey (Home); automatic every N "
                 "minutes: [lighting] auto_snapshot_minutes.");
         }
+        ImGui::SeparatorText("Hardware ray tracing test (ARCHIVED 2026-10-23, ADR-0060: off by default; see ARCHIVED > Ray-traced lighting)");
         {
             bool rt = g_rtLive != 0;
             if (ImGui::Checkbox("Hardware ray tracing test (debug view)##rt", &rt))
@@ -1513,6 +1884,13 @@ static void menu_draw_ui(void)
             if (ImGui::Button("Reset ray tracing + atmosphere to safe defaults##rt"))
             {
                 lm_safe_defaults();
+                g_pgEnable = 0;   // ADR-0064 P4-1: the probe GI's voxel bricks off too
+                g_pgBrickView = 0;
+                g_pgLight = 0;    // ... and the probes' light
+                g_pgView = 0;
+                g_ss2Enable = 0;  // ADR-0066 screen-space GI v2 off
+                g_expHuman = 0;   // ADR-0063 H1 HUMAN eye adaptation off
+                g_vg2Enable = 0;  // ADR-0068 V2 voxel GI v2 off
             }
             menu_help("Turns every newer layer off (ray sun / lamp shadows, bounce, persistent world, denoiser, leaf share, "
                 "same-frame, weather shadows, physical sky / sunlight / fog / ambient) so the ray tracing looks like the version "
@@ -1534,7 +1912,7 @@ static void menu_draw_ui(void)
                 menu_help("Light from the rays: each point gets the share of the sky it really sees through the scene's "
                     "triangles, from the direction it sees it, plus the light of the surfaces its rays land on (bounce). With the "
                     "voxel band on, it fills pixels the rays have no result for; without it (ADR-0044 B1, the default) those pixels "
-                    "take their neighbours' result, or the game's ambient. Light > Global illumination: RAY TRACED sets this up.");
+                    "take their neighbours' result, or the game's ambient. ARCHIVED > Ray-traced lighting sets this up (it was Light > Global illumination: RAY TRACED).");
             }
             menu_help("ADR-0042 step 1b. Real hardware ray tracing (DXR) on the RTX, beside the game's own renderer: every frame "
                 "the scene's triangles go into a ray tracing structure and rays look for open sky from every pixel. Shown in "
@@ -1672,6 +2050,10 @@ static void menu_draw_ui(void)
             }
             menu_help("Strength: lower = lighter. Radius: how far around each point to look for "
                 "blockers; small = tight contact, large = broad shading. Both apply on release.");
+            // AO stand-in (2026-10-23): our GTAO lives in the game's own AO pass; when the game does not draw it, the GI pass's AO
+            ImGui::TextDisabled("%s", !g_aoLive ? "Off: the game's own SSAO (when it draws it)" : (g_aoStandIn ?
+                "The game draws no AO pass here: the GI pass's bitmask AO stands in ([gi] ao_strength)" :
+                "Running in the game's AO pass (with the GI pass's AO too when [gi] ao_source = 2)"));
         }
         else
         {
@@ -2763,6 +3145,12 @@ static void menu_draw_ui(void)
         {
             g_expEnable = expOn ? 1 : 0;
         }
+        bool expFixed = g_expFixed != 0;
+        if (ImGui::Checkbox("Fixed exposure (Eye adaptation OFF)##exp", &expFixed))
+        {
+            g_expFixed = expFixed ? 1 : 0;
+        }
+        ImGui::SliderFloat("Fixed exposure (EV)##exp", &g_expFixedEv, -4.0f, 8.0f, "%+.1f");
         ImGui::SliderFloat("Strength##exp", &g_expStrength, 0.0f, 1.0f, "%.2f");
         ImGui::SliderFloat("Adaptation time (s)##exp", &g_expSeconds, 1.0f, 600.0f, "%.0f");
         ImGui::SliderFloat("Darkest factor##exp", &g_expMinK, 0.02f, 1.0f, "%.2f");
@@ -2860,6 +3248,11 @@ static void menu_draw_ui(void)
             }
             ImGui::Separator();
             ImGui::Text("%-38s %6.2f ms", "Sum of the above", (double)total);
+            {
+                // ADR-0064 P4-1: everything the GPU did between two presents (ours and the game's): compare a layer on vs off
+                const int fresh = g_pgFrameLast != 0 && GetTickCount() - g_pgFrameLast < 1500;
+                ImGui::Text("%-38s %6.2f ms", "Whole frame on the GPU (all of it)", fresh ? (double)g_pgFrameMs : 0.0);
+            }
         }
     }
 
@@ -2886,6 +3279,253 @@ static void menu_draw_ui(void)
     }
 
     ImGui::SeparatorText("ARCHIVED (off by default, kept for reference)");
+    // ADR-0060 (2026-10-23): every hardware ray-traced feature archived (human: "I meant every ray tracing feature, let's
+    // archive it for now"): ADR-0042's RT stage (sky light + bounce, RTGI v2 / v3, R2a far sun shadows, R1 reflections), the
+    // ray parts of ADR-0056 (S1, the far-ray fixes) and ADR-0058. Off by default; the Light page's Global illumination no longer
+    // offers RAY TRACED. The switches below were moved here unchanged from NOW TESTING and LIGHTING V1.
+    if (ImGui::CollapsingHeader("Ray-traced lighting (archived 2026-10-23): GI, far sun shadows, reflections"))
+    {
+        bool rtArch = g_rtLive && g_rtLight;
+        if (ImGui::Checkbox("Ray-traced lighting on (what Global illumination: RAY TRACED was)##rtarch", &rtArch))
+        {
+            if (rtArch)
+            {
+                // the old RAY TRACED choice (mgsvcs_ui.h before 2026-10-23): sky light + bounce from the rays, persistent world
+                g_giLive = gi_armed() ? 1 : 0;
+                g_rtLive = 1;
+                g_rtLight = 1;
+                g_rtBounce = 1;
+                g_rtWorld = 1;
+                g_rtDenoise = 1;
+            }
+            else
+            {
+                g_rtLight = 0;
+                g_rtLive = 0;
+            }
+        }
+        menu_help("ARCHIVED 2026-10-23 (human, after the first RTGI v3 test: the ray-traced light \"not working correctly yet, "
+            "still lots of issues\"; then \"every ray tracing feature, let's archive it for now\"). Off at every start, and no "
+            "longer in the Light page. On: the D3D12 ray pass lights the shade again (sky light + bounce) and every switch below "
+            "works as it did on 2026-10-23; the Light page then shows Global illumination SCREEN-SPACE (its contact band stays "
+            "under the rays). The raw ray test and its views: Lighting model.");
+        ImGui::TextWrapped("Ray tracing: %s", g_rtStatus);
+        ImGui::SeparatorText("Far sun shadows from the rays (were in NOW TESTING)");
+        bool s1c = g_rtSunCache != 0;
+        if (ImGui::Checkbox("Far shadows from a cached world map (ADR-0056 S1)##s1c", &s1c))
+        {
+            g_rtSunCache = s1c ? 1 : 0;
+        }
+        menu_help("NOW TESTING 2026-10-22 (human: far shadows \"still flicker\", \"a ray tracing issue overall\"). The far sun "
+            "rays answered per screen pixel and re-traced every frame, so their samples slid over the land whenever the view "
+            "moved, zoomed or aimed. On: the far shadows of trees, props and buildings come from a map kept in the world "
+            "(seen from the sun: 0.5 m detail within ~500 m, 2 m within ~2 km), each spot traced once and refreshed in the "
+            "background: the same shadows from any view. Shadows appear at once and fade out only after two refreshes found "
+            "nothing. Rebuilt for a new sun direction in about a second (the time slider). Needs Global illumination RAY "
+            "TRACED. Off: the per-pixel far rays as before. OFF BY DEFAULT since 2026-10-22 (human: \"make it stable now\"): "
+            "re-traced from each frame's draws whenever the sun moved (every 10-15 s), it still popped; it comes back on top of "
+            "the persistent ray world (ADR-0056 W1).");
+        ImGui::TextDisabled("Cached far sun map: %s, %ld passes, %ld light directions, %ld window steps", !g_rtSunCacheOk ?
+            (g_rtSunCache ? "not running (GI RAY TRACED? see the log)" : "off") : (!g_rtSunCache ? "off" : (g_s1Live ?
+            "in use" : "building (or the light just moved)")), (long)g_s1Runs, (long)g_s1Gens, (long)g_s1Moves);
+        bool fsk = g_rtSunFarSkinned != 0;
+        if (ImGui::Checkbox("Far sun shadows from trees and props (bone-weighted meshes)##fsk", &fsk))
+        {
+            g_rtSunFarSkinned = fsk ? 1 : 0;
+        }
+        menu_help("NOW TESTING 2026-10-21 (human: \"it should have more distant shadows\"). The far sun rays (R2a, past ~50 m) "
+            "skipped every mesh with bone weights as if it were a moving character, to avoid shadows trailing behind people. "
+            "Fox draws its trees and many props that way (wind sway, shared vertex format): 69 % of the triangles the rays "
+            "saw, so in game no far tree ever cast a shadow (0 % of far pixels shaded; offline on the same frame 37 % / 19 % / "
+            "11 % at 50-100 / 100-200 / 200-400 m). On: those meshes cast far sun shadows, their two-sided cards (leaves) "
+            "letting the leaf share below through. Off: as before.");
+        bool flf = g_rtSunFarLeafFixed != 0;
+        if (ImGui::Checkbox("Far leaf shadows hold still (each leaf's choice fixed)##flf", &flf))
+        {
+            g_rtSunFarLeafFixed = flf ? 1 : 0;
+        }
+        menu_help("NOW TESTING 2026-10-21 (human: \"I aim down the sights, and the shadows flicker right away\"). Leaf cards let "
+            "a share of the far sun rays through. Which ones did was decided by each triangle's place in this frame's list and by "
+            "the ray, so whenever the game drew a different set (aiming, turning) or the sampled points moved, every leaf threw "
+            "new dice: offline, draw order alone changed 4-5 % of the pixels past 200 m by more than a quarter. On: each leaf "
+            "card blocks the sun or not by where it is in the world (the leaf share of them, 25 cm cells), the same every frame: "
+            "dappled, and still. Off: as before.");
+        bool lfx = g_rtLeafFixed != 0;
+        if (ImGui::Checkbox("Leaves hold still for the GI and sky rays too##lfx", &lfx))
+        {
+            g_rtLeafFixed = lfx ? 1 : 0;
+        }
+        menu_help("NOW TESTING 2026-10-22 (ADR-0056 G1; human: the global illumination flickers too while moving). The same rule "
+            "as the far leaf shadows above, for the rays of the global illumination, the sky light and the lamps: each leaf card "
+            "blocks them or not by where it is in the world, the same card for the sun and the sky, instead of dice keyed by its "
+            "place in this frame's list (which re-rolled every leaf in view whenever the game drew a different set while the "
+            "camera moved). Off: as before.");
+        bool fst = g_rtSunFarSteady != 0;
+        if (ImGui::Checkbox("Steady far shadows (kept over a few frames)##fst", &fst))
+        {
+            g_rtSunFarSteady = fst ? 1 : 0;
+        }
+        ImGui::SliderFloat("Share of each new frame##fst", &g_rtSunFarSteadyNew, 0.05f, 1.0f, "%.2f");
+        menu_help("NOW TESTING 2026-10-21 (human: far terrain shadows \"flicker\" as the camera moves or zooms). The far sun rays "
+            "start fresh every frame at half resolution; seen from afar one ray pixel covers metres of ground, so while the view "
+            "moves a shadow edge flips between shade and sun. On: each far point keeps its sun visibility from the frames before "
+            "(found where it was on screen then and checked to be the same surface point) and takes this share of each new "
+            "frame (0.25: about four frames). A point seen for the first time, or the sun moving more than half a degree, starts "
+            "afresh, so still land never smears; far shadows of moving things lag those few frames. 1 = per frame, as before.");
+        ImGui::TextDisabled("Steady far shadows: %s, %ld passes", !g_rtSunHistOk ? "not available (ray tracing off, or see the log)" :
+            "ready", (long)g_rtSunHistRuns);
+        bool tsh = g_rtTerrainShadows != 0;
+        if (ImGui::Checkbox("Far sun shadows from terrain off screen (ridges behind the camera)##terr", &tsh))
+        {
+            g_rtTerrainShadows = tsh ? 1 : 0;
+        }
+        bool trf = g_rtTerrainRefl != 0;
+        if (ImGui::Checkbox("Reflections see off screen (terrain behind the camera, unseen surfaces lit)##terr", &trf))
+        {
+            g_rtTerrainRefl = trf ? 1 : 0;
+        }
+        menu_help("NOW TESTING 2026-10-21 (human: \"far sun shadows, part 2 and reflections that see off-screen\"). The rays "
+            "saw only what this frame draws: a ridge behind the camera never shaded the valley ahead, and a reflection that "
+            "left the screen fell back to the game's sky. On: the game's own terrain is baked around the camera (8 km, 16 m) "
+            "for the rays; far sun rays (R2a, from 48 m) also test it, and reflection rays find it; surfaces no pixel shows "
+            "are lit by the sun and sky as RTGI v2 lights them. Needs Global illumination RAY TRACED and the water on.");
+        ImGui::TextDisabled("Terrain: %s", !g_rtTerrOk ? "not ready (ray tracing off, or see the log)" :
+            (g_rtTerrBaked ? "baked around the camera" : "waiting for the game's terrain (water on?)"));
+        ImGui::SeparatorText("Leaf share of the far sun rays (was in LIGHTING V1)");
+        ImGui::SliderFloat("Leaves stop this share of the far sun rays (R2a; 1 = solid)##cgl", &g_rtSunFarLeaf, 0.0f, 1.0f, "%.2f");
+        menu_help("NOW TESTING 2026-10-21 (freeze card: cloudy 17:49, trees 50-200 m away near black). Past ~50 m the sun is "
+            "traced (R2a) and leaf cards were solid, so a canopy shaded itself: on the pixels leaves decide, the path-traced truth "
+            "(cards at their real opacity) is 23-41 % sunlit (30 % on average, four snapshots), solid cards gave 2-4 %, 0.5 gives "
+            "29-34 % (30 %). Below 1 the rays are also steady (fixed per surface point, so a still view does not shimmer). "
+            "1 = solid, as before.");
+        ImGui::SeparatorText("RT STAGE: RTGI v2 (screen probes + light memory v2 + contact rays)");
+        bool v2 = g_rtgi2 != 0;
+        if (ImGui::Checkbox("RTGI v2: the ray-traced GI from screen probes##rtgi2", &v2))
+        {
+            g_rtgi2 = v2 ? 1 : 0;
+        }
+        menu_help("Replaces the RTGI v1 gather (8 rays per pixel, then a blur: blotches, grey bounce) with three parts: probes every "
+            "16 screen pixels, 256 rays each, sharing with their neighbours on the same surface (clean light, no blotches); a "
+            "light memory that keeps each surface's own colour and direct light and relights itself every few frames, so light "
+            "bouncing between walls carries their colour (the warm bounce of a wooden room, from our light, not the game's flat "
+            "ambient); short contact rays per pixel for corners and things standing on surfaces. Scored offline against a "
+            "path-traced truth on three snapshots: the shed 45 -> 96 % of the light within 25 %, the truth's colour; outdoors "
+            "unchanged. Needs Global illumination: RAY TRACED. Off = the RTGI v1 gather (ARCHIVED).");
+        bool v2n = g_rtgi2Near != 0;
+        ImGui::SliderFloat("Leaves stop this share of RTGI v2's rays##rtgi2", &g_rtgi2Leaf, 0.0f, 1.0f, "%.2f");
+        menu_help("NOW TESTING 2026-10-21. 1 = leaf and grass cards block every ray (solid canopies: dark under trees). The path-traced truth lets 20-60 % through by the cards' own opacity; 0.6 placed 90 % of the light right among trees at dusk (64 % at 1). Costs ~1-2 ms (cards need the slower ray kind).");
+        bool v2l = g_rtgi2Lamps != 0;
+        if (ImGui::Checkbox("Lamps light the surfaces the camera does not see (light memory)##rtgi2", &v2l))
+        {
+            g_rtgi2Lamps = v2l ? 1 : 0;
+        }
+        menu_help("NOW TESTING 2026-10-20 (night). The light memory knew the lamps' light only from the pixels on screen; a surface out of view (a crate's back, the inside of a fire barrel, a tent's underside) had the sun only, so at night lamps brought no bounce from there. On: the 4 lamps lighting such a surface most, a shadow ray each. Needs the lamp memory (it is filled with the ray-traced lamp shadows on).");
+        bool v2t = g_rtgi2Strict != 0;
+        if (ImGui::Checkbox("Strict hits: a ray takes a visible pixel's light only on the same surface##rtgi2", &v2t))
+        {
+            g_rtgi2Strict = v2t ? 1 : 0;
+        }
+        menu_help("NOW TESTING 2026-10-20 (night, fire and lamp snapshot). A ray landing on a surface the frame shows reads that pixel's light; the match allowed 5 cm + 2 % of the distance and any facing, so a hidden face next to a lit one (the outside of a fire barrel by its rim, the back of a crate) took the lit face's light: orange glows and smudges. On: 2 cm + 1 % and the same facing; otherwise the light memory answers. Off: the loose match (before 2026-10-20).");
+        bool v2s = g_rtgi2Steady != 0;
+        if (ImGui::Checkbox("Steady rays: the same ray pattern every frame (no flicker)##rtgi2", &v2s))
+        {
+            g_rtgi2Steady = v2s ? 1 : 0;
+        }
+        menu_help("NOW TESTING 2026-10-20 (light flickering, dark scenes). On: the probes, contact rays and leaf decisions use one fixed ray pattern, so a still view gets the same light every frame (any noise stays put instead of flickering), and the light memory averages its last ~12 relights instead of ~4 (a lamp switched on settles in about half a second). Off: new random rays every frame (before 2026-10-20). No history on screen either way.");
+        if (ImGui::Checkbox("Contact rays (corners, things on surfaces)##rtgi2", &v2n))
+        {
+            g_rtgi2Near = v2n ? 1 : 0;
+        }
+        ImGui::SliderInt("Probe rays (x 64)##rtgi2", &g_rtgi2ProbeRays, 1, 8);
+        ImGui::SliderInt("Contact rays per pixel##rtgi2", &g_rtgi2NearRays, 1, 8);
+        ImGui::SliderFloat("Contact radius (probe tiles)##rtgi2", &g_rtgi2NearRadius, 2.0f, 30.0f, "%.0f");
+        ImGui::SliderInt("Light memory: rays per cell##rtgi2", &g_rtgi2CellRays, 1, 16);
+        ImGui::SliderInt("Light memory: relight every N frames##rtgi2", &g_rtgi2CellEvery, 1, 8);
+        menu_help("Probe rays: 4 (256) scored clean; fewer shows blotches. Contact radius: 10 tiles is about 25 cm at 2 m, growing "
+            "with distance. Light memory: each used cell is relit every N frames with this many rays; a change of light (a lamp "
+            "switched on) reaches the bounce over a few relights.");
+        ImGui::TextWrapped("RTGI v2: %s", GetTickCount() - g_rtgi2Tick < 500 ? g_rtgi2Status :
+            GetTickCount() - g_rtgi3Tick < 500 ? "paused: RTGI v3 runs in its place (NOW TESTING)" : (!g_rtgi2Ok && strcmp(g_rtgi2Status, "not started") != 0 ? g_rtgi2Status : (g_rtgi2 ? "waiting (needs Global illumination: RAY TRACED, and a ray result)" :
+            "off (the RTGI v1 gather)")));
+        // RTGI v3 (ADR-0058 V3-2): PAUSED 2026-10-23 (human: "not working correctly yet, still lots of issues, light not
+        // behaving properly. Let's pause"), off by default; moved here from NOW TESTING
+        ImGui::SeparatorText("RTGI v3 (paused 2026-10-23, then archived with the rest)");
+        bool v3 = g_rtgi3 != 0;
+        if (ImGui::Checkbox("RTGI v3: surface probes fixed in the world, in place of RTGI v2 (round 3, Balanced)##rtgi3", &v3))
+        {
+            g_rtgi3 = v3 ? 1 : 0;
+        }
+        menu_help("PAUSED 2026-10-23 after the first in-game A/B (light not behaving properly; the log showed 19-28 ms, full "
+            "probe tables and a fifth of the screen on the coarse moving-object path). OFF BY DEFAULT. RTGI v2 puts its probes on "
+            "a grid fixed to the screen and starts them from zero every frame, so its light swims when the view moves. v3 keeps "
+            "its probes on the surfaces in the world: each gathers its light 16 rays at a time and keeps it, so a turn, a step or "
+            "DLAA's jitter reads the same probes. Where none is ready yet (a surface just come into view) a light volume round "
+            "the camera answers; corners get a contact pass. Offline against a path-traced truth on six snapshots: as accurate "
+            "as v2 or better everywhere (the night fire scene 83 against 70 % of the light within 25 %), 10-100x steadier "
+            "standing and walking, and cheaper (6.8-10 ms against 8-22 ms on this laptop). Not yet tested in game. The first "
+            "switch-on makes its buffers (~300 MB of video memory, one short hitch). Needs Global illumination: RAY TRACED and "
+            "RTGI v2's inputs; v2 itself pauses while v3 runs. Off = RTGI v2, as before.");
+        bool v3o = g_rtgi3Objects != 0;
+        if (ImGui::Checkbox("RTGI v3: moving characters take the light volume, not probes fixed in the world##rtgi3o", &v3o))
+        {
+            g_rtgi3Objects = v3o ? 1 : 0;
+        }
+        menu_help("A probe fixed in the world does not follow Snake or a soldier. On: the pixels the game marks as moving objects "
+            "(its object velocity map, the one DLAA reads: characters, and also trees swaying in the wind) make no probe and take "
+            "the light volume with the contact pass. Off: they take the probes like everything else.");
+        ImGui::TextWrapped("RTGI v3: %s", GetTickCount() - g_rtgi3Tick < 500 ? g_rtgi3Status : (!g_rtgi3 ? "off (RTGI v2 runs)" :
+            (strncmp(g_rtgi3Status, "not available", 13) == 0 ? g_rtgi3Status :
+            "waiting (needs Global illumination: RAY TRACED, and a ray result)")));
+        {
+            bool lift = g_rtReliefLift != 0;
+            if (ImGui::Checkbox("Rays start above the game's flat ground under 3D ground relief##lift", &lift))
+            {
+                g_rtReliefLift = lift ? 1 : 0;
+            }
+            menu_help("NOW TESTING 2026-10-20. The rays trace the game's own ground, which stays flat; WORLD > Ground relief: 3D "
+                "GEOMETRY carves the ground you see up to a few cm below it, so rays from the dips started under the flat ground "
+                "and saw no sky (dark blotches in the shape of the dips). On: before the rays, each pixel within the relief's "
+                "reach that has the flat ground just over it starts its rays from just above it. Does nothing with the relief "
+                "off or on PARALLAX (v1 and v2 alike).");
+            ImGui::TextDisabled("Relief lift: %s", !g_rtLiftOk ? "not available (see the log)" : (g_gReliefLive == 1 ?
+                (g_rtReliefLift ? "running (3D relief live)" : "off") : "idle (no 3D relief live)"));
+        }
+
+        ImGui::SeparatorText("RT STAGE R2a: ray-traced sun shadows past the shadow maps");
+        {
+            bool far2 = g_rtSunFar != 0;
+            if (ImGui::Checkbox("Ray-traced sun shadows where the game has none (past ~100 m)##r2a", &far2))
+            {
+                g_rtSunFar = far2 ? 1 : 0;
+            }
+            ImGui::SliderFloat("Rays start at (m)##r2a", &g_rtSunFarStart, 20.0f, 150.0f, "%.0f");
+            menu_help("NOW TESTING 2026-10-20 (RT stage R2a). The game's sun shadows end ~100 m away (its 4 shadow maps cover 13-97 m; past them its distant pass has no shadow at all). On: past that, the sun is traced (4 rays per pixel against the frame's buildings, rocks, terrain and leaves), so far cliffs, ridges and buildings shade what lies behind them; where the game fades its shadows out, it fades to the rays' shadow instead of to sunlit, so near and far join without stacking. Offline (path-traced truth, canyon at 100-200 m): 72 -> 98 % of the far pixels right. Needs Global illumination: RAY TRACED and 'Cloud shadows past ~100 m' (our copy of the game's distant sun). Leaves: the far sun rays' leaf share at the top of NOW TESTING (no exact cut-outs yet); casters behind the camera are not seen yet. Off for an hour on 2026-10-22 (\"make it stable now\"), back on: the flicker meter put the flicker in the ray-traced GI, and without this the land past the game's own map (52 m at the test outpost) had no object shadows.");
+            if (g_rtSunFar && !g_sunDistantCopy)
+            {
+                ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "Past the shadow maps it needs 'Cloud shadows past ~100 m' on.");
+            }
+            if (g_rtSun)
+            {
+                ImGui::TextDisabled("The archived all-distance ray sun shadows are on: they take over (darker of rays and maps).");
+            }
+        }
+
+        ImGui::SeparatorText("RT STAGE R1: ray-traced reflections");
+        bool rtRefl = g_rtRefl != 0;
+        if (ImGui::Checkbox("Ray-traced reflections (water, wet ground, glass, metal, vehicles)##r1", &rtRefl))
+        {
+            g_rtRefl = rtRefl ? 1 : 0;
+        }
+        menu_help("One ray per reflective pixel (half resolution) along the mirror direction, spread by the surface's roughness. "
+            "Where it lands on something the frame sees (or the light memory has seen in the last ~30 s), that thing's light "
+            "replaces the game's sky / cubemap reflection through the game's own material factor; a miss keeps the game's sky. "
+            "Rough surfaces average their neighbours' rays (no history, no smear). Needs Global illumination: RAY TRACED.");
+        ImGui::SliderFloat("Strength##r1", &g_rtReflStrength, 0.0f, 2.0f, "%.2f");
+        ImGui::SliderFloat("Roughest surface reflected##r1", &g_rtReflMaxRough, 0.05f, 1.0f, "%.2f");
+        ImGui::SliderFloat("Blur of rough reflections##r1", &g_rtReflBlur, 0.0f, 1.5f, "%.2f");
+        ImGui::Text("Reflections: %s", GetTickCount() - g_rtReflTick < 500 ? "running" :
+            (g_rtRefl ? "waiting (needs Global illumination: RAY TRACED, and a ray result)" : "off (the game's reflections)"));
+    }
 
     if (ImGui::CollapsingHeader("Physical cloud level (archived 2026-10-21, Lighting v1 freeze)"))
     {
@@ -3153,6 +3793,7 @@ static void menu_draw_ui(void)
 }
 
 #include "mgsvcs_ui.h"   // ADR-0044: the end-user menu; the window above is its developer tools
+#include "mgsvcs_nblight.h"   // ADR-0070: the lighting add-on's options as rows of that menu
 
 // Live AO recompile after a slider release. The old shader object is kept (not released): another
 // render thread may be between reading g_aoProbePs and binding it. A few KB per change.

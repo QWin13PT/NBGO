@@ -79,6 +79,7 @@ Texture2D g_vxRefl : register(t23);    // half res: rgb = signed change to the s
 Texture2D g_shafts : register(t22);    // half res: rgb = sunlight scattered by haze (sun_shafts_cs.hlsl), a = mean sun visibility
 Texture2D g_sunDiffuse : register(t15); // contact-shadow redirect: this frame's sun-only diffuse
 Texture2D g_csDarkness : register(t16); // r = darkness applied to that sun, g = 1 where the sun pass drew
+Texture2D g_pgLight : register(t29);    // ADR-0064 probe GI (full res): rgb the probes' light, a their coverage (g_pgP0.x = 1: this frame's)
 #include "water_caustics.hlsli"             // caustics near water: t17..t19, s12, b11, b13 (unbound -> off)
 
 // Edge-aware upsample: the 4 nearest half-res texels, bilinear weights x view-depth similarity
@@ -209,6 +210,8 @@ cbuffer cMgsvcsParams : register(b12)
     float4 g_shaftP1; // light shafts: x steps (CS), y fraction of the haze's own extinction applied to the scene
     float4 g_vxP0;    // voxel lighting: x screen-space AO kept while the voxel AO runs (0 = not running: all of it), y 1 = path-traced ambient (gi holds the ambient)
                       // z 1 = t22 holds the atmosphere's fog (atmo_fog_cs.hlsl: hdr x a + rgb), w how much of Fox's own fog stays then
+    float4 g_pgP0;    // probe GI (ADR-0064): x 1 = t29 holds the probes' light (already in the diffuse light buffer, x coverage),
+                      // y view (1 the probes' light alone on the surfaces, 2 it on grey)
 };
 
 // Gran Turismo tone curve, H. Uchimura (Polyphony Digital), "HDR Theory and Practice", CEDEC 2017.
@@ -379,11 +382,21 @@ float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Targ
     {
         gi *= aoUse;   // path-traced ambient: the voxel gather replaced Fox's ambient, so the contact AO darkens it instead
     }
+    // Probe GI (ADR-0064): where the probes hold the ambient (their light is already in the diffuse buffer) the screen-space AO
+    // stays off it (amendment 5: no AO on the probe light) and the screen-space / voxel bounce is not added again
+    float4 pg = g_pgP0.x > 0.5 && depth > 0.0 ? g_pgLight.Load(int3(int2(position.xy), 0)) : float4(0.0, 0.0, 0.0, 0.0);
+    float aoDiff = lerp(aoUse, 1.0, pg.a);
+    gi *= 1.0 - pg.a;
 
     // The bounce is already visibility-weighted by the bitmask, so AO does not darken it again
     // (as in Community Shaders' SSGI); AO darkens ambient + lamps (+ sun only if not split off).
     float3 hdr;
-    if (g_giP2.x > 1.5 && g_giP2.x < 2.5)
+    if (g_pgP0.y > 0.5)
+    {
+        // probe GI views: the probes' light alone (x their coverage), on the surfaces' colours or on grey
+        hdr = pg.rgb * pg.a * (g_pgP0.y < 1.5 ? albedo : 0.5);
+    }
+    else if (g_giP2.x > 1.5 && g_giP2.x < 2.5)
     {
         // AO-only view: the AO that is applied, on a neutral grey surface lit by unit light.
         hdr = aoUse.xxx * 0.5;
@@ -403,11 +416,11 @@ float4 main(float4 position : SV_Position, float2 clipPos : TEXCOORD0) : SV_Targ
         // Ambient level scales the non-sun diffuse (ambient + lamps) only where the sun split is
         // known (pixel drawn by the redirected sun pass); elsewhere it stays 1 so the sun is never scaled.
         float ambientLevel = dark.g > 0.5 ? g_giP3.y : 1.0;
-        hdr = aoUse * spec + (sun + aoUse * (diff - sun) * ambientLevel + gi) * albedo;
+        hdr = aoUse * spec + (sun + aoDiff * (diff - sun) * ambientLevel + gi) * albedo;
     }
     else
     {
-        hdr = aoUse * (spec + diff * albedo) + gi * albedo;
+        hdr = aoUse * spec + aoDiff * diff * albedo + gi * albedo;
     }
     if (g_giP2.x < 0.5 && depth > 0.0)
     {

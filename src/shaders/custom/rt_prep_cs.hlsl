@@ -95,6 +95,12 @@ void main(uint3 id : SV_DispatchThreadID)
         // 18 = Fox's exposure (cPSScene[23].z), w 1: RTGI v2's lamp light for unseen cells (the lamp memory keeps Fox's raw lamp
         // colour and diffuse rate, voxel_lamps_cs.hlsl)
         g_outPos[uint2(18, hr)] = float4(g_scene[23].z, 0.0, 0.0, 1.0);
+        // 19 = how near the game's sun shadow maps can start fading out (2026-10-21, R2a; human: "as I got closer / farther away,
+        // it happens again"): the sun pass fades them by the distance from a point g_light[8].x ahead, from radius g_light[8].y on,
+        // and only at or beyond that point's depth, so the nearest fading point is sqrt(x^2 + y^2) (37 m in some views, 81 m in
+        // others). The far sun rays start there at the latest, so the fade never hands over to untraced pixels (lit). w 1 valid
+        g_outPos[uint2(19, hr)] = g_misc.x > 0.5 && g_light[8].y > 0.0 ?
+            float4(sqrt(g_light[8].x * g_light[8].x + g_light[8].y * g_light[8].y), 0.0, 0.0, 1.0) : 0.0;
         g_state[0] = g_scene[8];
         g_state[1] = g_scene[9];
         g_state[2] = g_scene[10];

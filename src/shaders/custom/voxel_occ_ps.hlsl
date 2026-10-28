@@ -17,6 +17,48 @@ cbuffer cMgsvcsVoxOrg : register(b11)
 };
 
 RWByteAddressBuffer g_occ : register(u0);
+#ifdef VXPS_BRICK
+// ADR-0064 P4-1: levels 0-1, 64 bits per cell (4 x 4 x 4 sub-cells, bit (z * 4 + y) * 4 + x), the same toroidal slots
+RWByteAddressBuffer g_brick : register(u1);
+
+// A fragment of the 4x target (viewport 3 + axis) is a 6 cm column: the sub-cells the triangle spans along the axis inside it
+void MarkBrick(float4 pos, int axis, int level)
+{
+    int px = (int)pos.x;
+    int py = (int)pos.y;
+    float dim = (axis == 2 ? VG_DIMZ : (axis == 0 ? VG_DIMX : VG_DIMY)) * 4.0;
+    float zc = pos.z * dim;
+    float dz = 0.5 * (abs(ddx(pos.z)) + abs(ddy(pos.z))) * dim + 0.25;
+    int z0 = (int)floor(zc - dz);
+    int z1 = min((int)floor(zc + dz), z0 + 3);
+    [loop]
+    for (int z = z0; z <= z1; ++z)
+    {
+        int3 s4;
+        if (axis == 2)
+        {
+            s4 = int3(px, VG_DIMY * 4 - 1 - py, z);
+        }
+        else if (axis == 0)
+        {
+            s4 = int3(z, VG_DIMY * 4 - 1 - py, px);
+        }
+        else
+        {
+            s4 = int3(px, z, VG_DIMZ * 4 - 1 - py);
+        }
+        int3 v = s4 >> 2;
+        int3 sb = s4 & 3;
+        if (!VgInside(v) || any(s4 < 0) || level < 0 || level >= 2)
+        {
+            continue;
+        }
+        uint idx = VgSlotIndex(v, level, g_orgCell[level].xyz);
+        uint bit = (uint)((sb.z * 4 + sb.y) * 4 + sb.x);
+        g_brick.InterlockedOr((idx * 2u + (bit >> 5)) * 4u, 1u << (bit & 31u));
+    }
+}
+#endif
 
 // Marks every voxel layer the triangle spans along the view axis inside this pixel (depth +- half its change across the pixel,
 // plus the GS widening): a surface tilted against the grid crosses two layers per pixel, and marking only the centre one left
@@ -58,6 +100,13 @@ void Mark(float4 pos, int axis, int level)
 #ifdef VXPS_GS
 void main(float4 pos : SV_Position, nointerpolation uint level : VXLEVEL, nointerpolation uint vp : SV_ViewportArrayIndex)
 {
+#ifdef VXPS_BRICK
+    if ((level & 0x80u) != 0u)
+    {
+        MarkBrick(pos, (int)vp - 3, (int)(level & 0x7Fu));
+        return;
+    }
+#endif
     Mark(pos, (int)vp, (int)level);
 }
 #else

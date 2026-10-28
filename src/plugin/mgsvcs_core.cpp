@@ -50,6 +50,7 @@ static void wall_relief_on_create_ps(const void* bytecode, SIZE_T length, ID3D11
 static void wall_relief_after_execute(ID3D11DeviceContext* ctx);   // ADR-0062 W1b
 static void snap_after_blit(ID3D11DeviceContext* ctx);   // the snapshot's final screen image (mgsvcs_snapshot.h)
 static void snap_voxel_nf(ID3D11DeviceContext* ctx, ID3D11Buffer* scene, const float* np);
+static void snap_probe_voxels(ID3D11DeviceContext* ctx, ID3D11Buffer* scene);   // ADR-0064 P4-1 (mgsvcs_snapshot.h)
 static int snap_parse_key(const char* section, const char* line, const char* eq);
 // Hardware ray tracing test (ADR-0042 step 1b): defined in mgsvcs_rt.h (included after mgsvcs_snapshot.h).
 static void rt_stream_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, const float* E, int kind, void* issue, int instanced,
@@ -79,6 +80,7 @@ static ID3D11PixelShader* skydome_bind(ID3D11DeviceContext* ctx, ID3D11PixelShad
 static ID3D11PixelShader* film_bind(ID3D11DeviceContext* ctx, ID3D11PixelShader* shader);   // ADR-0047 (mgsvcs_film.h)
 static void film_on_create_ps(ID3D11PixelShader* ps, uint64_t hash);
 static int clouds_wanted(void);   // atmosphere stage 5 (mgsvcs_clouds.h)
+static void clouds_send_params(void);   // ADR-0070 am. 3: the cloud settings to NBGO Lighting's physical sky, once a frame
 static void clouds_on_create_ps(const void* bytes, SIZE_T size, ID3D11PixelShader* ps, uint64_t hash);
 static void backdrop_on_create_ps(ID3D11PixelShader* ps, uint64_t hash);   // mgsvcs_backdrop.h (Lighting v1)
 static int atmo_fog_wanted(void);
@@ -91,6 +93,48 @@ static void rt_after_execute_list(ID3D11DeviceContext* ctx, ID3D11CommandList* l
 static ID3D11ShaderResourceView* rt_fill_pyramid(ID3D11DeviceContext* ctx);
 static void rt_on_finish(ID3D11DeviceContext* ctx, ID3D11CommandList* list);
 static void rt_after_blit(ID3D11DeviceContext* ctx);
+// ADR-0069 ray-traced lighting v4 (mgsvcs_rt4.h, included after mgsvcs_rt.h): the vendored Phantom FX core's feed
+static void rt4_vs_created(const void* code, SIZE_T length, ID3D11VertexShader* vs);
+static void rt4_ps_created(const void* code, SIZE_T length, ID3D11PixelShader* ps);
+static void rt4_vs_bound(ID3D11DeviceContext* ctx, ID3D11VertexShader* vs);
+static void rt4_map(ID3D11Resource* res, D3D11_MAP type, void* data);
+static void rt4_unmap(ID3D11Resource* res);
+static int rt4_draw(ID3D11DeviceContext* ctx, UINT count, UINT instances, UINT first, UINT firstInstance, INT vertexOffset, int indexed);
+static void pfx_set_fps(int on);                              // ADR-0069 am. 16 (mgsvcs_rt4.h), for the menu
+static void pfx_set_draw_distance(int mode);
+static void pfx_draw_distance_problem(char* out, size_t size);
+static void pfx_up_options(void);                            // ADR-0069 am. 16 step 2 (mgsvcs_rt4.h): the upscaler's switches, live
+static void pfx_up_status(char* out, size_t size);
+static void pfx_atmo_options(void);                           // ADR-0069 am. 16 step 3 (mgsvcs_rt4.h): their fog + sky, live
+static void pfx_atmo_problem(char* out, size_t size);
+static int pfx_atmo_creating(UINT* width, UINT* height, DXGI_FORMAT format, int renderTarget);   // CreateTexture2D: the fog texture
+static void pfx_atmo_created(ID3D11Texture2D* texture);
+static void rt4_on_finish(ID3D11DeviceContext* ctx, ID3D11CommandList* list);
+static void rt4_before_execute(ID3D11DeviceContext* ctx, ID3D11CommandList* list);
+static void rt4_after_execute(ID3D11DeviceContext* ctx, ID3D11CommandList* list);
+static void rt4_after_blit(ID3D11DeviceContext* ctx);
+static void rt4_sun_bind(ID3D11DeviceContext* ctx);
+static void rt4_sun_unbind(ID3D11DeviceContext* ctx);
+static void rt4_after_draw(ID3D11DeviceContext* ctx);
+static void rt4_configure(void);
+static void rt4_pfx_look_release(void);   // am. 19: a player-menu choice ends the developer tools' PHANTOM FX LIGHTING switch
+static void rt4_gi_release(void);
+static void companion_set_enhancements(int on);   // ADR-0070: every effect off / on includes the lighting add-on         // am. 19: the ray-traced GI's hand-over gives our GI / AO / voxel world back now
+static void rt4_menu_status(char* out, size_t size);   // the developer tools' NOW TESTING line
+// A fullscreen (non-indexed) draw: rt4_draw before it, rt4_after_draw after it (L4 GI puts the game's bindings back)
+struct Rt4DrawScope
+{
+    ID3D11DeviceContext* ctx;
+    int taken;   // ADR-0069 am. 16: their upscaler made the draw itself (or leaves it out): the hook must not draw it
+    Rt4DrawScope(ID3D11DeviceContext* c, UINT count, UINT instances, UINT first, UINT firstInstance) : ctx(c)
+    {
+        taken = rt4_draw(c, count, instances, first, firstInstance, 0, 0);
+    }
+    ~Rt4DrawScope()
+    {
+        rt4_after_draw(ctx);
+    }
+};
 static int rt_resolve(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth, ID3D11ShaderResourceView* normal,
     ID3D11ShaderResourceView* nfB, ID3D11ShaderResourceView* nfR, ID3D11ShaderResourceView* skyMap, UINT hw, UINT hh, int atmoSky);
 static ID3D11ShaderResourceView* g_rtResSrv[2] = { NULL, NULL };   // ray-resolved near-field B, R (mgsvcs_rt.h)
@@ -276,8 +320,55 @@ static char g_menuGameFont[MAX_PATH] = "mgsvcs_ui\\font_def_ltn.ffnt";  // [menu
 static float g_menuGameFontSize = 17.0f;                                // [menu] game_font_size: line height at 1080p / 1.25
 static int g_requireOfflineExe = 1;      // [core] require_offline_exe: stay idle in the Steam exe (online-capable, no hook-check patch)
 static int g_disableInRenderdoc = 1;     // [core] disable_in_renderdoc: no hooks while RenderDoc is injected (captures show Fox's frame)
+static int g_pluginIdle = 0;             // [core] idle: the plugin does nothing this session (ADR-0070: Phantom FX alone)
+// ADR-0070 (2026-10-27): companion mode. Phantom FX runs as its author ships it (a ReShade add-on); ours steps aside wherever
+// the two overlap. [phantom_fx] companion: -1 auto (on when PhantomFX.addon* is in the game folder), 0 off, 1 on.
+static int g_companionMode = -1;
+static int g_companion = 0;              // companion mode is on this session
+static int g_reshadeDraw = 0;            // ADR-0070: menu, photo mode and hit marker drawn at ReShade's reshade_present
+static HMODULE g_selfModule = NULL;      // this plugin (mgsvcs_core.asi), for ReShade's add-on registration
+extern "C" int reshade_glue_register(HMODULE self, void (*callback)(ID3D11DeviceContext* context, ID3D11Resource* backBuffer));
 static int g_llLog = 0;                  // [local_lights] log_budget (ADR-0035 B1)
 static int g_spLog = 0;                  // [sun_shadow] preset_log (ADR-0041 step 1, mgsvcs_sunpreset.h)
+static int g_rtwSceneLog = 0;            // [rt_world] scene_log (ADR-0069 L1a, mgsvcs_rtw_scene.h): census of Fox's scene, log only
+static int g_rt4On = 0;                  // [rt_world] rt4 (ADR-0069 am. 1, mgsvcs_rt4.h): Phantom FX's ray-tracing core (restart)
+static int g_rt4Shadows = 1;             // [rt_world] rt4_sun_rays: trace the sun's shadow through the engine scene
+static int g_rt4Debug = 1;               // [rt_world] rt4_debug: their shadow debug view over the image + the centre probe log
+static float g_rt4SunSize = 0.53f;       // [rt_world] rt4_sun_size: the sun's angular diameter, degrees
+static int g_atEnable = 0;               // [autotest] enable (ADR-0069 am. 4, mgsvcs_autotest.h; also works with rt4 = 0)
+static int g_rt4SunApply = 0;
+static int g_rt4Gi = 0;                  // [rt_world] rt4_gi (L4, live): Phantom FX's ray-traced GI in place of ours (needs rt4 = 1)
+static int g_rt4GiRays = 2;              // [rt_world] rt4_gi_rays: the light's rays per light pixel, 1 / 2 / 4 (cost ~ rays)
+static int g_rt4Lights = 0;              // [rt_world] rt4_lights (ADR-0069 am. 15, L3, live): their ray-traced lamps + flashlights
+static int g_rt4SmoothSun = 0;           // [rt_world] rt4_smooth_sun (am. 15, start-up): their patch, the sun moves every frame
+static int g_rt4PfxLook = 0;
+// ADR-0069 am. 19: both switches act at start-up; the menus show and write what the NEXT start uses (-1 = as this session)
+static int g_rt4Next = -1;               // [rt_world] rt4 as last written by a menu
+static int g_rt4SmoothNext = -1;         // [rt_world] rt4_smooth_sun as last written by a menu
+// ADR-0069 am. 16: Phantom FX's game hooks beyond the lighting ([phantom_fx], mgsvcs_rt4.h pfx_extras_start). The hooks go in
+// at start-up when either is on there; then both switch live.
+static int g_pfxFps = 0;                 // [phantom_fx] unlock_fps: the main loop runs uncapped (their frame_rate.cpp)
+static int g_pfxDrawDist = 0;            // [phantom_fx] draw_distance: 0 the game's, 1 Extended, 2 Far (their draw_distance.cpp)
+static int g_pfxHooked = 0;              // the hooks went in this session
+// ADR-0069 am. 16 step 2: their upscaler ([phantom_fx] upscale_*). It starts at start-up only when upscale_mode != 0 (then our
+// DLAA stays off for the session: both use the FXAA slot and NVIDIA's NGX); after that the mode and the rest switch live.
+static int g_upMode = 0;                 // [phantom_fx] upscale_mode: 0 off, 1 DLAA, 2 Quality, 3 Balanced, 4 Performance, 5 Ultra Perf., 6 Custom
+static int g_upFsr = 0;                  // [phantom_fx] upscaler: 0 DLSS, 1 FSR
+static int g_upPreset = 0;               // [phantom_fx] dlss_preset: 0 the DLL's, 10 J, 11 K, 12 L, 13 M
+static float g_upSharpness = 0.33f;      // [phantom_fx] sharpness (RCAS)
+static float g_upScale = 0.75f;          // [phantom_fx] custom_scale
+static float g_upMipBias = 0.0f;         // [phantom_fx] mip_bias_offset
+// ADR-0069 am. 16 step 3: their volumetric fog + light shafts and physical sky (atmosphere.cpp). Armed at start-up only when
+// volumetric_fog = 1 (the game's fog texture is made larger as the game creates it); then on / off, look and haze switch live.
+static int g_pfxFog = 0;                 // [phantom_fx] volumetric_fog
+static int g_pfxFogArmed = 0;            // armed this session
+static int g_pfxFogLook = 0;             // [phantom_fx] atmosphere_look: 0 the game's colours, 1 physical sky and air
+static float g_pfxFogHaze = 0.0f;        // [phantom_fx] atmosphere_haze: the physical look's share of the game's haze, 0..1
+static int g_upOn = 0;                   // the upscaler started this session             // [rt_world] rt4_pfx_look (ADR-0069 am. 14, live): Phantom FX's lighting in every slot, ours off
+static float g_rt4GiStrength = 1.0f;     // [rt_world] rt4_gi_strength: multiplies the traced light            // [rt_world] rt4_sun_apply (L2b): 0 off, 1 the rays are the sun's shadow, 2 darker of maps / rays
+static float g_spRangeMul = 0.0f;        // [sun_shadow] range_mult: the sun shadow presets' range scale x this (ADR-0041 step 2 =
+                                         // ADR-0056 N1; 0 = the game's own; read at start-up; 1.5 tried 2026-10-22 ("even worse"),
+                                         // back to 0 for the diagnostics build: the logger must see the game's own set-ups)
 static int g_llStatic = 0;               // [local_lights] static_max (0 = leave the game's value)
 static int g_llDynamic = 0;              // [local_lights] dynamic_max
 static int g_allOffHotkey = VK_END;      // [core] all_effects_hotkey: every effect off / back on (0 = none)
@@ -295,6 +386,8 @@ static int g_aoEnable = 0;
 static float g_aoIntensity = 1.0f;
 static float g_aoRadius = 2.0f;
 static volatile int g_aoLive = 0;
+static volatile DWORD g_aoFoxTick = 0;   // the last time the game bound its own SSAO generate PS (our GTAO replaces it there)
+static volatile LONG g_aoStandIn = 0;    // 1 = the game drew no AO pass lately: the GI pass's bitmask AO stands in (menu, log)
 static int g_aoHotkey = VK_F8;
 static int g_bloomProbe = 0;
 static int g_bloomEnable = 0;
@@ -338,6 +431,7 @@ static float g_csFoliage = 0.35f;
 static int g_sunEnable = 0;
 static volatile int g_sunLive = 0;
 static volatile int g_sunFailed = 0;
+static int g_sunPcss = 0;                // ADR-0069 am. 12: 1 = Phantom FX's PCSS in our sun pass (Light > PCSS Soft Shadows = PHANTOM FX)
 static float g_sunSoftness = 0.12f;     // penumbra = blocker distance x 2 x (sun disc radius x softness)
 static float g_sunMaxPen = 0.5f;       // widest penumbra (m)
 static float g_sunContrast = 2.0f;     // edge contrast: lit = (1 - blocked)^contrast (Fox squares)
@@ -395,6 +489,67 @@ static LARGE_INTEGER g_expLast = {};
 static float g_expFox = 0.0f;   // last Fox exposure (menu)
 static float g_expNight = 0.0f;          // night limit strength (0 = off: exposure alone cannot tell night from overcast / shade)
 static float g_expNightAllow = 3.0f;     // exposure may rise this many times above the daytime one before the night limit darkens
+// ADR-0063 am. 3 (2026-10-28, human: "at night is way to light (moon is producing way to light), and eye adaption is not
+// wokring"): Fox lifts a moonlit night ~7 stops, to about a day's brightness (its exposure 0.004-0.03 at night, 5e-5-2e-4 by
+// day, 2026-10 logs); the night limit above took back half a stop. [exposure] night_darkness: how many stops darker than a clear
+// day a night looks with eye adaptation NATURAL or HUMAN, by the time of day (g_atmo.day), never more than Fox lifted it above
+// the day's exposure (the lowest seen by day this session, else kExpNightDayRef). 0 = off (the night limit above then applies).
+static float g_expNightDark = 3.0f;
+static float g_expDayLit = 0.0f;               // the lowest Fox exposure seen in full day this session (0 = none yet)
+static const float kExpNightDayRef = 4.0e-5f;  // a clear day's exposure when none was seen yet (3e-5 .. 2e-4 in the logs)
+static float g_expNightShown = 0.0f;           // the last night darkening (stops), for the log
+
+// The night's darkening in stops for Fox's exposure `fox`: night_darkness x the night's weight, at most Fox's lift above the
+// day's exposure. 0 by day, without a time of day, or with night_darkness 0.
+static double exposure_night_stops(float fox)
+{
+    if (g_atmo.todHours < 0.0f || !(fox > 0.0f))
+    {
+        g_expNightShown = 0.0f;
+        return 0.0;
+    }
+    const float day = g_atmo.day < 0.0f ? 0.0f : (g_atmo.day > 1.0f ? 1.0f : g_atmo.day);
+    if (day > 0.99f && (g_expDayLit <= 0.0f || fox < g_expDayLit))
+    {
+        g_expDayLit = fox;
+    }
+    if (!(g_expNightDark > 0.0f))
+    {
+        g_expNightShown = 0.0f;
+        return 0.0;
+    }
+    const double ref = g_expDayLit > 0.0f ? (double)g_expDayLit : (double)kExpNightDayRef;
+    double stops = (double)g_expNightDark * (1.0 - (double)day);
+    const double lift = log2((double)fox / ref);
+    stops = stops > lift ? lift : stops;
+    stops = stops < 0.0 ? 0.0 : stops;
+    g_expNightShown = (float)stops;
+    return stops;
+}
+// Eye adaptation OFF (2026-10-22, human: "can we add a off option to the eye adjustment setting, with a exposure slider? that
+// way we can manage better the lighting"): a fixed exposure. Fox exposes every light by its own auto exposure (cPSScene
+// [23].z); the combine multiplies by fixed / Fox's, so the picture's exposure stays put whatever the game's meter does (its
+// meter still sees the vanilla image: the factor comes after it). [exposure] fixed, fixed_ev (EV 0 = a clear day, 8e-5).
+static int g_expFixed = 0;
+static float g_expFixedEv = 0.0f;
+static const float kExpFixedRef = 8.0e-5f;   // Fox's exposure on a clear day (7.1e-5 .. 1.1e-4 in the 2026-10 snapshots)
+// Eye adaptation HUMAN (ADR-0063 H1, 2026-10-25, off by default): our own centre-weighted meter after the combine, the eye makes
+// up only part of a change, fast to brighter and slow (two steps) to darker light (mgsvcs_eye.h)
+static int g_expHuman = 0;
+static float eye_human_factor(float fox);
+static void eye_meter_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth);
+static void eye_readback(ID3D11DeviceContext* ctx);
+// ADR-0070 am. 5: with the lighting add-on the eye factor goes into our grade copy (mgsvcs_eye.h)
+static ID3D11PixelShader* eye_grade_ps(ID3D11DeviceContext* ctx);
+static void eye_grade_bind(ID3D11DeviceContext* ctx);
+static void companion_alias(void* ours, void* game);
+static void companion_grade_twin(ID3D11DeviceContext* ctx, ID3D11PixelShader* ours);   // am. 6 (mgsvcs_nblight.h)
+static void at_present(ID3D11DeviceContext* ctx, ID3D11Resource* backBuffer);   // mgsvcs_autotest.h: the test in companion mode
+static void fd_at_grade(ID3D11DeviceContext* ctx, ID3D11PixelShader* shader);   // mgsvcs_filterdump.h (ADR-0073 S0)
+static void nbw_frame(ID3D11DeviceContext* ctx);   // ADR-0071 am. 1 (mgsvcs_rt_water.h): the water's rays to the lighting add-on
+// am. 9 (2026-10-28, human: "Filter not working yet"): what the game's grade was drawn with, counted for a 10 s log line
+static volatile LONG g_gradeBindFilter = 0, g_gradeBindCopy = 0, g_gradeBindGame = 0;
+static void vg2_readback(ID3D11DeviceContext* ctx);   // ADR-0068 V2 (mgsvcs_vgi2.h): the pool's fill for the menu / log
 static float g_expDay = 0.0f;            // daytime exposure: INI day_exposure, or the lowest seen this session (0 = not yet)
 static int g_expDayFixed = 0;
 static float g_vxAoContact = 0.5f;          // screen-space AO kept (contact detail) while the voxel AO runs
@@ -745,6 +900,14 @@ static void grass_after_execute(ID3D11DeviceContext* ctx, ID3D11CommandList* lis
 static void bike_track_map(ID3D11DeviceContext* ctx, ID3D11Resource* res, D3D11_MAP type, void* data);   // motorcycle layer
 static void bike_on_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* res);
 static const void* bike_lf_update(ID3D11Resource* res, const D3D11_BOX* box, const void* data, float* scratch);   // bike lights
+static void w1_track_map(ID3D11DeviceContext* ctx, ID3D11Resource* res, D3D11_MAP type, void* data);   // ADR-0056 W1 probe
+static void w1_on_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* res);
+static void w1_probe_draw(ID3D11DeviceContext* ctx, UINT count, UINT instances, UINT start, INT base);
+static void w1_probe_frame(void);
+static void pg_track_map(ID3D11DeviceContext* ctx, ID3D11Resource* res, D3D11_MAP type, void* data);   // ADR-0064 am. 14
+static void pg_on_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* res);
+static void diag_note_sun(ID3D11DeviceContext* ctx);   // diagnostics (mgsvcs_diag.h): the game's sun shadow set-up
+static void diag_tick(ID3D11DeviceContext* ctx);
 static void bike_note_draw(ID3D11DeviceContext* ctx, UINT count, UINT start, INT base);
 static void bike_icon_on_create(ID3D11Device* dev, const D3D11_TEXTURE2D_DESC* d, const D3D11_SUBRESOURCE_DATA* init,
     ID3D11Texture2D* tex);   // motorcycle: finds the game's vehicle icon atlas
@@ -752,6 +915,12 @@ static void ground_decal_replay(ID3D11DeviceContext* ctx, void* fn, int instance
     INT base, UINT startInstance);
 static void ground_under_replay(ID3D11DeviceContext* ctx, void* fn, int instanced, UINT count, UINT instances, UINT start,
     INT base, UINT startInstance);
+static void tblend_note_terrain(ID3D11DeviceContext* ctx);   // ADR-0072 terrain blending (mgsvcs_terrain_blend.h)
+static void tblend_before_draw(void);
+static void tblend_after_draw(ID3D11DeviceContext* ctx, void* fn, int instanced, UINT count, UINT instances, UINT start,
+    INT base, UINT startInstance);
+static void tblend_mask_replay(ID3D11DeviceContext* ctx, void* fn, int instanced, UINT count, UINT instances, UINT start,
+    INT base, UINT startInstance, int jitter);   // also from ground_terrain_draw (the relief's carved terrain)
 
 static int hair_armed(void);   // mgsvcs_hair.h
 
@@ -1660,7 +1829,7 @@ static ID3D11PixelShader* grade_ps_for_device(ID3D11Device* device)
     char contrast_def[16];
     char saturation_def[16];
     char dither_def[4];
-    D3D_SHADER_MACRO macros[8];
+    D3D_SHADER_MACRO macros[9];
 
     if (device == NULL || g_origCreatePs == NULL)
     {
@@ -1703,8 +1872,10 @@ static ID3D11PixelShader* grade_ps_for_device(ID3D11Device* device)
     macros[5].Definition = saturation_def;
     macros[6].Name = "MGSVCS_GRADE_DITHER";
     macros[6].Definition = dither_def;
-    macros[7].Name = NULL;
-    macros[7].Definition = NULL;
+    macros[7].Name = "MGSVCS_EYE";   // ADR-0070 am. 5: the eye step with the lighting add-on (0: the bytecode as before)
+    macros[7].Definition = g_companion ? "1" : "0";
+    macros[8].Name = NULL;
+    macros[8].Definition = NULL;
     if (FAILED(sc_D3DCompile(src, strlen(src), "47d41359f6b415ce-ps_replace.hlsl", macros, NULL, "main",
             "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err)))
     {
@@ -2193,6 +2364,12 @@ static void register_combine_ps(void* ps, uint64_t hash, int role, int compute)
     log_core(line);
 }
 
+// ADR-0063 am. 3: binds of the game's volumetric-fog combines (the lighting add-on's HDR permutations), the objects we hold
+// and the ones we do not (mgsvcs_water.h), logged every 10 s in companion mode
+static int water_is_volfog(ID3D11PixelShader* ps, int first, int count);
+static int water_volfog_hash(uint64_t h);
+static volatile LONG g_volfogBindHeld = 0, g_volfogBindMissed = 0;
+
 static void note_combine_bind(void* ps)
 {
     LONG n;
@@ -2213,6 +2390,10 @@ static void note_combine_bind(void* ps)
         if (g_combinePs[i] == ps)
         {
             InterlockedIncrement(&g_combineBinds[i]);
+            if (water_volfog_hash(g_combineHash[i]))
+            {
+                InterlockedIncrement(water_is_volfog((ID3D11PixelShader*)ps, 0, 4) ? &g_volfogBindHeld : &g_volfogBindMissed);
+            }
             break;
         }
     }
@@ -2373,6 +2554,7 @@ static HRESULT STDMETHODCALLTYPE HookCreateVertexShader(ID3D11Device* self, cons
     {
         classify_shader(*out, bytecode, length, 1);
         vs_remember_hash(*out, bytecode, length);
+        rt4_vs_created(bytecode, length, *out);   // ADR-0069: terrain / skinned vertex shaders for the engine scene
         vx_classify_vs(*out, bytecode, length);
         water_on_create_vs(bytecode, length, *out);
         ground_on_create_vs(bytecode, length, *out);   // ADR-0043 amendment 4: terrain VS for the tessellated prints
@@ -2723,6 +2905,7 @@ static HRESULT STDMETHODCALLTYPE HookCreatePixelShader(
         {
             water_on_create_ps(bytecode, length, *out_shader);
             wall_relief_on_create_ps(bytecode, length, *out_shader);   // ADR-0062 W1b: the Blinn families
+            rt4_ps_created(bytecode, length, *out_shader);   // ADR-0069: Fox's passes the ray tracing hears of
         }
         if (g_logCombine && bytecode != NULL && length != 0 && out_shader != NULL && *out_shader != NULL)
         {
@@ -3108,6 +3291,7 @@ static void STDMETHODCALLTYPE HookPSSetShader(
         (shader == g_aoOrigPs || shader == g_aoProbePs))
     {
         bind = g_aoLive ? g_aoProbePs : g_aoOrigPs;
+        g_aoFoxTick = GetTickCount();   // the game draws its AO pass (the stand-in at the combine stays off)
         if (!g_aoPsBindLogged)
         {
             g_aoPsBindLogged = 1;
@@ -3154,7 +3338,18 @@ static void STDMETHODCALLTYPE HookPSSetShader(
             log_core("mgsvcs_core: grade bind-time swap active");
         }
     }
-    if (g_toneOrigPs != NULL && g_toneAltPs != NULL &&
+    if (g_companion && shader != NULL && shader == g_bloomGradeOrigPs && bind == shader)
+    {
+        // ADR-0070 am. 5: eye adaptation with the lighting add-on: the grade copy with the eye step (mgsvcs_eye.h)
+        if (ID3D11PixelShader* eye = eye_grade_ps(self))
+        {
+            bind = eye;
+        }
+    }
+    // ADR-0070 am. 7 (2026-10-28, human: "hdr off is buggy, looks like theres no lighting"): with the lighting add-on the game's
+    // combine is the add-on's to change (its light, bounce and fog go into it); with its HDR off the game binds b94d5406, which
+    // these swaps matched, and our copy (for the water caustics' extras) hid the pass from it. No combine swaps in companion mode.
+    if (!g_companion && g_toneOrigPs != NULL && g_toneAltPs != NULL &&
         (shader == g_toneOrigPs || shader == g_toneAltPs || (shader == g_toneDebugPs && shader != NULL) ||
             (shader == g_toneGiPs && shader != NULL)))
     {
@@ -3172,7 +3367,7 @@ static void STDMETHODCALLTYPE HookPSSetShader(
     for (int ri = 0; ri < 2; ++ri)
     {
         // S2: the rain combine, chosen exactly as the normal one above; [tonemap] rain_copy / the menu switch off = Fox's
-        if (g_rainOrigPs[ri] != NULL && g_rainAltPs[ri] != NULL &&
+        if (!g_companion && g_rainOrigPs[ri] != NULL && g_rainAltPs[ri] != NULL &&
             (shader == g_rainOrigPs[ri] || shader == g_rainAltPs[ri] || (shader == g_rainDebugPs[ri] && shader != NULL) ||
                 (shader == g_rainGiPs[ri] && shader != NULL)))
         {
@@ -3221,12 +3416,15 @@ static void STDMETHODCALLTYPE HookPSSetShader(
             }
         }
     }
+    int tookFilm = 0;
     {
         // ADR-0047: the film print variant of our grade copy (and Fox's t20..t22 / b12 back after it)
+        fd_at_grade(self, shader);   // ADR-0073 S0: the grade's inputs, when the automatic run asked
         ID3D11PixelShader* film = film_bind(self, shader);
         if (film != NULL)
         {
             bind = film;
+            tookFilm = 1;
         }
     }
     {
@@ -3235,6 +3433,23 @@ static void STDMETHODCALLTYPE HookPSSetShader(
         if (sky != NULL)
         {
             bind = sky;
+        }
+    }
+    if (g_companion && shader != NULL && shader == g_bloomGradeOrigPs)
+    {
+        // am. 9: what the grade was drawn with (the filter's copy, another copy of ours, the game's own)
+        InterlockedIncrement(tookFilm ? &g_gradeBindFilter : (bind != shader ? &g_gradeBindCopy : &g_gradeBindGame));
+    }
+    if (g_companion && shader != NULL && bind != shader && (shader == g_bloomGradeOrigPs || shader == g_blitOrigPs ||
+            shader == g_bloomOrigPs || shader == g_bloomBlurHOrigPs || shader == g_bloomBlurVOrigPs))
+    {
+        // ADR-0070 am. 5: the lighting add-on knows these passes by their shader (its upscaler and HDR at the grade and
+        // GammaControl, its HDR's 4x reduction, which may be the bloom extract): our copy counts as Fox's there
+        companion_alias(bind, shader);
+        if (shader == g_bloomGradeOrigPs)
+        {
+            eye_grade_bind(self);   // the curve and factor for the copy's eye step
+            companion_grade_twin(self, bind);   // am. 6: with HDR on, the copy's HDR form for the add-on
         }
     }
     if (g_origPSSet != NULL)
@@ -3596,6 +3811,27 @@ static HRESULT STDMETHODCALLTYPE HookCreateTexture2D(
     if (g_origCreateTex2D == NULL)
     {
         return E_FAIL;
+    }
+    if (g_pfxFogArmed && desc != NULL && out_tex != NULL && desc->ArraySize == 1)
+    {
+        // ADR-0069 am. 16 step 3: their volumetric fog makes the game's 512 x 256 fog texture larger, same layout, with
+        // unordered access (their glue's create_resource event)
+        UINT width = desc->Width, height = desc->Height;
+        if (pfx_atmo_creating(&width, &height, desc->Format, (desc->BindFlags & D3D11_BIND_RENDER_TARGET) != 0))
+        {
+            D3D11_TEXTURE2D_DESC up = *desc;
+            up.Width = width;
+            up.Height = height;
+            up.BindFlags |= D3D11_BIND_UNORDERED_ACCESS;
+            hr = g_origCreateTex2D(self, &up, initial, out_tex);
+            pfx_atmo_created(SUCCEEDED(hr) ? *out_tex : NULL);
+            if (SUCCEEDED(hr))
+            {
+                record_texture2d(&up);
+                return hr;
+            }
+            log_core("mgsvcs_core: pfx: volumetric fog: the larger fog texture could not be made; the game's stays");
+        }
     }
     LONG number = claim_texture_candidate(desc);
     // Width >= 1024: numbering restarts per size, and run 2026-10-04 also hit an unrelated 640x360 #6
@@ -4339,7 +4575,9 @@ static int g_dlaaCamMissLogged = 0;
 
 static int scene_capture_armed(void)
 {
-    return g_dlaaCamera || g_dlaaEnable || g_vxEnable || g_expEnable || g_expLock || g_snapBusy || photo_scene_wanted();
+    return g_dlaaCamera || g_dlaaEnable || g_vxEnable || g_expEnable || g_expFixed || g_expHuman || g_expLock || g_snapBusy || g_companion ||
+        photo_scene_wanted() ||
+        g_rt4On || g_upOn;   // ADR-0069: the ray tracing's camera / their upscaler's jitter come from the scene constants' Map
 }
 
 static int is_scene_cb(ID3D11Resource* res)
@@ -4456,6 +4694,9 @@ static HRESULT STDMETHODCALLTYPE HookMap(ID3D11DeviceContext* self, ID3D11Resour
     if (SUCCEEDED(hr) && mapped != NULL)
     {
         bike_track_map(self, res, type, mapped->pData);   // motorcycle layer (off unless [bike] enable = 1)
+        w1_track_map(self, res, type, mapped->pData);     // ADR-0056 W1 probe (log only; inside its 1 s windows)
+        pg_track_map(self, res, type, mapped->pData);     // ADR-0064 am. 14: object place + bone pose (probe GI on)
+        rt4_map(res, type, mapped->pData);                // ADR-0069: the constants the ray tracing reads (camera, bones)
     }
     if (SUCCEEDED(hr) && scene_capture_armed() && type != D3D11_MAP_READ && mapped != NULL && mapped->pData != NULL &&
         is_scene_cb(res))
@@ -4479,6 +4720,9 @@ static void STDMETHODCALLTYPE HookUnmap(ID3D11DeviceContext* self, ID3D11Resourc
 {
     UnmapFn orig = reinterpret_cast<UnmapFn>(find_vtable_orig(g_unmapOrig, self));
     bike_on_unmap(self, res);   // motorcycle layer: may lean the bike's / rider's bones before the GPU gets them
+    w1_on_unmap(self, res);     // ADR-0056 W1 probe: the cVSObject world translation of this upload
+    pg_on_unmap(self, res);     // ADR-0064 am. 14: hashes of this object upload (probe GI static test)
+    rt4_unmap(res);             // ADR-0069: the ray tracing copies what it noted at Map
     {
         int k;
         for (k = t_openMapCount - 1; k >= 0; --k)
@@ -5338,6 +5582,7 @@ static HRESULT STDMETHODCALLTYPE HookFinishCommandList(ID3D11DeviceContext* self
     if (SUCCEEDED(hr) && out != NULL)
     {
         rt_on_finish(self, *out);   // ADR-0042 same-frame tracing: what this list holds
+        rt4_on_finish(self, *out);  // ADR-0069: this context's notes now belong to the list
         grass_on_finish(self, *out);   // ADR-0065 G1: this list's grass record is sealed
     }
     return hr;
@@ -5348,15 +5593,23 @@ static void STDMETHODCALLTYPE HookExecuteCommandList(ID3D11DeviceContext* self, 
 {
     ExecuteCommandListFn orig = reinterpret_cast<ExecuteCommandListFn>(find_vtable_orig(g_executeOrig, self));
     rt_before_execute(self, list);   // ADR-0042 same-frame: the shadow passes wait for this frame's rays
+    rt4_before_execute(self, list);  // ADR-0069: the kick before the upscale's list, the wait before the sun / resolve list
     grass_before_execute(self, list);   // ADR-0065 G1: the plant pass before the first list after Fox's grass lists
     g_bridge.Execute(self, list, restore, reinterpret_cast<mgsvcs_bridge::ExecuteFn>(orig));
     grass_after_execute(self, list);    // ADR-0065 G1: a grass list ran: its record is pending
     rt_after_execute_list(self, list);   // ADR-0042 same-frame: the ray-input list ran: start this frame's rays
+    rt4_after_execute(self, list);       // ADR-0069: the list with the final blit ran: the frame's end
     if (self->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
     {
-        atmo_update();   // ADR-0030 extended: the game's weather -> the atmosphere state (20 times a second)
+        if (!g_companion)
+        {
+            atmo_update();   // ADR-0030 extended: the game's weather -> the atmosphere state (20 times a second)
+        }
         atmo_readback(self);
+        eye_readback(self);  // ADR-0063 H1: the eye's meter (HUMAN only)
+        vg2_readback(self);  // ADR-0068 V2: the surface cache's pool fill (VOXEL 2 only)
         sunvis_tick(self);   // ADR-0056 T1: one terrain sun visibility job (bake or a quarter level of shadow tops)
+        diag_tick(self);     // diagnostics: shadow set-up changes, flicker meter readings (read back, logged)
         tone_source_log();   // [tonemap] source_log: Fox's tonemap slots, read only, every 2 s
         probe_update();      // [probe] enable: read-only log lines of the Ghidra recon (mgsvcs_probe.h)
     }
@@ -5405,6 +5658,7 @@ static void STDMETHODCALLTYPE HookVSSetShader(ID3D11DeviceContext* self, ID3D11V
     NestScope nestVs(&t_nestVs);
     t_lastVsCtx = self;
     t_lastVs = shader;
+    rt4_vs_bound(self, shader);   // ADR-0069: Fox's vertex shader (terrain, skinned) for the engine scene
     ID3D11VertexShader* dofVs = dof_bind_vs(shader);   // ADR-0050: our bokeh sprite VS in place of Fox's (t_lastVs stays Fox's)
     if (orig != NULL)
     {
@@ -5804,9 +6058,15 @@ static void STDMETHODCALLTYPE HookDrawIndexedInstanced(ID3D11DeviceContext* self
     UINT start, INT base, UINT startInstance)
 {
     DrawIndexedInstancedFn orig = reinterpret_cast<DrawIndexedInstancedFn>(find_vtable_orig(g_diiOrig, self));
+    if (rt4_draw(self, count, instances, start, startInstance, base, 1))   // ADR-0069: instanced terrain and models
+    {
+        return;   // am. 15: a lamp draw their ray-traced lights drew themselves
+    }
     ground_note_gbuffer(self);   // ADR-0043: terrain may be drawn instanced
     grass_note_terrain(self);    // ADR-0065 G1: copies of Fox's terrain inputs for the ground field
+    tblend_note_terrain(self);   // ADR-0072: Fox's terrain textures and constants for terrain blending
     WallReliefScope wallRelief(self);   // ADR-0062: walls' normal maps recognised (W1b), listed walls with the march (W4)
+    tblend_before_draw();
     {
         JitterScope jitter(self);
         HairEdgeScope hair(self);   // hair: soft edges t15, our hair shader's b12
@@ -5817,14 +6077,31 @@ static void STDMETHODCALLTYPE HookDrawIndexedInstanced(ID3D11DeviceContext* self
             orig(self, count, instances, start, base, startInstance);
         }
     }
+    tblend_after_draw(self, reinterpret_cast<void*>(orig), 1, count, instances, start, base, startInstance);   // ADR-0072 terrain mask
     ground_decal_replay(self, reinterpret_cast<void*>(orig), 1, count, instances, start, base, startInstance);   // ADR-0043 road mask
     ground_under_replay(self, reinterpret_cast<void*>(orig), 1, count, instances, start, base, startInstance);   // ADR-0043 contact from below
 }
+
+static void after_blit_all(ID3D11DeviceContext* self);   // after Fox's final blit (defined before HookDraw)
+// ADR-0063 am. 3 (mgsvcs_eye.h): the combine as the lighting add-on redraws it with its GI (DrawInstanced in place of the
+// game's Draw, which it skips); 1 = drawn
+static int eye_companion_combine_instanced(ID3D11DeviceContext* ctx, void* orig, UINT count, UINT instances, UINT start,
+    UINT startInstance);
 
 static void STDMETHODCALLTYPE HookDrawInstanced(ID3D11DeviceContext* self, UINT count, UINT instances,
     UINT start, UINT startInstance)
 {
     DrawInstancedFn orig = reinterpret_cast<DrawInstancedFn>(find_vtable_orig(g_diOrig, self));
+    Rt4DrawScope rt4Scope(self, count, instances, start, startInstance);   // ADR-0069 (L4 GI)
+    if (rt4Scope.taken)
+    {
+        after_blit_all(self);   // am. 17: their upscaler drew GammaControl (our blit); what follows it still runs
+        return;   // am. 16: their upscaler made it
+    }
+    if (g_companion && eye_companion_combine_instanced(self, reinterpret_cast<void*>(orig), count, instances, start, startInstance))
+    {
+        return;
+    }
     JitterScope jitter(self);
     if (orig != NULL)
     {
@@ -6223,9 +6500,11 @@ static int smaa_draw(ID3D11DeviceContext* ctx, DrawFn draw, UINT count, UINT sta
 // ---------------------------------------------------------------------------
 // GPU profiler (ADR-0035 A3): timestamp queries around our own passes, read back a few frames later and shown in the
 // menu (Performance). Fox records on deferred contexts; queries recorded there resolve once the command list ran.
-enum { PROF_SUN, PROF_BEND, PROF_GI, PROF_SHAFTS, PROF_RC, PROF_VXAO, PROF_COMBINE, PROF_COUNT };
+enum { PROF_SUN, PROF_BEND, PROF_GI, PROF_SHAFTS, PROF_RC, PROF_VXAO, PROF_COMBINE, PROF_PROBES, PROF_PROBEAPPLY,
+    PROF_COUNT };
 static const char* const kProfNames[PROF_COUNT] = { "Sun pass (Fox's or ours)", "Contact-shadow mask (Bend)",
-    "Indirect light (GI)", "Light shafts", "Voxel RTGI (inject + light voxels + bounce rays)", "Voxel AO (density + rays + apply)", "Lighting combine (tonemap + extras)" };
+    "Indirect light (GI)", "Light shafts", "Voxel RTGI (inject + light voxels + bounce rays)", "Voxel AO (density + rays + apply)", "Lighting combine (tonemap + extras)",
+    "Probe GI / voxel GI v2: traced (pixels + blocks + rays)", "Probe GI / voxel GI v2: light on screen (apply)" };
 struct ProfQuery
 {
     ID3D11Query* dj;
@@ -7012,14 +7291,14 @@ static ID3D11Buffer* sun_settings_cb(ID3D11Device* dev)
     // the atmosphere (weather) widens the soft filter and fades the shadows; quantised so a weather change does not rebuild
     // this buffer every frame
     const float softMul = clouds ? 1.0f : floorf(g_atmo.softMul * 32.0f + 0.5f) / 32.0f;
-    v[0] = g_sunLive == 1 ? 1.0f : 0.0f;
+    v[0] = g_sunLive == 1 ? (g_sunPcss ? 2.0f : 1.0f) : 0.0f;   // 2 = Phantom FX's PCSS (pfx_pcss.hlsli)
     v[1] = g_sunSoftness * softMul;
     v[2] = g_sunMaxPen * softMul;
     v[3] = g_sunContrast;
     v[4] = (float)g_sunBlockerTaps;
     v[5] = (float)g_sunFilterTaps;
     v[6] = g_sunBias;
-    v[7] = 0.0f;
+    v[7] = (g_sunLive == 1 && g_sunSourceView) ? 5.0f : 0.0f;   // developer test view: where each shadow comes from
     v[8] = (g_sunLive == 1 && g_brdfGgx) ? 1.0f : 0.0f;   // the A/B copy of Fox (mode 2) stays exact
     v[9] = g_brdfSkin;
     v[10] = g_brdfBurley;
@@ -7037,8 +7316,8 @@ static ID3D11Buffer* sun_settings_cb(ID3D11Device* dev)
     // [lighting] true_sun: the sunlight colour at the visible sun's height (state [25], read back; quantised), -2 = the light's
     const int trueSun = g_atmoTrueSun && g_atmoFox.useSun[3] > 1.5f && GetTickCount() - g_atmoFox.tick < 2000;
     v[20] = trueSun ? floorf(g_atmoFox.useSun[1] * 256.0f + 0.5f) / 256.0f : -2.0f;
-    v[21] = 0.0f;
-    v[22] = 0.0f;
+    v[21] = tanf(g_rt4SunSize * 0.5f * 3.14159265f / 180.0f);   // mode 2: their sun tangent (the real sun: 0.53 deg, as the rays)
+    v[22] = 0.0f;   // mode 2: their disc turn; still (their behaviour without DLSS accumulation): no new buffer each frame
     v[23] = 0.0f;
     AcquireSRWLockExclusive(&g_sunLock);
     if (g_sunCb == NULL || memcmp(v, g_sunCbVals, sizeof(v)) != 0)
@@ -7069,6 +7348,8 @@ static ID3D11Buffer* sun_settings_cb(ID3D11Device* dev)
     return out;
 }
 
+#include "mgsvcs_ssfar.h"   // ADR-0061 X1 (2026-10-23, NOW TESTING, off): screen-space far sun shadows (ssf_bind / ssf_unbind)
+
 // Binds our sun PS and its settings for the draw that follows. Returns 0 (nothing bound) if no buffer exists.
 static int sun_bind(ID3D11DeviceContext* ctx, ID3D11PixelShader* ours)
 {
@@ -7088,6 +7369,9 @@ static int sun_bind(ID3D11DeviceContext* ctx, ID3D11PixelShader* ours)
     cb->Release();
     rt_sun_bind(ctx);   // ADR-0042: ray-traced sun shadow inputs (b13, t13, t14)
     sunvis_bind(ctx);   // ADR-0056 T1: terrain sun visibility (b10, t17)
+    ssf_bind(ctx, ours == g_sunOurPs[0] || ours == g_sunOurPs[1]);   // ADR-0061 X1: the far mask (made at the near draw; b9, t19)
+    rt4_sun_bind(ctx);  // ADR-0069 L2b: the ray-traced shadow through the engine scene (b7, t20)
+    w1_probe_frame();   // ADR-0056 W1 probe: one sun draw = one frame (opens / closes its windows)
     g_origPSSet(ctx, ours, NULL, 0);
     return 1;
 }
@@ -7483,6 +7767,8 @@ static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
                     ctx->PSSetConstantBuffers(12, 1, &old12);
                     rt_sun_unbind(ctx);
                     sunvis_unbind(ctx);
+                    ssf_unbind(ctx);    // ADR-0061 X1
+                    rt4_sun_unbind(ctx);   // ADR-0069 L2b
                     cs_release((IUnknown**)&old12);
                     return 1;
                 }
@@ -7598,6 +7884,8 @@ static int cs_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
                 ctx->PSSetConstantBuffers(12, 1, &old12);
                 rt_sun_unbind(ctx);
                 sunvis_unbind(ctx);
+                ssf_unbind(ctx);    // ADR-0061 X1
+                rt4_sun_unbind(ctx);   // ADR-0069 L2b
             }
             cs_release((IUnknown**)&old12);
         }
@@ -7980,7 +8268,7 @@ static int gi_ensure_locked(ID3D11Device* dev, UINT fullW, UINT fullH)
     if (g_giParamsCb == NULL)
     {
         D3D11_BUFFER_DESC pb = {};
-        pb.ByteWidth = 144;
+        pb.ByteWidth = 160;   // 10 rows (row 9: probe GI, ADR-0064)
         pb.Usage = D3D11_USAGE_DEFAULT;
         pb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (FAILED(dev->CreateBuffer(&pb, NULL, &g_giParamsCb)))
@@ -8401,6 +8689,7 @@ static volatile LONG g_vxMissNoUpload = 0;   // no CPU copy of the scene constan
 static volatile LONG g_vxInstanced = 0;      // instanced static draws voxelized
 static volatile LONG g_vxTess = 0;     // tessellated draws voxelized by the 3-axis path
 static volatile LONG g_vxNoGs = 0;     // draws skipped: no matching GS
+static volatile LONG g_vxDynDraws = 0; // draws voxelized into the per-frame layer (bone shaders: characters, Mother Base)
 static volatile LONG g_vxMiss = 0;      // static draws skipped (no CPU copy of the scene upload / no free slot)
 static int g_vxRanLogged = 0;
 
@@ -8473,6 +8762,29 @@ static int vx_ensure(ID3D11Device* dev)
     return 1;
 }
 
+// ADR-0068 V2 (2026-10-26, off by default): voxel GI v2 (mgsvcs_vgi2.h); the 6 cm bricks (mgsvcs_probes.h) come on with it
+static int g_vg2Enable = 0;   // [vgi2] enable (menu-saved; Light > Global Illumination: VOXEL 2)
+#include "mgsvcs_probes.h"   // ADR-0064 P4-1 (2026-10-25, NOW TESTING, off): probe GI's voxel bricks, whole-frame GPU timer
+
+// ADR-0064 P4-1: the brick variants of the carve and debug passes, built the first time the bricks are on (nothing compiles while off)
+static void pg_shaders(ID3D11Device* dev)
+{
+    if (g_pgShadersTried || dev == NULL)
+    {
+        return;
+    }
+    g_pgShadersTried = 1;
+    D3D_SHADER_MACRO mc[2] = { { "VXCARVE_BRICK", "1" }, { NULL, NULL } };
+    D3D_SHADER_MACRO md[2] = { { "VXDBG_BRICK", "1" }, { NULL, NULL } };
+    g_pgCarveCs = gi_compile_cs(dev, "voxel_carve_cs.hlsl", mc);
+    g_pgDebugCs = gi_compile_cs(dev, "voxel_debug_cs.hlsl", md);
+    if (g_pgCarveCs == NULL)
+    {
+        g_pgBrickFailed = 1;
+        log_core("mgsvcs_core: probe GI bricks off (the carve variant did not build)");
+    }
+}
+
 // Persistent static layer upkeep at the combine (voxel_carve_cs.hlsl): clear voxels the camera sees through and slots re-used since
 // the window moved. Needs last frame's origin cells (tracked here from the combine's own scene constants: eye = row 20).
 static void vx_carve(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth, ID3D11Buffer* sceneCb)
@@ -8528,10 +8840,27 @@ static void vx_carve(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* depth, 
     ctx->CSSetConstantBuffers(12, 1, &g_vxPrevOrgCb);
     ctx->CSSetConstantBuffers(13, 1, &g_giCb);
     ctx->CSSetShaderResources(0, 1, &depth);
-    ctx->CSSetShader(g_vxCarveCs, NULL, 0);
-    ctx->CSSetUnorderedAccessViews(0, 1, &g_vxUav, NULL);
+    ID3D11Device* pgDev = NULL;
+    ctx->GetDevice(&pgDev);
+    if (pg_bricks_on() && pgDev != NULL)
+    {
+        pg_shaders(pgDev);
+    }
+    const int pgCarve = pg_bricks_on() && g_pgCarveCs != NULL && pg_ensure(pgDev);
+    gi_release((IUnknown**)&pgDev);
+    ID3D11UnorderedAccessView* carveUav[2] = { g_vxUav, pgCarve ? g_pgBrickUav : NULL };
+    ID3D11UnorderedAccessView* nullUav2[2] = { NULL, NULL };
+    ID3D11UnorderedAccessView* oldUav1 = NULL;
+    ctx->CSGetUnorderedAccessViews(1, 1, &oldUav1);
+    ctx->CSSetShader(pgCarve ? g_pgCarveCs : g_vxCarveCs, NULL, 0);
+    ctx->CSSetUnorderedAccessViews(0, pgCarve ? 2 : 1, carveUav, NULL);
     ctx->Dispatch((kVxVoxels + 63) / 64, 1, 1);
-    ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
+    ctx->CSSetUnorderedAccessViews(0, pgCarve ? 2 : 1, nullUav2, NULL);
+    if (pgCarve)
+    {
+        ctx->CSSetUnorderedAccessViews(1, 1, &oldUav1, NULL);
+    }
+    gi_release((IUnknown**)&oldUav1);
     ctx->CSSetShaderResources(0, 1, &nullSrv);
     ctx->CSSetShader(oldCs, oldInst, oldInstCount);
     ctx->CSSetConstantBuffers(2, 1, &oldCb[0]);
@@ -8601,11 +8930,23 @@ static void vx_debug_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* cons
     srv[3] = g_vxDynSrv;
     srv[4] = g_vxSrv;
     ctx->CSSetShaderResources(0, 5, srv);
-    ctx->CSSetShader(g_vxDebugCs, NULL, 0);
+    const int pgDbg = g_pgBrickView && pg_bricks_on() && g_pgDebugCs != NULL && g_pgBrickSrv != NULL;
+    ID3D11ShaderResourceView* oldSrv5 = NULL;
+    if (pgDbg)
+    {
+        ctx->CSGetShaderResources(5, 1, &oldSrv5);
+        ctx->CSSetShaderResources(5, 1, &g_pgBrickSrv);
+    }
+    ctx->CSSetShader(pgDbg ? g_pgDebugCs : g_vxDebugCs, NULL, 0);
     ctx->CSSetUnorderedAccessViews(0, 1, &g_giUav[1], NULL);
     ctx->Dispatch((g_giW + 7) / 8, (g_giH + 7) / 8, 1);
     ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, NULL);
     ctx->CSSetShaderResources(0, 5, nullSrv);
+    if (pgDbg)
+    {
+        ctx->CSSetShaderResources(5, 1, &oldSrv5);
+        gi_release((IUnknown**)&oldSrv5);
+    }
     ctx->CSSetShader(oldCs, oldInst, oldInstCount);
     ctx->CSSetConstantBuffers(2, 1, &oldCb2);
     ctx->CSSetConstantBuffers(13, 1, &oldCb13);
@@ -8630,6 +8971,8 @@ static void vx_debug_cs(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* cons
     }
     gi_release((IUnknown**)&oldUav);
 }
+
+#include "mgsvcs_ssgi2.h"   // ADR-0066 S1 (2026-10-25, NOW TESTING, off): screen-space GI v2 (vg_run skips its bounce while it runs)
 
 // ---------------------------------------------------------------------------
 // RTGI, first version (ADR-0039 step 5): at the lighting combine, this frame's lit screen is injected into a coarse radiance grid
@@ -9070,7 +9413,9 @@ static void vg_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* const in4
         g_vrfRanThisFrame = 1;
     }
     srv[8] = NULL;
-    // 3) gather
+    // 3) gather (ADR-0066: not while screen-space GI v2 holds the GI this frame; the reflections above still ran)
+    if (!g_ss2Ran)
+    {
     for (int i = 0; i < 8; ++i)
     {
         srv[i] = NULL;
@@ -9105,6 +9450,7 @@ static void vg_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* const in4
     ctx->Dispatch((g_giW + 7) / 8, (g_giH + 7) / 8, 1);
     ctx->CSSetUnorderedAccessViews(0, 1, nullUav, NULL);
     ctx->CSSetShaderResources(0, 8, nullSrv);
+    }
     // restore
     ctx->CSSetShader(oldCs, oldInst, oldInstCount);
     ctx->CSSetConstantBuffers(2, 1, &oldCb[0]);
@@ -9138,6 +9484,9 @@ static void vg_run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* const in4
     gi_release((IUnknown**)&oldUav[1]);
     gi_release((IUnknown**)&oldCb11);
 }
+
+#include "mgsvcs_probe_light.h"   // ADR-0064 (2026-10-25, NOW TESTING, off): the probes' update and their light on screen
+#include "mgsvcs_vgi2.h"   // ADR-0068 V2 (2026-10-26, off): voxel GI v2, the surface cache (uses pg_raw_buffer, the bricks)
 
 // Lamp capture for voxel lighting: at each lamp draw, copy its cPSLight (b3, 176 bytes) into the next slot of its list for this frame.
 static void lamp_capture(ID3D11DeviceContext* ctx)
@@ -9281,6 +9630,35 @@ static void exposure_update(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb)
     float r[120];
     LARGE_INTEGER now;
     LARGE_INTEGER freq;
+    if (g_expHuman)
+    {
+        // eye adaptation HUMAN (ADR-0063 H1): our meter and eye; the game's own until the first meter reading
+        g_expK = photo_exposure_scale() != 1.0f ? photo_exposure_scale() : 0.0f;
+        if (sceneCb != NULL && (load_scene_upload(ctx, sceneCb, r) || load_scene_upload_any(sceneCb, r)) && r[94] > 0.0f)
+        {
+            g_expFox = r[94];
+            const float k = eye_human_factor(r[94]);
+            if (k > 0.0f)
+            {
+                g_expK = k * photo_exposure_scale();
+            }
+        }
+        g_expLast.QuadPart = 0;   // back to NATURAL later: start adapted
+        return;
+    }
+    if (g_expFixed)
+    {
+        // eye adaptation OFF: a fixed exposure (photo mode Exposure on top)
+        if (sceneCb != NULL && (load_scene_upload(ctx, sceneCb, r) || load_scene_upload_any(sceneCb, r)) && r[94] > 0.0f)
+        {
+            g_expFox = r[94];
+            double k = (double)kExpFixedRef * exp2((double)g_expFixedEv) / (double)r[94];
+            k = k < 1.0 / 1024.0 ? 1.0 / 1024.0 : (k > 1024.0 ? 1024.0 : k);
+            g_expK = (float)k * photo_exposure_scale();
+        }
+        g_expLast.QuadPart = 0;   // back to NATURAL later: start adapted
+        return;
+    }
     if (!g_expEnable || sceneCb == NULL || (!load_scene_upload(ctx, sceneCb, r) && !load_scene_upload_any(sceneCb, r)) || !(r[94] > 0.0f))
     {
         // photo mode Exposure still applies when the slow adaptation is off (0 = no factor at all)
@@ -9309,7 +9687,7 @@ static void exposure_update(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb)
     {
         g_expDay = r[94];
     }
-    if (g_expNight > 0.0f && g_expDay > 0.0f)
+    if (g_expNight > 0.0f && g_expDay > 0.0f && !(g_expNightDark > 0.0f))
     {
         double allow = (double)g_expDay * (double)g_expNightAllow;
         if ((double)r[94] > allow)
@@ -9317,7 +9695,8 @@ static void exposure_update(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb)
             k *= pow(allow / (double)r[94], (double)g_expNight);
         }
     }
-    k = k < g_expMinK ? g_expMinK : k;
+    k = k < g_expMinK ? g_expMinK : k;   // max_darken bounds the slow adaptation, not the night (am. 3)
+    k *= exp2(-exposure_night_stops(r[94]));
     g_expK = (float)k * photo_exposure_scale();   // photo mode Exposure (ADR-0045), 1 outside photo mode
 }
 
@@ -9361,7 +9740,7 @@ static int tone_params_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, 
 {
     ID3D11Buffer* oldCb = NULL;
     ID3D11Device* dev = NULL;
-    float params[36] = {};
+    float params[40] = {};
     int ok = 0;
     if ((g_toneLive == 0 && !combine_extras_live()) || fn == NULL || t_lastPsCtx != ctx || t_lastPs == NULL ||
         !fox_combine_ps(t_lastPs))
@@ -9382,7 +9761,7 @@ static int tone_params_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, 
     if (g_giParamsCb == NULL && dev != NULL)
     {
         D3D11_BUFFER_DESC pb = {};
-        pb.ByteWidth = 144;
+        pb.ByteWidth = 160;   // 10 rows (row 9: probe GI, ADR-0064)
         pb.Usage = D3D11_USAGE_DEFAULT;
         pb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (FAILED(dev->CreateBuffer(&pb, NULL, &g_giParamsCb)))
@@ -9409,6 +9788,13 @@ static int tone_params_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, 
                 prof_end(ctx, &pq);
             }
         }
+        if (g_expHuman)
+        {
+            ID3D11ShaderResourceView* depth = NULL;
+            ctx->PSGetShaderResources(11, 1, &depth);
+            eye_meter_run(ctx, depth);   // ADR-0063 H1: the eye's meter on what the combine just drew
+            gi_release((IUnknown**)&depth);
+        }
         ctx->PSSetConstantBuffers(12, 1, &oldCb);
         ok = 1;
     }
@@ -9433,7 +9819,7 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
     ID3D11ShaderResourceView* oldPs[3] = { NULL, NULL, NULL };   // t14..t16
     ID3D11ShaderResourceView* psIn[3];
     ID3D11Buffer* oldPsCb12 = NULL;
-    float params[36] = {};
+    float params[40] = {};
     ID3D11Buffer* sceneCb = NULL;
     ID3D11Resource* res = NULL;
     ID3D11Texture2D* tex = NULL;
@@ -9470,14 +9856,27 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
     if (ok)
     {
         // GI on its own switch: off = neutral GI settings (no bounce, Fox's AO, no sun split, ambient x1)
-        int giRun = g_giLive && !g_giFailed && g_giCs != NULL && g_giBlurCs != NULL && g_giNormalSrv != NULL;
+        // AO stand-in (2026-10-23, ADR-0014 amendment): our AO must not depend on the game drawing its own SSAO pass, which our
+        // GTAO replaces at bind time. The game skipped that pass in every session at the desktop's 1920 x 1080 with its config at
+        // 2560 x 1440 (FINDINGS). When it has not drawn it for half a second, the GI pass's visibility-bitmask AO (our own pass,
+        // any resolution) stands in: with the GI on, the combine takes the bitmask instead of the missing input; with the GI off,
+        // the GI pass runs for its AO alone (no bounce).
+        const int aoStandIn = g_aoLive && GetTickCount() - g_aoFoxTick > 500;
+        if (aoStandIn != (int)g_aoStandIn)
+        {
+            InterlockedExchange(&g_aoStandIn, aoStandIn);
+            log_core(aoStandIn ? "mgsvcs_core: ao: the game drew no AO pass lately: the GI pass's bitmask AO stands in"
+                     : !g_aoLive ? "mgsvcs_core: ao: our AO switched off (menu, hotkey or all off): the stand-in stops"
+                                 : "mgsvcs_core: ao: the game's AO pass is back: GTAO in its place again");
+        }
+        int giRun = (g_giLive || aoStandIn) && !g_giFailed && g_giCs != NULL && g_giBlurCs != NULL && g_giNormalSrv != NULL;
         int svRun = lm_deprecated_allowed() && g_svLive && !g_svFailed && g_svBuildCs != NULL && g_svApplyCs != NULL && g_rcLive && !g_rcFailed &&
             g_rcInjectCs != NULL && g_giNormalSrv != NULL;
         int svApplied = 0;
         int reflBound = 0;
         if (giRun)
         {
-            params[0] = g_giIntensity;
+            params[0] = g_giLive ? g_giIntensity : 0.0f;   // the GI off (the AO stand-in alone): no bounce
             // Unified: contact band while a traced ambient (the voxel band, or the ray-traced GI, ADR-0044 B1) owns the rest;
             // while the rays own it, the ray contact band as a hard world-space limit (negative radius, ssilvb_cs; ADR-0044 A2)
             int raysOwn = lm_rays_own();
@@ -9492,9 +9891,16 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
             params[8] = g_giLive == 2 ? 1.0f : (g_giLive == 3 ? 2.0f : (g_giLive == 5 ? 3.0f : 0.0f));   // views
             params[9] = g_giSaturation;
             params[10] = g_giAoStrength;
-            params[11] = raysOwn ? 1.0f : (float)g_giAoSource;   // rays own the shade: the band-limited bitmask AO only
+            params[11] = (raysOwn || aoStandIn) ? 1.0f : (float)g_giAoSource;   // rays own the shade / no game AO: the bitmask only
             params[12] = g_giMultiBounce;
-            params[13] = g_giAmbient;
+            params[13] = g_giLive ? g_giAmbient : 1.0f;   // ambient level only with the GI itself on
+            if (g_giLive && ss2_wanted())
+            {
+                // ADR-0066: t14 = screen-space GI v2 (rgb bounce, a = 1 - its adaptive AO): that AO alone, as is
+                params[9] = 1.0f;    // bounce saturation
+                params[10] = 1.0f;   // AO exponent
+                params[11] = 1.0f;   // AO source: t14 only (not the game's AO slot)
+            }
         }
         else
         {
@@ -9510,6 +9916,11 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         params[14] = svRun ? g_svStrength : 0.0f;
         params[15] = 0.0f;
         combine_tone_params(params);
+        if (giRun && g_giLive && ss2_wanted())
+        {
+            params[32] = 0.0f;   // ADR-0066: our AO in full (no voxel-AO share), not the path-traced ambient route
+            params[33] = 0.0f;
+        }
         // ADR-0030 extended stage 4: the atmosphere's volumetric fog takes the light shafts' place (same slot, own formula)
         const int fogOn = atmo_fog_wanted();
         int shaftRun = !fogOn && g_shaftLive && !g_shaftFailed && g_shaftCs != NULL && g_shaftSrv != NULL && g_sunLightCopied &&
@@ -9537,6 +9948,8 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
             g_giNeedClear = 0;
         }
         g_giOffCleared = giRun ? 0 : 1;
+        const int vg2Bind = vg2_combine_params(params);   // ADR-0068 V2: voxel GI v2's light of this frame (t29, as the probes')
+        const int pgBind = vg2Bind ? 0 : pg_combine_params(params);   // ADR-0064: the probes' light of this frame (t29)
         ctx->UpdateSubresource(g_giParamsCb, 0, NULL, params, 0, 0);
         in4[0] = combine[3];       // depth
         in4[1] = g_giNormalSrv;    // normal
@@ -9550,11 +9963,17 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
             params[15] = 1.0f;   // combine: add the reflection change (t23)
             ctx->UpdateSubresource(g_giParamsCb, 0, NULL, params, 0, 0);
         }
+        g_ss2Ran = 0;
+        ID3D11ShaderResourceView* ss2Srv = NULL;
         if (giRun)
         {
             ProfQuery pq;
             int pr = prof_begin(ctx, PROF_GI, &pq);
-            gi_run_cs(ctx, in4, sceneCb);
+            ss2Srv = g_giLive && ss2_wanted() ? ss2_run(ctx, in4, sceneCb) : NULL;   // ADR-0066 S1, NOW TESTING
+            if (ss2Srv == NULL)
+            {
+                gi_run_cs(ctx, in4, sceneCb);
+            }
             if (pr)
             {
                 prof_end(ctx, &pq);
@@ -9627,6 +10046,7 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
             if (g_vxCarve)
             {
                 vx_carve(ctx, in4[0], sceneCb);                   // static layer: erase seen-through space and stale slots
+                snap_probe_voxels(ctx, sceneCb);                  // ADR-0064 P4-1: occupancy + bricks for the offline check
             }
             else
             {
@@ -9638,6 +10058,8 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
                 log_core("mgsvcs_core: voxel probe ran at the lighting combine (first frame)");
             }
         }
+        pg_update(ctx, sceneCb);   // ADR-0064: trace the next probes (after the voxel lighting and the world's upkeep)
+        vg2_update(ctx, in4, sceneCb);   // ADR-0068 V2: this frame's pixels into the surface cache, then its next cells lit
         if (fogOn)
         {
             ProfQuery pq;
@@ -9682,7 +10104,7 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         // redirect (left unbound when it did not run: the combine then keeps Fox's AO maths).
         int sunFresh = g_csSunFresh;
         g_csSunFresh = 0;
-        psIn[0] = svApplied ? g_giSrv[0] : g_giSrv[1];   // sky shadowing wrote its result into the raw target
+        psIn[0] = ss2Srv != NULL ? ss2Srv : (svApplied ? g_giSrv[0] : g_giSrv[1]);   // ss2 / sky shadowing (raw target)
         psIn[1] = sunFresh ? g_csSrv[0] : NULL;
         psIn[2] = sunFresh ? g_csDarkSrv : NULL;
         ctx->PSGetShaderResources(kGiPsSlot, 3, oldPs);
@@ -9695,6 +10117,10 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         ID3D11ShaderResourceView* reflSrv = rtRefl != NULL ? rtRefl : (reflBound ? g_vrfSrv : NULL);
         ctx->PSGetShaderResources(23, 1, &oldRefl);
         ctx->PSSetShaderResources(23, 1, &reflSrv);
+        ID3D11ShaderResourceView* oldPg = NULL;
+        ID3D11ShaderResourceView* pgSrv = vg2Bind ? g_vg2TexSrv : (pgBind ? g_pgTexSrv : NULL);
+        ctx->PSGetShaderResources(kPgTexSlot, 1, &oldPg);
+        ctx->PSSetShaderResources(kPgTexSlot, 1, &pgSrv);
         ctx->PSSetConstantBuffers(12, 1, &g_giParamsCb);
         // Caustics near water (water_caustics.hlsli): t17 surface map, t18 normal, t19 shadow map, s12, b11, b13.
         ID3D11ShaderResourceView* surf = NULL;
@@ -9732,6 +10158,7 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
                 prof_end(ctx, &pq);
             }
         }
+        eye_meter_run(ctx, combine[3]);   // ADR-0063 H1 (HUMAN only): the eye's meter on what the combine just drew
         if (caustics)
         {
             water_caustics_unbind_extra(ctx);
@@ -9755,6 +10182,8 @@ static int gi_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, U
         gi_release((IUnknown**)&oldShaft);
         ctx->PSSetShaderResources(23, 1, &oldRefl);
         gi_release((IUnknown**)&oldRefl);
+        ctx->PSSetShaderResources(kPgTexSlot, 1, &oldPg);
+        gi_release((IUnknown**)&oldPg);
         ctx->PSSetConstantBuffers(12, 1, &oldPsCb12);
     }
     ReleaseSRWLockExclusive(&g_giLock);
@@ -9789,6 +10218,7 @@ static int ll_readable(const void* p, size_t n);
 #include "mgsvcs_ground.h"   // ADR-0043 footprints and tracks
 #include "mgsvcs_grass.h"    // ADR-0065 G1: our grass (cards with the ground's rules, researched species plants)
 #include "mgsvcs_wall_relief.h"   // ADR-0062 wall relief (W1: recognition of the picked wall textures)
+#include "mgsvcs_terrain_blend.h"   // ADR-0072 terrain blending (after the ground module: its shader lists and helpers)
 #include "mgsvcs_bike.h"     // motorcycle side project: lean layer
 #include "mgsvcs_photo.h"   // ADR-0045 photo mode P1
 #include "mgsvcs_photodof.h"   // ADR-0055 photo mode lens blur (after mgsvcs_photo.h)
@@ -9806,7 +10236,11 @@ static const int g_waterAtmoTransReg = (g_waterAtmoTransFn = water_atmo_trans_sr
 #include "mgsvcs_backdrop.h"   // Lighting v1: Fox's far mountain backdrop takes the land's eye adaptation
 #include "mgsvcs_cloudlight.h"   // ADR-0044 B2: the volumetric clouds in the lighting (cloud shadow map for the sun pass)
 #include "mgsvcs_sunvis.h"   // ADR-0056 T1: terrain sun visibility at every distance (uses the river terrain capture, g_atmoFox)
+#include "mgsvcs_w1probe.h"  // ADR-0056 W1 step 1: object-key probe (log only)
+#include "mgsvcs_diag.h"     // diagnostics build 2026-10-22: shadow set-up logger, photo-mode flicker meter
 #include "mgsvcs_film.h"   // ADR-0047 film print ("80s movie filter") at Fox's grade
+#include "mgsvcs_eye.h"    // ADR-0063 H1 (2026-10-25, off): HUMAN eye adaptation (uses g_photoActive)
+#include "mgsvcs_filterdump.h"   // ADR-0073 S0: the grade's inputs saved once per automatic test run
 // photo mode filter "80s MOVIE" switches the film print (mgsvcs_photo.h forward-declares these)
 // Photo mode's filter choice (mgsvcs_photo.h) = the Image page's filters (ADR-0047)
 static int photo_filter_get(void) { return film_filter_get(); }
@@ -9840,6 +10274,141 @@ static void photo_film_restore(void)
 #include "mgsvcs_hitmarker.h"   // ADR-0046 hitmarker overlay (uses menu_target_size)
 #include "mgsvcs_hairgroom.h"   // strand hair test, phase 1 (analysis/hair_strands_plan.md)
 
+// After Fox's final blit (GammaControl, into the back buffer): our overlays and the frame's end. Also when Phantom FX's upscaler
+// drew the blit itself (ADR-0069 am. 17).
+static void after_blit_all(ID3D11DeviceContext* self)
+{
+    if (t_lastPsCtx != self || t_lastPs == NULL || t_lastPs != g_blitOrigPs)
+    {
+        return;
+    }
+    snap_after_blit(self);   // a snapshot frame's screen image, before our overlays
+    if (g_rtLive)
+    {
+        rt_after_blit(self);   // ADR-0042 1b: ray test debug view, under the menu
+    }
+    if (g_rt4On || g_atEnable || g_upOn || g_pfxFogArmed)
+    {
+        rt4_after_blit(self);   // ADR-0069: shadow debug view, under the menu; the frame's end
+    }
+    if (g_atmoSkyView)
+    {
+        atmo_after_blit(self);   // ADR-0030 extended: model sky | Fox's sky map
+    }
+    if (g_hairStrands)
+    {
+        hair_groom_after_blit(self);   // strand hair test: the groom as lines
+    }
+    if (g_hmMarkerEnable && !g_reshadeDraw)
+    {
+        hitmarker_after_blit(self);   // ADR-0046: on top of the HUD, under the menu
+    }
+    bike_icon_after_blit(self);   // motorcycle: checks a vehicle-icon candidate seen near the bike
+    dog_icon_after_blit(self);    // Ridgeback: checks a dog-icon candidate
+    if ((g_menuVisible || photo_needs_frame()) && !g_reshadeDraw)
+    {
+        menu_after_blit(self);   // ADR-0070: under ReShade, at companion_present instead
+    }
+}
+
+// ADR-0070 (2026-10-28, human: "our insert and delete didnt work to open photo mode and our mod menu"): under ReShade,
+// Phantom FX builds the final picture (DLSS output, the HUD, HDR) after the game's last 2D pass, over what we drew there.
+// ReShade's reshade_present comes after that, on the frame about to be shown (reshade_glue.cpp): the hit marker, the menu
+// and photo mode are drawn there, into a view of the back buffer made for this frame only (held across frames it would
+// keep the swap chain from resizing). The context is the native one: our hooks are not in its way.
+static void companion_present(ID3D11DeviceContext* ctx, ID3D11Resource* backBuffer)
+{
+    wall_relief_immediate_tick(ctx);   // ADR-0062 am. 6: wall recognition + ground relief read-backs (none of our hooks sees
+                                       // the native immediate context under the add-on: walls never recognised otherwise)
+    clouds_send_params();   // ADR-0070 am. 3: once a frame, before the overlays
+    at_present(ctx, backBuffer);   // the automatic test: its tick and its frame copy (the shown picture, before our overlays)
+    {
+        // am. 9: the grade's binds, every 10 s while something of ours took it
+        static DWORD gradeLogT = 0;
+        const DWORD now = GetTickCount();
+        if (now - gradeLogT > 10000)
+        {
+            gradeLogT = now;
+            {
+                const LONG held = InterlockedExchange(&g_volfogBindHeld, 0), missed = InterlockedExchange(&g_volfogBindMissed, 0);
+                if (held != 0 || missed != 0)
+                {
+                    char line[200];
+                    _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: volumetric-fog combine binds (10 s): %ld of objects we hold, "
+                        "%ld of others (ADR-0063 am. 3)", (long)held, (long)missed);
+                    log_core(line);
+                }
+            }
+            const LONG f = InterlockedExchange(&g_gradeBindFilter, 0), c = InterlockedExchange(&g_gradeBindCopy, 0),
+                gm = InterlockedExchange(&g_gradeBindGame, 0);
+            if (f != 0 || c != 0 || g_filmOn || g_e3On)
+            {
+                char line[200];
+                _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: grade binds (10 s): the filter's copy %ld, another copy of ours %ld, "
+                    "the game's %ld (filter %s, HDR %s)", (long)f, (long)c, (long)gm, g_filmOn ? "80s" : (g_e3On ? "E3" : "off"),
+                    g_nl.hdr ? "on" : "off");
+                log_core(line);
+            }
+        }
+    }
+    nbw_frame(ctx);         // ADR-0071 am. 1: this frame's water ray requests to the lighting add-on
+    if (!(g_menuVisible || photo_needs_frame() || g_hmMarkerEnable))
+    {
+        return;
+    }
+    ID3D11Device* device = NULL;
+    ctx->GetDevice(&device);
+    if (device == NULL)
+    {
+        return;
+    }
+    ID3D11RenderTargetView* rtv = NULL;
+    const HRESULT hr = device->CreateRenderTargetView(backBuffer, NULL, &rtv);
+    device->Release();
+    if (FAILED(hr) || rtv == NULL)
+    {
+        return;
+    }
+    ID3D11Texture2D* tex = NULL;
+    D3D11_TEXTURE2D_DESC desc = {};
+    if (SUCCEEDED(backBuffer->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&tex))) && tex != NULL)
+    {
+        tex->GetDesc(&desc);
+        tex->Release();
+    }
+    ID3D11RenderTargetView* oldRtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
+    ID3D11DepthStencilView* oldDsv = NULL;
+    D3D11_VIEWPORT oldVp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE] = {};
+    UINT nVp = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+    ctx->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, oldRtv, &oldDsv);
+    ctx->RSGetViewports(&nVp, oldVp);
+    D3D11_VIEWPORT vp = { 0.0f, 0.0f, (float)desc.Width, (float)desc.Height, 0.0f, 1.0f };
+    ctx->OMSetRenderTargets(1, &rtv, NULL);
+    ctx->RSSetViewports(1, &vp);
+    if (g_hmMarkerEnable)
+    {
+        hitmarker_after_blit(ctx);
+    }
+    if (g_menuVisible || photo_needs_frame())
+    {
+        menu_after_blit(ctx);
+    }
+    ctx->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, oldRtv, oldDsv);
+    ctx->RSSetViewports(nVp, oldVp);
+    for (int i = 0; i < D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i)
+    {
+        if (oldRtv[i] != NULL)
+        {
+            oldRtv[i]->Release();
+        }
+    }
+    if (oldDsv != NULL)
+    {
+        oldDsv->Release();
+    }
+    rtv->Release();
+}
+
 static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UINT start)
 {
     DrawFn orig = reinterpret_cast<DrawFn>(find_vtable_orig(g_drawOrig, self));
@@ -9853,6 +10422,15 @@ static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UI
         return;
     }
     NestScope nestDraw(&t_nestDraw);
+    wall_relief_immediate_tick(self);   // ADR-0062 am. 6: relief read-backs at Fox's immediate-context passes (companion mode)
+    Rt4DrawScope rt4Scope(self, count, 1, start, 0);   // ADR-0069: Fox's fullscreen passes (sky light, upscale, sun, resolve; L4 GI)
+    if (rt4Scope.taken)
+    {
+        // am. 17: below the output size their upscaler draws GammaControl (our blit) itself; what follows the blit still runs
+        // (the frame's end, the hit marker, the menu and photo mode)
+        after_blit_all(self);
+        return;   // am. 16: their upscaler made it (FXAA left out, the HUD and GammaControl at the output size)
+    }
     snap_on_draw(self);
     dlaa_observe_draw(self, 0, count);
     if (g_waterDumpState == 2)
@@ -9861,7 +10439,9 @@ static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UI
     }
     water_try_dump_after_execute(self);   // also polls 3D river diagnostics (immediate context only)
     gi_note_sun_draw(self);
+    diag_note_sun(self);   // diagnostics: the game's sun shadow set-up (cascades, field of view)
     hair_strands_before_draw(self);   // strand hair (lit): at Fox's sun pass and before its lighting combine
+    tblend_draw(self, orig);   // ADR-0072: terrain blending, on the finished G-buffer (before the footprints)
     ground_draw(self, orig);   // ADR-0043: at Fox's camera-velocity draw, before it runs
     if (t_lastPsCtx == self)
     {
@@ -9874,6 +10454,10 @@ static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UI
     if (water_draw(self, cs_issue_draw, reinterpret_cast<void*>(orig), count, start, 0, 0))
     {
         return;
+    }
+    if (eye_companion_combine(self, cs_issue_draw, reinterpret_cast<void*>(orig), count, start, 0))
+    {
+        return;   // ADR-0070 am. 5: the combine with the lighting add-on (exposure, eye meter, photo focus)
     }
     lamp_capture(self);
     if (clouds_draw(self, cs_issue_draw, reinterpret_cast<void*>(orig), count, start, 0))
@@ -9895,11 +10479,13 @@ static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UI
     if (gi_draw(self, cs_issue_draw, reinterpret_cast<void*>(orig), count, start, 0))
     {
         lm_marker(self, L"mgsvcs:combine");   // ADR-0040 U2: the scene export finds our combine draw by this
+        diag_after_combine(self);             // diagnostics: the flicker meter (photo mode, camera still)
         return;
     }
     if (tone_params_draw(self, cs_issue_draw, reinterpret_cast<void*>(orig), count, start, 0))
     {
         lm_marker(self, L"mgsvcs:combine");   // ADR-0040 U2: the scene export finds our combine draw by this
+        diag_after_combine(self);             // diagnostics: the flicker meter (photo mode, camera still)
         return;
     }
     if (smaa_draw(self, orig, count, start))
@@ -9925,35 +10511,7 @@ static void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* self, UINT count, UI
     }
     snap_geom(self, 0, count, 1, start, 0, 0, reinterpret_cast<void*>(orig));
     amb_after_draw(self);
-    if (t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
-    {
-        snap_after_blit(self);   // a snapshot frame's screen image, before our overlays
-    }
-    if (g_rtLive && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
-    {
-        rt_after_blit(self);   // ADR-0042 1b: ray test debug view, under the menu
-    }
-    if (g_atmoSkyView && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
-    {
-        atmo_after_blit(self);   // ADR-0030 extended: model sky | Fox's sky map
-    }
-    if (g_hairStrands && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
-    {
-        hair_groom_after_blit(self);   // strand hair test: the groom as lines
-    }
-    if (g_hmMarkerEnable && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
-    {
-        hitmarker_after_blit(self);   // ADR-0046: on top of the HUD, under the menu
-    }
-    if (t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
-    {
-        bike_icon_after_blit(self);   // motorcycle: checks a vehicle-icon candidate seen near the bike
-        dog_icon_after_blit(self);    // Ridgeback: checks a dog-icon candidate
-    }
-    if ((g_menuVisible || photo_needs_frame()) && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
-    {
-        menu_after_blit(self);
-    }
+    after_blit_all(self);
 #ifdef MGSVCS_DLAA
     if (g_dlaaEnable && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_dlaaFxaaPs)
     {
@@ -9984,6 +10542,8 @@ struct VxVsInfo
     ID3D11GeometryShader* gs;
     int failed;
     int dynamic;          // skinned (BLENDINDICES / BLENDWEIGHT input): goes to the per-frame layer
+    ID3D11GeometryShader* gsBrick;   // ADR-0064 P4-1: the same GS with VXGS_BRICK (built the first time the bricks are on)
+    int failedBrick;
 };
 static std::unordered_map<void*, VxVsInfo>* g_vxVsMap = NULL;
 static const int kVxLevels = 6;
@@ -10006,6 +10566,8 @@ static void vx_classify_vs(void* shader, const void* bytes, SIZE_T size)
     VxVsInfo info;
     info.gs = NULL;
     info.failed = 0;
+    info.gsBrick = NULL;
+    info.failedBrick = 0;
     info.dynamic = 0;
     if (SUCCEEDED(refl->GetDesc(&sd)))
     {
@@ -10178,6 +10740,100 @@ static ID3D11GeometryShader* vx_get_gs(ID3D11Device* dev, void* vs)
     }
     ReleaseSRWLockExclusive(&g_vxLock);
     return gs;
+}
+
+// ADR-0064 P4-1: vx_get_gs's GS with VXGS_BRICK (levels 0-1 once more at 4x for the bricks), per Fox VS, built on first use
+static ID3D11GeometryShader* vx_get_gs_brick(ID3D11Device* dev, void* vs)
+{
+    ID3D11GeometryShader* gs = NULL;
+    std::string fields;
+    std::string pos;
+    AcquireSRWLockShared(&g_vxLock);
+    if (g_vxVsMap != NULL)
+    {
+        std::unordered_map<void*, VxVsInfo>::iterator it = g_vxVsMap->find(vs);
+        if (it != g_vxVsMap->end())
+        {
+            if (it->second.gsBrick != NULL || it->second.failedBrick)
+            {
+                gs = it->second.gsBrick;
+                ReleaseSRWLockShared(&g_vxLock);
+                return gs;
+            }
+            fields = it->second.fields;
+            pos = it->second.pos;
+        }
+    }
+    ReleaseSRWLockShared(&g_vxLock);
+    if (fields.empty())
+    {
+        return NULL;
+    }
+    {
+        D3D_SHADER_MACRO m[4];
+        ID3DBlob* blob = NULL;
+        m[0].Name = "VSOUT_FIELDS";
+        m[0].Definition = fields.c_str();
+        m[1].Name = "VSOUT_POS";
+        m[1].Definition = pos.c_str();
+        m[2].Name = "VXGS_BRICK";
+        m[2].Definition = "1";
+        m[3].Name = NULL;
+        m[3].Definition = NULL;
+        if (!cs_compile(dev, "voxel_vox_gs.hlsl", "gs_5_0", m, &blob) ||
+            FAILED(dev->CreateGeometryShader(blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &gs)))
+        {
+            gs = NULL;
+        }
+        if (blob != NULL)
+        {
+            blob->Release();
+        }
+    }
+    AcquireSRWLockExclusive(&g_vxLock);
+    std::unordered_map<void*, VxVsInfo>::iterator it = g_vxVsMap->find(vs);
+    if (it != g_vxVsMap->end())
+    {
+        if (it->second.gsBrick == NULL)
+        {
+            it->second.gsBrick = gs;
+            it->second.failedBrick = gs == NULL;
+        }
+        else if (gs != NULL)
+        {
+            gs->Release();
+            gs = it->second.gsBrick;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_vxLock);
+    return gs;
+}
+
+// ADR-0064 P4-1: the voxelizer's pixel shader with the brick bits (VXPS_GS + VXPS_BRICK), built the first time the bricks are on
+static ID3D11PixelShader* pg_brick_ps(ID3D11Device* dev)
+{
+    static int tried = 0;
+    if (g_pgBrickPs != NULL || tried || dev == NULL)
+    {
+        return g_pgBrickPs;
+    }
+    tried = 1;
+    D3D_SHADER_MACRO m[3] = { { "VXPS_GS", "1" }, { "VXPS_BRICK", "1" }, { NULL, NULL } };
+    ID3DBlob* blob = NULL;
+    g_inCreateMagenta = 1;
+    if (!cs_compile(dev, "voxel_occ_ps.hlsl", "ps_5_0", m, &blob) ||
+        FAILED(g_origCreatePs(dev, blob->GetBufferPointer(), blob->GetBufferSize(), NULL, &g_pgBrickPs)))
+    {
+        g_pgBrickPs = NULL;
+        g_pgBrickFailed = 1;
+        log_core("mgsvcs_core: probe GI bricks off (the voxelizer's brick pixel shader did not build)");
+    }
+    g_inCreateMagenta = 0;
+    if (blob != NULL)
+    {
+        blob->Release();
+    }
+    return g_pgBrickPs;
 }
 
 static int vx_inverse4(const double* m, double* inv)
@@ -10517,7 +11173,7 @@ static void rt_only_draw(ID3D11DeviceContext* ctx, ID3D11Device* dev, ID3D11Buff
         rs->GetDesc(&rd);
     }
     ctx->GSGetShader(&oldGs, NULL, NULL);
-    const int kind = vx_vs_dynamic(t_lastVs) ? 3 :   // 4: Fox's terrain (flag 1.25: the relief lift's only lids, 2026-10-20)
+    const int kind = vx_vs_dynamic(t_lastVs) ? (rd.CullMode == D3D11_CULL_NONE ? 5 : 3) :   // 5: two-sided skinned (2026-10-21); 4: Fox's terrain (flag 1.25: the relief lift's only lids, 2026-10-20)
         (ground_terrain_kind((ID3D11VertexShader*)t_lastVs) == 1 ? 4 : (rd.CullMode == D3D11_CULL_NONE ? 2 : 1));
     ctx->VSSetConstantBuffers(2, 1, &cam->scene);
     rt_stream_draw(ctx, dev, cam->E, kind, issue, instanced, count, instances, start, base, startInstance);
@@ -10688,7 +11344,15 @@ static void vx_after_draw(ID3D11DeviceContext* ctx, UINT count, UINT instances, 
             ID3D11Buffer* oldPsCb = NULL;
             ID3D11Buffer* oldPsCb11 = NULL;
             ID3D11Buffer* oldGsCb = NULL;
-            ID3D11UnorderedAccessView* layer = vx_vs_dynamic(t_lastVs) ? g_vxDynUav : g_vxUav;
+            // ADR-0064 am. 14 (probe GI on): a bone-shader draw of an object that has kept its place and pose for 3 frames is
+            // world, not a character (Mother Base's props use Fox's bone-weight mesh shaders)
+            const int dynamic = vx_vs_dynamic(t_lastVs) && !(hs == NULL && !instanced && pg_bricks_on() &&
+                pg_static_draw(ctx, count, start, base));
+            ID3D11UnorderedAccessView* layer = dynamic ? g_vxDynUav : g_vxUav;
+            if (dynamic)
+            {
+                InterlockedIncrement(&g_vxDynDraws);
+            }
             ID3D11Buffer* oldDsCb = NULL;
             ID3D11GeometryShader* oldGs = NULL;
             ID3D11DomainShader* ds = NULL;
@@ -10716,22 +11380,32 @@ static void vx_after_draw(ID3D11DeviceContext* ctx, UINT count, UINT instances, 
             ctx->PSSetConstantBuffers(11, 1, &cam->orgCb);
             if (hs == NULL)
             {
-                D3D11_VIEWPORT vp[3];
-                for (int i = 0; i < 3; ++i)
+                // ADR-0064 P4-1: with the probe GI on, static draws also write the bricks (levels 0-1 at 4x: viewports 3..5)
+                ID3D11GeometryShader* gsB = (layer == g_vxUav && pg_bricks_on() && pg_ensure(dev) && pg_brick_ps(dev) != NULL) ?
+                    vx_get_gs_brick(dev, t_lastVs) : NULL;
+                D3D11_VIEWPORT vp[6];
+                for (int i = 0; i < 6; ++i)
                 {
-                    int axis = i;
+                    int axis = i % 3;
+                    float k = i >= 3 ? 4.0f : 1.0f;
                     vp[i].TopLeftX = 0.0f;
                     vp[i].TopLeftY = 0.0f;
-                    vp[i].Width = axis == 0 ? 128.0f : 128.0f;
-                    vp[i].Height = axis == 1 ? 128.0f : 64.0f;
+                    vp[i].Width = (axis == 0 ? 128.0f : 128.0f) * k;
+                    vp[i].Height = (axis == 1 ? 128.0f : 64.0f) * k;
                     vp[i].MinDepth = 0.0f;
                     vp[i].MaxDepth = 1.0f;
                 }
-                g_origPSSet(ctx, g_vxPsGs, NULL, 0);
-                ctx->GSSetShader(gs, NULL, 0);
+                if (gsB != NULL)
+                {
+                    ID3D11UnorderedAccessView* uavs[2] = { layer, g_pgBrickUav };
+                    ctx->OMSetRenderTargetsAndUnorderedAccessViews(0, NULL, NULL, 0, 2, uavs, NULL);
+                    InterlockedIncrement(&g_pgBrickDraws);
+                }
+                g_origPSSet(ctx, gsB != NULL ? g_pgBrickPs : g_vxPsGs, NULL, 0);
+                ctx->GSSetShader(gsB != NULL ? gsB : gs, NULL, 0);
                 ctx->GSSetConstantBuffers(12, 1, &cam->gsCb);
                 ctx->VSSetConstantBuffers(2, 1, &cam->scene);
-                ctx->RSSetViewports(3, vp);
+                ctx->RSSetViewports(gsB != NULL ? 6 : 3, vp);
                 if (instanced)
                 {
                     reinterpret_cast<DrawIndexedInstancedFn>(issue)(ctx, count, instances, start, base, startInstance);
@@ -10748,7 +11422,7 @@ static void vx_after_draw(ID3D11DeviceContext* ctx, UINT count, UINT instances, 
                     {
                         oldRs->GetDesc(&rd);
                     }
-                    const int kind = vx_vs_dynamic(t_lastVs) ? 3 :   // 4: Fox's terrain (flag 1.25: the relief lift's only lids, 2026-10-20)
+                    const int kind = vx_vs_dynamic(t_lastVs) ? (rd.CullMode == D3D11_CULL_NONE ? 5 : 3) :   // 5: two-sided skinned (2026-10-21); 4: Fox's terrain (flag 1.25: the relief lift's only lids, 2026-10-20)
         (ground_terrain_kind((ID3D11VertexShader*)t_lastVs) == 1 ? 4 : (rd.CullMode == D3D11_CULL_NONE ? 2 : 1));
                     rt_stream_draw(ctx, dev, cam->E, kind, issue, instanced, count, instances, start, base, startInstance);
                 }
@@ -11827,6 +12501,13 @@ static void amb_after_draw(ID3D11DeviceContext* ctx)
         {
             prof_end(ctx, &apq);
         }
+        // ADR-0064: the probes' light over Fox's ambient, after our other ambient passes (its own profiler slot)
+        pg_apply(ctx, dev, depth, normal, scene, r, fw, fh, g_aoSizeCb, g_ambVs, g_ambDss, g_ambRs,
+            reinterpret_cast<DrawFn>(find_vtable_orig(g_drawOrig, ctx)), t_lastPs);
+        // ADR-0068 V2: voxel GI v2's ambient over Fox's (the same profiler slot as the probes' light)
+        vg2_apply(ctx, dev, depth, normal, scene, fw, fh, g_aoSizeCb, g_ambVs, g_ambDss, g_ambRs,
+            reinterpret_cast<DrawFn>(find_vtable_orig(g_drawOrig, ctx)), t_lastPs);
+        ss2_amb_copy(ctx, dev);   // ADR-0066: the ambient alone, for screen-space GI v2's bounce at the combine
     }
     else
     {
@@ -11846,6 +12527,78 @@ static void amb_after_draw(ID3D11DeviceContext* ctx)
 
 #include "mgsvcs_snapshot.h"
 #include "mgsvcs_rt.h"   // ADR-0042 step 1b: hardware ray tracing test (uses snap_so_gs)
+#include "mgsvcs_rt4.h"  // ADR-0069 am. 1: ray-traced lighting v4, the adapter to the vendored Phantom FX core (uses rt_compile11)
+#include "mgsvcs_autotest.h"   // ADR-0069 am. 4: the automatic in-game test run (photo mode, variants, PNG frames)
+
+// ADR-0069 am. 16 step 2: their upscaler's events beyond draws (their ReShade glue's clear and descriptor events), installed
+// only while it runs. Its own calls back into the context (clears on the output target) pass straight through.
+typedef void(STDMETHODCALLTYPE* ClearRtvFn)(ID3D11DeviceContext* self, ID3D11RenderTargetView* view, const FLOAT color[4]);
+typedef void(STDMETHODCALLTYPE* ClearDsvFn)(ID3D11DeviceContext* self, ID3D11DepthStencilView* view, UINT flags, FLOAT depth, UINT8 stencil);
+typedef void(STDMETHODCALLTYPE* PSSetSamplersFn)(ID3D11DeviceContext* self, UINT start, UINT count, ID3D11SamplerState* const* samplers);
+static const UINT kPSSetSamplersSlot = 10;
+static const UINT kClearRenderTargetViewSlot = 50;
+static const UINT kClearDepthStencilViewSlot = 53;
+static VtableOrig g_clearRtvOrig[kMaxDrawVtables];
+static VtableOrig g_clearDsvOrig[kMaxDrawVtables];
+static VtableOrig g_psSamplersOrig[kMaxDrawVtables];
+static __declspec(thread) int t_inUpHook = 0;
+
+static void STDMETHODCALLTYPE HookClearRenderTargetView(ID3D11DeviceContext* self, ID3D11RenderTargetView* view, const FLOAT color[4])
+{
+    ClearRtvFn orig = reinterpret_cast<ClearRtvFn>(find_vtable_orig(g_clearRtvOrig, self));
+    if (g_upOn && t_inUpHook == 0)
+    {
+        ++t_inUpHook;
+        const int taken = pfxb::up_clear_target(self, view, color);   // the 2D pass's clear of the scene target, at the output size
+        --t_inUpHook;
+        if (taken)
+        {
+            return;
+        }
+    }
+    if (orig != NULL)
+    {
+        orig(self, view, color);
+    }
+}
+
+static void STDMETHODCALLTYPE HookClearDepthStencilView(ID3D11DeviceContext* self, ID3D11DepthStencilView* view, UINT flags, FLOAT depth,
+    UINT8 stencil)
+{
+    ClearDsvFn orig = reinterpret_cast<ClearDsvFn>(find_vtable_orig(g_clearDsvOrig, self));
+    if (g_upOn && t_inUpHook == 0)
+    {
+        ++t_inUpHook;
+        pfxb::up_depth_cleared(self, view, flags, depth, stencil);   // the output-size depth-stencil cleared with the game's
+        --t_inUpHook;
+    }
+    if (orig != NULL)
+    {
+        orig(self, view, flags, depth, stencil);
+    }
+}
+
+static void STDMETHODCALLTYPE HookPSSetSamplers(ID3D11DeviceContext* self, UINT start, UINT count, ID3D11SamplerState* const* samplers)
+{
+    PSSetSamplersFn orig = reinterpret_cast<PSSetSamplersFn>(find_vtable_orig(g_psSamplersOrig, self));
+    if (orig == NULL)
+    {
+        return;
+    }
+    if (g_upOn && t_inUpHook == 0 && count <= D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT)
+    {
+        ID3D11SamplerState* biased[D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT];
+        ++t_inUpHook;
+        const int use = pfxb::up_bias_samplers(self, count, samplers, biased);   // the render size's texture LOD bias
+        --t_inUpHook;
+        if (use)
+        {
+            orig(self, start, count, biased);
+            return;
+        }
+    }
+    orig(self, start, count, samplers);
+}
 
 static void STDMETHODCALLTYPE HookDrawIndexedInstancedVx(ID3D11DeviceContext* self, UINT count, UINT instances, UINT start,
     INT base, UINT startInstance)
@@ -11861,12 +12614,17 @@ static void STDMETHODCALLTYPE HookDrawIndexedInstancedVx(ID3D11DeviceContext* se
         return;
     }
     NestScope nestDraw(&t_nestDraw);
+    if (rt4_draw(self, count, instances, start, startInstance, base, 1))   // ADR-0069: instanced terrain and models
+    {
+        return;   // am. 15: a lamp draw their ray-traced lights drew themselves
+    }
     if (orig != NULL)
     {
         JitterScope jitter(self);
         orig(self, count, instances, start, base, startInstance);
     }
     snap_geom(self, 2, count, instances, start, base, startInstance, reinterpret_cast<void*>(orig));
+    w1_probe_draw(self, count, instances, start, base);   // ADR-0056 W1 probe (log only)
     vx_after_draw(self, count, instances, start, base, startInstance, reinterpret_cast<void*>(orig), 1);
 }
 
@@ -11883,6 +12641,10 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
         return;
     }
     NestScope nestDraw(&t_nestDraw);
+    if (rt4_draw(self, count, 1, start, 0, base, 1))   // ADR-0069: camera, terrain inputs, character bones
+    {
+        return;   // am. 15: a lamp draw their ray-traced lights drew themselves (stencil kept, light drawn again later)
+    }
     snap_on_draw(self);
     dlaa_observe_draw(self, 1, count);
     if (g_waterDumpState == 2)
@@ -11890,8 +12652,10 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
         water_try_dump(self);
     }
     gi_note_sun_draw(self);
+    diag_note_sun(self);   // diagnostics: the game's sun shadow set-up (cascades, field of view)
     ground_note_gbuffer(self);   // ADR-0043: Fox's G-buffer targets at its terrain draws
     grass_note_terrain(self);    // ADR-0065 G1: copies of Fox's terrain inputs for the ground field
+    tblend_note_terrain(self);   // ADR-0072: Fox's terrain textures and constants for terrain blending
     WallReliefScope wallRelief(self);   // ADR-0062: walls' normal maps recognised (W1b), listed walls with the march (W4)
     bike_note_draw(self, count, start, base);   // motorcycle layer: the bike body draw latches the bike's world
     if (water_draw(self, cs_issue_draw_indexed, reinterpret_cast<void*>(orig), count, start, base, 1))
@@ -11921,14 +12685,17 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
     }
     if (gi_draw(self, cs_issue_draw_indexed, reinterpret_cast<void*>(orig), count, start, base))
     {
+        diag_after_combine(self);             // diagnostics: the flicker meter (photo mode, camera still)
         lm_marker(self, L"mgsvcs:combine");   // ADR-0040 U2: the scene export finds our combine draw by this
         return;
     }
     if (tone_params_draw(self, cs_issue_draw_indexed, reinterpret_cast<void*>(orig), count, start, base))
     {
+        diag_after_combine(self);             // diagnostics: the flicker meter (photo mode, camera still)
         lm_marker(self, L"mgsvcs:combine");   // ADR-0040 U2: the scene export finds our combine draw by this
         return;
     }
+    tblend_before_draw();
     if (orig != NULL)
     {
         JitterScope jitter(self);
@@ -11943,52 +12710,27 @@ static void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* self, UINT co
         }
         hair_groom_after_draw(self, reinterpret_cast<void*>(orig), count, start, base);   // strand hair test: his cards
     }
+    tblend_after_draw(self, reinterpret_cast<void*>(orig), 0, count, 1, start, base, 0);   // ADR-0072 terrain mask
     ground_decal_replay(self, reinterpret_cast<void*>(orig), 0, count, 1, start, base, 0);   // ADR-0043 road mask
     ground_under_replay(self, reinterpret_cast<void*>(orig), 0, count, 1, start, base, 0);   // ADR-0043 contact from below
     snap_geom(self, 1, count, 1, start, base, 0, reinterpret_cast<void*>(orig));
+    w1_probe_draw(self, count, 1, start, base);   // ADR-0056 W1 probe (log only)
     vx_after_draw(self, count, 1, start, base, 0, reinterpret_cast<void*>(orig), 0);
     amb_after_draw(self);
-    if (t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
-    {
-        snap_after_blit(self);   // a snapshot frame's screen image, before our overlays
-    }
-    if (g_rtLive && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
-    {
-        rt_after_blit(self);   // ADR-0042 1b: ray test debug view, under the menu
-    }
-    if (g_atmoSkyView && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
-    {
-        atmo_after_blit(self);   // ADR-0030 extended: model sky | Fox's sky map
-    }
-    if (g_hairStrands && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
-    {
-        hair_groom_after_blit(self);   // strand hair test: the groom as lines
-    }
-    if (g_hmMarkerEnable && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
-    {
-        hitmarker_after_blit(self);   // ADR-0046: on top of the HUD, under the menu
-    }
-    if (t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
-    {
-        bike_icon_after_blit(self);   // motorcycle: checks a vehicle-icon candidate seen near the bike
-        dog_icon_after_blit(self);    // Ridgeback: checks a dog-icon candidate
-    }
-    if ((g_menuVisible || photo_needs_frame()) && t_lastPsCtx == self && t_lastPs != NULL && t_lastPs == g_blitOrigPs)
-    {
-        menu_after_blit(self);
-    }
+    after_blit_all(self);
 }
 
 static void patch_context_draws(void* ctx)
 {
     if (!dlaa_armed() && !smaa_armed() && !cs_armed() && !gi_armed() && !tone_armed() && !water_armed() &&
-        !g_menuEnable && !sun_armed() && !lls_armed() && !vx_armed() && !g_cloudsEnable && !g_hmMarkerEnable && !hair_armed())
+        !g_menuEnable && !sun_armed() && !lls_armed() && !vx_armed() && !g_cloudsEnable && !g_hmMarkerEnable && !hair_armed() &&
+        !g_rt4On && !g_upOn && !g_pfxFogArmed)
     {
         return;
     }
     patch_slot_per_vtable(ctx, kDrawSlot, reinterpret_cast<void*>(&HookDraw), g_drawOrig, "Draw");
     patch_slot_per_vtable(ctx, kDrawIndexedSlot, reinterpret_cast<void*>(&HookDrawIndexed), g_drawIndexedOrig, "DrawIndexed");
-    if ((g_dlaaEnable && g_dlaaJitter) || water_armed() || vx_armed())
+    if ((g_dlaaEnable && g_dlaaJitter) || water_armed() || vx_armed() || g_rt4On || g_upOn)
     {
         // Current VS per context: DLAA jitter, and 3D rivers (Fox's river VS marks river draws). Not tied to the
         // DLSS SDK build: without it, 3D rivers would silently never recognise a river draw.
@@ -11996,7 +12738,7 @@ static void patch_context_draws(void* ctx)
             "VSSetShader");
     }
 #ifdef MGSVCS_DLAA
-    if ((g_dlaaEnable && g_dlaaJitter) || (g_grMode != 0 && !vx_armed()))   // ADR-0065 G1: grass draws are instanced
+    if ((g_dlaaEnable && g_dlaaJitter) || (g_grMode != 0 && !vx_armed()) || g_rt4On || g_upOn || g_pfxFogArmed)   // ADR-0065 G1: grass draws are instanced; ADR-0069
     {
         patch_slot_per_vtable(ctx, kDrawIndexedInstancedSlot, reinterpret_cast<void*>(&HookDrawIndexedInstanced),
             g_diiOrig, "DrawIndexedInstanced");
@@ -12007,7 +12749,7 @@ static void patch_context_draws(void* ctx)
         patch_slot_per_vtable(ctx, kDrawInstancedIndirectSlot, reinterpret_cast<void*>(&HookDrawInstancedIndirect),
             g_diIndOrig, "DrawInstancedIndirect");
     }
-    if (g_dlaaEnable || g_grMode != 0)   // ADR-0065 G1: the plant pass runs between Fox's command lists
+    if (g_dlaaEnable || g_grMode != 0 || g_rt4On || g_upOn || g_pfxFogArmed)   // ADR-0065 G1: the plant pass runs between Fox's command lists; ADR-0069
     {
         patch_slot_per_vtable(ctx, kFinishCommandListSlot, reinterpret_cast<void*>(&HookFinishCommandList),
             g_finishOrig, "FinishCommandList");
@@ -12022,12 +12764,31 @@ static void patch_context_draws(void* ctx)
             g_executeOrig, "ExecuteCommandList");
     }
 #endif
-    if (vx_armed() && !(g_dlaaEnable && g_dlaaJitter))
+#ifdef MGSVCS_DLAA
+    const int diPatched = (g_dlaaEnable && g_dlaaJitter) || (g_grMode != 0 && !vx_armed()) || g_rt4On || g_upOn || g_pfxFogArmed;
+#else
+    const int diPatched = 0;
+#endif
+    if (g_companion && !diPatched)
+    {
+        // ADR-0063 am. 3: with its GI the lighting add-on redraws the game's combine with DrawInstanced (eye adaptation, the
+        // water's main depth); only this slot, the others stay the game's
+        patch_slot_per_vtable(ctx, kDrawInstancedSlot, reinterpret_cast<void*>(&HookDrawInstanced), g_diOrig, "DrawInstanced");
+    }
+    if (vx_armed() && !(g_dlaaEnable && g_dlaaJitter) && !g_rt4On && !g_upOn && !g_pfxFogArmed)   // ADR-0069: as with DLAA, the plain DII hook above
     {
         // Still skipped with DLAA jitter on: installing it there (2026-10-11 20:07 build) gave a black screen at start in
         // both sessions; the voxel world then misses instanced draws. Fix properly before re-enabling.
         patch_slot_per_vtable(ctx, kDrawIndexedInstancedSlot, reinterpret_cast<void*>(&HookDrawIndexedInstancedVx), g_diiOrig,
             "DrawIndexedInstanced");
+    }
+    if (g_upOn)
+    {
+        patch_slot_per_vtable(ctx, kClearRenderTargetViewSlot, reinterpret_cast<void*>(&HookClearRenderTargetView), g_clearRtvOrig,
+            "ClearRenderTargetView");
+        patch_slot_per_vtable(ctx, kClearDepthStencilViewSlot, reinterpret_cast<void*>(&HookClearDepthStencilView), g_clearDsvOrig,
+            "ClearDepthStencilView");
+        patch_slot_per_vtable(ctx, kPSSetSamplersSlot, reinterpret_cast<void*>(&HookPSSetSamplers), g_psSamplersOrig, "PSSetSamplers");
     }
     if (scene_capture_armed())
     {
@@ -12127,12 +12888,12 @@ static void patch_qi_device(ID3D11Device* device, int device1_plus)
             patch_slot(extra, kCreatePixelShaderSlot, reinterpret_cast<void*>(&HookCreatePixelShader),
                 reinterpret_cast<void**>(&g_origCreatePs));
         }
-        if (g_dumpTextures || g_dlaaFloatVel)
+        if (g_dumpTextures || g_dlaaFloatVel || g_pfxFogArmed)
         {
             patch_slot(extra, kCreateTexture2DSlot, reinterpret_cast<void*>(&HookCreateTexture2D),
                 reinterpret_cast<void**>(&g_origCreateTex2D));
         }
-        if ((g_dlaaEnable && g_dlaaJitter) || water_armed() || vx_armed())
+        if ((g_dlaaEnable && g_dlaaJitter) || water_armed() || vx_armed() || g_rt4On || g_upOn)
         {
             patch_slot(extra, kCreateVertexShaderSlot, reinterpret_cast<void*>(&HookCreateVertexShader),
                 reinterpret_cast<void**>(&g_origCreateVs));
@@ -12163,12 +12924,12 @@ static void patch_device_family(ID3D11Device* device)
         patch_slot(device, kCreatePixelShaderSlot, reinterpret_cast<void*>(&HookCreatePixelShader),
             reinterpret_cast<void**>(&g_origCreatePs));
     }
-    if (g_dumpTextures || g_dlaaFloatVel)
+    if (g_dumpTextures || g_dlaaFloatVel || g_pfxFogArmed)
     {
         patch_slot(device, kCreateTexture2DSlot, reinterpret_cast<void*>(&HookCreateTexture2D),
             reinterpret_cast<void**>(&g_origCreateTex2D));
     }
-    if ((g_dlaaEnable && g_dlaaJitter) || water_armed() || vx_armed())
+    if ((g_dlaaEnable && g_dlaaJitter) || water_armed() || vx_armed() || g_rt4On || g_upOn)
     {
         patch_slot(device, kCreateVertexShaderSlot, reinterpret_cast<void*>(&HookCreateVertexShader),
             reinterpret_cast<void**>(&g_origCreateVs));
@@ -12496,6 +13257,10 @@ static HRESULT STDMETHODCALLTYPE HookPresent(IDXGISwapChain* self, UINT sync_int
     {
         return E_FAIL;
     }
+    if ((flags & DXGI_PRESENT_TEST) == 0)
+    {
+        pg_frame_tick(self, g_profOn);   // ADR-0064 P4-1: whole frame on the GPU (menu, Performance)
+    }
     if (g_tintEnabled && kTintOverlayAllowed && (flags & DXGI_PRESENT_TEST) == 0)
     {
         draw_tint(self);
@@ -12526,6 +13291,10 @@ static int parse_hotkey(const char* s)
     while (n > 0 && (buf[n - 1] == ' ' || buf[n - 1] == '\t'))
     {
         buf[--n] = 0;
+    }
+    if (_stricmp(buf, "None") == 0 || strcmp(buf, "0") == 0)
+    {
+        return 0;   // no key (2026-10-27: the river dump shared End with all effects off)
     }
     if (_stricmp(buf, "Insert") == 0)
     {
@@ -12562,6 +13331,177 @@ static int parse_hotkey(const char* s)
     return VK_F8;
 }
 
+// ADR-0070 (2026-10-27, human: "lets simplify things", then "do it"): companion mode. Phantom FX runs as its author ships it,
+// a ReShade add-on that knows the game's passes by the shaders bound at each draw; our bind-time swaps on those passes would
+// hide them from it (their DLSS ran only with our effects off, 2026-10-27). So while it is installed our built-in copy of
+// their code stays off (both would hook the same game functions), and every live switch of ours is held off but the allowed
+// ones: the water (their mod has none). Hit marker, photo mode, the motorcycle, Ridgeback and the menu are not on the list
+// and keep working. Layers come back one at a time after an A/B with Phantom FX.
+// am. 3: the clouds go into its physical sky. Am. 5 (2026-10-28, human: "All our efects (eye adaption, filters, 3d terrain/walls,
+// footprints, motorcycle, dog, etc)"): the layers that do not overlap its lighting. Where one draws a game pass with a copy of
+// the game's shader the add-on watches (the grade, the terrain and grass vertex shaders), the copy is registered with it
+// (companion_alias); eye adaptation goes into the grade copy (mgsvcs_eye.h).
+static volatile int* const kCompanionAllowed[] = { &g_waterLive, &g_cloudsOn,
+    &g_expEnable, &g_expFixed, &g_expHuman,          // eye adaptation
+    &g_filmOn, &g_e3On, &g_gradeLive, &g_bloomLive,  // filters, our grade and bloom
+    &g_groundOn, &g_gRelief, &g_wrVisual };          // footprints, 3D ground, 3D walls
+
+// ADR-0070 am. 5: `ours` draws a game pass in place of the game's `game`; the lighting add-on (our build's NbgoAliasShader)
+// then knows that pass by ours too. Each pair is sent again every 3 s (am. 9: in case the add-on let them go; its table keeps
+// the first pair for each of ours, so a resend changes nothing there otherwise).
+static void* g_aliasSent[64];
+static void* g_aliasGame[64];
+static volatile DWORD g_aliasTick[64];
+static volatile LONG g_aliasCount = 0;
+static SRWLOCK g_aliasLock = SRWLOCK_INIT;
+
+static void companion_alias(void* ours, void* game)
+{
+    if (!g_companion || ours == NULL || game == NULL || ours == game)
+    {
+        return;
+    }
+    const DWORD now = GetTickCount();
+    const LONG n = g_aliasCount;
+    for (LONG i = 0; i < n; ++i)
+    {
+        if (g_aliasSent[i] == ours && now - g_aliasTick[i] < 3000)
+        {
+            return;
+        }
+    }
+    AcquireSRWLockExclusive(&g_aliasLock);
+    LONG known = -1;
+    for (LONG i = 0; i < g_aliasCount; ++i)
+    {
+        if (g_aliasSent[i] == ours)
+        {
+            known = i;
+        }
+    }
+    HMODULE addon = GetModuleHandleW(L"NBGO-Lighting.addon64");
+    typedef void (*AliasFn)(IUnknown*, IUnknown*);
+    AliasFn alias = addon != NULL ? reinterpret_cast<AliasFn>(GetProcAddress(addon, "NbgoAliasShader")) : NULL;
+    if (alias != NULL && known >= 0)
+    {
+        alias(reinterpret_cast<IUnknown*>(ours), reinterpret_cast<IUnknown*>(g_aliasGame[known]));   // the resend
+        g_aliasTick[known] = now;
+    }
+    else if (alias != NULL && g_aliasCount < 64)
+    {
+        alias(reinterpret_cast<IUnknown*>(ours), reinterpret_cast<IUnknown*>(game));
+        g_aliasSent[g_aliasCount] = ours;
+        g_aliasGame[g_aliasCount] = game;
+        g_aliasTick[g_aliasCount] = now;
+        InterlockedIncrement(&g_aliasCount);   // after the pair, for the readers above
+        char line[160];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: lighting add-on told: our shader %p draws in place of the game's %p",
+            ours, game);
+        log_core(line);
+    }
+    ReleaseSRWLockExclusive(&g_aliasLock);
+}
+
+// ADR-0070: End turns the lighting add-on's enhancements off and on with ours (its NbgoSetEnhancements export; our build of
+// it only, the original release has no such link). Found when called: ReShade loads it after our start.
+static void companion_set_enhancements(int on)
+{
+    if (!g_companion)
+    {
+        return;
+    }
+    HMODULE addon = GetModuleHandleW(L"NBGO-Lighting.addon64");
+    typedef void (*SetFn)(int);
+    SetFn set = addon != NULL ? reinterpret_cast<SetFn>(GetProcAddress(addon, "NbgoSetEnhancements")) : NULL;
+    if (set != NULL)
+    {
+        set(on);
+    }
+}
+
+static void companion_start(void)
+{
+    int found = 0;
+    if (g_companionMode != 0)
+    {
+        wchar_t dir[MAX_PATH] = L"";
+        GetModuleFileNameW(NULL, dir, MAX_PATH);
+        wchar_t* slash = wcsrchr(dir, L'\\');
+        if (slash != NULL)
+        {
+            slash[1] = 0;
+        }
+        wchar_t pattern[MAX_PATH + 32];
+        // ADR-0070: our build of the lighting add-on (NBGO-Lighting), or the original release it is built from
+        const wchar_t* const names[] = { L"NBGO-Lighting.addon*", L"PhantomFX.addon*" };
+        for (int i = 0; i < 2 && !found; ++i)
+        {
+            _snwprintf_s(pattern, MAX_PATH + 32, _TRUNCATE, L"%s%s", dir, names[i]);
+            WIN32_FIND_DATAW fd;
+            HANDLE h = FindFirstFileW(pattern, &fd);
+            if (h != INVALID_HANDLE_VALUE)
+            {
+                found = 1;
+                FindClose(h);
+            }
+        }
+    }
+    g_companion = g_companionMode == 1 || (g_companionMode == -1 && found);
+    if (!g_companion)
+    {
+        return;
+    }
+    // our built-in copy of their code (ADR-0069, archived) and its extras: their add-on does all of it
+    g_rt4On = 0;
+    g_rt4SmoothSun = 0;
+    g_pfxFog = 0;
+    g_upMode = 0;
+    g_pfxFps = 0;
+    g_pfxDrawDist = 0;
+    // the automatic test stays: it ticks at companion_present (at_present, 2026-10-28); its ray variants skip themselves (rt4 = 0)
+    g_dlaaEnable = 0;  // our DLAA would start NVIDIA's NGX on the device next to their DLSS
+    nl_start();          // its settings (NBGO-Lighting.ini) into the menu's copy
+    nl_install_pages();  // its rows in place of our old lighting's on the Light, Atmosphere and Image pages
+    log_core(found ? "mgsvcs_core: companion mode (ADR-0070): the lighting add-on found: its lighting, fog, sky and "
+        "anti-aliasing run; ours that overlap stay off (water, hit marker, photo mode, bike, dog stay)" :
+        "mgsvcs_core: companion mode (ADR-0070): on by [phantom_fx] companion = 1");
+}
+
+static int companion_allowed(volatile int* sw)
+{
+    for (size_t i = 0; i < sizeof(kCompanionAllowed) / sizeof(kCompanionAllowed[0]); ++i)
+    {
+        if (kCompanionAllowed[i] == sw)
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// The feature thread, every 50 ms: a menu change, a preset or End bringing one back is put off again
+static void companion_tick(void)
+{
+    if (!g_companion)
+    {
+        return;
+    }
+    nl_tick();   // a menu change sent to the lighting add-on
+    atmo_update();   // am. 6: the game's weather for the clouds, here (CPU only), whatever the render hooks see
+    const int n = (int)(sizeof(g_menuLiveSwitches) / sizeof(g_menuLiveSwitches[0]));
+    for (int i = 0; i < n; ++i)
+    {
+        if (!companion_allowed(g_menuLiveSwitches[i]))
+        {
+            *g_menuLiveSwitches[i] = 0;
+        }
+    }
+    g_ssfOn = 0;
+    g_sunPcss = 0;
+    g_atmoDome = 0.0f;
+    g_atmoSun = 0.0f;
+}
+
 static DWORD WINAPI ao_toggle_thread(LPVOID param)
 {
     int prev_ao = 0;
@@ -12583,7 +13523,9 @@ static DWORD WINAPI ao_toggle_thread(LPVOID param)
         menu_capture_cycle_tick();   // ADR-0040 U2: Fox / Legacy / Unified in turn while RenderDoc is attached
         snap_tick();                 // ADR-0040 U2b: snapshot hotkey / automatic snapshots
         water_hotkey(&prev_water);
+        companion_tick();            // ADR-0070: our layers that overlap Phantom FX held off
         photo_hotkey_poll();         // ADR-0045 photo mode
+        at_hotkey_poll();            // ADR-0069 am. 4: start an automatic test run now
         if (g_menuEnable)
         {
             down = (GetAsyncKeyState(g_menuHotkey) & 0x8000) != 0;
@@ -12805,7 +13747,8 @@ static DWORD WINAPI ao_toggle_thread(LPVOID param)
 // INI keys of the voxel world, lamp shadows and radiance cache (own function: the main parser chain hit the compiler's nesting limit).
 static int parse_voxel_keys(const char* section, const char* line, const char* eq)
 {
-    if (lm_parse_key(section, line, eq) || snap_parse_key(section, line, eq))
+    if (lm_parse_key(section, line, eq) || snap_parse_key(section, line, eq) || pg_parse_key(section, line, eq) ||
+        ss2_parse_key(section, line, eq) || eye_parse_key(section, line, eq) || vg2_parse_key(section, line, eq))
     {
         return 1;
     }
@@ -12814,6 +13757,15 @@ static int parse_voxel_keys(const char* section, const char* line, const char* e
         if (strstr(line, "enable"))
         {
             g_expEnable = atoi(eq + 1) != 0;
+        }
+        else if (strstr(line, "fixed_ev"))   // before "fixed" (its prefix)
+        {
+            g_expFixedEv = (float)atof(eq + 1);
+            g_expFixedEv = g_expFixedEv < -8.0f ? -8.0f : (g_expFixedEv > 10.0f ? 10.0f : g_expFixedEv);
+        }
+        else if (strstr(line, "fixed"))
+        {
+            g_expFixed = atoi(eq + 1) != 0 ? 1 : 0;
         }
         else if (strstr(line, "strength") && !strstr(line, "night"))
         {
@@ -12824,6 +13776,11 @@ static int parse_voxel_keys(const char* section, const char* line, const char* e
         {
             g_expSeconds = (float)atof(eq + 1);
             g_expSeconds = g_expSeconds < 1.0f ? 1.0f : (g_expSeconds > 600.0f ? 600.0f : g_expSeconds);
+        }
+        else if (strstr(line, "night_darkness"))
+        {
+            g_expNightDark = (float)atof(eq + 1);
+            g_expNightDark = g_expNightDark < 0.0f ? 0.0f : (g_expNightDark > 8.0f ? 8.0f : g_expNightDark);
         }
         else if (strstr(line, "night_strength"))
         {
@@ -13209,6 +14166,11 @@ static void read_ini(void)
                 wall_relief_ini_line(line, eq + 1);
                 continue;
             }
+            if (_stricmp(section, "terrain_blend") == 0)
+            {
+                tblend_ini_line(line, eq + 1);
+                continue;
+            }
             if (_stricmp(section, "bike") == 0)
             {
                 bike_ini_line(line, eq + 1);
@@ -13244,6 +14206,123 @@ static void read_ini(void)
                 if (strstr(line, "enable"))
                 {
                     g_probeEnable = atoi(eq + 1) != 0;
+                }
+                continue;
+            }
+            if (_stricmp(section, "autotest") == 0)   // ADR-0069 am. 4 (mgsvcs_autotest.h; parsed before it is included: globals only)
+            {
+                autotest_ini_line(line, eq + 1);
+                continue;
+            }
+            if (_stricmp(section, "phantom_fx") == 0)   // ADR-0069 am. 16
+            {
+                if (strstr(line, "unlock_fps"))
+                {
+                    g_pfxFps = atoi(eq + 1) != 0;
+                }
+                else if (strstr(line, "draw_distance"))
+                {
+                    const int v = atoi(eq + 1);
+                    g_pfxDrawDist = v < 0 ? 0 : (v > 2 ? 2 : v);
+                }
+                else if (strstr(line, "upscale_mode"))
+                {
+                    const int v = atoi(eq + 1);
+                    g_upMode = v < 0 ? 0 : (v > 6 ? 6 : v);
+                }
+                else if (strstr(line, "upscaler"))
+                {
+                    g_upFsr = atoi(eq + 1) != 0;
+                }
+                else if (strstr(line, "dlss_preset"))
+                {
+                    g_upPreset = atoi(eq + 1);
+                }
+                else if (strstr(line, "sharpness"))
+                {
+                    g_upSharpness = (float)atof(eq + 1);
+                }
+                else if (strstr(line, "custom_scale"))
+                {
+                    g_upScale = (float)atof(eq + 1);
+                }
+                else if (strstr(line, "mip_bias_offset"))
+                {
+                    g_upMipBias = (float)atof(eq + 1);
+                }
+                else if (strstr(line, "volumetric_fog"))   // am. 16 step 3
+                {
+                    g_pfxFog = atoi(eq + 1) != 0;
+                }
+                else if (strstr(line, "atmosphere_look"))
+                {
+                    g_pfxFogLook = atoi(eq + 1) != 0;
+                }
+                else if (strstr(line, "atmosphere_haze"))
+                {
+                    const float v = (float)atof(eq + 1);
+                    g_pfxFogHaze = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+                }
+                else if (strstr(line, "companion"))   // ADR-0070
+                {
+                    g_companionMode = atoi(eq + 1);
+                    g_companionMode = g_companionMode < -1 ? -1 : (g_companionMode > 1 ? 1 : g_companionMode);
+                }
+                continue;
+            }
+            if (_stricmp(section, "rt_world") == 0)   // ADR-0069
+            {
+                if (strstr(line, "scene_log"))
+                {
+                    g_rtwSceneLog = atoi(eq + 1) != 0;
+                }
+                else if (strstr(line, "rt4_lights"))
+                {
+                    g_rt4Lights = atoi(eq + 1) != 0;
+                }
+                else if (strstr(line, "rt4_smooth_sun"))
+                {
+                    g_rt4SmoothSun = atoi(eq + 1) != 0;
+                }
+                else if (strstr(line, "rt4_pfx_look"))
+                {
+                    g_rt4PfxLook = atoi(eq + 1) != 0;
+                }
+                else if (strstr(line, "rt4_sun_rays"))
+                {
+                    g_rt4Shadows = atoi(eq + 1) != 0;
+                }
+                else if (strstr(line, "rt4_debug"))
+                {
+                    g_rt4Debug = atoi(eq + 1) != 0;
+                }
+                else if (strstr(line, "rt4_gi_rays"))
+                {
+                    const int v = atoi(eq + 1);
+                    g_rt4GiRays = v <= 1 ? 1 : (v >= 4 ? 4 : 2);
+                }
+                else if (strstr(line, "rt4_gi_strength"))
+                {
+                    const float v = (float)atof(eq + 1);
+                    g_rt4GiStrength = v < 0.0f ? 0.0f : (v > 4.0f ? 4.0f : v);
+                }
+                else if (strstr(line, "rt4_gi"))
+                {
+                    g_rt4Gi = atoi(eq + 1) != 0;
+                }
+                else if (strstr(line, "rt4_sun_apply"))
+                {
+                    const int v = atoi(eq + 1);
+                    g_rt4SunApply = v < 0 ? 0 : (v > 2 ? 2 : v);
+                }
+                else if (strstr(line, "rt4_sun_size"))
+                {
+                    const float v = (float)atof(eq + 1);
+                    g_rt4SunSize = v < 0.05f ? 0.05f : (v > 5.0f ? 5.0f : v);
+                }
+                else if (strstr(line, "rt4"))
+                {
+                    g_rt4On = atoi(eq + 1) != 0;
                 }
                 continue;
             }
@@ -13761,6 +14840,36 @@ static void read_ini(void)
             {
                 g_spLog = atoi(eq + 1) != 0;
             }
+            else if (_stricmp(section, "sun_shadow") == 0 && strstr(line, "range_mult"))
+            {
+                const float v = (float)atof(eq + 1);
+                g_spRangeMul = v <= 0.0f ? 0.0f : (v < 1.0f ? 1.0f : (v > 4.0f ? 4.0f : v));
+            }
+            // ADR-0061 X1: screen-space far sun shadows (mgsvcs_ssfar.h), the longer keys first
+            else if (_stricmp(section, "sun_shadow") == 0 && strstr(line, "screen_far_samples"))
+            {
+                const int v = atoi(eq + 1);
+                g_ssfSamples = v < 30 ? 30 : (v > 256 ? 256 : v);
+            }
+            else if (_stricmp(section, "sun_shadow") == 0 && strstr(line, "screen_far_start"))
+            {
+                const float v = (float)atof(eq + 1);
+                g_ssfStart = v < 0.0f ? 0.0f : (v > 1000.0f ? 1000.0f : v);
+            }
+            else if (_stricmp(section, "sun_shadow") == 0 && strstr(line, "screen_far_ramp"))
+            {
+                const float v = (float)atof(eq + 1);
+                g_ssfRamp = v < 1.0f ? 1.0f : (v > 500.0f ? 500.0f : v);
+            }
+            else if (_stricmp(section, "sun_shadow") == 0 && strstr(line, "screen_far_strength"))
+            {
+                const float v = (float)atof(eq + 1);
+                g_ssfStrength = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+            }
+            else if (_stricmp(section, "sun_shadow") == 0 && strstr(line, "screen_far"))
+            {
+                g_ssfOn = atoi(eq + 1) != 0 ? 1 : 0;
+            }
             else if (_stricmp(section, "local_lights") == 0 && strstr(line, "log_budget"))
             {
                 g_llLog = atoi(eq + 1) != 0;
@@ -13772,6 +14881,10 @@ static void read_ini(void)
             else if (_stricmp(section, "core") == 0 && strstr(line, "shader_cache"))
             {
                 g_scEnable = atoi(eq + 1) != 0;
+            }
+            else if (_stricmp(section, "core") == 0 && strstr(line, "idle") && !strstr(line, "_idle"))
+            {
+                g_pluginIdle = atoi(eq + 1) != 0;
             }
             else if (_stricmp(section, "core") == 0 && strstr(line, "disable_in_renderdoc"))
             {
@@ -14166,120 +15279,12 @@ static DWORD WINAPI ll_install_thread(LPVOID param)
 }
 
 #include "mgsvcs_sunpreset.h"
+#include "mgsvcs_rtw_scene.h"   // ADR-0069 L1a: ray world census (log only)
 
-static DWORD WINAPI init_hooks_thread(LPVOID param)
+// Our hooks go into the device's and context's vtables (shared by every object of their class), from any device of the
+// game's kind: our own dummy one at start-up, or (ADR-0070, ReShade installed) the game's own, as it is created.
+static void install_device_hooks(ID3D11Device* device, ID3D11DeviceContext* context, IDXGISwapChain* swap)
 {
-    ID3D11Device* device = NULL;
-    ID3D11DeviceContext* context = NULL;
-    IDXGISwapChain* swap = NULL;
-    HWND dummy_wnd = NULL;
-    HRESULT hr = E_FAIL;
-    HINSTANCE inst = GetModuleHandleW(NULL);
-    (void)param;
-
-    read_ini();
-    if (g_requireOfflineExe)
-    {
-        wchar_t path[MAX_PATH] = L"";
-        const wchar_t* name;
-        GetModuleFileNameW(NULL, path, MAX_PATH);
-        name = wcsrchr(path, L'\\');
-        name = name != NULL ? name + 1 : path;
-        if (_wcsicmp(name, L"mgsvtpp.exe") == 0)
-        {
-            // The Steam exe is the online-capable, unpatched one: hooks there make the game hang on load / go black
-            // (2026-10-08) and must never touch online play. Start mgsvtpp_offline.exe.
-            log_core("mgsvcs_core: running in mgsvtpp.exe (the Steam exe): plugin idle. Start mgsvtpp_offline.exe, or set [core] require_offline_exe = 0");
-            return 0;
-        }
-    }
-    if (g_disableInRenderdoc && GetModuleHandleW(L"renderdoc.dll") != NULL)
-    {
-        // Hooks on RenderDoc's wrapped device, runtime shader compiles and our extra passes make captures slow, black
-        // or different from Fox's frame; analysis needs the vanilla frame.
-        log_core("mgsvcs_core: RenderDoc detected: plugin idle (set [core] disable_in_renderdoc = 0 to hook anyway)");
-        return 0;
-    }
-    if (g_llLog || g_llStatic > 0 || g_llDynamic > 0)
-    {
-        CreateThread(NULL, 0, ll_install_thread, NULL, 0, NULL);
-    }
-    if (g_spLog)
-    {
-        CreateThread(NULL, 0, sp_install_thread, NULL, 0, NULL);   // ADR-0041 step 1: log the sun shadow presets
-    }
-    photo_start();
-    hitlua_start();
-    dog_start();   // Ridgeback side project: log-only probe on the buddy pack-path function
-    if (g_tintEnabled && !kTintOverlayAllowed)
-    {
-        g_tintEnabled = 0;
-        log_core("mgsvcs_core: tint draw disabled (Present overlay crashed)");
-    }
-    if (g_presentHookEnabled && !kPresentHookAllowed)
-    {
-        g_presentHookEnabled = 0;
-        log_core("mgsvcs_core: Present hook disabled (no-op also crashed)");
-    }
-    if (!g_dumpEnabled && !g_dumpTextures && !g_dumpViews && !g_tintEnabled &&
-        !g_presentHookEnabled && !replacements_armed() && !g_tintSimplePs)
-    {
-        log_core("mgsvcs_core: dump and Present hooks off");
-        return 0;
-    }
-
-    if (g_tintEnabled || g_presentHookEnabled)
-    {
-        DXGI_SWAP_CHAIN_DESC sd = {};
-        dummy_wnd = create_dummy_window(inst);
-        if (dummy_wnd == NULL)
-        {
-            log_core("mgsvcs_core: dummy window failed");
-            return 0;
-        }
-        sd.BufferCount = 1;
-        sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        sd.OutputWindow = dummy_wnd;
-        sd.SampleDesc.Count = 1;
-        sd.Windowed = TRUE;
-        hr = D3D11CreateDeviceAndSwapChain(
-            NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION,
-            &sd, &swap, &device, NULL, &context);
-        if (FAILED(hr))
-        {
-            hr = D3D11CreateDeviceAndSwapChain(
-                NULL, D3D_DRIVER_TYPE_WARP, NULL, 0, NULL, 0, D3D11_SDK_VERSION,
-                &sd, &swap, &device, NULL, &context);
-        }
-    }
-    else
-    {
-        const D3D_DRIVER_TYPE drivers[2] = { D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP };
-        int i;
-        for (i = 0; i < 2; ++i)
-        {
-            hr = D3D11CreateDevice(NULL, drivers[i], NULL, 0, NULL, 0, D3D11_SDK_VERSION,
-                &device, NULL, &context);
-            if (SUCCEEDED(hr) && device != NULL)
-            {
-                break;
-            }
-            device = NULL;
-            context = NULL;
-        }
-    }
-
-    if (FAILED(hr) || device == NULL)
-    {
-        log_core("mgsvcs_core: dummy D3D11 device failed");
-        if (dummy_wnd)
-        {
-            DestroyWindow(dummy_wnd);
-        }
-        return 0;
-    }
-
     InitializeCriticalSection(&g_logCs);
     g_csReady = 1;
 
@@ -14438,6 +15443,214 @@ static DWORD WINAPI init_hooks_thread(LPVOID param)
         }
     }
 
+}
+
+// ADR-0070 (2026-10-28): with ReShade installed (its dxgi.dll in the game folder) our dummy device went through it, and
+// ReShade loaded its add-ons on that device: Phantom FX attached to it ("Immediate context ..." on our start-up thread),
+// and when we released it the NVIDIA driver crashed at start (nvwgf2umx.dll+0x421309, four starts). So under ReShade no
+// dummy device: the game's own D3D11CreateDevice is hooked (over ReShade's own hook), and our hooks go into the device it
+// returns, once, before the game makes its first shader or texture.
+typedef HRESULT (WINAPI* D3D11CreateDeviceFn)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL*, UINT, UINT,
+    ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
+static D3D11CreateDeviceFn g_origD3D11CreateDevice = NULL;
+static volatile LONG g_gameDeviceHooked = 0;
+
+static int reshade_present(void)
+{
+    HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
+    return dxgi != NULL && GetProcAddress(dxgi, "ReShadeRegisterAddon") != NULL;
+}
+
+static HRESULT WINAPI HookD3D11CreateDevice(IDXGIAdapter* adapter, D3D_DRIVER_TYPE type, HMODULE software, UINT flags,
+    const D3D_FEATURE_LEVEL* levels, UINT nLevels, UINT sdk, ID3D11Device** outDevice, D3D_FEATURE_LEVEL* outLevel,
+    ID3D11DeviceContext** outContext)
+{
+    const HRESULT hr = g_origD3D11CreateDevice(adapter, type, software, flags, levels, nLevels, sdk, outDevice, outLevel, outContext);
+    if (SUCCEEDED(hr) && outDevice != NULL && *outDevice != NULL && InterlockedCompareExchange(&g_gameDeviceHooked, 1, 0) == 0)
+    {
+        ID3D11DeviceContext* context = outContext != NULL ? *outContext : NULL;
+        ID3D11DeviceContext* own = NULL;
+        if (context == NULL)
+        {
+            (*outDevice)->GetImmediateContext(&own);
+            context = own;
+        }
+        log_core("mgsvcs_core: ReShade present: our hooks go into the game's own device (no dummy device, ADR-0070)");
+        install_device_hooks(*outDevice, context, NULL);
+        if (own != NULL)
+        {
+            own->Release();
+        }
+    }
+    return hr;
+}
+
+static int hook_game_device_creation(void)
+{
+    HMODULE d3d11 = GetModuleHandleW(L"d3d11.dll");
+    if (d3d11 == NULL)
+    {
+        d3d11 = LoadLibraryW(L"d3d11.dll");
+    }
+    void* target = d3d11 != NULL ? reinterpret_cast<void*>(GetProcAddress(d3d11, "D3D11CreateDevice")) : NULL;
+    if (target == NULL || !pfxb::hook_function(target, reinterpret_cast<void*>(&HookD3D11CreateDevice),
+            reinterpret_cast<void**>(&g_origD3D11CreateDevice)))
+    {
+        return 0;
+    }
+    log_core("mgsvcs_core: ReShade present: waiting for the game's D3D11CreateDevice (ADR-0070)");
+    return 1;
+}
+
+static DWORD WINAPI init_hooks_thread(LPVOID param)
+{
+    ID3D11Device* device = NULL;
+    ID3D11DeviceContext* context = NULL;
+    IDXGISwapChain* swap = NULL;
+    HWND dummy_wnd = NULL;
+    HRESULT hr = E_FAIL;
+    HINSTANCE inst = GetModuleHandleW(NULL);
+    (void)param;
+
+    read_ini();
+    if (g_requireOfflineExe)
+    {
+        wchar_t path[MAX_PATH] = L"";
+        const wchar_t* name;
+        GetModuleFileNameW(NULL, path, MAX_PATH);
+        name = wcsrchr(path, L'\\');
+        name = name != NULL ? name + 1 : path;
+        if (_wcsicmp(name, L"mgsvtpp.exe") == 0)
+        {
+            // The Steam exe is the online-capable, unpatched one: hooks there make the game hang on load / go black
+            // (2026-10-08) and must never touch online play. Start mgsvtpp_offline.exe.
+            log_core("mgsvcs_core: running in mgsvtpp.exe (the Steam exe): plugin idle. Start mgsvtpp_offline.exe, or set [core] require_offline_exe = 0");
+            return 0;
+        }
+    }
+    if (g_pluginIdle)
+    {
+        // ADR-0070: e.g. to see Phantom FX alone (the baseline): nothing hooked, nothing drawn
+        log_core("mgsvcs_core: [core] idle = 1: plugin idle this session (set 0 to bring it back)");
+        return 0;
+    }
+    companion_start();   // ADR-0070: Phantom FX installed: our overlapping parts stay off
+    if (g_disableInRenderdoc && GetModuleHandleW(L"renderdoc.dll") != NULL)
+    {
+        // Hooks on RenderDoc's wrapped device, runtime shader compiles and our extra passes make captures slow, black
+        // or different from Fox's frame; analysis needs the vanilla frame.
+        log_core("mgsvcs_core: RenderDoc detected: plugin idle (set [core] disable_in_renderdoc = 0 to hook anyway)");
+        return 0;
+    }
+    if (g_llLog || g_llStatic > 0 || g_llDynamic > 0)
+    {
+        CreateThread(NULL, 0, ll_install_thread, NULL, 0, NULL);
+    }
+    if (g_spLog || g_spRangeMul > 0.0f)
+    {
+        CreateThread(NULL, 0, sp_install_thread, NULL, 0, NULL);   // ADR-0041: log / set the sun shadow presets
+    }
+    if (g_rt4On)
+    {
+        rt4_start();   // ADR-0069 am. 1: MinHook + the engine scene's hooks (the census below hooks the same tests: one or the other)
+    }
+    else if (g_rtwSceneLog)
+    {
+        // ADR-0069 L1a census: ARCHIVED 2026-10-26 (amendment 8). It never ran while rt4 was on; its first start (rt4 = 0,
+        // scene_log = 1) stopped the game at start-up: its installer suspends every other thread and then allocates (a thread
+        // held while owning the heap lock = a deadlock). rt4's status line holds the same counts. The code stays (keep old work).
+        log_core("mgsvcs_core: ray world census is archived (ADR-0069 am. 8): [rt_world] scene_log ignored; rt4's status has the counts");
+    }
+    pfx_extras_start();   // ADR-0069 am. 16: their frame rate + draw distance hooks, when either is on; their upscaler
+    photo_start();
+    hitlua_start();
+    dog_start();   // Ridgeback side project: log-only probe on the buddy pack-path function
+    if (g_tintEnabled && !kTintOverlayAllowed)
+    {
+        g_tintEnabled = 0;
+        log_core("mgsvcs_core: tint draw disabled (Present overlay crashed)");
+    }
+    if (g_presentHookEnabled && !kPresentHookAllowed)
+    {
+        g_presentHookEnabled = 0;
+        log_core("mgsvcs_core: Present hook disabled (no-op also crashed)");
+    }
+    if (!g_dumpEnabled && !g_dumpTextures && !g_dumpViews && !g_tintEnabled &&
+        !g_presentHookEnabled && !replacements_armed() && !g_tintSimplePs)
+    {
+        log_core("mgsvcs_core: dump and Present hooks off");
+        return 0;
+    }
+
+    if (reshade_present())
+    {
+        // ADR-0070: no dummy device under ReShade (it would carry the add-ons): the game's own device instead
+        g_tintEnabled = 0;
+        g_presentHookEnabled = 0;
+        if (hook_game_device_creation())
+        {
+            g_reshadeDraw = reshade_glue_register(g_selfModule, &companion_present);
+            log_core(g_reshadeDraw ? "mgsvcs_core: registered with ReShade: menu, photo mode and hit marker drawn at its present (ADR-0070)" :
+                "mgsvcs_core: ReShade did not take our add-on registration: menu and photo mode stay at the game's last 2D pass");
+            return 0;
+        }
+        log_core("mgsvcs_core: ReShade present but D3D11CreateDevice could not be hooked: plugin idle (no dummy device)");
+        return 0;
+    }
+    if (g_tintEnabled || g_presentHookEnabled)
+    {
+        DXGI_SWAP_CHAIN_DESC sd = {};
+        dummy_wnd = create_dummy_window(inst);
+        if (dummy_wnd == NULL)
+        {
+            log_core("mgsvcs_core: dummy window failed");
+            return 0;
+        }
+        sd.BufferCount = 1;
+        sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        sd.OutputWindow = dummy_wnd;
+        sd.SampleDesc.Count = 1;
+        sd.Windowed = TRUE;
+        hr = D3D11CreateDeviceAndSwapChain(
+            NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION,
+            &sd, &swap, &device, NULL, &context);
+        if (FAILED(hr))
+        {
+            hr = D3D11CreateDeviceAndSwapChain(
+                NULL, D3D_DRIVER_TYPE_WARP, NULL, 0, NULL, 0, D3D11_SDK_VERSION,
+                &sd, &swap, &device, NULL, &context);
+        }
+    }
+    else
+    {
+        const D3D_DRIVER_TYPE drivers[2] = { D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP };
+        int i;
+        for (i = 0; i < 2; ++i)
+        {
+            hr = D3D11CreateDevice(NULL, drivers[i], NULL, 0, NULL, 0, D3D11_SDK_VERSION,
+                &device, NULL, &context);
+            if (SUCCEEDED(hr) && device != NULL)
+            {
+                break;
+            }
+            device = NULL;
+            context = NULL;
+        }
+    }
+
+    if (FAILED(hr) || device == NULL)
+    {
+        log_core("mgsvcs_core: dummy D3D11 device failed");
+        if (dummy_wnd)
+        {
+            DestroyWindow(dummy_wnd);
+        }
+        return 0;
+    }
+
+    install_device_hooks(device, context, swap);
+
     if (context)
     {
         context->Release();
@@ -14460,6 +15673,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved)
     if (reason == DLL_PROCESS_ATTACH)
     {
         DisableThreadLibraryCalls(module);
+        g_selfModule = module;
         log_core("mgsvcs_core: loaded");
         HANDLE thread = CreateThread(NULL, 0, init_hooks_thread, NULL, 0, NULL);
         if (thread == NULL)

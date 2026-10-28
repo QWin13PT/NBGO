@@ -57,7 +57,7 @@ Texture2D<float4> g_specGb : register(t3);     // RT stage R1: Fox's specular G-
 cbuffer cMgsvcsRefl : register(b12)
 {
     float4 g_refl;   // RT stage R1: x 1 = mark the reflective pixels (a = roughness, else -1), y the highest roughness reflected;
-                     // RTGI v2: z 1 = write u1 (this frame's ambient capture is there)
+                     // RTGI v2: z 1 = write u1 (this frame's ambient capture is there); RTGI v3: w 1 = t5 is bound
 };
 RWTexture2D<float4> g_out : register(u0);
 // RTGI v2 (mgsvcs_rtgi2.h): albedo and direct light (sun, lamps: the diffuse light minus our ambient, the light buffer right
@@ -66,6 +66,10 @@ RWTexture2D<float4> g_out : register(u0);
 // our change and the direct light is off by it: that switch is a developer test, off by default.)
 Texture2D<float4> g_ambBefore : register(t4);
 RWTexture2D<uint4> g_outAD : register(u1);
+// RTGI v3 (mgsvcs_rtgi3.h, 2026-10-22): Fox's object velocity (the DLAA velocity map, full res; r = 1 on Snake, the soldiers
+// and wind-swayed trees, 0 on terrain, buildings and grass, FINDINGS): u1's w = 1 where any of the 2 x 2 pixels is on one, so
+// the moving characters take the light volume instead of surface probes fixed in the world
+Texture2D<float4> g_objVel : register(t5);
 
 uint Pack2(float a, float b)
 {
@@ -98,7 +102,23 @@ void main(uint3 id : SV_DispatchThreadID)
         float3 dir = max(g_diffuse.Load(int3(px, 0)).rgb - after, 0.0);
         alb = all(alb == alb) ? alb : 0.0;
         dir = all(dir == dir) && all(dir < 6e4) ? dir : 0.0;
-        g_outAD[id.xy] = uint4(Pack2(alb.r, alb.g), Pack2(alb.b, dir.r), Pack2(dir.g, dir.b), 0u);
+        uint obj = 0u;
+        if (g_refl.w > 0.5)
+        {
+            uint vw, vh;
+            g_objVel.GetDimensions(vw, vh);
+            float2 sc = float2(vw, vh) / max(g_size.zw, 1.0);
+            float m = 0.0;
+            [unroll]
+            for (int k = 0; k < 4; ++k)
+            {
+                float2 f = (float2(int2(id.xy) * 2 + int2(k & 1, k >> 1)) + 0.5) * sc;
+                int2 q = clamp(int2(f), int2(0, 0), int2(vw, vh) - 1);
+                m = max(m, g_objVel.Load(int3(q, 0)).r);
+            }
+            obj = m > 0.5 ? 1u : 0u;
+        }
+        g_outAD[id.xy] = uint4(Pack2(alb.r, alb.g), Pack2(alb.b, dir.r), Pack2(dir.g, dir.b), obj);
     }
 }
 #endif

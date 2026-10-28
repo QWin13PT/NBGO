@@ -44,6 +44,10 @@ struct UiRow
     const char* section;           // NULL, or the title of the section this row starts (it runs to the next title)
     int (*shown)(void);            // NULL = always listed; else listed only while it returns 1 (e.g. a filter's Intensity)
     float indent;                  // left indent of the label in pixels at 1080p (sub-options of the row above)
+    // NULL, or while another choice replaces this row's effect (human 2026-10-28: "improve the menu so options look disabled"):
+    // why, in a sentence for the help box; the row is then drawn greyed and cannot be changed (its choice is kept for later)
+    const char* (*off)(void);
+    int tuneOpen;                  // its Tune sub-row is open (the sliders that tune it are listed under it)
 };
 
 struct UiSlider
@@ -58,6 +62,8 @@ struct UiSlider
     int aoDirty;                   // the AO shader is rebuilt when the slider is let go
     float def;
     const char* section;           // as UiRow::section, inside the Advanced fold
+    const char* (*off)(void);      // as UiRow::off: NULL, or why the slider does nothing now (drawn greyed, locked)
+    int owner;                     // 1 + the row on its page it tunes (listed under that row's Tune); 0 = the Advanced fold
 };
 
 struct UiPage
@@ -75,21 +81,31 @@ struct UiPage
 static const char* const kUiOffOn[] = { "OFF", "ON" };
 static const char* const kUiDogNames[] = { "D-DOG", "RIDGEBACK" };   // Ridgeback side project (mgsvcs_dog.h)
 static const char* const kUiGameSoft[] = { "GAME", "SOFT" };
+// ADR-0069 am. 12 (human: "port their PCSS soft shadows as a third Sun Shadows choice"); am. 19: RAY TRACED (their rays) fourth,
+// the third renamed PCSS (all four choices come from Phantom FX or us now)
+static const char* const kUiSun4[] = { "GAME", "SOFT", "PCSS", "RAY TRACED" };
+static const char* const kUiGameRt[] = { "GAME", "RAY TRACED" };
+static const char* const kUiVolFog[] = { "GAME", "VOLUMETRIC", "PHYSICAL" };   // am. 19: Phantom FX's fog: the game's colours / physical
 static const char* const kUiGameImproved[] = { "GAME", "IMPROVED" };
 static const char* const kUiGameNatural[] = { "GAME", "NATURAL" };
+static const char* const kUiEyeAdapt[] = { "GAME", "NATURAL", "OFF", "HUMAN" };   // new ones last: saved choices keep their meaning
 static const char* const kUiGamePhysical[] = { "GAME", "PHYSICAL" };
 // ADR-0030 stage 4 archived 2026-10-19 (human: "it doesn't work very well, let's use vanilla fog"): the game's own fog, with our
 // sunbeams or without; our volumetric fog is in the developer tools' archive
-static const char* const kUiBeams[] = { "OFF", "SUNBEAMS" };
+static const char* const kUiBeams[] = { "OFF", "GOD RAYS" };
 static const char* const kUiWaterDetail[] = { "PERFORMANCE", "QUALITY" };
 static const char* const kUiGameFilmic[] = { "GAME", "FILMIC" };
 static const char* const kUiAa[] = { "GAME", "SMAA", "DLAA" };
 static const char* const kUiReliefTech[] = { "POM", "TESSELLATION" };   // ADR-0054 amendment 2 (Ground detail)
 static const float kUiReliefIntensity[3] = { 0.5f, 1.0f, 1.6f };       // LOW / MEDIUM / HIGH x the depth the textures describe
-static const char* const kUiGi[] = { "OFF", "SCREEN-SPACE", "RAY TRACED" };
+static const float kUiBlendHeight[3] = { 0.3f, 0.5f, 0.8f };           // terrain blend (ADR-0072): LOW / MEDIUM / HIGH, m
+// RAY TRACED archived 2026-10-23 (ADR-0060): a saved 2 takes the last choice, SCREEN-SPACE; the rays are in the developer tools
+// (ARCHIVED > Ray-traced lighting)
+static const char* const kUiGi[] = { "OFF", "VOXEL", "SCREEN", "VOXEL 2", "RAY TRACED" };   // ADR-0066: SCREEN = screen-space GI
+                                                   // v2; ADR-0068: VOXEL 2 = voxel GI v2; ADR-0069 am. 19: RAY TRACED = Phantom FX's
 static const char* const kUiAction[] = { "PRESS" };
 static const char* const kUiPreset[] = { "GAME", "ENHANCED" };
-static const char* const kUiFilter[] = { "OFF", "80s MOVIE", "E3 2013" };
+static const char* const kUiFilter[] = { "OFF", "KOJIMA 80s", "E3 2013 REVEAL" };
 static const char* const kUiIntensity[] = { "LOW", "MEDIUM", "HIGH" };
 static const char* const kUiGrain[] = { "OFF", "FINE", "FILM" };
 static void ui_film_save_sliders(void);
@@ -107,70 +123,192 @@ static int ui_float01(float f)
 
 // ---- LIGHT: the sun, shade, bounce, lamps, the eye ----
 
+// ADR-0069 am. 19 (human 2026-10-27: "lets start placing this new lighting taken from the mod, on our mod menu instead", then
+// "choices in our rows"): Phantom FX's ray tracing is a RAY TRACED choice of the row that owns each light term (Sun Shadows,
+// Lamp Lighting, Global Illumination; Atmosphere > Volumetric Fog), and the core and the smooth sun are rows of their own (they
+// act at the next start). The developer tools keep their switches.
+static int ui_rt4_next(void)
+{
+    return g_rt4Next < 0 ? (g_rt4On != 0) : g_rt4Next;
+}
+
+static const char* ui_rt_needs(void)
+{
+    return ui_rt4_next() ? "Ray Tracing turns on at the next start: restart the game." :
+        "Needs Ray Tracing: ON (Light page, bottom), then a restart.";
+}
+
+// Light > Screen-Space Shadows (2026-10-23, human: "distant screen-space shadows ... part of the menu screen-space shadows
+// (and below that have each one like distant shadows, contact shadows)", then "move Dynamic Light Shadows (lamps) under
+// Screen-Space Shadows as a third sub-row"): one row turns all three on or off, each below on its own.
+static int ui_cs_ok(void)
+{
+    return g_csEnable;
+}
+
+static int ui_ssf_ok(void)
+{
+    return g_sunEnable && !g_sunFailed && g_sunOurPs[0] != NULL && !g_ssfFailed;
+}
+
+static int ui_lls_ok(void)
+{
+    return g_llsEnable && !g_llsFailed && g_llsOurPs != NULL;
+}
+
+static int ui_ss_get(void)
+{
+    const int ok[3] = { ui_cs_ok(), ui_ssf_ok(), ui_lls_ok() };
+    const int v[3] = { ui_onoff(g_csLive), g_ssfOn ? 1 : 0, ui_onoff(g_llsLive) };
+    int r = -2;
+    for (int i = 0; i < 3; ++i)
+    {
+        if (ok[i])
+        {
+            r = r == -2 ? v[i] : (r == v[i] ? r : -1);   // the rows below that exist here agree, or CUSTOM
+        }
+    }
+    return r == -2 ? 0 : r;
+}
+
+static void ui_ss_set(int v)
+{
+    g_csLive = (v && cs_armed()) ? 1 : 0;
+    g_ssfOn = v ? 1 : 0;
+    g_llsLive = (v && lls_armed()) ? 1 : 0;
+    // this row has no key of its own: the three rows below are saved
+    g_uiSaveFailed = (ini_set_int("ui", "contact_shadows", ui_onoff(g_csLive)) &&
+        ini_set_int("ui", "distant_shadows", g_ssfOn) && ini_set_int("ui", "lamp_shadows", ui_onoff(g_llsLive))) ? 0 : 1;
+}
+
 static UiRow g_uiLightRows[] = {
-    { "sun_shadows", "Sun shadows",
+    { "sun_shadows", "Sun Shadows",
         "Soft: shadows are sharp where an object meets the ground and soften with distance from it, like real sunlight. "
-        "Game: the original shadows.", "low", kUiGameSoft, 2, 1,
+        "PCSS: the soft shadows of the Phantom FX mod (at the real sun's size). Ray traced: the sun's shadow traced through "
+        "the whole world by your RTX card (Phantom FX): every object on or off screen, leaves with their real shapes, the "
+        "land out to the horizon, in place of the game's shadow maps. Game: the original shadows.", "low (RAY TRACED: high)",
+        kUiSun4, 4, 1,
         [](void) -> int { return g_sunEnable && !g_sunFailed && g_sunOurPs[0] != NULL; },
-        [](void) -> int { return ui_onoff(g_sunLive); },
-        [](int v) { g_sunLive = (v && sun_armed()) ? 1 : 0; },
-        NULL, NULL, NULL, 0, "SHADOWS" },
-    { "contact_shadows", "Contact shadows",
+        [](void) -> int {
+            if (g_sunLive != 1)
+            {
+                return 0;
+            }
+            if (g_rt4On && g_rt4SunApply == 1)
+            {
+                return 3;
+            }
+            return g_rt4On && g_rt4SunApply == 2 ? -1 : (g_sunPcss ? 2 : 1);   // 2 = darker of both (developer tools)
+        },
+        [](int v) {
+            g_sunLive = (v && sun_armed()) ? 1 : 0;
+            g_sunPcss = v == 2 ? 1 : 0;
+            g_rt4SunApply = (v == 3 && g_rt4On) ? 1 : 0;   // the rays shade through our sun pass
+        },
+        [](void) -> const char* { return g_rt4SunApply == 1 && !g_rt4On ? ui_rt_needs() : nullptr; },
+        [](int v) -> int { return v != 3 || g_rt4On; },
+        NULL, 0, "SHADOWS" },
+    { NULL, "Screen-Space Shadows",
+        "Shadows found from the picture itself, on top of the game's own shadows. Turns all three below on or off: contact "
+        "shadows where things meet the ground, distant shadows past the game's shadow range, and shadows from lamps and "
+        "fires.", "low", kUiOffOn, 2, 1,
+        [](void) -> int { return ui_cs_ok() || ui_ssf_ok() || ui_lls_ok(); },
+        ui_ss_get, ui_ss_set, NULL, NULL, NULL, 0 },
+    { "contact_shadows", "Contact Shadows",
         "Small sharp shadows where things meet the ground: feet, gear, rocks and grass. Stops objects looking like they "
         "float.", "low", kUiOffOn, 2, 1,
-        [](void) -> int { return g_csEnable; },
+        ui_cs_ok,
         [](void) -> int { return ui_onoff(g_csLive); },
         [](int v) { g_csLive = (v && cs_armed()) ? 1 : 0; },
-        NULL, NULL, NULL, 0 },
-    { "lamp_shadows", "Lamp shadows",
+        NULL, NULL, NULL, 0, NULL, NULL, 24.0f },
+    { "distant_shadows", "Distant Shadows",
+        "From about 80 m on, past the game's own shadows, buildings, rocks and trees shade the land behind them. Only what "
+        "is on screen casts: a rock leaving the picture takes its shadow with it.", "low", kUiOffOn, 2, 1,
+        ui_ssf_ok,
+        [](void) -> int { return g_ssfOn ? 1 : 0; },
+        [](int v) { g_ssfOn = v ? 1 : 0; },
+        [](void) -> const char* { return g_ssfOn && g_sunLive != 1 ? "Needs PCSS Soft Shadows: SOFT." : nullptr; },
+        NULL, NULL, 0, NULL, NULL, 24.0f },
+    { "lamp_shadows", "Dynamic Light Shadows",
         "Lanterns, lamps, campfires and the flashlight cast shadows. In the original game their light passes through "
         "solid objects.", "low", kUiOffOn, 2, 1,
-        [](void) -> int { return g_llsEnable && !g_llsFailed && g_llsOurPs != NULL; },
+        ui_lls_ok,
         [](void) -> int { return ui_onoff(g_llsLive); },
         [](int v) { g_llsLive = (v && lls_armed()) ? 1 : 0; },
-        NULL, NULL, NULL, 0 },
-    { "ambient_occlusion", "Ambient occlusion",
+        [](void) -> const char* { return g_rt4On && g_rt4Lights ? "Lamp Lighting: RAY TRACED shadows the lamps itself: this steps "
+            "aside while it is on." : nullptr; },
+        NULL, NULL, 0, NULL, NULL, 24.0f },
+    { "lamp_lighting", "Lamp Lighting",
+        "Ray traced: lamps, lanterns, fires and flashlights are lit again with their shadows traced through the whole world by "
+        "your RTX card (Phantom FX), with their shine on wet and metal surfaces; the largest on screen first, up to the rays' "
+        "limit. Game: the game's own lamp light.", "medium", kUiGameRt, 2, -1,
+        NULL,
+        [](void) -> int { return g_rt4On && g_rt4Lights ? 1 : 0; },
+        [](int v) { g_rt4Lights = (v && g_rt4On) ? 1 : 0; },
+        [](void) -> const char* { return !g_rt4On ? ui_rt_needs() : nullptr; },
+        [](int v) -> int { return v != 1 || g_rt4On; },
+        NULL, 0, NULL, [](void) -> int { return g_rt4On; } },   // ADR-0070: archived with the built-in copy
+    { "ambient_occlusion", "GTAO Ambient Occlusion",
         "Darkens creases, corners and the ground under things, where light from the sky can't reach. Improved replaces "
         "the game's version with a more accurate one.", "medium", kUiGameImproved, 2, 1,
         [](void) -> int { return g_aoEnable && !g_aoProbe && g_aoProbePs != NULL; },
         [](void) -> int { return ui_onoff(g_aoLive); },
         [](int v) { g_aoLive = (v && g_aoEnable && !g_aoProbe) ? 1 : 0; },
-        NULL, NULL, NULL, 0, "SHADE AND BOUNCE LIGHT" },
-    { "bounce_light", "Global illumination",
-        "How the shade is lit: light from the sky and light bounced off the ground and walls, carrying their colour. "
-        "Screen-space uses only what is on screen. Ray traced (a test, with the developer tools on) traces real rays through "
-        "the scene, so shade under roofs and inside buildings darkens correctly, even from things off screen.",
-        "medium; high when ray traced", kUiGi, 3, 1,
-        [](void) -> int { return gi_armed(); },
-        [](void) -> int { return (g_rtLive && g_rtLight && !g_rtFailed) ? 2 : ui_onoff(g_giLive); },
+        [](void) -> const char* { return g_rt4On && g_rt4Gi ? "Global Illumination: RAY TRACED brings its own occlusion: this is off "
+            "while it is on and comes back after." : nullptr; },
+        NULL, NULL, 0, "SHADE AND BOUNCE LIGHT" },
+    { "bounce_light", "Global Illumination",
+        "Light bounced into the shade off the ground, walls and objects, carrying their colour, and the shade of corners and "
+        "gaps. Voxel: our bounce light traced through a simple block copy of the world, with the screen adding close detail "
+        "(its strength: Advanced > Bounce strength). Screen (new, 2026-10-25): the bounce and the shade from the picture "
+        "itself, gathered over the last frames; what is off screen keeps the game's own light. Measured closer to real light "
+        "outdoors, about the same in rooms. Voxel 2 (new, 2026-10-26, testing): all of the shade from our copy of the world "
+        "- the sky light that gets in and the light bounced off every surface, remembered on the surfaces themselves, so it "
+        "does not depend on what is on screen; the game's own shade only where the world is not known yet (Mother Base for "
+        "now). Offline it was within a quarter of real light on three times as much of the picture as Voxel. Off: the "
+        "game's own shade. Ray traced: the bounce light and the shade traced by your RTX card through the whole world "
+        "(Phantom FX, NVIDIA's denoiser), in place of the game's baked light; GTAO steps aside while it is on.",
+        "high", kUiGi, 5, 1,
+        [](void) -> int { return gi_armed() || g_rt4On; },
+        [](void) -> int { return g_rt4On && g_rt4Gi ? 4 : (g_giLive ? (g_vg2Enable ? 3 : (g_ss2Enable ? 2 : 1)) : 0); },
         [](int v) {
-            g_giLive = (v && gi_armed()) ? 1 : 0;   // with rays: the screen-space part keeps only the contact band
-            if (v == 2)
+            if (v == 4)
             {
-                // ADR-0044 B1: sky light + bounce from the rays, no voxel band; the persistent world keeps what is off screen
-                g_rtLive = 1;
-                g_rtLight = 1;
-                g_rtBounce = 1;
-                g_rtWorld = 1;
-                g_rtDenoise = 1;   // few rays per pixel in dark places with small openings are noisy without it (B1 test)
+                g_rt4Gi = g_rt4On ? 1 : 0;   // our GI, GTAO and voxel world step aside while it is on (rt4_gi_exclusive)
+                return;
             }
-            else
+            if (g_rt4Gi)
             {
-                g_rtLight = 0;   // the ray test (developer tools) may stay on for its views; it no longer lights
+                g_rt4Gi = 0;
+                rt4_gi_release();   // ours back now, then this choice
             }
+            g_giLive = (v && gi_armed()) ? 1 : 0;
+            g_ss2Enable = v == 2 ? 1 : 0;   // ADR-0066: screen-space GI v2 in place of today's GI
+            g_vg2Enable = v == 3 ? 1 : 0;   // ADR-0068: voxel GI v2 owns the ambient (the 6 cm bricks come on with it)
+            g_rtLight = 0;   // ADR-0060: the archived ray-traced light (developer tools) stops when a choice is made here
         },
         [](void) -> const char* {
+            if (g_giLive && g_vg2Enable && (g_vg2Failed || g_vg2WhyNot[0] != 0))
+            {
+                return g_vg2Failed ? "Voxel 2 failed to start (see mgsvcs_core.log); the game's shade is used." : g_vg2WhyNot;
+            }
+            if (g_giLive && g_ss2Enable && (g_ss2Failed || g_ss2WhyNot[0] != 0))
+            {
+                return g_ss2Failed ? "Screen GI failed to start (see mgsvcs_core.log); the game's shade is used." : g_ss2WhyNot;
+            }
             if (!(g_rtLive && g_rtLight))
             {
                 return nullptr;
             }
-            return g_rtFailed ? "Ray tracing failed to start (see mgsvcs_core.log)." :
-                (GetTickCount() - g_rtResolveTick < 500 ? "Test running: sky light and bounce from the rays." :
-                "Test starting: waiting for the first ray results.");
+            return g_rtFailed ? "The archived ray-traced lighting failed to start (see mgsvcs_core.log)." :
+                (GetTickCount() - g_rtResolveTick < 500 ? "The archived ray-traced lighting is on (developer tools): sky light "
+                "and bounce from the rays. Choosing here turns it off." : "The archived ray-traced lighting is starting.");
         },
-        [](int v) -> int { return v != 2 || (g_uiDeveloper && !g_rtFailed); },
+        [](int v) -> int {
+            return (v != 2 || !g_ss2Failed) && (v != 3 || !g_vg2Failed) && (v != 4 || g_rt4On) && (v == 4 || v == 0 || gi_armed());
+        },
         NULL, 0 },
-    { "surface_highlights", "Surface highlights",
+    { "surface_highlights", "PBR Specular (GGX)",
         "Improved: a more natural shine on skin, leather, metal and wet surfaces in sunlight. Dry ground and foliage look "
         "the same.", "none", kUiGameImproved, 2, 1,
         [](void) -> int { return g_sunEnable && !g_sunFailed && g_sunOurPs[0] != NULL; },
@@ -178,13 +316,65 @@ static UiRow g_uiLightRows[] = {
         [](int v) { g_brdfGgx = v ? 1 : 0; },
         [](void) -> const char* { return g_sunLive != 1 ? "Needs Sun shadows: SOFT." : nullptr; },
         NULL, NULL, 0, "SURFACES" },
-    { "eye_adaptation", "Eye adaptation",
+    { "eye_adaptation", "Eye Adaptation",
         "Natural: dark rooms and nights stay dark when you walk in, and your view adjusts over several seconds, like real "
-        "eyes. Game: dark places are brightened at once.", "none", kUiGameNatural, 2, 1,
+        "eyes. Game: dark places are brightened at once. Off: no adjustment at all, the brightness stays where the Exposure "
+        "slider (Advanced) puts it: a sunlit day looks the same wherever you look; nights and rooms stay as dark as they are "
+        "(raise Exposure for them). Human (new, 2026-10-25): our own light meter, weighted to the middle of the view like "
+        "an eye; the view adjusts to brighter light in about half a second and to darker light slowly (a few seconds, then "
+        "the last stop over about a minute), and only makes up part of the change, so rooms and nights stay darker than day. "
+        "Its brightness: Advanced > Exposure.", "none", kUiEyeAdapt, 4, 1,
         NULL,
-        [](void) -> int { return g_expEnable ? 1 : 0; },
-        [](int v) { g_expEnable = v ? 1 : 0; },
-        NULL, NULL, NULL, 0, "EXPOSURE" },
+        [](void) -> int { return g_expHuman ? 3 : (g_expFixed ? 2 : (g_expEnable ? 1 : 0)); },
+        [](int v) { g_expHuman = v == 3 ? 1 : 0; g_expFixed = v == 2 ? 1 : 0; g_expEnable = v == 1 ? 1 : 0; },
+        [](void) -> const char* {
+            if (!g_expHuman || (!g_eyeFailed && g_eyeWhyNot[0] == 0))
+            {
+                return nullptr;
+            }
+            return g_eyeFailed ? "Human failed to start (see mgsvcs_core.log); the game's adaptation is used." : g_eyeWhyNot;
+        },
+        [](int v) -> int { return v != 3 || !g_eyeFailed; },
+        NULL, 0, "EXPOSURE" },
+    { NULL, "Ray Tracing",
+        "Phantom FX's hardware ray tracing (an NVIDIA RTX or other DXR graphics card): every model the game has loaded, on "
+        "screen or not, with its plants, characters and land, for the RAY TRACED choices above (Sun Shadows, Lamp Lighting, "
+        "Global Illumination). It starts with the game: a change applies at the next start.", "high", kUiOffOn, 2, -1,
+        NULL,
+        [](void) -> int { return ui_rt4_next(); },
+        [](int v) {
+            g_rt4Next = v ? 1 : 0;
+            ini_set_int("rt_world", "rt4", g_rt4Next);
+            log_core(v ? "mgsvcs_core: menu: Ray Tracing ON (rt4 = 1 from the next start)" :
+                "mgsvcs_core: menu: Ray Tracing OFF (rt4 = 0 from the next start)");
+        },
+        [](void) -> const char* {
+            if (ui_rt4_next() == (g_rt4On != 0))
+            {
+                return nullptr;
+            }
+            return ui_rt4_next() ? "Turns on at the next start: restart the game." : "Turns off at the next start: restart the game.";
+        },
+        NULL, NULL, 0, "RAY TRACING", [](void) -> int { return g_rt4On; } },   // ADR-0070: archived (developer tools)
+    { NULL, "Smooth Sun",
+        "The game moves the sun and moon in small steps about once a second, so every shadow ticks forward; with this they "
+        "follow the sky every frame (Phantom FX's patch). Needs Ray Tracing. Applies at the next start.", "none", kUiOffOn, 2,
+        -1,
+        NULL,
+        [](void) -> int { return (g_rt4SmoothNext < 0 ? g_rt4SmoothSun : g_rt4SmoothNext) ? 1 : 0; },
+        [](int v) {
+            g_rt4SmoothNext = v ? 1 : 0;
+            ini_set_int("rt_world", "rt4_smooth_sun", g_rt4SmoothNext);
+        },
+        [](void) -> const char* {
+            const int next = g_rt4SmoothNext < 0 ? g_rt4SmoothSun : g_rt4SmoothNext;
+            if (next && !ui_rt4_next())
+            {
+                return "Needs Ray Tracing: ON.";
+            }
+            return next != (g_rt4SmoothSun != 0) ? "Applies at the next start: restart the game." : nullptr;
+        },
+        NULL, NULL, 0, NULL, [](void) -> int { return g_rt4On; }, 24.0f },
 };
 
 static UiSlider g_uiLightAdv[] = {
@@ -194,19 +384,26 @@ static UiSlider g_uiLightAdv[] = {
         1.0f, "%.2f", 0, 0.0f },
     { "occlusion_strength", "Occlusion strength", "How dark creases and corners get. Applies when you let go.",
         &g_aoIntensity, 0.2f, 2.0f, "%.2f", 1, 0.0f, "SHADE AND BOUNCE LIGHT" },
-    { "bounce_strength", "Bounce strength", "How much light bounces into the shade (screen-space GI). 1.5 matches real light; "
-        "higher brightens the shade beyond it.", &g_giIntensity, 0.0f, 20.0f, "%.1f", 0,
+    // 2026-10-23 (ADR-0029 amendment): the voxel GI carries 97-98 % of the bounce, so this drives it ([voxel_gi]
+    // rt_gi_intensity, saved there too); the screen-space GI keeps [gi] intensity (developer tools)
+    { "bounce_strength", "Bounce strength", "How much light bounces into the shade (Global Illumination). 0.2-0.3 matches "
+        "the path-traced reference; 1.0 is the earlier, brighter look.", &g_vxGiIntensity, 0.0f, 2.0f, "%.2f", 0,
         0.0f },
+    { "exposure_ev", "Exposure", "The picture's brightness with Eye adaptation: OFF or HUMAN, in camera stops: 0 = a clear day "
+        "as the game shows it, +1 twice as bright, -1 half. With OFF, nights need about +5 to +7.", &g_expFixedEv, -4.0f, 8.0f, "%+.1f EV", 0, 0.0f,
+        "EXPOSURE" },
     { "adaptation_strength", "Adaptation strength", "0 behaves like the game; 1 never brightens dark places at once. Needs "
-        "Eye adaptation: NATURAL.", &g_expStrength, 0.0f, 1.0f, "%.2f", 0, 0.0f, "EXPOSURE" },
-    { "night_darkness", "Night darkness", "The game lifts night almost to daylight; higher keeps nights darker. Needs Eye "
-        "adaptation: NATURAL.", &g_expNight, 0.0f, 1.0f, "%.2f", 0, 0.0f },
+        "Eye adaptation: NATURAL.", &g_expStrength, 0.0f, 1.0f, "%.2f", 0, 0.0f },
+    // ADR-0063 am. 3: in stops ([exposure] night_darkness); a new key, so the old 0-1 value saved as night_darkness is not read
+    { "night_stops", "Night darkness", "How much darker a moonlit night looks than a clear day, in camera stops. The game lifts "
+        "night almost to daylight; 3 keeps it clearly night, 0 leaves the game's. Needs Eye adaptation: NATURAL or HUMAN.",
+        &g_expNightDark, 0.0f, 6.0f, "%.1f stops", 0, 3.0f },
 };
 
 // ---- ATMOSPHERE: weather, sky, sunlight, fog, clouds (one air, mgsvcs_atmo.h) ----
 
 static UiRow g_uiAtmoRows[] = {
-    { "weather_light", "Weather shapes the light",
+    { "weather_light", "Weather-Driven Lighting",
         "Overcast, rain, fog and sandstorms soften and fade the sun's shadows, as clouds spread its light. Clear days keep "
         "crisp shadows.", "none", kUiOffOn, 2, 1,
         NULL,
@@ -215,7 +412,7 @@ static UiRow g_uiAtmoRows[] = {
         [](void) -> const char* { return (g_atmoOn && !g_atmo.known) ?
             "The game's weather can't be read (photo mode hooks off or not found), so this has no effect." : nullptr; },
         NULL, NULL, 0, "WEATHER" },
-    { "sky", "Sky",
+    { "sky", "Physical Sky",
         "Physical: the sky's shape and glow come from a model of real air: brighter toward the sun, glowing at the "
         "horizon, darker away from it. Its brightness stays the game's.", "low", kUiGamePhysical, 2, 1,
         NULL,
@@ -223,7 +420,7 @@ static UiRow g_uiAtmoRows[] = {
         [](int v) { g_atmoDome = v ? 1.0f : 0.0f; g_atmoSkyOn = v ? 1 : g_atmoSkyOn; },
         [](void) -> const char* { return g_atmoFailed ? "The sky model failed to start (see mgsvcs_core.log)." : nullptr; },
         NULL, NULL, 0, "SKY AND SUNLIGHT" },
-    { "sunlight_colour", "Sunlight colour",
+    { "sunlight_colour", "Atmospheric Sunlight",
         "Physical: sunlight turns orange and red near sunset and dims in haze, because it passes through more air.",
         "none", kUiGamePhysical, 2, 1,
         NULL,
@@ -232,7 +429,7 @@ static UiRow g_uiAtmoRows[] = {
         [](void) -> const char* { return g_atmoSun > 0.0f && !g_atmoOn ? "Needs Weather shapes the light: ON." :
             (g_atmoSun > 0.0f && g_sunLive != 1 ? "Needs Light > Sun shadows: SOFT." : nullptr); },
         NULL, NULL, 0 },
-    { "fog_and_sunbeams", "Fog and sunbeams",
+    { "fog_and_sunbeams", "Fog & God Rays",
         "The game's own fog and haze, with sunbeams: light shafts through trees and windows, in the game's fog. Off: the "
         "game's fog alone.", "medium", kUiBeams, 2, 1,
         [](void) -> int { return tone_armed(); },
@@ -244,7 +441,34 @@ static UiRow g_uiAtmoRows[] = {
         NULL,
         [](int v) -> int { return v != 1 || (g_shaftEnable && !g_shaftFailed); },
         NULL, 0, "FOG AND CLOUDS" },
-    { "clouds", "Volumetric clouds",
+    // ADR-0069 am. 18-19: Phantom FX's volumetric fog (their atmosphere.cpp). It is armed at start-up (the game's fog texture is
+    // made larger as the game creates it), then switches live; the [phantom_fx] keys are its saved state
+    { NULL, "Volumetric Fog",
+        "Fog that fills the air in 3D with the sun's shadow in it: light shafts through trees, windows and dust (Phantom FX). "
+        "Volumetric: in the game's colours. Physical: the sky and the air from a model of the real atmosphere, with height "
+        "fog as thick as the weather makes the game's fog (its haze: Advanced). Game: the game's flat fog. Turning it on the "
+        "first time takes a restart.", "medium", kUiVolFog, 3, -1,
+        NULL,
+        [](void) -> int { return g_pfxFog ? (g_pfxFogLook ? 2 : 1) : 0; },
+        [](int v) {
+            g_pfxFog = v ? 1 : 0;
+            if (v)
+            {
+                g_pfxFogLook = v == 2 ? 1 : 0;
+            }
+            ini_set_int("phantom_fx", "volumetric_fog", g_pfxFog);
+            ini_set_int("phantom_fx", "atmosphere_look", g_pfxFogLook);
+            pfx_atmo_options();
+        },
+        [](void) -> const char* {
+            if (g_pfxFog && !g_pfxFogArmed)
+            {
+                return "Turns on at the next start: restart the game.";
+            }
+            return g_pfxFog ? "Fog & God Rays steps aside while this is on." : nullptr;
+        },
+        NULL, NULL, 0, NULL, [](void) -> int { return g_pfxFogArmed; } },   // ADR-0070: archived with the built-in copy
+    { "clouds", "Volumetric Clouds",
         "3D clouds that drift with the wind, glow toward the sun and turn orange at sunset, in place of the game's flat "
         "ones. Their shadows move over the ground and a cloud in front of the sun dims it. The weather decides how cloudy "
         "it is.", "high", kUiOffOn, 2, 1,
@@ -260,6 +484,8 @@ static UiSlider g_uiAtmoAdv[] = {
         "the sky and in the light from it alike.", &g_atmoColour, 0.0f, 1.0f, "%.2f", 0, 0.0f, "SKY AND SUNLIGHT" },
     // the volumetric fog's sliders (strength, clear-air haze, game fog kept) went to the developer tools' archive with it
     // (2026-10-19): the game's own fog is the fog now
+    { "atmosphere_haze", "Physical fog haze", "Volumetric Fog: PHYSICAL on a clear day: 0 a thin layer of haze, 1 all of the "
+        "game's haze, in a deeper layer.", &g_pfxFogHaze, 0.0f, 1.0f, "%.2f", 0, 0.0f, "FOG" },
     { "cloud_amount", "Cloud amount", "1 = as cloudy as the weather says; lower for clearer skies, higher for more cloud.",
         &g_cloudsCover, 0.0f, 2.0f, "%.2f", 0, 0.0f, "CLOUDS" },
     { "cloud_brightness", "Cloud brightness", "Overall brightness of the volumetric clouds.", &g_cloudsBright, 0.2f, 3.0f,
@@ -269,14 +495,14 @@ static UiSlider g_uiAtmoAdv[] = {
 // ---- WATER: the master switch and the water's own preset (the water work owns its detail; ADR-0044) ----
 
 static UiRow g_uiWaterRows[] = {
-    { "water", "Water",
+    { "water", "Water Overhaul",
         "Improved: rivers and the ocean get moving 3D waves, reflections, clear shallows, foam and sun glitter. Game: the "
         "original water.", "medium", kUiGameImproved, 2, 1,
         [](void) -> int { return water_armed(); },
         [](void) -> int { return ui_onoff(g_waterLive); },
         [](int v) { g_waterLive = v ? 1 : 0; },
         NULL, NULL, NULL, 0, "RIVERS AND OCEAN" },
-    { NULL, "Rivers",
+    { NULL, "Dynamic River Flow",
         "Improved: the current flows round rocks and legs, the water piles up and dips at rocks, ripples follow the flow and "
         "foam forms where it hits. Game: Fox's rivers.", "medium", kUiGameImproved, 2, 1,
         [](void) -> int { return water_armed(); },
@@ -286,7 +512,7 @@ static UiRow g_uiWaterRows[] = {
             ini_set_int("water", "river3_enable", g_river3);   // the river's own saved switch ([water] river3_enable)
         },
         NULL, NULL, NULL, 1, NULL },
-    { NULL, "Water detail",
+    { NULL, "Water Quality",
         "Performance turns off the costly extras: ocean reflections, sun glitter, spray, the legs' wakes and the river's "
         "fine ripples. Quality turns them all on.", "high at QUALITY", kUiWaterDetail, 2, 1,
         [](void) -> int { return water_armed(); },
@@ -303,7 +529,7 @@ static UiRow g_uiWaterRows[] = {
 // The old "Colour grade" row (grade v1: extra contrast / saturation) was archived 2026-10-14 (human): developer tools only.
 
 static UiRow g_uiImageRows[] = {
-    { "tone_curve", "Tone curve",
+    { "tone_curve", "Tonemapping",
         "How bright light is fitted to your screen. Filmic (Gran Turismo's curve) keeps colour in bright highlights and "
         "deepens blacks.", "none", kUiGameFilmic, 2, 1,
         [](void) -> int { return g_toneProbe; },
@@ -313,7 +539,7 @@ static UiRow g_uiImageRows[] = {
             g_toneCurve = v ? 1 : g_toneCurve;
         },
         NULL, NULL, NULL, 0, "TONE AND ANTI-ALIASING" },
-    { "anti_aliasing", "Anti-aliasing",
+    { "anti_aliasing", "Anti-Aliasing",
         "Smooths jagged edges on fences, wires and leaves. Game: the original FXAA. SMAA: sharper. DLAA: NVIDIA RTX cards, "
         "the cleanest.", "low", kUiAa, 3, 2,
         [](void) -> int { return g_smaaEnable || g_dlaaEnable; },
@@ -376,7 +602,7 @@ static UiRow g_uiImageRows[] = {
         },
         NULL, NULL, NULL, 0, NULL, [](void) -> int { return g_filmOn ? 1 : 0; }, 24.0f },
     // HAIR (ADR-0048 / 0049 / 0052): archived 2026-10-17, in the developer tools only (mgsvcs_hairgroom.h hair_menu_section)
-    { "dof_bright_bokeh", "Bright bokeh",
+    { "dof_bright_bokeh", "HDR Bokeh",
         "Cutscenes blur their backgrounds with real lens bokeh, but the game flattens every blurred light to the brightness "
         "of white, so lamps and glints behind a character become dull grey discs. On lets them keep their real brightness "
         "(the game's own feature, shipped switched off). Most visible on small lights at night. Cutscenes only.",
@@ -385,7 +611,7 @@ static UiRow g_uiImageRows[] = {
         [](void) -> int { return g_dofHdr ? 1 : 0; },
         [](int v) { g_dofHdr = v ? 1 : 0; },
         NULL, NULL, NULL, 0, "CUTSCENE LENS" },
-    { "dof_oval_bokeh", "Oval bokeh",
+    { "dof_oval_bokeh", "Anamorphic Bokeh",
         "An anamorphic film lens squeezes the picture sideways, so its out-of-focus lights come out as tall ovals instead "
         "of circles: a classic widescreen-movie look. On stretches the cutscene bokeh into ovals of the same brightness. "
         "Shows in close-ups, where the background is blurred. Cutscenes only.",
@@ -398,7 +624,7 @@ static UiRow g_uiImageRows[] = {
 
 static UiSlider g_uiImageAdv[] = {
     { "film_strength", "Film strength", "Film print: 0 shows the game's image, 1 the full film print.", &g_filmStrength,
-        0.0f, 1.0f, "%.2f", 0, 0.0f, "80s MOVIE FILTER" },
+        0.0f, 1.0f, "%.2f", 0, 0.0f, "KOJIMA 80s FILTER" },
     { "film_exposure", "Film exposure", "Film print: camera exposure on the negative, in stops. Higher is brighter.",
         &g_filmExposure, -2.0f, 2.0f, "%+.2f", 0, 0.0f },
     { "film_flash", "Shadow flashing", "Film print: a faint even exposure of the negative, as 1970s cinematographers did "
@@ -443,7 +669,7 @@ static UiRow g_uiGameplayRows[] = {
             return g_hmMarkerEnable && g_hlSitesPatched == 0 ? "Restart the game to start the hitmarker." : nullptr;
         },
         NULL, NULL, 0, "HITMARKER" },
-    { "buddy_dog", "Buddy dog",
+    { "buddy_dog", "Buddy Dog",
         "Which dog comes when you take D-Dog on a mission: D-Dog, or the Ridgeback (the Ground Zeroes guard dog, cut "
         "from this game). Same orders, spotting and attacks. Takes effect the next time the dog is deployed. D-Dog's "
         "suits stay yours; the Ridgeback wears none.", "none", kUiDogNames, 2, -1,
@@ -512,6 +738,18 @@ static UiRow g_uiSystemRows[] = {
         [](int) { g_uiDevOpen = !g_uiDevOpen; },
         NULL, NULL,
         [](void) -> const char* { return g_uiDevOpen ? "CLOSE" : "OPEN"; }, 0 },
+    // ADR-0070: the lighting add-on is built from another author's MIT-licensed code; its licence and notice ship beside it
+    // (NBGO-Lighting folder) and the credit is here
+    { NULL, "Credits",
+        "NBGO Lighting (ray-traced shadows, lamps and bounce light, volumetric fog, physical sky, DLSS / FSR, frame generation, "
+        "HDR) is built on Phantom FX by Bustanity (MIT licence). Also inside: NVIDIA DLSS, NRD and Streamline; AMD FSR; "
+        "Bend Studio's screen-space shadows; ReShade; Dear ImGui; MinHook. Licences: the NBGO-Lighting folder in the game "
+        "folder.", "none", kUiAction, 1, -1,
+        NULL,
+        [](void) -> int { return 0; },
+        [](int) {},
+        NULL, NULL,
+        [](void) -> const char* { return ""; }, 0, "ABOUT" },
     { NULL, "Reset everything",
         "Returns every option, on these pages and in the developer tools, to the shipped defaults. Press twice.", "none",
         kUiAction, 1, -1,
@@ -541,7 +779,7 @@ static UiRow g_uiWorldRows[] = {
         },
         [](void) -> const char* { return g_gFailed ? "The footprints failed to start (see mgsvcs_core.log)." : nullptr; },
         NULL, NULL, 1, "FOOTPRINTS" },
-    { NULL, "Real depth",
+    { NULL, "Tessellated Depth",
         "On: the ground itself is reshaped where there are prints, so they have real depth, cast shadows and Snake's feet "
         "sink in. Off: the prints are painted into the ground's shading only (lighter on the graphics card).", "low",
         kUiOffOn, 2, 1,
@@ -556,7 +794,7 @@ static UiRow g_uiWorldRows[] = {
     // ADR-0054 amendment 2 (2026-10-20, human: "Ground Detail an on/off switch; when on, below it the technique (pom or
     // tessellation) and intensity"). Off by default, the ENHANCED preset leaves all three alone (one new layer at a time).
     // Saved as [ui] keys; [ground] relief / relief_tech / relief_strength are kept in step for the developer tools.
-    { "ground_detail", "Ground detail",
+    { "ground_detail", "3D Terrain",
         "Sand ripples, ruts, stones and rock plates in the ground near you, rebuilt from the shapes the ground's own textures "
         "already describe (no texture is changed). Works with footprints off.", "medium",
         kUiOffOn, 2, -1,
@@ -570,7 +808,7 @@ static UiRow g_uiWorldRows[] = {
             return g_gRelief == 2 && g_gPomFailed ? "The POM shaders failed to load (see mgsvcs_core.log)." :
                 (g_gRelief == 1 && g_gTessFailed ? "The tessellation shaders failed to load (see mgsvcs_core.log)." : nullptr);
         },
-        NULL, NULL, 0, "GROUND DETAIL" },
+        NULL, NULL, 0, "3D TERRAIN" },
     { "ground_detail_tech", "Technique",
         "POM (parallax occlusion): the ground's picture is shifted so it looks carved; its shape stays flat, so nothing floats "
         "or sinks, and it is lighter on the graphics card. TESSELLATION: the ground itself is reshaped into small triangles, "
@@ -641,8 +879,88 @@ static UiRow g_uiWorldRows[] = {
             ini_set_float("wall_relief", "strength", g_wrStrength);
         },
         NULL, NULL, NULL, 1, NULL, [](void) -> int { return g_wrVisual ? 1 : 0; }, 24.0f },
+    // ADR-0062 am. 5 (2026-10-28, human: "deal with cliffs/Rocks first", "Afghan only for now"): Fox's layered Afghan
+    // rock and cliff shaders. Off by default, the ENHANCED preset leaves it alone. Saved as [ui] keys; [wall_relief]
+    // rock_visual / rock_strength kept in step for the developer tools.
+    { "rock_detail", "3D Rocks (WIP)",
+        "WORK IN PROGRESS. Boulders and cliff faces in Afghanistan get depth from the shapes their own textures describe: "
+        "cracks, slabs and grain shift as you move past (no texture is changed). Not finished yet: Africa's rocks are not "
+        "covered, the effect is softer than on brick walls, and the cost on the graphics card is not measured.", "medium",
+        kUiOffOn, 2, -1,
+        NULL,
+        [](void) -> int { return g_wrRockVisual ? 1 : 0; },
+        [](int v) {
+            g_wrRockVisual = v ? 1 : 0;
+            ini_set_int("wall_relief", "rock_visual", g_wrRockVisual);
+        },
+        [](void) -> const char* {
+            for (int k = 0; k < (int)WR_PS_KINDS; ++k)
+            {
+                if (kWallReliefPs[k].mode > 0 && g_wrPatchState[k] == -1)
+                {
+                    return "A rock shader could not be rebuilt (see mgsvcs_core.log): those rocks stay flat.";
+                }
+            }
+            return g_wrGpuState == -1 ? "The rock heights could not be made (see mgsvcs_core.log)." : nullptr;
+        },
+        NULL, NULL, 0, "3D ROCKS (WIP)" },
+    { "rock_detail_intensity", "Intensity",
+        "How deep the cracks and slabs are. Medium is the depth the rocks' textures describe (at most 5 cm); Low is half "
+        "of that, High about one and a half times.", "none",
+        kUiIntensity, 3, -1,
+        NULL,
+        [](void) -> int {
+            for (int k = 0; k < 3; ++k)
+            {
+                if (fabsf(g_wrRockStrength - kUiReliefIntensity[k]) < 0.05f) return k;
+            }
+            return -1;   // set in the developer tools: CUSTOM
+        },
+        [](int v) {
+            g_wrRockStrength = kUiReliefIntensity[v < 0 ? 1 : (v > 2 ? 2 : v)];
+            ini_set_float("wall_relief", "rock_strength", g_wrRockStrength);
+        },
+        NULL, NULL, NULL, 1, NULL, [](void) -> int { return g_wrRockVisual ? 1 : 0; }, 24.0f },
+    // ADR-0062 am. 7 crevice shading: archived 2026-10-28 (human: "Crevice shading is not the answer, you can remove it"):
+    // developer tools only (WALL RELIEF (WIP)), off.
+    // ADR-0072 B2 (2026-10-28, human: "how about we build terrain blending", "Build B2"): off by default; [terrain_blend]
+    // visual / band, kept by deploys.
+    { "terrain_blend", "Terrain Blend (WIP)",
+        "WORK IN PROGRESS. Where a cliff or boulder stands in the ground, its foot takes the ground's own sand and soil, so "
+        "it looks set into the ground instead of placed on it. Only rocks and cliffs; stones lying flat are left as they "
+        "are. Not finished yet: tested on Afghan rocks, the cost on the graphics card is not measured.",
+        "low",
+        kUiOffOn, 2, -1,
+        NULL,
+        [](void) -> int { return g_tbVisual ? 1 : 0; },
+        [](int v) {
+            g_tbVisual = v ? 1 : 0;
+            ini_set_int("terrain_blend", "visual", g_tbVisual);
+        },
+        [](void) -> const char* {
+            if (!g_tbEnable) return "Off in mgsvcs.ini ([terrain_blend] enable = 0).";
+            return g_tbReady == -1 ? "The terrain blend could not start (see mgsvcs_core.log): the ground stays as it is." : nullptr;
+        },
+        NULL, NULL, 0, "TERRAIN BLEND (WIP)" },
+    { "terrain_blend_height", "Height",
+        "How far up the ground's material climbs: Low about 30 cm, Medium 50 cm, High 80 cm (more on ledges).", "none",
+        kUiIntensity, 3, -1,
+        NULL,
+        [](void) -> int {
+            for (int k = 0; k < 3; ++k)
+            {
+                if (fabsf(g_tbBand - kUiBlendHeight[k]) < 0.02f) return k;
+            }
+            return -1;   // set in the developer tools: CUSTOM
+        },
+        [](int v) {
+            g_tbBand = kUiBlendHeight[v < 0 ? 1 : (v > 2 ? 2 : v)];
+            ini_set_float("terrain_blend", "band", g_tbBand);
+        },
+        NULL, NULL, NULL, 1, NULL, [](void) -> int { return g_tbVisual ? 1 : 0; }, 24.0f },
 };
 
+static int g_uiHelpMore = 0;   // the help box shows the whole text (TAB), not only its first sentence
 static UiPage g_uiPages[] = {
     { "LIGHT", "LIGHTING", 1, 1, g_uiLightRows, UI_N(g_uiLightRows), g_uiLightAdv, UI_N(g_uiLightAdv) },
     { "ATMOSPHERE", "ATMOSPHERE", 1, 1, g_uiAtmoRows, UI_N(g_uiAtmoRows), g_uiAtmoAdv, UI_N(g_uiAtmoAdv) },
@@ -652,13 +970,25 @@ static UiPage g_uiPages[] = {
     { "GAMEPLAY", "GAMEPLAY", 0, 1, g_uiGameplayRows, UI_N(g_uiGameplayRows), g_uiGameplayAdv, UI_N(g_uiGameplayAdv) },
     { "SYSTEM", "SYSTEM", 0, 0, g_uiSystemRows, UI_N(g_uiSystemRows), NULL, 0 },
 };
-static const int kUiPageCount = UI_N(g_uiPages);
+static int kUiPageCount = UI_N(g_uiPages);   // ADR-0070 am. 8: the companion layout has fewer
 
 // ---- logic ----
 
+// ADR-0070: in companion mode the Light, Atmosphere and Image pages are Phantom FX's (its own menu, Home)
+static int ui_companion_row(const UiRow* r)
+{
+    if (!g_companion)
+    {
+        return 0;
+    }
+    return (r >= g_uiLightRows && r < g_uiLightRows + UI_N(g_uiLightRows)) ||
+        (r >= g_uiAtmoRows && r < g_uiAtmoRows + UI_N(g_uiAtmoRows)) ||
+        (r >= g_uiImageRows && r < g_uiImageRows + UI_N(g_uiImageRows));
+}
+
 static int ui_avail(const UiRow* r)
 {
-    return r->avail == NULL || r->avail();
+    return !ui_companion_row(r) && (r->avail == NULL || r->avail());
 }
 
 static int ui_choice_ok(const UiRow* r, int v)
@@ -727,14 +1057,26 @@ static void ui_set_row(UiRow* r, int v)
 {
     if (r->get() != v || r->count == 1)
     {
+        rt4_pfx_look_release();   // ADR-0069 am. 19: a choice here ends the developer tools' PHANTOM FX LIGHTING switch first
         r->set(v);
         ui_save_row(r);
     }
 }
 
+// Why the row / slider does nothing now (UiRow::off), or NULL
+static const char* ui_row_off(const UiRow* r)
+{
+    return r->off != NULL ? r->off() : NULL;
+}
+
+static const char* ui_slider_off(const UiSlider* sl)
+{
+    return sl->off != NULL ? sl->off() : NULL;
+}
+
 static void ui_step_row(UiRow* r, int dir)
 {
-    if (!ui_avail(r))
+    if (!ui_avail(r) || ui_row_off(r) != NULL)
     {
         return;
     }
@@ -970,7 +1312,8 @@ enum
     UI_ROW,
     UI_ADV,
     UI_SLIDER,
-    UI_RESET
+    UI_RESET,
+    UI_TUNE      // a row's Tune sub-row: opens the sliders that tune it (ADR-0070 am. 8)
 };
 
 struct UiItem
@@ -1013,7 +1356,11 @@ static void ui_activate(UiPage* pg, const UiItem& it, int dir)
     {
         g_uiAdvOpen = !g_uiAdvOpen;
     }
-    else if (it.type == UI_SLIDER && dir != 0)
+    else if (it.type == UI_TUNE)
+    {
+        pg->rows[it.i].tuneOpen = !pg->rows[it.i].tuneOpen;
+    }
+    else if (it.type == UI_SLIDER && dir != 0 && ui_slider_off(&pg->adv[it.i]) == NULL)
     {
         UiSlider* sl = &pg->adv[it.i];
         float f = *sl->v + (sl->hi - sl->lo) * 0.02f * (float)dir;
@@ -1034,10 +1381,15 @@ static void ui_activate(UiPage* pg, const UiItem& it, int dir)
 static ImU32 ui_row_frame(ImDrawList* dl, ImVec2 p, float w, float h, float s, int selected, int enabled, float indent,
     const char* label)
 {
-    const ImVec4 bg = selected ? kSysCursor : kSysFrameGrey;
-    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), ImGui::GetColorU32(bg));
-    const ImU32 col = selected ? IM_COL32(0, 0, 0, enabled ? 235 : 120) :
-        ImGui::GetColorU32(enabled ? kSysTxt : kSysTxtDim);
+    // ADR-0070 am. 8 (human: "more simple, appealing"): the selected row is a lighter band with a white bar at its label's
+    // left (was a full white block with black text); greyed rows stay dim either way
+    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), ImGui::GetColorU32(kSysFrameGrey));
+    if (selected)
+    {
+        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(255, 255, 255, 34));
+        dl->AddRectFilled(ImVec2(p.x + indent * s, p.y), ImVec2(p.x + (indent + 3.0f) * s, p.y + h), ImGui::GetColorU32(kSysCursor));
+    }
+    const ImU32 col = ImGui::GetColorU32(enabled ? (selected ? ImVec4(1.0f, 1.0f, 1.0f, 1.0f) : kSysTxt) : kSysTxtDim);
     const float fs = ImGui::GetFontSize();
     dl->AddText(ImGui::GetFont(), fs, ImVec2(p.x + (10.0f + indent) * s, p.y + (h - fs) * 0.5f), col, label);
     return col;
@@ -1169,25 +1521,50 @@ static void ui_draw(void)
     UiPage* pg = &g_uiPages[g_uiPage];
 
     // the items of this page, in order
-    UiItem items[48];
+    UiItem items[112];
     int n = 0;
     if (pg->preset)
     {
         items[n++] = { UI_PRESET, 0 };
     }
-    for (int i = 0; i < pg->nRows && n < 40; ++i)
+    int loose = 0;   // sliders no row owns: the Advanced fold
+    for (int k = 0; k < pg->nAdv; ++k)
+    {
+        loose += pg->adv[k].owner == 0;
+    }
+    for (int i = 0; i < pg->nRows && n < 100; ++i)
     {
         if ((ui_avail(&pg->rows[i]) || g_uiDeveloper) && (pg->rows[i].shown == NULL || pg->rows[i].shown()))
         {
             items[n++] = { UI_ROW, i };
+            // am. 8: the sliders that tune this row, under a Tune sub-row of its own
+            int owned = 0;
+            for (int k = 0; k < pg->nAdv; ++k)
+            {
+                owned += pg->adv[k].owner == i + 1;
+            }
+            if (owned > 0 && ui_avail(&pg->rows[i]))
+            {
+                items[n++] = { UI_TUNE, i };
+                for (int k = 0; pg->rows[i].tuneOpen && k < pg->nAdv && n < 104; ++k)
+                {
+                    if (pg->adv[k].owner == i + 1)
+                    {
+                        items[n++] = { UI_SLIDER, k };
+                    }
+                }
+            }
         }
     }
-    if (pg->nAdv > 0)
+    if (loose > 0)
     {
         items[n++] = { UI_ADV, 0 };
-        for (int k = 0; g_uiAdvOpen && k < pg->nAdv && n < 46; ++k)
+        for (int k = 0; g_uiAdvOpen && k < pg->nAdv && n < 108; ++k)
         {
-            items[n++] = { UI_SLIDER, k };
+            if (pg->adv[k].owner == 0)
+            {
+                items[n++] = { UI_SLIDER, k };
+            }
         }
     }
     if (pg->resettable)
@@ -1196,7 +1573,7 @@ static void ui_draw(void)
     }
     g_uiSel = g_uiSel < 0 ? 0 : (g_uiSel >= n ? n - 1 : g_uiSel);
 
-    const float width = 540.0f * s;
+    const float width = 620.0f * s;   // am. 8: room for the six tabs
     const float maxH = io.DisplaySize.y - 72.0f * s;
     ImGui::SetNextWindowPos(ImVec2(48.0f * s, 36.0f * s), ImGuiCond_Always);
     ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.0f), ImVec2(width, maxH));
@@ -1228,11 +1605,17 @@ static void ui_draw(void)
             {
                 g_uiSel = (g_uiSel + n - 1) % n;
                 g_uiSelScroll = 1;
+                g_uiHelpMore = 0;
             }
             if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, true))
             {
                 g_uiSel = (g_uiSel + 1) % n;
                 g_uiSelScroll = 1;
+                g_uiHelpMore = 0;
+            }
+            if (ImGui::IsKeyPressed(ImGuiKey_Tab, false))
+            {
+                g_uiHelpMore = !g_uiHelpMore;   // am. 8: the whole help text
             }
             if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true))
             {
@@ -1252,7 +1635,7 @@ static void ui_draw(void)
             }
         }
 
-        ph_title(pg->title, s);
+        ph_title("NBGO", s);   // am. 8 (human: "instead of repeating the name of the section, have the NBGO text"); the tab names the page
         ui_tabs(s);
 
         // the rows, under their section titles, in a region that scrolls when the page is taller than the screen
@@ -1264,6 +1647,7 @@ static void ui_draw(void)
         const char* hText = "";
         const char* hCost = NULL;
         const char* hNote = NULL;
+        int hNeedsRt = 0;
         const float listMax = maxH - ImGui::GetStyle().WindowPadding.y - ImGui::GetCursorPosY() - g_uiTailH;
         if (mouseMoved || io.MouseWheel != 0.0f)
         {
@@ -1287,8 +1671,9 @@ static void ui_draw(void)
             const int sel = k == g_uiSel;
             const float yTop = ImGui::GetCursorPosY();
             // a title where a section starts; a bare line before the page's own rows (Advanced, Reset this page)
-            const char* itSec = it.type == UI_ROW ? ui_row_section(pg, it.i) :
-                (it.type == UI_SLIDER ? ui_slider_section(pg, it.i) : NULL);
+            const int under = it.type == UI_TUNE || (it.type == UI_SLIDER && pg->adv[it.i].owner != 0);   // listed under a row
+            const char* itSec = under ? sec : (it.type == UI_ROW ? ui_row_section(pg, it.i) :
+                (it.type == UI_SLIDER ? ui_slider_section(pg, it.i) : NULL));
             if (itSec != NULL && (sec == NULL || strcmp(itSec, sec) != 0))
             {
                 ui_section(itSec, s, it.type == UI_SLIDER ? 16.0f : 0.0f, k > 0);
@@ -1304,15 +1689,19 @@ static void ui_draw(void)
             if (it.type == UI_SLIDER)
             {
                 UiSlider* sl = &pg->adv[it.i];
-                const ImU32 col = ui_row_frame(dl, p, w, rowH, s, sel, 1, 16.0f, sl->label);
+                const char* off = ui_slider_off(sl);
+                const float slIndent = sl->owner != 0 ? pg->rows[sl->owner - 1].indent + 40.0f : 16.0f;
+                const ImU32 col = ui_row_frame(dl, p, w, rowH, s, sel, off == NULL, slIndent, sl->label);
                 (void)col;
                 ImGui::SetCursorScreenPos(ImVec2(p.x + w - vw - 4.0f * s, p.y + (rowH - ImGui::GetFrameHeight()) * 0.5f));
                 ImGui::SetNextItemWidth(vw);
+                ImGui::BeginDisabled(off != NULL);
                 ImGui::SliderFloat("##v", sl->v, sl->lo, sl->hi, sl->fmt);
                 if (ImGui::IsItemDeactivatedAfterEdit())
                 {
                     ui_save_slider(sl);
                 }
+                ImGui::EndDisabled();
                 ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + rowH));
                 ImGui::Dummy(ImVec2(w, 0.0f));
                 if (mouseMoved && ImGui::IsMouseHoveringRect(p, ImVec2(p.x + w, p.y + rowH)))
@@ -1323,6 +1712,7 @@ static void ui_draw(void)
                 {
                     hTitle = sl->label;
                     hText = sl->help;
+                    hNote = off;
                 }
             }
             else
@@ -1351,8 +1741,9 @@ static void ui_draw(void)
                 else if (it.type == UI_ROW)
                 {
                     UiRow* r = &pg->rows[it.i];
+                    const char* off = ui_row_off(r);
                     const int av = ui_avail(r);
-                    const ImU32 col = ui_row_frame(dl, p, w, rowH, s, sel, av, r->indent, r->label);
+                    const ImU32 col = ui_row_frame(dl, p, w, rowH, s, sel, av && off == NULL, r->indent, r->label);
                     if (r->count == 1)
                     {
                         ui_row_value(dl, p, w, rowH, s, col, !av ? "N/A" : (r->text != NULL ? r->text() : "PRESS"), 0);
@@ -1360,16 +1751,33 @@ static void ui_draw(void)
                     else
                     {
                         const int v = r->get();
-                        ui_row_value(dl, p, w, rowH, s, col, !av ? "OFF IN INI" : (v < 0 ? "CUSTOM" : r->values[v]), av);
+                        ui_row_value(dl, p, w, rowH, s, col, !av ? (ui_companion_row(r) ? "NBGO LIGHTING" : "OFF IN INI") : (v < 0 ? "CUSTOM" : r->values[v]),
+                            av && off == NULL);
                     }
                     if (sel)
                     {
                         hTitle = r->label;
                         hText = r->help;
                         hCost = r->cost;
+                        for (int c = 0; c < r->count && r->values != NULL; ++c)
+                        {
+                            hNeedsRt |= strcmp(r->values[c], "RAY TRACED") == 0;
+                        }
                         hNote = !av ?
                             "Not available: switched off in mgsvcs.ini, or it failed to start (see mgsvcs_core.log)." :
-                            (r->note != NULL ? r->note() : NULL);
+                            (off != NULL ? off : (r->note != NULL ? r->note() : NULL));
+                    }
+                }
+                else if (it.type == UI_TUNE)
+                {
+                    UiRow* r = &pg->rows[it.i];
+                    const ImU32 col = ui_row_frame(dl, p, w, rowH, s, sel, ui_row_off(r) == NULL, r->indent + 24.0f, "Tune");
+                    ui_row_value(dl, p, w, rowH, s, col, r->tuneOpen ? "HIDE" : "SHOW", 0);
+                    if (sel)
+                    {
+                        hTitle = "Tune";
+                        hText = "Strengths and sizes for the option above. The defaults are tuned; change them only for a "
+                            "different look.";
                     }
                 }
                 else if (it.type == UI_ADV)
@@ -1397,6 +1805,7 @@ static void ui_draw(void)
                 {
                     g_uiSel = k;
                     ui_activate(pg, it, it.type == UI_ROW || it.type == UI_PRESET ? dir : 0);
+                    g_uiHelpMore = 0;
                 }
             }
             ImGui::PopID();
@@ -1432,8 +1841,29 @@ static void ui_draw(void)
             ImGui::TextUnformatted(hTitle);
             ImGui::PushTextWrapPos(0.0f);
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 0.75f));
-            ImGui::TextUnformatted(hText);
+            // am. 8: the first sentence; TAB for the rest
+            const char* more = NULL;
+            for (const char* c = hText; *c != 0; ++c)
+            {
+                if (*c == '.' && c[1] == ' ' && c - hText > 12)
+                {
+                    more = c + 1;
+                    break;
+                }
+            }
+            if (more != NULL && !g_uiHelpMore)
+            {
+                ImGui::TextUnformatted(hText, more);
+            }
+            else
+            {
+                ImGui::TextUnformatted(hText);
+            }
             ImGui::PopStyleColor();
+            if (more != NULL)
+            {
+                ImGui::TextDisabled(g_uiHelpMore ? "TAB: less" : "TAB: more");
+            }
             if (hNote != NULL)
             {
                 ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.72f, 0.35f, 0.95f));
@@ -1445,6 +1875,10 @@ static void ui_draw(void)
             {
                 ImGui::TextDisabled("Cost: %s", hCost);
             }
+            if (hNeedsRt)
+            {
+                ImGui::TextDisabled("RAY TRACED needs a ray-tracing graphics card (NVIDIA RTX, AMD RX 6000 or newer).");
+            }
             const float used = ImGui::GetCursorPosY() - y0;
             const float minH = ImGui::GetTextLineHeightWithSpacing() * 4.0f;
             if (used < minH)
@@ -1455,7 +1889,7 @@ static void ui_draw(void)
 
         // footer: keys, save state, developer tools
         ImGui::Separator();
-        ImGui::TextDisabled("UP/DOWN select   LEFT/RIGHT change   Q/E page   INSERT close");
+        ImGui::TextDisabled("UP/DOWN select   LEFT/RIGHT change   TAB more help   Q/E page   INSERT close");
         if (g_uiSaveFailed)
         {
             ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "Not saved: mgsvcs.ini is missing its [ui] section (deploy again).");

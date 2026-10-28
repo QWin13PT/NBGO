@@ -41,7 +41,7 @@ cbuffer cPSObject : register(b5)
 };
 cbuffer cMgsvcsSun : register(b12)
 {
-    float4 g_sunP0;       // x shadow mode (0 Fox, 1 soft), y softness (x the sun disc radius), z max penumbra (m),
+    float4 g_sunP0;       // x shadow mode (0 Fox, 1 soft, 2 Phantom FX's PCSS: pfx_pcss.hlsli), y softness (x the sun disc radius), z max penumbra (m),
                           // w edge contrast (Fox squares: 2)
     float4 g_sunP1;       // x blocker taps, y filter taps, z bias (m), w debug view (0 off, 1 penumbra, 2 blocker distance)
     float4 g_sunP2;       // BRDF (sun_brdf.hlsli): x mode (0 Fox LUT, 1 GGX matched to Fox), y skin dual-lobe amount,
@@ -52,7 +52,8 @@ cbuffer cMgsvcsSun : register(b12)
                           // w = 1: the volumetric clouds' shadow map (t16) replaces Fox's cloud shadow texture (ADR-0044 B2)
     float4 g_sunP4;       // the clouds' shadow map: x, z origin (world m), z 1 / size (m), w cloud base plane y (world m)
     float4 g_sunP5;       // x the height (sin) of the visible sun for the sunlight colour ([lighting] true_sun: Fox's sky sun,
-                          // lower than its light at dusk), -2 = the light's own; yzw unused
+                          // lower than its light at dusk), -2 = the light's own; y = tan(sun size / 2) and z = the disc turn
+                          // for shadow mode 2 (Phantom FX's PCSS); w unused
 };
 
 cbuffer cMgsvcsRtSun : register(b13)
@@ -85,21 +86,85 @@ Texture2D<float> g_cloudShadow : register(t16);   // ADR-0044 B2 (atmo_cloudshad
 
 // ADR-0056 T1: terrain sun visibility at every distance (the shared lookup; b10 / t17 bound round our sun draws)
 #include "sunvis.hlsli"
+// ADR-0056 S1: the cached far sun map (objects; b11 / t18): where it answers, the far shadows come from it (FarSunVis below)
+#include "sunvis_s1.hlsli"
+
+// ADR-0061 X1 (2026-10-23, [sun_shadow] screen_far, NOW TESTING, off by default; mgsvcs_ssfar.h): screen-space far sun shadows.
+// The contact shadows' Bend march once more with a longer reach (120 samples, full resolution), made at the near sun draw; this
+// pass keeps the darker of its own shadow and that mask, faded in with the view distance. Unbound (switch off): b9 reads zeros.
+cbuffer cMgsvcsSsFar : register(b9)
+{
+    float4 g_ssfP;   // x = 1 on, y start (m), z ramp (m), w strength (1 = the mask in full)
+};
+Texture2D<float> g_ssfMask : register(t19);   // 1 = lit, full res (bend_sss_cs.hlsl)
+
+// ADR-0069 L2b (ray-traced lighting v4, [rt_world] rt4_sun_apply; mgsvcs_rt4.h): the sun's shadow traced by the vendored
+// Phantom FX core through Fox's own scene (every loaded model, vegetation with its real alpha, characters, terrain to 16 km),
+// denoised (AMD FidelityFX Shadow Denoiser), at the render size, 1 = sunlit. x = 1: the rays are the shadow (in place of the
+// game's maps, the far rays / S1, the screen-space far mask and T1, which they all hold); x = 2: the darker of the game's
+// maps and the rays (the maps' contact detail kept near). y = 1: the rays hold the terrain (T1 skipped). Unbound: zeros = off.
+cbuffer cMgsvcsRt4Sun : register(b7)
+{
+    float4 g_rt4P;
+};
+Texture2D<float> g_rt4Shadow : register(t20);
+
+float SsFarVis(float2 pxy, float dist)
+{
+    if (g_ssfP.x < 0.5)
+    {
+        return 1.0;
+    }
+    const float w = saturate((dist - g_ssfP.y) / max(g_ssfP.z, 1e-3)) * saturate(g_ssfP.w);
+    if (w <= 0.0)
+    {
+        return 1.0;
+    }
+    const float m = g_ssfMask.Load(int3(int2(pxy), 0));
+    return m == m ? lerp(1.0, saturate(m), w) : 1.0;
+}
+
 // Fox's cascade pick for a view-space position (shadow_pos = cascade 0 clip position). Returns the cascade
 // level (0..3) in .x, the cascade-local clip xy in .yz and the comparison depth in .w. Instruction for
 // instruction from the disassembly (CalcCascadeShadowUVWithCascadeBlend).
-// The ray pass's sun visibility here (rt_vis_cs.hlsl output y high half; ADR-0042 / R2a). The result is a few frames old: only
-// stored points that are still this pixel's surface (a few cm) are averaged over the 3 x 3 half-res neighbourhood. False when
-// none (moving things, newly seen surfaces, not traced: nearer than the rays' start, facing away): the caller keeps its own.
+// The ray pass's sun visibility here (rt_vis_cs.hlsl output y high half; ADR-0042 / R2a). The result is a few frames old: the
+// point is found where it was on screen in the frame the rays were traced for (that frame's camera, the positions' extra row, as
+// rt_resolve_cs.hlsl does; 2026-10-21, human: "as I move the camera or get near / far the shadows keep disappearing and
+// appearing": the lookup at this pixel's own place matched nothing while the view moved or zoomed), then the stored points that
+// are still this pixel's surface are averaged over the 3 x 3 half-res neighbourhood, nearer ones weighing more. False when none
+// (moving things, newly seen surfaces, not traced: nearer than the rays' start, facing away): the caller keeps its own.
 bool RaySunVis(float3 viewPos, float2 pxy, out float vis)
 {
     vis = 1.0;
     float3 pw = float3(dot(g_scene[8].xyz, viewPos), dot(g_scene[9].xyz, viewPos), dot(g_scene[10].xyz, viewPos)) +
         (float3(g_scene[8].w, g_scene[9].w, g_scene[10].w) - g_rtSunE.xyz);
     float dist = length(viewPos);
-    float tol = 0.05 + 0.004 * dist;
+    float tol = 0.03 + 0.01 * dist;   // the resolve's
     int2 q0 = int2(pxy * 0.5);
     int2 qmax = int2(g_rtSunP.yz) - 1;
+    {
+        // extra row (rt_prep_cs.hlsl): 1..3 that frame's camera rows, 4 its projection, 5 (centre offset, full-res size),
+        // 6 its camera - E (w = 1 valid)
+        uint hr = (uint)g_rtSunP.z;
+        float4 r8 = g_rtPos.Load(int3(1, hr, 0));
+        float4 r9 = g_rtPos.Load(int3(2, hr, 0));
+        float4 r10 = g_rtPos.Load(int3(3, hr, 0));
+        float4 pj = g_rtPos.Load(int3(4, hr, 0));
+        float4 c28 = g_rtPos.Load(int3(5, hr, 0));
+        float4 ce = g_rtPos.Load(int3(6, hr, 0));
+        if (ce.w > 0.5 && c28.z > 0.0)
+        {
+            float3 dd = pw - ce.xyz;
+            float3 vv = dd.x * r8.xyz + dd.y * r9.xyz + dd.z * r10.xyz;   // world -> that frame's view (orthonormal rows)
+            if (vv.z > 0.01)
+            {
+                float2 cl = vv.xy / (pj.xy * vv.z) + c28.xy;
+                float2 pf = float2((cl.x * 0.5 + 0.5) * c28.z, (0.5 - cl.y * 0.5) * c28.w);
+                float2 hq = (pf - 1.0) * 0.5 + 0.5;
+                q0 = all(abs(hq) < 1e6) ? int2(floor(hq)) : q0;
+            }
+        }
+    }
     float sum = 0.0;
     float wsum = 0.0;
     [unroll]
@@ -108,15 +173,21 @@ bool RaySunVis(float3 viewPos, float2 pxy, out float vis)
         [unroll]
         for (int ox = -1; ox <= 1; ++ox)
         {
-            int2 q = clamp(q0 + int2(ox, oy), int2(0, 0), qmax);
+            int2 q = q0 + int2(ox, oy);
+            if (any(q < 0) || any(q > qmax))
+            {
+                continue;
+            }
             float4 P = g_rtPos.Load(int3(q, 0));
-            if (P.w > 0.0 && length(P.xyz - pw) < tol)
+            float e = P.w > 0.0 ? length(P.xyz - pw) : 1e9;
+            if (e < tol)
             {
                 float sv = f16tof32(g_rtOut.Load(int3(q, 0)).y >> 16);
                 if (sv >= 0.0)
                 {
-                    sum += sv;
-                    wsum += 1.0;
+                    float w = 1.0 - e / tol;
+                    sum += w * sv;
+                    wsum += w;
                 }
             }
         }
@@ -126,7 +197,69 @@ bool RaySunVis(float3 viewPos, float2 pxy, out float vis)
         vis = sum / wsum;
         return true;
     }
-    return false;
+    // A surface the rays' frame did not see here (2026-10-22, human: "snake leaves a trail if he's blocking the rt shadows at
+    // the distance"): the camera turned past Snake, a tree or a wall since that frame, so its point lies under the near
+    // object's silhouette there and the 3 x 3 finds only that object. Without an answer the far shadow fell back to lit for
+    // the frames until the next rays: a lit strip trailing every near silhouette. The nearest stored point of the same surface
+    // further out (rings of 2 / 4 / 6 / 8 half-res pixels, within 1.5 x the tolerance) answers instead.
+    static const int2 kRing[8] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1),
+        int2(-1, -1) };
+    float best = tol * 1.5;
+    bool found = false;
+    [loop]
+    for (int r = 2; r <= 8 && !found; r += 2)
+    {
+        [unroll]
+        for (int k = 0; k < 8; ++k)
+        {
+            int2 q = q0 + kRing[k] * r;
+            if (any(q < 0) || any(q > qmax))
+            {
+                continue;
+            }
+            float4 P = g_rtPos.Load(int3(q, 0));
+            float e = P.w > 0.0 ? length(P.xyz - pw) : 1e9;
+            if (e < best)
+            {
+                float sv = f16tof32(g_rtOut.Load(int3(q, 0)).y >> 16);
+                if (sv >= 0.0)
+                {
+                    best = e;
+                    vis = sv;
+                    found = true;
+                }
+            }
+        }
+    }
+    return found;
+}
+
+// The far sun shadow at this pixel: the cached far sun map (ADR-0056 S1) where it holds the point, else the far rays (R2a,
+// RaySunVis) when they are on. False when neither answers (the caller keeps its own).
+bool FarSunVis(float3 viewPos, float3 N, float2 pxy, bool raysOn, out float vis)
+{
+    vis = 1.0;
+    bool got = false;
+    if (g_s1P.x > 0.5)
+    {
+        const float3 pW = float3(dot(g_scene[8].xyz, viewPos), dot(g_scene[9].xyz, viewPos), dot(g_scene[10].xyz, viewPos)) +
+            float3(g_scene[8].w, g_scene[9].w, g_scene[10].w);
+        const float3 nW = float3(dot(g_scene[8].xyz, N), dot(g_scene[9].xyz, N), dot(g_scene[10].xyz, N));
+        bool ok = false;
+        const float sv = SunCacheVis(pW, nW, ok);
+        if (ok)
+        {
+            vis = sv;
+            got = true;
+        }
+    }
+    if (!got && raysOn)
+    {
+        float rv = 1.0;
+        got = RaySunVis(viewPos, pxy, rv);
+        vis = got ? rv : vis;
+    }
+    return got;
 }
 
 float4 PickCascade(float3 shadowPos, float2 pxy, float res)
@@ -199,6 +332,7 @@ float FoxShadow(float2 uv, float z, float2 pxy, float res)
 }
 
 #include "sun_shadow_soft.hlsli"
+#include "pfx_pcss.hlsli"   // ADR-0069 am. 12: Phantom FX's PCSS, shadow mode 2 (side-by-side with ours)
 #include "sun_brdf.hlsli"
 #include "atmo_sky.hlsli"
 
@@ -234,6 +368,7 @@ Output main(float4 position : SV_Position, float4 clipPos : TEXCOORD0, float4 sa
     float2 vxy = screen * proj.xy;
     float vz = proj.z / (depth - proj.w);
     float3 viewPos = float3(vxy * vz, vz);
+    const float2 pixelStep = float2(ddx(screen.x), ddy(screen.y));   // shadow mode 2's receiver plane (outside any branch)
     float4 vp4 = float4(viewPos, 1.0);
     float3 E = viewPos * rsqrt(dot(viewPos, viewPos));
 
@@ -257,15 +392,26 @@ Output main(float4 position : SV_Position, float4 clipPos : TEXCOORD0, float4 sa
     }
     float discRadius = g_light[1].w;
 
+    // developer test view "where each shadow comes from" (g_sunP1.w = 5): how much shade each source gives this pixel
+    float dbgRay = 0.0;    // the far rays (R2a)
+    float dbgFox = 0.0;    // the game's shadow map
+    float dbgMiss = 0.0;   // the far rays were wanted here but had no answer (lit)
+    float dbgT1 = 0.0;     // the terrain (ADR-0056 T1)
 #if MGSVCS_SUN_DISTANT
     float outShadow = 1.0;   // Fox's distant pass: shadow fixed at 1
-    // R2a (and the archived ray sun shadows): past the cascades the rays' visibility
-    if (g_rtSunP.x > 0.5 && g_rtSunE.w > 0.5)
+    // past the cascades: the cached far sun map (ADR-0056 S1) or the rays' visibility (R2a, and the archived ray sun shadows)
+    const bool raysOnD = g_rtSunP.x > 0.5 && g_rtSunE.w > 0.5;
+    if (raysOnD || g_s1P.x > 0.5)
     {
         float rv;
-        if (RaySunVis(viewPos, pxy, rv))
+        if (FarSunVis(viewPos, N, pxy, raysOnD, rv))
         {
             outShadow = rv;
+            dbgRay = 1.0 - rv;
+        }
+        else
+        {
+            dbgMiss = 1.0;
         }
     }
 #else
@@ -289,7 +435,16 @@ Output main(float4 position : SV_Position, float4 clipPos : TEXCOORD0, float4 sa
         if (g_sunP0.x > 0.5 && (LN0 > 0.0 || translucent > 0.05))
         {
             float4 dbg;
-            shadow = SoftSunShadow(atlasUv, cas, N, L, discRadius, pxy, res, dbg);
+            if (g_sunP0.x > 1.5)
+            {
+                // ADR-0069 am. 12: Phantom FX's PCSS in place of ours, everything else in this pass the same
+                shadow = PfxSunPcss(cas, atlasUv, viewPos, screen, pixelStep, pxy, g_sunP5.y, g_sunP5.z);
+                dbg = float4(0.0, 0.0, 0.0, 0.0);
+            }
+            else
+            {
+                shadow = SoftSunShadow(atlasUv, cas, N, L, discRadius, pxy, res, dbg);
+            }
             if (g_sunP1.w > 0.5 && g_sunP1.w < 4.5)
             {
                 // debug (emulator): 1 = blocker count / taps, 2 = mean blocker distance (m, /20), 3 = penumbra / max, 4 = radius in texels / 16
@@ -307,14 +462,22 @@ Output main(float4 position : SV_Position, float4 clipPos : TEXCOORD0, float4 sa
     }
 
     float outShadow = shadow + (1.0 - shadow) * range;
+    dbgFox = (1.0 - shadow) * (1.0 - range);
     // R2a (RT stage, 2026-10-20, [lighting] rt_sun_far): where Fox fades its maps out (range 0 -> 1, the last cascade's
     // sphere), it fades to the rays' visibility instead of to lit, so the far shadows continue the near ones (one source each)
-    if (g_rtSunP.x > 0.5 && g_rtSunP.w > 0.5 && g_rtSunE.w > 0.5 && range > 0.0)
+    // ADR-0056 S1 (2026-10-22): the cached far sun map first where it holds the point, the far rays elsewhere
+    const bool raysOnF = g_rtSunP.x > 0.5 && g_rtSunP.w > 0.5 && g_rtSunE.w > 0.5;
+    if ((raysOnF || g_s1P.x > 0.5) && range > 0.0)
     {
         float rv;
-        if (RaySunVis(viewPos, pxy, rv))
+        if (FarSunVis(viewPos, N, pxy, raysOnF, rv))
         {
             outShadow = shadow + (rv - shadow) * range;
+            dbgRay = (1.0 - rv) * range;
+        }
+        else
+        {
+            dbgMiss = range;
         }
     }
     outShadow = saturate(outShadow - g_light[6].w);
@@ -331,6 +494,22 @@ Output main(float4 position : SV_Position, float4 clipPos : TEXCOORD0, float4 sa
         }
     }
 #endif
+    // ADR-0069 L2b: the ray-traced shadow through the engine scene (one source for objects, leaves, characters and terrain)
+    const bool rt4On = g_rt4P.x > 0.5;
+    if (rt4On)
+    {
+        const float rv = g_rt4Shadow.Load(int3(position.xy, 0));
+        if (rv == rv)
+        {
+            outShadow = g_rt4P.x < 1.5 ? saturate(rv) : min(outShadow, saturate(rv));
+        }
+    }
+    // ADR-0061 X1: the screen-space far shadows, the darker of the two (both see objects); before the weather, which fades both.
+    // The rays (mode 1) already hold every caster it could see.
+    if (!(rt4On && g_rt4P.x < 1.5))
+    {
+        outShadow = min(outShadow, SsFarVis(pxy, length(viewPos)));
+    }
     outShadow = lerp(outShadow, 1.0, saturate(g_sunP3.x));   // atmosphere: diffuse sky -> weaker sun shadows
 
 #if MGSVCS_SUN_DISTANT
@@ -344,12 +523,22 @@ Output main(float4 position : SV_Position, float4 clipPos : TEXCOORD0, float4 sa
 #endif
     // ADR-0056 T1: the terrain's own shadow at every distance (Fox's maps hold no terrain, so nothing is counted twice; the far
     // sun rays skip terrain casters while this is on). Before the clouds and the specular share, so both follow it
-    if (g_svP.x > 0.5)
+    if (g_svP.x > 0.5 && !(rt4On && g_rt4P.y > 0.5))   // ADR-0069: the rays hold the terrain (no double terrain shadow)
     {
         float3 svPw = float3(dot(g_scene[8].xyz, viewPos), dot(g_scene[9].xyz, viewPos), dot(g_scene[10].xyz, viewPos)) +
             float3(g_scene[8].w, g_scene[9].w, g_scene[10].w);
         const float tv = TerrainSunVis(svPw, length(viewPos));
         outShadow *= lerp(tv, 1.0, saturate(g_sunP3.x));   // the weather fades it as the rest
+        dbgT1 = 1.0 - tv;
+    }
+    if (g_sunP1.w > 4.5 && g_sunP1.w < 5.5)
+    {
+        // the test view: shade from the far rays in red, the game's shadow map in green, the terrain (T1) in blue; white where
+        // the far rays were wanted but had no answer (that part fell back to lit). Unshaded = dark.
+        Output od;
+        od.diffuse = float4(0.04 + float3(dbgRay + dbgMiss, dbgFox + dbgMiss, dbgT1 + dbgMiss), 1.0);
+        od.specular = float4(0.0, 0.0, 0.0, 1.0);
+        return od;
     }
     float3 dbgCloud = float3(-1.0, -1.0, -1.0);   // g_sunP3.w = 2 (developer debug): the lookup's u, v and the mask
     if (g_sunP3.w > 0.5)

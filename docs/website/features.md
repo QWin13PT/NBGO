@@ -22,28 +22,14 @@ The single source of truth for the website's sections and features. The site rea
 - **Section id:** lighting
 - **Accent:** `#e8a33d`
 - **Title:** Light that behaves like light
-- **Subtitle:** Hardware ray tracing, soft sun shadows and god rays, rebuilt on top of the Fox Engine.
+- **Subtitle:** PCSS soft shadows, GTAO, screen-space GI and volumetric light, rebuilt on top of the Fox Engine.
 
-### Ray-traced global illumination
-
-- **Id:** rt-gi
-- **Status:** available
-- **Tagline:** Every shadow in the shade is earned.
-- **Highlights:** DXR RAY TRACING · SKY LIGHT · BOUNCE LIGHT · NO GHOSTING
-- **Media:** compare (toggle): `/media/lighting/rt-gi-before.jpg` → `/media/lighting/rt-gi-after.jpg`
-- **Alt text:** Interior of a hut, vanilla vs ray-traced light
-- **Note:** Requires a ray-tracing capable GPU (NVIDIA RTX / AMD RX 6000 or newer).
-
-Real hardware ray tracing now decides how much sky reaches every surface. Step under a roof, into a hut or a cave and the light falls off exactly as it should: bright at the doorway, deep and soft inside. Sunlight bounces off sand and walls and fills the shade with warm colour, instead of the flat grey ambient of the original.
-
-> **Review:** you confirmed the ray sky light in game on 12 Oct ("working great the new light") and the ray GI on 14 Oct ("works", but the strip at the screen edge while turning is still visible). Interiors: "look realistic".
-
-### Soft, contact-hardening sun shadows
+### PCSS Soft Shadows
 
 - **Id:** soft-shadows
 - **Status:** available
 - **Tagline:** Sharp at the boot, soft at the tip.
-- **Highlights:** CONTACT-HARDENING · WEATHER-AWARE · LONGER RANGE · HIGHER RESOLUTION
+- **Highlights:** PCSS · CONTACT-HARDENING · WEATHER-AWARE · HIGHER RESOLUTION
 - **Media:** compare: `/media/lighting/soft-shadows-before.jpg` → `/media/lighting/soft-shadows-after.jpg`
 - **Alt text:** Fence shadow on sand, vanilla vs soft shadows
 
@@ -51,7 +37,7 @@ Shadows are crisp where an object meets the ground and soften with distance, lik
 
 > **Review:** you confirmed weather softening ("keep") on 14 Oct. The contact-hardening filter itself was deployed 7 Oct; you haven't confirmed it in game on its own.
 
-### Volumetric light shafts
+### Volumetric Lighting
 
 - **Id:** light-shafts
 - **Status:** available
@@ -64,31 +50,31 @@ Sunlight cuts through trees, ruined walls and canvas as visible shafts, shaped b
 
 > **Review:** deployed 7 Oct, waiting on your in-game A/B since then. Keep "available" only if you like it.
 
-### Grounded detail everywhere
+### GTAO Ambient Occlusion
 
 - **Id:** ambient-occlusion
 - **Status:** available
 - **Tagline:** No more floating crates.
-- **Highlights:** GTAO · CONTACT SHADOWS · NO HALOS
+- **Highlights:** GTAO · SCREEN-SPACE SHADOWS · NO HALOS
 - **Media:** compare: `/media/lighting/ambient-occlusion-before.jpg` → `/media/lighting/ambient-occlusion-after.jpg`
 - **Alt text:** Sandbags and crates, vanilla vs grounded detail
 
 Fine contact shading and small-scale shadows anchor every rock, crate and soldier to the ground. Creases in uniforms, gaps between sandbags and the space under a vehicle get the depth they were missing, without the grey halos of old-style ambient occlusion.
 
-> **Review:** GTAO + screen-space contact shadows are from the earlier phases and part of the base. Confirm they're still on by default with the new lighting (ray-traced shade replaces part of the AO now).
+> **Review:** GTAO + screen-space contact shadows are from the earlier phases and part of the base. Confirm they're still on by default with the new lighting (the ray-traced shade was archived 23 Oct, ADR-0060).
 
-### Lamps that light the room
+### 3D Terrain
 
-- **Id:** lamp-bounce
-- **Status:** coming-soon
-- **Tagline:** Every lantern fills its space.
-- **Highlights:** RAY-TRACED · LOCAL LIGHTS
-- **Media:** image: `/media/lighting/lamp-bounce.jpg`
-- **Alt text:** Lantern-lit interior at night
+- **Id:** terrain-3d
+- **Status:** available
+- **Tagline:** Ground you can see the depth of.
+- **Highlights:** HARDWARE TESSELLATION · PARALLAX OCCLUSION MAPPING · NO TEXTURE CHANGES
+- **Media:** compare: `/media/lighting/terrain-3d-before.jpg` → `/media/lighting/terrain-3d-after.jpg`
+- **Alt text:** Rocky ground, vanilla vs 3D terrain
 
-Lanterns, floodlights and interior lamps will bounce their light around the room with the same ray-traced system as the sun, so a single bulb in a guard post warms the whole wall.
+Sand ripples, ruts, stones and rock plates near you are rebuilt in real 3D from the shapes the game's own ground textures already describe. Tessellation reshapes the ground itself, with real outlines and contact shading; parallax occlusion mapping is the lighter option.
 
-> **Review:** your 14 Oct test: "lamps aren't bouncing any light". Not ready.
+> **Review:** you said "looks better" on 21 Oct (tessellation + detail march). GPU cost not measured yet. Off by default in the menu (World > 3D Terrain).
 
 ---
 
@@ -99,7 +85,7 @@ Lanterns, floodlights and interior lamps will bounce their light around the room
 - **Title:** Skies worth stopping for
 - **Subtitle:** One weather system that ties the sun, shadows, sky and clouds together.
 
-### Weather that changes the light
+### Weather-Driven Lighting
 
 - **Id:** weather-system
 - **Status:** available
@@ -112,7 +98,7 @@ Weather now drives the light. When clouds roll in, the sun softens, shadows fade
 
 > **Review:** weather softening confirmed in game on 14 Oct ("keep"). The rest of the chain (fog, sky light from clouds) is still being wired, so the copy only promises what works now.
 
-### Volumetric clouds
+### Volumetric Clouds
 
 - **Id:** volumetric-clouds
 - **Status:** coming-soon
@@ -125,7 +111,7 @@ Towering, three-dimensional clouds with dark bases and bright, sun-lit edges dri
 
 > **Review:** your 14 Oct verdict: "glowing white blobs". Not ready until the shading is fixed.
 
-### Cloud shadows
+### Cloud Shadows
 
 - **Id:** cloud-shadows
 - **Status:** coming-soon
@@ -138,7 +124,7 @@ Clouds cast moving shadows over the terrain, so a ridge can sit in shade while t
 
 > **Review:** built, but the shadow patches don't match visible clouds yet (14 Oct snapshots). Not ready.
 
-### Physically based sky
+### Physical Sky
 
 - **Id:** physical-sky
 - **Status:** coming-soon
@@ -160,12 +146,12 @@ A sky computed from how sunlight scatters through the atmosphere: deep blue over
 - **Title:** Water that moves
 - **Subtitle:** Rivers that follow the terrain and an ocean simulated in real time.
 
-### Living rivers
+### Dynamic River Flow
 
 - **Id:** living-rivers
 - **Status:** available
 - **Tagline:** Water that knows where the riverbed is.
-- **Highlights:** TERRAIN-AWARE FLOW · INTERACTIVE · IMPACT FOAM · REAL RIPPLES
+- **Highlights:** FLOW MAPS · TERRAIN-AWARE · INTERACTIVE RIPPLES · IMPACT FOAM
 - **Media:** video: `/media/water/living-rivers.mp4` (poster `/media/water/living-rivers-poster.jpg`)
 - **Alt text:** Snake wading through an Afghanistan river
 
@@ -173,7 +159,7 @@ Rivers now follow the shape of the land: they speed up in narrows, slow in pools
 
 > **Review:** river as restored to 9 Oct = the version you liked ("looks way better", rounds 4-5). Wakes and the shadow filter were added 12 Oct and you haven't confirmed them in game. Standing waves are off by default (you didn't like them), so they're not mentioned.
 
-### A real ocean
+### FFT Ocean Simulation
 
 - **Id:** fft-ocean
 - **Status:** available
@@ -186,7 +172,7 @@ The sea around Mother Base is now simulated in real time: rolling swells, choppy
 
 > **Review:** ported from your reference (Ocean-URP), timed in game, but you haven't given a look verdict. Check it before launch.
 
-### Shadows on the water
+### Water Shadows
 
 - **Id:** water-shadows
 - **Status:** available
@@ -199,12 +185,12 @@ Trees, rocks and bridges cast the same soft, accurate shadows on water as on lan
 
 > **Review:** river shadow filter (round 8) restored 12 Oct, you haven't confirmed it in game.
 
-### Caustics and true reflections
+### Caustics and Reflections
 
 - **Id:** caustics-reflections
 - **Status:** coming-soon
 - **Tagline:** Light dancing on the riverbed.
-- **Highlights:** CAUSTICS · RAY-TRACED REFLECTIONS
+- **Highlights:** CAUSTICS · OFF-SCREEN REFLECTIONS
 - **Media:** image: `/media/water/caustics-reflections.jpg`
 - **Alt text:** Caustics on a shallow riverbed
 
@@ -214,36 +200,14 @@ Shimmering light patterns on shallow riverbeds, and reflections of cliffs, trees
 
 ---
 
-## 04 // CHARACTERS
-
-- **Section id:** characters
-- **Accent:** `#c9a227`
-- **Title:** Closer than ever
-- **Subtitle:** Detail built for close-ups and photo mode.
-
-### Next-generation hair
-
-- **Id:** hair
-- **Status:** coming-soon
-- **Tagline:** Strands, not cards.
-- **Highlights:** STRAND HAIR · DUAL HIGHLIGHT · BACKLIGHT GLOW
-- **Media:** compare: `/media/characters/hair-before.jpg` → `/media/characters/hair-after.jpg`
-- **Alt text:** Snake's hair close-up, vanilla vs strand hair
-
-Hair rebuilt as individual strands that catch the light with a soft backlit glow and a second, coloured highlight, the way real hair does. Made for close-ups, cutscenes and photo mode.
-
-> **Review:** you saw no difference in game with the hair shading (14 Oct); the strand groom is in phase 1 (debug lines). Everything here is coming soon. Consider leaving this section out until there's something to show.
-
----
-
-## 05 // CAMERA AND IMAGE
+## 04 // CAMERA AND IMAGE
 
 - **Section id:** image
 - **Accent:** `#d23a3a`
 - **Title:** Shot on film
 - **Subtitle:** A cinema-grade image and a photo mode to show it off.
 
-### The 80s movie filter
+### Kojima 80's Filter
 
 - **Id:** film-print
 - **Status:** available
@@ -256,7 +220,20 @@ During development, Kojima showed an "80s movie filter" for The Phantom Pain tha
 
 > **Review:** done and approved by you on 14 Oct (SUBTLE look by default after the "a bit too strong" fix).
 
-### Clean, stable edges
+### E3 2013 Reveal Filter
+
+- **Id:** e3-2013
+- **Status:** available
+- **Tagline:** The demo that started it all.
+- **Highlights:** COLOUR GRADE · MATCHED TO THE 2013 DEMO · ADJUSTABLE INTENSITY
+- **Media:** compare: `/media/image/e3-2013-before.jpg` → `/media/image/e3-2013-after.jpg`
+- **Alt text:** Same scene, vanilla vs E3 2013 reveal colours
+
+The colours of the June 2013 reveal demo, before the release's warm desert tint: neutral light, deeper blue skies and a little more contrast. Fitted to the demo at the same spot in the game.
+
+> **Review:** committed fb7c312 (15 Oct) with the 80s filter; menu name E3 2013 REVEAL.
+
+### DLAA / SMAA Anti-Aliasing
 
 - **Id:** anti-aliasing
 - **Status:** available
@@ -269,7 +246,7 @@ Modern anti-aliasing replaces the game's soft FXAA. Fences, power lines and dist
 
 > **Review:** DLAA confirmed in game on 11 Oct ("worked well"). SMAA is the fallback for GPUs without it.
 
-### Photo mode
+### Photo Mode
 
 - **Id:** photo-mode
 - **Status:** available
@@ -285,7 +262,7 @@ Free the camera anywhere, set field of view and depth of field like a real lens,
 
 ---
 
-## 06 // GAMEPLAY AND WORLD
+## 05 // GAMEPLAY AND WORLD
 
 - **Section id:** gameplay
 - **Accent:** `#8da05a`
@@ -305,7 +282,7 @@ A clean crosshair confirm on every hit, styled to fit the game's HUD. Silent, su
 
 > **Review:** confirmed in game on 14 Oct ("Works great!"). No sound by design.
 
-### Footprints and tracks
+### Footprints and Tracks
 
 - **Id:** footprints
 - **Status:** coming-soon
@@ -318,10 +295,10 @@ Boots, wheels and hooves press into sand and soil, and the trail stays behind yo
 
 > **Review:** built and deployed, you haven't confirmed it in game (runs from the developer tools, needs Motion Blur on). Flip to "available" after a good test.
 
-### A second dog: the Ridgeback
+### Ridgeback Buddy
 
 - **Id:** ridgeback
-- **Status:** coming-soon
+- **Status:** available
 - **Tagline:** Cut content, restored.
 - **Highlights:** RESTORED CONTENT · NEW BUDDY · D-DOG KEPT
 - **Media:** image: `/media/gameplay/ridgeback.jpg`
@@ -332,29 +309,29 @@ Bring the guard dog from Ground Zeroes into the field as an alternative buddy do
 
 > **Review:** B1 built 14 Oct, waiting on install + test. Ears don't move yet.
 
-### Motorcycle
+### Triumph Motorcycle
 
 - **Id:** motorcycle
-- **Status:** coming-soon
+- **Status:** available
 - **Tagline:** Ride across Afghanistan.
-- **Highlights:** NEW VEHICLE · OWN PHYSICS · RIDER ANIMATION
+- **Highlights:** TRIUMPH · NEW VEHICLE · CUSTOM RIDING PHYSICS · LEG IK
 - **Media:** video: `/media/gameplay/motorcycle.mp4` (poster `/media/gameplay/motorcycle-poster.jpg`)
 - **Alt text:** Snake riding a motorcycle on a dirt road
 
-A classic motorcycle with its own riding physics: lean into turns, lose grip on loose sand, and feel the weight of the bike. Call it in from the menu alongside your other vehicles.
+The classic Triumph from the Prologue, now rideable, with its own riding physics: lean into turns, lose grip on loose sand, and feel the weight of the bike. Call it in from the menu alongside your other vehicles.
 
 > **Review:** the model is in game; riding physics + leg IK built 15 Oct, off by default, you haven't tried them in game yet.
 
 ---
 
-## 07 // CONTROL
+## 06 // CONTROL
 
 - **Section id:** control
 - **Accent:** `#b9bec4`
 - **Title:** Every effect, your call
 - **Subtitle:** An in-game menu that looks like it shipped with the game.
 
-### Native-style menu
+### In-Game Settings Menu
 
 - **Id:** menu
 - **Status:** available
@@ -367,7 +344,7 @@ Light, Atmosphere, Water, Image and System pages, styled like the game's own pau
 
 > **Review:** you've used the menu and your choices save. Confirm they survive a game restart before promising it.
 
-### Fully modular
+### Fully Modular
 
 - **Id:** modular
 - **Status:** available
@@ -380,7 +357,7 @@ Every effect has its own switch. Run the full overhaul on a high-end PC, or pick
 
 > **Review:** true by design (every layer is its own toggle, safe-defaults button).
 
-### Non-destructive
+### Non-Destructive
 
 - **Id:** non-destructive
 - **Status:** available

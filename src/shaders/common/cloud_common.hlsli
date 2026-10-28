@@ -42,7 +42,13 @@ cbuffer cPSScene : register(b2)
 {
     float4 g_scene[30];
 };
+#ifdef CLOUD_NBGO
+// ADR-0070 am. 3 (C0): lit by NBGO Lighting's physical sky. t26 = its sky parameters (texel 0: sunlight, a the camera's height in
+// km; texel 1: towards the sun, world), t23 its transmittance table (the same layout as ours), t24 its sky-view table (its own)
+Texture2D<float4> g_nbSkyParams : register(t26);
+#else
 StructuredBuffer<float4> g_cloudAtmo : register(t26);
+#endif
 #endif
 #ifndef CLOUD_SUN_ROW
 #define CLOUD_SUN_ROW 25   // the sun the model is lit by (atmo_sky_cs pass 0: the visible sky's sun with [lighting] true_sun)
@@ -62,7 +68,10 @@ static float3 s_cloudSun = float3(0.0, 1.0, 0.0);   // world direction to the su
 
 void CloudInit()
 {
-#ifdef CLOUD_GAME
+#if defined(CLOUD_GAME) && defined(CLOUD_NBGO)
+    float3 st = g_nbSkyParams.Load(int3(1, 0, 0)).xyz;
+    s_cloudSun = dot(st, st) > 1e-8 ? normalize(st) : float3(0.0, 1.0, 0.0);
+#elif defined(CLOUD_GAME)
     float4 st = g_cloudAtmo[CLOUD_SUN_ROW];
     s_cloudSun = st.w > 0.5 ? normalize(st.xyz) : float3(0.0, 1.0, 0.0);
 #else
@@ -552,9 +561,36 @@ float3 CloudAirHazeT(float3 pos, float3 d, float t)
     return exp(-tauR - max(tauH, 0.0) - max(tauF, 0.0));
 }
 
+#ifdef CLOUD_NBGO
+// NBGO Lighting's sky-view table, read as its sky draw reads it (its SkyViewUv / SkyLight, Hillaire 2020 as ported in
+// Phantom FX, MIT): per unit of sunlight; its frame has z up, the world y up; below the horizon the horizon row
+float3 CloudSkyDir(float3 d)
+{
+    const float2 size = float2(192.0, 108.0);
+    float3 a = float3(d.x, d.z, d.y);
+    float3 sun = float3(s_cloudSun.x, s_cloudSun.z, s_cloudSun.y);
+    float h = kAtmoRg + max(g_nbSkyParams.Load(int3(0, 0, 0)).a, 0.0);
+    float3 side = cross(float3(0.0, 0.0, 1.0), a);
+    side = dot(side, side) > 1e-8 ? normalize(side) : float3(1.0, 0.0, 0.0);
+    float3 fwd = normalize(cross(side, float3(0.0, 0.0, 1.0)));
+    float2 sp = float2(dot(sun, fwd), dot(sun, side));
+    float lightViewCos = dot(sp, sp) > 1e-8 ? normalize(sp).x : 1.0;
+    float horizon = sqrt(max(h * h - kAtmoRg * kAtmoRg, 0.0));
+    float beta = acos(clamp(horizon / h, -1.0, 1.0));
+    float zha = kAtmoPi - beta;
+    float vz = acos(clamp(a.z, -1.0, 1.0));
+    float2 uv;
+    uv.y = vz < zha ? (1.0 - sqrt(saturate(1.0 - vz / zha))) * 0.5 : sqrt(saturate((vz - zha) / beta)) * 0.5 + 0.5;
+    uv.x = sqrt(-lightViewCos * 0.5 + 0.5);
+    uv = (uv + 0.5 / size) * (size / (size + 1.0));
+    uv.y = min(uv.y, (size.y * 0.5 - 0.5) / size.y);
+    return g_cloudSky.SampleLevel(g_cloudClamp, uv, 0).rgb * g_cLight.z;
+}
+#else
 float3 CloudSkyDir(float3 d)
 {
     return AtmoSkyLut(g_cloudSky, g_cloudClamp, d, s_cloudSun) * g_cLight.z;
 }
+#endif
 
 #endif

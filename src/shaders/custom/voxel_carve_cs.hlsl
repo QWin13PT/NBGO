@@ -25,6 +25,9 @@ cbuffer cMgsvcsGi : register(b13)
 
 Texture2D<float> g_depth : register(t0);
 RWByteAddressBuffer g_occ : register(u0);
+#ifdef VXCARVE_BRICK
+RWByteAddressBuffer g_brick : register(u1);   // ADR-0064 P4-1: levels 0-1, 64 bits per cell, cleared with the cell
+#endif
 
 float3 ToView(float3 w)
 {
@@ -100,6 +103,12 @@ void main(uint3 id : SV_DispatchThreadID)
         if (stale || seenThrough)
         {
             keep &= ~(1u << b);
+#ifdef VXCARVE_BRICK
+            if (level < 2)
+            {
+                g_brick.Store2((first + b) * 8u, uint2(0u, 0u));
+            }
+#endif
         }
     }
     if (keep != bits)

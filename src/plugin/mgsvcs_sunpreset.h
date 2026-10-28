@@ -30,6 +30,66 @@ static void sp_dump(const char* tag, const void* p, int count)
 static unsigned long long sp_detour(void* self, void* lua, void* a, void* b)
 {
     unsigned long long r = g_spOrig(self, lua, a, b);
+    // ADR-0041 step 2 = ADR-0056 N1 (2026-10-22): the sun shadow range set where the game reads it, as the lamp budget is (ADR-0035
+    // B1: changed at read time, before the renderer sizes anything). Preset list at this+0x38 (sentinel), one node per quality,
+    // dwords [4..8] = sun / spot / point resolution, CascadeShadowRangeScale (float), EnableCascadeShadowBlend (float); logged in
+    // six sessions (analysis/fox_quality_settings.md). Range only: the resolution and the 2 x 2 cascade atlas our sun pass and
+    // shafts read stay as they are.
+    if (g_spRangeMul > 0.0f && ll_readable(self, 0x40))
+    {
+        const unsigned long long* head = (const unsigned long long*)((const char*)self + 0x38);
+        unsigned long long node = ll_readable(head, 8) ? head[0] : 0;
+        int changed = 0;
+        float before = 0.0f;
+        float after = 0.0f;
+        for (int k = 0; k < 32 && node > 0x10000ull && node != (unsigned long long)(const void*)head && ll_readable((const void*)node, 0x30);
+             ++k)
+        {
+            const unsigned* v = (const unsigned*)(node + 0x10);
+            float* f = (float*)(node + 0x10);
+            // a sun shadow preset: power-of-two resolutions 256..16384 and a range scale 0.25..8 (not a stray node)
+            const int preset = v[0] >= 256u && v[0] <= 16384u && (v[0] & (v[0] - 1u)) == 0u && f[3] >= 0.25f && f[3] <= 8.0f;
+            if (preset)
+            {
+                // idempotent: each node's own value remembered the first time, so a second parse never multiplies twice
+                static unsigned long long s_node[32];
+                static float s_orig[32];
+                static int s_n = 0;
+                int slot = -1;
+                for (int i = 0; i < s_n; ++i)
+                {
+                    if (s_node[i] == node)
+                    {
+                        slot = i;
+                        break;
+                    }
+                }
+                if (slot < 0 && s_n < 32)
+                {
+                    slot = s_n++;
+                    s_node[slot] = node;
+                    s_orig[slot] = f[3];
+                }
+                const float orig = slot >= 0 ? s_orig[slot] : f[3];
+                if (v[0] == 8192u || before == 0.0f)
+                {
+                    before = orig;
+                }
+                f[3] = orig * g_spRangeMul;
+                if (v[0] == 8192u || after == 0.0f)
+                {
+                    after = f[3];
+                }
+                ++changed;
+            }
+            node = ((const unsigned long long*)node)[0];
+        }
+        char line[200];
+        _snprintf_s(line, sizeof(line), _TRUNCATE,
+            "mgsvcs_core: sun shadow range x %.2f on %d preset(s) (Extra High's range scale %.2f -> %.2f; ADR-0056 N1)",
+            (double)g_spRangeMul, changed, (double)before, (double)after);
+        log_core(line);
+    }
     if (g_spCalls < 6)
     {
         ++g_spCalls;

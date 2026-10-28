@@ -423,6 +423,13 @@ Tools: `tools/rdc_find_clouds.py` (draws whose PS reads a cloud-named texture, t
 - **VERIFIED (VS cbuffers, same capture):** both cloud layers are camera-centred meshes (1632 indices): `generativeClouds` scaled 2000 × 500 × 2000 m, `constant_sky` 3800 × 1520 × 3800 m. Depth test GreaterEqual, no depth write, blend One / InvSrcAlpha into the LDR buffer 2146: clouds only ever land on sky pixels, after the tone map.
 - **VERIFIED (cloud scan, 7 captures):** `generativeClouds` is drawn in water_ocean_mb (Mother Base day), phase2a_field_exhigh (Angola night) and rain_africa; **not** in sky_sun_clear_day, sky_overcast_day, sky_overcast_day2, sky_twilight_africa (only `constant_sky` there). `constant_sky` is drawn in all 7. What switches the generated layer on (weather table, region, time): **HYPOTHESIS**, open; irrelevant once ours replaces both.
 
+### Cloud light at dusk and night (plugin log + offline preview, 2026-10-23; ADR-0044 amendment "one light path")
+
+- **VERIFIED (plugin log, `anchor (S1)` lines):** at night the visible sky's sun (state [26], Fox's sky draw `cPSMaterial[3]`) is the moon, and Fox's light direction matches it (28.5 / 42.2 / 51.6 deg against 28.9 / 42.2 / 51.6 deg at 20.3 / 21.5 / 22.5 h); with `true_sun` the model is then lit by it ([25] = [26], no floor at night). Just after Fox's dawn switch (06:04:33) the visible sun is -4.0 deg (6.08 h) and -2.5 deg (6.20 h).
+- **VERIFIED (plugin log, `world` lines, clear):** Fox's moonlight is steady: raw 7.26 (5.28 / 7.50 / 10.67) at 20.9 and 21.8 h with the moon at 35 and 44 deg, against 2.26e4 at clear noon; exposure 0.0106-0.0121 at night, 8.4e-5 at noon, 3e-4 to 7e-4 at 18.0-18.14 h. The S1 anchor's live value at night (the moon above the air) is 9.0-9.2.
+- **VERIFIED (plugin log, `clouds: drawing ... night calibration`, four sessions 2026-10-23 after 14:50):** Fox's sky map at night against our sky lit by the moon at the live moon's level (state [35]): x16.75-16.9 with the moon at 34-40 deg (clear), x36-155 at 9-11 deg (clear), x888 at 11 deg (cloudy), against the day's calibration x9.4-10.3. So at a high moon Fox's night sky is ~1.7x brighter, relative to its moonlight, than its day sky is relative to the sun, and it does not dim with the moon's height as a physical sky does. Right after Fox's switch [26] still holds the sun for some frames (-4.0 deg) while the light is the moon, so the live "moon above the air" reads 151.7 there (the transmittance of a -4 deg sun).
+- **VERIFIED (offline, `tests/cloud_preview.cpp lightpath`):** with the clouds lit by the real sun (no floor), the direct sunlight on fair-weather cumulus ends (< 1 % of their light) at -2.25 deg (1.6 km base, looking toward the sun), -1.5 deg (looking away), -3.25 deg (2.6 km base); cirrus at 9 km toward the sun still has 0.26-0.7 % of its +10 deg light at -3.5 to -4 deg (the farther along the earth's curve, the higher its sun).
+
 ## Water
 
 Recon 2026-10-04/05 (`tools/rdc_find_water.py`), captures `water_ocean_mb`, `water2_ocean_mb`, `water_river_afegan` (RenderDoc, offline exe, IHHook off).
@@ -793,6 +800,23 @@ Unpacked with GzsTool v0.6.0 (Atvaark, MIT) from copies in `game_dumps/qar/` (ga
 
 **2026-10-11 21:30 — black screen at start (human):** both sessions of the 20:07 build never reached FXAA (260 s and 40 s; Fox's sun / AO / combine drew 60 FPS), while the two sessions of the previous build played (9080 and 5689 FXAA frames). Of the three changes in that build, the exposure value read from both back-to-back scene Maps only feeds a menu readout, and the census only logs; the behaviour change was installing the voxel world's DrawIndexedInstanced hook under DLAA jitter. **LIKELY cause, reverted** (21:30 build): the voxel hook stays off while DLAA jitter is on, as before 10-11. Not proven; if black persists with this build, set `[dlaa] enable = 0` to clear DLAA entirely.
 
+### Upscaling / frame generation feasibility (2026-10-22, desk check, nothing built)
+
+- **VERIFIED (header read, pinned SDK `third_party/dlss-sdk`):** the DLSS frame-generation helpers (`nvsdk_ngx_helpers_dlssg_d3d.h`) only have D3D12 entry points (`NGX_D3D12_CREATE_DLSSG` / `EVALUATE`) plus Vulkan; no D3D11. DLSS SR on D3D11 is the call DLAA already makes (`NGX_D3D11_CREATE_DLSS_EXT`, `mgsvcs_dlaa.h` sets `InWidth = InTargetWidth`; SR = a smaller `InWidth`).
+- **LIKELY (web, NVIDIA Streamline page + Skyrim Community Shaders FG mod):** DLSS-G officially needs DX12; the DX11 mods pin an older Streamline + older DLSSG DLL. NVIDIA Smooth Motion (driver-level, NVIDIA app) reached RTX 40 in Aug 2025 and covers DX11 games.
+- In-plugin FG would also need the Present hook, which crashes beside IHHook (ADR-0008). SR needs Fox to allocate its scene targets smaller (Nexus 2615: 4 exe RVA hooks, `reference/prior_art/mgsv_dlss_2615.md`); 17 plugin files match Fox buffers by width / viewport today. The Nexus 2615 developer package is no longer on disk.
+- **2026-10-26: partly superseded** by "Phantom FX (Nexus 2672)" below: FG without a Present hook.
+
+### Phantom FX (Nexus 2672): frame generation and DLSS SR on this exe (2026-10-26, desk read, nothing built)
+
+Full notes: `analysis/phantom_fx_recon.md`. Source: github.com/teemupynnonen/mgsv-phantom-fx (MIT), a ReShade add-on for Steam 1.0.15.4. ADR-0059 amendment 1.
+
+- **VERIFIED (their source):** FG with no Present hook. A detour on DXGI's `IDXGIFactory::CreateSwapChain` (slot 10, address read from `dxgi.dll`'s file) gives the game a stand-in `IDXGISwapChain4`. Its back buffer is a shared D3D11 texture. A D3D12 device copies it into a real flip-model swap chain made through Streamline (or AMD's FG swap chain), under a shared `ID3D11Fence`. Reflex markers sit on the main loop's frame start `0x7F840` / end `0x7FDB0`.
+- **VERIFIED (their source):** render size changes live through one detour on the renderer's per-frame step `0x24C220`: wanted size `+0x188`, flags `+0x198` (2 = rebuild, 4 = follow display). Fox rebuilds its targets via `0x24B2A0`. The HUD target shrinks with the scene: they redraw `Tonemap` + `Draw2D` + `GammaControl` on an output-size copy. 60 fps cap: `SetGameFrameWaitType` `0x81090`, `Auto` wait hash swapped for `Variable`.
+- **VERIFIED (IHHook source `D3D11Hook.cpp`):** IHHook's Present detour calls `GetDevice(ID3D11Device)` unchecked, then its D3D11 ImGui.
+- **LIKELY:** under a stand-in, the D3D12 presents reach that detour and crash it, and IHHook's overlay stops drawing. **HYPOTHESIS:** whether our `.asi` loads before the game's `CreateSwapChain`. Tests: ADR-0059 U4a.
+- **VERIFIED (static, 2026-10-26, `tools/verify_pfx_addresses.py` on our Steam `mgsvtpp.exe`, PE timestamp 0x6A4CB898; report `analysis/pfx_address_check.md`):** 25 / 25 of Phantom FX's scene / loop addresses match. 13 code prologues byte for byte, each a .pdata function start: visibility tests `0x22C6F0` / `0x22C8B0`, object brush ctors / dtors `0x483460`..`0x483B20`, loop frame start / end `0x7F840` / `0x7FDB0`, renderer step `0x24C220`, `SetGameFrameWaitType` `0x81090`. 9 vtables in read-only data whose first four slots point into code (manager, group, model, resource, texture manager / handle, registry, brush, block). 3 writable globals (texture manager, registry, model type). Their in-memory layouts (offsets) are not checked statically: ADR-0069 L1a's census tests them in game.
+
 ## Ground recon (footprints, ADR-0043, 2026-10-12)
 
 **VERIFIED (`tools/rdc_find_ground.py` on materials-frame3483, desert soldier; shader names read from the DXBC):** the G-buffer pass (EID 127-10406, RT0 2268 / RT1 2271 / RT2 2274, all viewed `B8G8R8A8_UNORM`, depth 2253 D32S8) draws `NewTerrain_Depth` (pre-pass), the models (`fox3ddf_*`: blin, skin, hair, eye, grass `fox3ddf_fast_wave2_clone` 6910…, leaves, translucent), then the terrain `NewTerrain_PackedMaterial[_Near]_ps` (4ee9adc038d68116 / b712a123bdfffa62), then four decal families blended (SrcAlpha / InvSrcAlpha, write masks rgb, rgb, rg) into the same three targets: `fox3ddf_blin_decal` (f35d…, 42), `NewTerrain_Decal` (c008…, 169), `NewTerrain_DecalOrthogonal` (3756…, 7), `DecalOnModel` (b604…, 8). No footprint decal on dry ground in this frame. Then `DownSampleDepth`, the object-velocity pass (`GBufferVelocity` 2816… / `GBufferMaskedVelocity` af58…, EID 10518-11490, target 2277, stencil Replace ref 1), `MotionBlurCameraVelocity` (6c37…, EID 11543), SSAO (`SSAOLineIntegrals`), SH ambient, shadow maps, sun (16989), combine (17074).
@@ -931,6 +955,339 @@ So the G-buffer index separates sand / soil / rock / grass on both maps, but not
 
 **Plugin snapshots and the relief:** the snapshot's Fox frame switches the relief off (4afa85e) and the ground goes idle, so the relief rebuilds (~0.4 s); the ours frame now waits until the relief has been live 3 footprint frames (ab94f4d). Before that the ours half had Fox's flat ground (09:45:40: depth bit-identical to Fox on 97 % of the bank). Snapshot `GEOM` records carry shader object pointers, not hashes, and no terrain draw matched them (only meshes): the terrain and its decals are not in `geom.bin`.
 
+## Object identity for the persistent ray world (ADR-0056 W1 recon, 2026-10-22, `tools/rdc_object_identity.py`, africa_water + phase2a_field_exhigh)
+
+**VERIFIED (both captures):** every non-instanced G-buffer object has its world matrix in `cVSObject` rows 4-7 (3x4,
+translation in column 3), props drawn through the bone-weight layout included; (index buffer + index range, world translation to
+10 cm) is unique per object (3 263 / 4 029 objects; the only repeats are the terrain's identity-matrix tiles). The bone palette
+says nothing about motion: never at identity (rest poses in the bones), and its +1536 "previous" block is stale outside the
+velocity pass. **Fox's object-velocity pass draws only moving objects** (characters, vehicles, the horse; none of the static prop
+families, which are hundreds of objects): Fox's own static / dynamic label, per object. **Fox's sun-shadow pass draws casters
+the G-buffer does not** (off screen): 43 of 108 (2048 atlas) and 57 of 184 (8192 atlas) caster objects, mostly 25-100 m away;
+same key in both passes. Instanced vegetation and scatter carry world rows per instance (TEXCOORD2..4); the field's instanced
+rocks (`f04c2b66`) are its largest triangle source (328 k). Details: `analysis/adr0056_w1_recon.md`.
+
+## GTAO missing and the screen-space GI washed out (2026-10-23, game log + INI, the human's report)
+
+Human 2026-10-23: "the gtao is not working right now (it worked in the past) and ssgi is not working properly (too light, no
+colour bleeding that I notice)".
+
+- **VERIFIED (game log, "watch binds" counts):** in every session since the morning of 2026-10-23 (3 sessions, 293 five-second
+  lines, several places) the game never binds its SSAO generate shader `5d24a5d512d7ed88`. The session before bound it in all
+  170 lines (once per frame). Our GTAO replaces that shader at bind time, so it never ran ("ao ps bind-time swap active"
+  missing). The game's own graphics config still says SSAO ExtraHigh (`TPP_GRAPHICS_CONFIG`, unchanged since 10-09).
+- **VERIFIED (same sessions):**
+  - The game renders at 1920 x 1080, while its config says 2560 x 1440. The window mode is FullScreenWindowed, and the
+    desktop is now the laptop panel, 1920 x 1080 at 144 Hz; before, it was 2560 x 1440.
+  - `[sun_shadow] range_mult` was 1.5 in all three sessions, and 0 in the last good one.
+  - Which of the two stops the game's SSAO pass is NOT isolated yet (HYPOTHESIS: range_mult, the only systematic setting).
+  - Test: range_mult back to 0, set 2026-10-23; the next session's watch-binds lines show it.
+  - **Result (VERIFIED, session 577853, 6 min):** with range_mult 0 the game still never binds its SSAO shader, so
+    **range_mult is not the cause**.
+  - The last good session (567614) ran at 2560 x 1440 throughout; every session at 1920 x 1080 since lacks the pass.
+  - HYPOTHESIS: the game skips its SSAO when it renders at the desktop's 1920 x 1080 while its config says 2560 x 1440
+    (SSAO ran in the 1080p captures of early October). The ray-traced GI being off since 2026-10-23 is the other, weaker
+    candidate.
+  - Next test: the game's own resolution set to 1920 x 1080 to match the screen.
+  - **Fix built 2026-10-23 (ADR-0014 amendment):** when the game draws no AO pass, the GI pass's own bitmask AO stands in, so
+    the AO no longer depends on the game's pass or the resolution. The cause of the game skipping its pass stays open.
+  - **VERIFIED (log, first in-game session with it, 2026-10-23 ~12:40):** the game again never bound its SSAO PS 5d24 (absent
+    from every 'watch binds' line); the stand-in came on at the first lit frame and stayed on. Each 'AO pass is back' line in
+    that log follows the human switching our AO off (hotkey once, the menu switch in photo mode), not the game drawing its
+    pass. That line's wording was wrong for this case; fixed (built, not yet deployed): 'our AO switched off'.
+- **VERIFIED (INI):** the human's install had `[ui] bounce_strength = 18.7` (the screen-space GI's strength; the menu note: 1.5
+  matches real light, fitted offline 2026-10-16), `[gi] ao_source = 1` and `ao_strength = 0.5`.
+  - `ao_source = 1` makes the combine use only the GI pass's bitmask AO: GTAO's result was ignored even when it ran
+    (`b94d5406d4afc98b-ps_replace.hlsl`, aoUse).
+  - The bounce re-adds the light of the surfaces round each pixel, mostly the game's own grey-blue ambient. At 12x the
+    physical strength it washes the shade out, and the colour of the sunlit surfaces is lost in it.
+  - Set to the repo defaults (1.5, 2, 1.0) on 2026-10-23.
+- **The screen-space GI keeps its colour** (saturation 1.0 = physical). Its radius is the full 5 m since the ray-traced GI was
+  archived: the contact-band cap applies only while a traced ambient ran in the last 0.5 s (`lm_gi_radius`).
+
+## Fox's sky reflection and SSR weights (ADR-0057 E0, 2026-10-23, offline, `tools/env_e0_predict.py`)
+
+- **VERIFIED (cb data, 24 captures: 23 plugin snapshots (13 ours, 10 Fox) 2026-10-18..23 + the field export):** `cPSLight[2]` = (1.0,
+  0.22..0.8, 0.21, 0); `cPSLight[3]` = (0.6, 0.75, 1.0) or (0.7, 0.7, 0.7). In the sun pass ES term `x` is the shadow floor,
+  so the sun shadow never dims the sky reflection; `z` floors the Fresnel LUT's F0; `y` scales the term per frame
+  (meaning open: today under a tent 0.32, open ground 0.60-0.80).
+- **VERIFIED (rebuild vs emulator, field frame):** the per-pixel rebuild of the ES term in `tools/env_e0_predict.py` matches
+  Fox's DXBC in `tests/emu/sun_emu.cpp`: correlation 1.0000, median error 0.04 %. Fox's term = 6.4 % of the frame's light
+  before the tone curve (p95 25 %); characters 20-25 %.
+- **VERIFIED (data, field frame):** on rough open ground the reflected sky (map .xy x 4 x `cPSLight[3]`) is 12.8x the
+  ambient light buffer, which for an open surface equals the sky radiance. Sun x exposure 0.054, ambient 0.043 (ambient /
+  sun 0.80), exposure `cPSScene[23].z` 0.00745; the sky term carries no exposure factor in the shader.
+- **VERIFIED (DXBC, `analysis/raw/asm_phase2a_field_exhigh_13719.txt`):** Fox's SSR add pass
+  `LocalReflectionAddBuffer_ps` (`bdfd4a5c326018e2`): t0 colour (LDR, after the tone curve), t1 the reflection map (5 mips),
+  t2 the G-buffer spec target; blur mip = saturate(roughness + localParam[3].y) x 5; w = specMap x ref.a x localParam[3].x
+  (0.63 here); out = colour x (1 - w) + w x specMap x 0.63 x ref.rgb, sRGB-encoded. No Fresnel or N.V term.
+- **VERIFIED (cb data, 2026-10-23, ADR-0057 amendment 4):** the field frame above is a **night** frame (moon through the sun
+  pass: light 5.3 / 7.5 / 10.7, exposure 0.00745), as are `mb_water-frame10106` (0.0065) and `4wd_night` (0.0193);
+  `africa_water` is day (light 8069, exposure 0.000125).
+- **VERIFIED (data, 4 exports, `tools/env_ra_predict.py`):** the sky map against the ambient on rough open ground: 12.8x
+  (field, night), 10.3x (4wd, night), 0.7x (Africa, day); with `cPSLight[2].y` Fox shows the sky at 2.8x / 2.3x / 0.48x of
+  the level its own ambient implies. Fox's sky reflection is too bright for the ambient at night and too dim in the day frame.
+- **VERIFIED (data, same):** in `africa_water` and `4wd_night` the combine's AO slot (t13) holds a BGRA8 target (mean 0.99 /
+  0.95), not the R8 SSAO chain of the other two.
+- **VERIFIED (data, 2026-10-23, ADR-0057 amendment 5, sky-light draw exported):** Fox's sky irradiance map (order-2 SH, fit
+  1.1-1.4 %, deconvolved to radiance) predicts the sky reflection's consistent level: its radiance / the sky map in the
+  mirror direction on rough open ground = 0.85x / 0.90x / 1.25x the measured k (field night, Africa day, 4wd night). The
+  open-sky ambient = that map at the normal there too (0.999 / 0.999 / 0.927).
+- **LIKELY (same, chosen on these three frames):** one constant per frame, SH radiance / sky map averaged over the 0-45 deg
+  elevation band, lands at 0.91x / 0.78x / 1.10x of the measured k; the whole upper hemisphere gives 0.80 / 0.67 / 0.90.
+
+## The combine's GI target is mostly the voxel GI; the screen-space GI is resolution independent (2026-10-23, offline)
+
+- **VERIFIED (log + code + emulator, the human's three snapshots `20261023_131609/_131632/_131724`):** with `[voxel_gi] rt_gi
+  = 1` the session logs "RTGI ran at the lighting combine" and t14 = share x SSILVB + the voxel bounce (`voxel_gi_blur_cs`,
+  share 0.6 within 10 m -> 1 at 20 m). The SSILVB part, emulated (`tests/emu/gi_emu.cpp`, the plugin's own gather + blur on
+  the snapshot's inputs, 8 frames), is 3.1 / 1.4 / 1.9 % of t14's bounce. Its AO matches t14's alpha to 1-2 %.
+- **VERIFIED (emulator, `tools/gi_res_check.py`):** the SSILVB bounce at 1280 x 720 and 960 x 540 is 1.00-1.04x the 1080p one
+  (AO 1.00-1.02x); past 40 m 1.03-1.14x (the 20-pixel march minimum).
+- **VERIFIED (truth, ref_run 128 spp x 2 seeds):** the shade as shown is 1.75x the path-traced ambient (median of the 3
+  scenes, 25 % within 25 %); with the voxel bounce x 0.2 it is 1.06x (64 %).
+
+## Mission-start stall twice in a row, 2026-10-23 16:13 and 16:43 (game log, thread dumps, netstat)
+
+- **VERIFIED (log):** both launches stopped after the free-roam load began (bike pack added to 30010; IHHook: the f30010
+  scripts and `quest_q52035.lua` loaded, then nothing). Frames kept being drawn the whole time (the atmosphere 'anchor (S1)'
+  line, written only from a drawn frame, every 10 s). A normal load of the same mission that day took ~15 s.
+- **VERIFIED (two thread dumps 20 s apart, `tools/hang_threads.py` from branch claude/nifty-meninsky-3801ae):** no blocked
+  thread. The main thread (284 s CPU) sits in its frame loop's Sleep(1); the workers are idle. Same picture as the
+  2026-10-15 ACC stall: the mission's script is waiting on a condition, nothing is deadlocked.
+- **VERIFIED (netstat -ano, twice):** the game had no TCP or UDP endpoint open during the stall. A server request still
+  in flight would show one, so the earlier HYPOTHESIS (a pending Mother Base sync request) is weaker: if the sync is what it
+  waits on, its request has already ended without the game moving on.
+- **VERIFIED (git diff):** nothing that runs at a mission start changed that day (the Lua bridges `mgsvcs_photolua.h`,
+  `mgsvcs_hitlua.h`, `mgsvcs_dog.h` unchanged since 10-16..10-21; `mgsvcs_bike.h` since 10-22, which loaded fine at 12:4x).
+- Next: `[hitmarker] sync_probe = 1` set in the human's INI (read-only status line once a second while a mission waits).
+- **VERIFIED (third launch, 16:49, probe on):** stuck earlier, at the title, before any mission load (IHHook:
+  `init_sequence.lua`, the title's UI scripts; no free-roam load, no bike pack line) at a steady 60 fps for 3+ min, the
+  combine drawn: the 2026-10-19 title stall. The probe read the title's own prepare once: `seq=Seq_Mission_Prepare
+  prepare=6(END_SAVING_FILE) reserved=0 ended=1 success=1 session=1 can_start=1`, then it moved on to
+  `Seq_Demo_WaitCopyRightLogo`. netstat: still no endpoint of the game's process while the PC had 32 established
+  connections. ~~LIKELY external (the game's online service)~~: corrected below, Steam was offline all day.
+- **Timeline (VERIFIED: log ticks mapped to the clock, Steam content_log):** 2026-10-23 launches that reached gameplay: 11:23,
+  11:58, 12:33, 12:49, 13:10, 14:36. Stuck: 11:14 (free-roam load, ~3 min, the morning build), then EVERY launch after the
+  ~14:50 / 14:54 deploys: 15:07 (title), 15:10, 15:37, 15:57, 16:12, 16:30 (helicopter -> free roam), 15:19 (in the
+  helicopter), 16:48 (title). The 14:36 launch still ran the earlier build (the deploy came after it closed at 14:49:59).
+- **Ruled out (VERIFIED):** Steam (logged off 2026-10-22 21:51, offline all day, good and bad launches alike); the game's
+  files (Steam: no update or validation; `master/*.dat` unchanged since 10-18); the save (`TPP_GAME_DATA1` last written
+  13:14:24, loaded fine at 14:36, never written since); the new wall-relief code (ADR-0062, `mgsvcs_wall_relief.h`): absent
+  from the deployed 14:54 plugin (no string of it in the asi); cloud code (does not run: clouds off). Left: the plugin build
+  (menu rows + other sessions' edits up to 14:54) and INI values.
+- **Where it waits (VERIFIED):** always a mission transition (title -> helicopter -> mission), never inside our draw code.
+  HYPOTHESIS under test: texture streaming starved (video memory), which the mission start waits for (the probe prints
+  `GetTextureLoadedRate`; nvidia-smi logged every 2 s during the next launch).
+- **Ruled out (VERIFIED, nvidia-smi every 2 s, 17:15 launch, title stall):** video memory. 736 MB of 8188 at most.
+- **What the mission start can wait on forever (VERIFIED, game Lua `TppSequence.lua` Seq_Mission_Prepare.OnUpdate):**
+  `if not TppMotherBaseManagement.IsEndedSyncControl() then return end`, and `TppMission.CanStart()` false (the start is
+  only released inside `if u then`). The texture wait cannot: it proceeds after 30 s or at a loaded rate > 0.35. The same
+  step starts the mission-start save (`TppSave.DoReservedSaveOnMissionStart()`).
+- **Title stalls (VERIFIED, `init_sequence.lua` from the init pack via tools/fpk_pick.ps1 into game_dumps/init):**
+  `Seq_Demo_WaitCopyRightLogo` only waits for the 'cesa' splash and moves on; the steps after it loop on
+  `TppScriptVars.IsSavingOrLoading()` (config and save data) with no timeout. The probe reads neither.
+- **Save (VERIFIED, Steam remotecache.vdf):** `TPP_GAME_DATA` last written 2026-10-23 13:14:24 (syncstate 3 = changed
+  locally, Steam offline). The good 14:36 launch reached free roam without writing one. HYPOTHESIS: the game's save /
+  load never finishing would explain both stall kinds; not shown.
+- **Proposed next test (reversible, needs the human's OK):** one launch with `plugins/mgsvcs_core.asi` moved out (the whole
+  mod off). Loads = our plugin; stalls = state outside the plugin (save, game).
+- **A good start-up traced by the probe (VERIFIED, 19:28 launch, same 14:54 plugin):** title prepare passes at once; the
+  helicopter's `Seq_Mission_Prepare` sits in `WAIT_INITALIZE` with `can_start=0` for ~13 s (texture rate 0..0.28), then
+  `can_start=1` -> `END_SAVING_FILE` -> on; the free-roam deploy waits `can_start=0` ~2 s, then the camera cuts in. The
+  server sync reads `ended=1 success=1` throughout (Steam offline). So the gate is `TppMission.CanStart()`; a stall
+  should show `can_start=0` that never turns 1 (not yet caught). The save is not the gate: END_SAVING_FILE passes and
+  `TPP_GAME_DATA` is not rewritten (still 13:14:24).
+- **Display (VERIFIED, log + WMI):** every launch 11:07-17:15, good and stuck, rendered 1920 x 1080 (the laptop panel
+  AUO2992, Intel-driven, 144 Hz); the 19:28 launch rendered 2560 x 1440 (the external ASUS AUS32E0) and the game drew its
+  own SSAO pass again (5d24 bound 300 / 5 s; 'the game's AO pass is back'). So the missing AO pass belongs to the laptop
+  panel (TPP_GRAPHICS_CONFIG asks 2560 x 1440). Whether the panel also makes stalls likely: open (one 1440p launch, it
+  loaded; the 1080p morning launches loaded too).
+- `[hitmarker] sync_probe = 1` stays on in the human's INI to catch the next stall (read-only).
+
+## Interior light vs the path tracer, and the eye meter (2026-10-24, two room snapshots + three outdoor, offline)
+
+- **VERIFIED:** with no GI of ours, the room's ambient (the game's x our AO) is 0.97-1.01x the truth's; ours as captured
+  1.48-1.73x. The game's ambient indoors: mean 3.8x the true bounce, flat (p95/p50 2.0), neutral (r/g 1.04 b/g 0.99); the
+  truth's room light is 50-62 % bounce, warm (r/g 1.25-1.41). Our voxel GI: 60 % of the true bounce, lopsided (p95/p50 10.7
+  vs 5.4), orange (r/g 1.51 b/g 0.59). No mix of the existing parts places more than 33 % within 25 % (`tools/gi_interior*.py`).
+- **VERIFIED:** the rebuilt scene lets in about half of the game's interior sun (1.3 % vs 0.6 % of the room lit, a subset).
+- **VERIFIED (corrected same day):** the combine's light buffer t9 holds the sun: on sunlit pixels t9 = the ambient after
+  our passes + the sun-only t15 (median ratio 1.000, room snapshot 103702), so our GI passes read the sun. `ref_prepare.py`'s
+  `fox_sun` is all zero ('corr(N.L, Fox sun) 0.000' in every 2026-10-23/24 report) only because the snapshot records the sun
+  event's target before the contact-shadow redirect composites into it. `tools/eye_h0.py` takes the sun from t15.
+- **LIKELY:** 1.30 cd/m^2 per Fox unit before exposure (sun at 35-43 deg vs a clear-sky direct sun). The game's sun at 26 deg
+  is 1/3 of its sun at 43 deg (art); real sunlight drops ~15 %.
+- **VERIFIED (meter, `tools/eye_h0.py`):** outdoors 600-4000 cd/m^2 (game) / 330-2700 (truth); the room 20 / 8 and, 23 s
+  later with the sun 15x dimmer, 2 / 1. Fox's exposure 0.000828 -> 0.00302 between the two room captures. The room shows
+  ~6.8 EV below outdoors with a fixed exposure, 3.7 EV below with the game's.
+
+## Probe GI prototype vs the path tracer (ADR-0064 P0, 2026-10-24, offline, two room snapshots)
+
+- **VERIFIED (`tests/ref/ref_trace.cpp` REF_PROBES, `tools/gi_probe_score.py`):** DDGI-style probes (1 m, relocation, 4096
+  rays, 4 passes) on the same scene as the truth: 64.5 / 65.1 % of the room within 25 % (today 21.7 / 24.7 %), mean |log2|
+  0.36 (today 0.89-1.09), level 0.93-0.94, colour and falloff as the truth's, corners 60-61 % (today 19-23 %). The truth's
+  two seeds agree on 94-95 %.
+- **VERIFIED:** rays per probe is the main lever (512: 52-56 %, 1024: 59-64 %, 4096: 64-65 %); 0.5 m spacing is no better
+  than 1 m; relocation +-3 points; a strict behind-the-surface cut costs corners (44-45 %).
+- **VERIFIED:** probes x today's AO (GTAO x the GI pass's bitmask, mean 0.43 in the room) = level 0.33-0.38: the AO counts
+  room-scale occlusion the probes already hold. Its fine part alone (AO / its 31 px blur) changes nothing.
+- **VERIFIED:** the snapshot geometry's winding: a ray from a visible pixel into its own surface hits the front with
+  d . (e1 x e2) > 0 (99 % of 39650 pixels); the camera-ray vote finds no ray landing on its pixel in these frames.
+- **VERIFIED (probe mode, two ray seeds):** probes refreshed from fresh rays every frame flicker (4096 rays: 59 % of the
+  room's pixels > 3 %); with DDGI's blending at 64 rays a frame the frame-to-frame change is 28 % / 10.8 % / 3.4 % of pixels
+  > 3 % at h 0.95 / 0.97 / 0.98 (0-1.1 % > 10 %). ADR-0064 amendment 1 sets the gate at <= 1 %.
+- **VERIFIED (`tools/gi_screen_only.py`, the two room snapshots):** screen-space GI as the only GI (our SSILVB at any
+  strength 2.1-30, the game's fill x 0.1-1): at best 36.3 / 32.6 % of the room within 25 % of the truth, |log2| 0.73-0.77
+  (probes P0: 64-65 %, 0.36). With the left third of the screen blanked (turned away), the shown ambient on the right two
+  thirds changes > 3 % on 27-31 % of the pixels (> 10 % on 7-10 %); the screen GI there changes > 10 % on 39-41 %.
+- **VERIFIED (`tools/gi_skylighting_test.py`, the two rooms):** Community Shaders' Skylighting + Screen Space GI recipe with
+  a perfect sky occlusion (the truth's): 24-27 % (game fill x sky visibility + screen GI) / 29-30 % (true sky + screen GI) of
+  the room within 25 %; ~0 % without the screen GI (the room's light is 50-62 % bounce). Probes: 64-65 %.
+- **VERIFIED (Community Shaders source, GPL-3.0, read 2026-10-24):** Skylighting = `features/Skylighting/Shaders/Skylighting/
+  UpdateProbesCS.hlsl`: per probe, the visibility toward this frame's jittered sky direction from the re-rendered
+  precipitation-occlusion depth map, accumulated into L1 SH with a 15-frame confidence fade-in; grid 256 x 256 x 128 over
+  10000 x 10000 x 5000 game units, scrolled toroidally with the camera; applied as a cosine-lobe visibility on the ambient.
+- **VERIFIED (probe mode noise, scaled):** with a 1.66 s blend and 128 / 256 rays per probe per frame, 0 % of the room's
+  pixels change > 3 % between frames and 3.9 / 0.6 % change > 1 % (mean 0.32 / 0.22 %); 3.32 s and 128 rays: 0 % > 1 %.
+
+## Probe GI through the game's voxel world (ADR-0064 P1, 2026-10-24, offline, two rooms + the tent)
+
+- **VERIFIED (`tests/ref/ref_trace.cpp` REF_PROBE_VOXEL, `tools/gi_probe_score.py --subs`):** probe rays marched through the
+  snapshot's scene voxelised like the game's voxel world (0.25 .. 8 m levels of 128 x 64 x 128, whole cells) instead of the
+  triangles. Room `20261024_103702`, 1 m probes, 1024 rays: level 0.13, 2.5 % of the room placed (exact rays 0.98, 64 %).
+  The room's light is a small sun patch (0.1 % of its pixels) and its bounce (its probes see no sky in the median); whole
+  0.25 m cells close the window bars and the gap the sun comes through, so the patch is never lit; sky openness at the
+  room's pixels drops to 0.69x.
+- **VERIFIED (room 103702, 1024 rays):** the sun at each hit from the triangles (the stand-in for the game's sun shadow map)
+  = 0.56 / 13 %; + per-axis 4 x 4 coverage masks = 0.94 / 48 %; + a 4 x 4 x 4 occupancy brick per cell marched by the ray
+  instead (6 cm detail, the ray stops where the surface is) = 0.93 / 54 %. The per-axis masks leak: tested only where the
+  ray's middle crosses the cell, a ray crossing a wall at > 45 deg from its normal mostly misses the wall's line (8 x 8 masks:
+  level 1.83).
+- **VERIFIED (4096 rays, the converged field), bricks + shadow-map sun:** placed 58.9 / 54.7 % in the two rooms (exact rays
+  64.5 / 65.1 %, today 21.7 / 24.7 %), level 0.90 / 0.91; the tent `20261023_131609` (thin cloth) 77.3 % (exact 80.6 %),
+  level 0.94. Level-matched: 66.0 / 61.8 / 77.0 %.
+- **VERIFIED (sun through the voxels, bricks, room 103702, 1024 rays):** level 0.75-0.78, 34-39 % placed (shadow-map sun
+  54 %); level-matched the same shape (54.3-54.5 vs 57.6 %). Of the 655 sunlit pixels on screen the voxel sun lights 295; the
+  rest are blocked a median 1.5 m toward the sun, at the opening the beam comes through (narrowed by 6 cm bricks).
+- **VERIFIED (diagnosis, room 103702, 1024 rays):** not the cause: lighting the hit exactly (the triangle under the voxel
+  stop), the lamp shadow stopping 2 cells short, the stored depth padding, a larger lookup bias (0.4 x spacing: +1.7 points).
+  Worse: lighting a hit at its cell side's mean surface point (on bumpy and convex surfaces it lies in their own shade).
+  Fixed on the way: a ray grazing into a floor cell from its side counted as hitting a back (17 % backs vs the exact 8.7 %,
+  400 probes switched off vs 190; with bricks 8.1 %, 236).
+- **VERIFIED (`tools/gi_probe_stability.py leak`):** room pixels over 2x the truth after 9 x 9 boxes, bricks vs exact rays:
+  4.3 / 4.6 / 3.8 % vs 3.0 / 2.9 / 3.4 % (creases 7.9 / 8.2 / 4.7 vs 6.2 / 5.9 / 4.3 %).
+- **VERIFIED (`gi_probe_stability.py noise`, two seeds at 128 rays, bricks):** a 1.66 s blend, standing still: 0 % of the
+  pixels change > 3 % per frame in all three; > 1 %: 1.6 / 1.5 / 0 % at 128 rays a frame, 0 / 0 / 0 % at 256. The exact-ray
+  version measured the same way reproduces ADR-0064 amendment 2's table (64 rays: 10.6 % > 1 %, mean 0.45 %).
+- **VERIFIED (`gi_probe_stability.py jitter`, bricks):** every pixel's point moved a quarter of the way to its right
+  neighbour: 0.46 / 0.46 / 0.70 % of the pixels > 3 %. The tent with exact rays: 0.64 %: its excess comes from the probe
+  lookup on the thin cloth, not from the voxels.
+- **VERIFIED (`gi_probe_stability.py view`, room 103702, bricks, 1024 rays):** a voxel world from the camera's own draws
+  only (what the game voxelises on a first look): placed 48.1 vs 54.3 %, level 0.87, mean pixel change 27 %. The walls behind
+  the camera are in the sun's shadow-cascade draws (23685 of the triangles within 8 m of the eye vs 4111 from the camera's
+  draws); their shapes + the screen's mean colour (0.38, 0.30, 0.19) for surfaces never drawn by the camera: 46.7 %, level
+  0.86, mean pixel change 10 %. The two room snapshots share one camera direction, so "after looking around once" is
+  untested.
+- **VERIFIED (`gi_probe_stability.py walk`, room 103702, bricks, 4096 rays):** the probe grid moved by half a cell: mean
+  pixel change 14.5 % (83 % of pixels > 3 %); the same grid with another ray seed: 6.3 % (68 %). Where the probes sit
+  matters by about 13 % per pixel, so they must stay at fixed world positions (ADR-0064 amendment 1, rule 2).
+
+## Probe GI outdoors (ADR-0064 P2, 2026-10-24, offline, the three 2026-10-23 outdoor snapshots)
+
+- **VERIFIED (`tools/gi_probe_outdoor.py`; today rebuilt as `tools/gi_split.py` does, screen GI 1.5):** today with the voxel
+  GI x 0.2 (the 2026-10-23 fit) = level 1.08, 64.6 % of the valid pixels within 25 % of the truth (median of the three,
+  as recorded then: 1.06x, 64 %); x 0.3 (the human's install now) = 1.18, 57.7 %.
+- **VERIFIED (1 m probes, 4096 rays, 4 passes; the probes reach 82 / 48 / 73 % of the valid pixels, the 25 m box):** brick
+  probes (voxel world + shadow-map sun) where they reach, today (x 0.2) elsewhere: 83.8 / 81.1 / 79.4 % placed (today 42.5 /
+  64.6 / 67.8 %), level 0.95 / 0.96 / 1.06. Where they reach: open ground 95.7 / 96.7 / 92.4 % (today 67.3 / 66.5 / 78.3 %),
+  covered 76.6 / 53.7 / 67.9 % (today 28.0 / 27.4 / 59.1 %). Exact rays: 86.4 / 80.5 / 82.7 % overall.
+- **VERIFIED:** the probes keep the sky's colour (b/g where they reach 1.04 / 1.59 / 1.31, truth 1.04 / 1.63 / 1.32; today
+  0.97 / 1.30 / 1.15).
+- **VERIFIED:** probes x the AO stand-in (bitmask AO, as today's fill uses it) = level 0.62-0.71, 12-32 % placed: the same
+  double counting as indoors (P0); the probes already hold the occlusion down to their 1 m scale.
+- **VERIFIED (look, `probe_gi_outdoor.jpg`):** the probes lack the small contact darkening the truth has under crates and table
+  legs (below their 1 m scale: P3's short-range AO).
+- **Caveat (LIKELY):** the truth and the probes trace the same rebuilt scene (the snapshot's triangles and sky), while
+  today's fill is the game's own baked ambient: shared gaps in the rebuilt scene favour the probes.
+- **VERIFIED (`tools/gi_probe_stability.py --all`, bricks, the three scenes):** standing still with a 1.66 s blend, 0 % of
+  the pixels change > 1 % per frame even at 128 rays (single-run noise median 1.0-2.4 %, rooms 22-27 %). Jitter: 0.65 / 0.73
+  / 0.59 % of the pixels > 3 %; with the neighbour on the same surface only (normals within ~25 deg, gap under max(5 cm, 1 %
+  of the depth); at an edge the moved point can lie in the air between two surfaces) 0.56 / 0.46 / 0.42 % (rooms 0.38 /
+  0.39 %): only the tent scene stays over 0.5 %.
+
+## Contact AO on top of the probe GI (ADR-0064 P3, 2026-10-24, offline, two rooms + three outdoor scenes)
+
+- **VERIFIED (`tools/gi_probe_ao.py`, brick probes 4096 rays; medians, rooms 103702 / 103725, outdoors 131609 / 131632 /
+  131724):** probes alone: rooms 56.8 % placed, corners 55 %, level 0.90; outdoors 80.1 %, corners 74 %, level 0.97.
+- **VERIFIED (the ceiling, `tests/ref/ref_trace.cpp` REF_AO: the path tracer's unblocked fraction within r, 128 rays per
+  pixel):** the best contact AO is short and weak: x AO(0.1 m)^0.5 = rooms 58.4 % / corners 60 % (the gate, +5, just met),
+  outdoors 80.7 % / 75 %; x AO(0.25 m)^0.5 = 58.2 / 59 % and 81.2 / 76 %. Full strength or longer reach lowers placed
+  (AO 0.5 m: rooms 50.5 %, AO 1 m: 38.8 %). With the level set to the truth's, AO(0.25-0.5 m) lifts the rooms from 63.9 to
+  70-71 % and corners from 54 to 64-65 %: the shape gains are real, but the probes are already ~10 % dark indoors.
+- **VERIFIED:** relief-mapped ground needs REF_UNBURY's rule in the AO too: its pixels lie just under the rebuilt ground, and
+  without it the AO read black blotches over the outdoor ground (outdoor placed 71 % instead of 80 %).
+- **VERIFIED (our bitmask AO pass, `ssilvb_cs.hlsl` through `tests/emu/gi_emu.cpp`, hard radius 0.25 / 0.5 / 1 m):** it does
+  not follow contact occlusion (correlation with the exact AO 0.56-0.75 in the rooms, 0.01-0.48 outdoors; mean 0.69-0.83 vs
+  the exact 0.90-0.95 at 0.25 m) and lowers every score: x AO = rooms 27-31 %, outdoors 35-40 %; ^0.5 = 45-47 % / 61-65 %;
+  ^0.1-0.2 = 54-55 % / 76-79 %.
+- **VERIFIED:** the strict lookup (no probe behind the surface) with bricks does not lift the indoor level (0.903 vs 0.902)
+  and costs corners (rooms 54.7 %, corners 50 %).
+
+## Probe GI P4-0: the trace on the GPU and the sun memory (ADR-0064 P4-0, 2026-10-24, offline, RTX 4060 Laptop)
+
+- **VERIFIED (`tests/emu/probe_emu.cpp` + `tests/emu/probe_emu_cs.hlsl`, the world `tests/ref/ref_trace.cpp` exports with
+  REF_PROBE_EXPORT):** the probe trace ported to HLSL (bit + brick DDA, sun memory, voxel sun beyond, lamps, bounce from the
+  last pass) gives the CPU prototype's field: room `20261024_103702` mean pixel difference 0.1 %, 0 % of pixels > 3 % (two CPU
+  seeds: 5.7 %, 63.5 % > 3 %), placed 59.5 vs 59.4 %; scene `20261023_131724` 0.1 % / 0.1 % > 3 %, placed 77.4 vs 77.4 %, 1 of
+  3762 probes off where the CPU has it on (the alpha coin's 32-bit hash).
+- **VERIFIED (timestamps, 256 probes x 4096 rays = 1.05 M rays a dispatch):** the full trace runs 110-152 k rays per ms
+  (about 8 ms per million rays, 9-11 ms for the slowest dispatch) indoors and outdoors alike; the march alone (no light at the
+  hit) 174-244 k rays per ms (about 4-5 ms per million); without the lamps no change (3 dim lamps, out of reach early). The
+  integration as written (each texel loops over every ray) takes 35 ms per 7.25 M rays.
+- **VERIFIED (CPU prototype, 4096 rays):** the sun memory (each voxel side's sun visibility from 4 of its surface points,
+  8 bits, levels 0-1; the sun traced through the voxels beyond) with each point lifted 15 cm along its normal: rooms 59.4 /
+  51.9 %, outdoors 81.1 % (median), vs the exact sun per hit 58.3 / 51.8 / 81.1 %. Lifted 2-10 cm, rough ground shades itself
+  (room 1 at 1024 rays: level 0.77, 36 %; room 2 at 10 cm: 45.3 % at 4096); 30 cm lifts the level past the exact one. Per-point
+  or per-side normals: no difference.
+- **VERIFIED:** bricks on levels 0-1 only (the plan) vs on every level: rooms 58.3 / 51.8 vs 58.9 / 54.7 %, outdoors 81.1 vs
+  81.1 %.
+
+## Probe GI P4-0b: making the GPU trace cheaper (ADR-0064 P4-0b, 2026-10-25, offline, RTX 4060 Laptop, in progress)
+
+All times from `tests/emu/probe_emu.cpp` (PROBE_EMU_OPT / PROBE_EMU_COST switches), one pass of room `20261024_103702`
+(1771 probes x 4096 rays = 7.25 M rays) / scene `20261023_131724` (3762 x 4096 = 15.4 M); every step's field checked against
+the CPU prototype's (REF_PROBE_IMPORT): mean pixel difference 0.1 % and the same score wherever the result is meant to be equal.
+- **VERIFIED:** the integration through group-shared memory: 35 -> 7 ms (about 1 ms per million rays), bit-identical field.
+- **VERIFIED:** empty-space skipping (one bit per 4 x 4 x 4 cells per level): room trace 59 -> 48 ms, the same field (mean
+  relative texel difference 2e-4).
+- **VERIFIED:** the sun memory on every level (no sun ray at coarse hits): CPU scores room 59.9 % (memory on levels 0-1: 59.4),
+  scene 131724 79.5 % (79.5); GPU equal to the CPU; outdoor trace 118-125 -> 92-108 ms, room unchanged (its hits are on levels
+  0-1).
+- **VERIFIED:** short rays (cut after R from the second pass on, continued with the field's own light there; a stand-in for the
+  next cascade, which would be 2 m apart in game, so optimistic): R = 2 m room 38.5 % / outdoors 69.0 % (from 59.9 / 77.4);
+  R = 4 m 63.8 % (level-matched 63.8 vs 66.0) / 74.8 %, outdoor trace 60-74 ms; R = 8 m 69.8 % / 76.1 %, no speed gain.
+- **VERIFIED:** split into a march pass and a shading pass: room 25 + 23.5 ms, outdoors 65-69 + 36-38 ms (the same total).
+  Room shading with parts switched off: nothing but read and write 0.7 ms; + the 8-probe bounce 3.5 ms; the lighting function
+  (which holds the lamp and fallback-sun marches) 18-23 ms even with the lamps switched off at run time (0.7-2 ms less) and the
+  sun memory on every level (no sun march runs). LIKELY: the march code inside the shading pass makes it run slowly whether
+  or not it is used (the compiled sizes are alike, 37-41 temporaries, so not proven). A bit per see-through cell and packed
+  rotations: no change.
+- **VERIFIED, where it stands:** about 6.5 ms per million rays indoors (48 ms per 7.25 M), 6-7 ms outdoors; the march alone
+  3.3-3.5 ms per million indoors, 3.7-4.6 outdoors.
+- **VERIFIED (2026-10-25, continued):** the lamp memory (each voxel side keeps the light of every lamp reaching its 4 surface
+  points, shadows marched through the voxels, REF_PROBE_LAMPMEM): CPU scores unchanged (rooms 59.9 / 53.1 %, scene 131724
+  79.5 %; the snapshots' lamps are dim: ~4600 sides lit indoors, none at the watchtower by day). With it and the sun memory
+  on every level the shading pass has no march: 23.5 -> 3.8 ms (room), 37 -> 7 ms (outdoors), the GPU field still the CPU's
+  (mean pixel difference 0.1 %, placed 60.0 vs 59.9 %, 77.4 vs 77.4 %).
+- **VERIFIED:** the march itself: the occupancy as 64-bit block masks held in registers (one load per 4 x 4 x 4 block): no gain;
+  a box of each brick's set sub-cells (rays that miss it skip the brick, the others start there): room 25.5 -> 24 ms, outdoors
+  60 -> 57 ms, the same field. Without bricks the march would take 16.8 / 46 ms: the 6 cm bricks are about a third of it. c^30
+  by squaring in the integration: no change (7 ms per 7.25 M rays, about 1 ms per million: the loop, not the maths).
+- **VERIFIED, where it stands (RTX 4060 Laptop):** the trace 3.8 ms per million rays indoors (27.8 ms per 7.25 M), 4.1-4.8
+  outdoors (63.8-73.2 ms per 15.4 M); the march alone 3.3 / 3.7-4.2; the integration about 1 ms per million. P4-0 started at
+  ~8 and ~4.8.
+
 ## Grass copies: where they come from (procedural vegetation recon, 2026-10-25, africa_water + africa_water_shooting)
 
 Details: `analysis/grass_placement_recon.md`. Tools: `tools/rdc_grass_origin.py`, `tools/grass_layout_stats.py`.
@@ -981,6 +1338,14 @@ Details: `analysis/grass_placement_recon.md`. Tools: `tools/rdc_grass_origin.py`
   - Rules off: Fox-exact. Plants 0.16 ms for 140 clumps.
   - The look is pending the human's verdict.
 
+## Probe GI in game: the sky map is not radiance (ADR-0064 amendment 12, 2026-10-25)
+
+- **VERIFIED (computation, `tools/probe_sky_check.py`, order-2 SH sky):** a probe that reads Fox's sky irradiance map as the
+  sky's radiance gives, under open sky, 0.79x (up), 0.98x (sideways), 0.83x (tilted 37 deg), 2.40x (down) of the map at the
+  normal, i.e. of Fox's own open-sky ambient. With the map turned back into radiance (4 x even part + 1.5 x odd part - 3 x the
+  6-axis mean, clamped at 0): 1.00 / 1.02 / 1.00 / 1.34; the exact SH radiance: 1.00 / 1.00 / 1.00 / 0.99.
+
+
 ## Fox's grass and terrain command lists (ADR-0065 G1 recon, 2026-10-25, `tools/rdc_cmdlist_map.py`, africa_water)
 
 - **VERIFIED:** Fox's grass draws are recorded in their own command lists:
@@ -989,6 +1354,19 @@ Details: `analysis/grass_placement_recon.md`. Tools: `tools/rdc_grass_origin.py`
 - **VERIFIED:** the terrain colour draws are a separate list (EID 7139, 208 draws), executed after the grass lists on the immediate context.
 - **Consequence:** the plugin cannot draw "after the last grass draw" from inside the terrain list (Fox may record lists on parallel threads). G1 runs its plant pass on the immediate context before the first list without grass after lists with grass.
 - In this capture `m_eyepos` equals the eye from the view matrix (-R^T t) within 0.1 mm. The river code had seen them differ in game; the grass log prints both.
+
+## The voxel world at Mother Base (ADR-0064 amendment 13, 2026-10-25, snapshots 20261025_124851 / _124907)
+
+- **VERIFIED (snapshot `pg_occ.bin`):** the persistent voxel layer at Mother Base holds 0 cells on levels 0-1 and 27-128 on
+  levels 2-5; in Africa (20261025_011432 / _011443) 23-29 thousand per level. `vx_classify_vs` puts every vertex shader with
+  BLENDINDICES / BLENDWEIGHT inputs in the per-frame (character) layer, and Fox's main mesh shaders at Mother Base
+  (`fox3ddf_blin`, `_nc`, `_subnorm`, `_decal`, `rdc_family_mb_water-frame10247.txt`) all have those inputs.
+- **VERIFIED (path tracer, container alley, 128 spp, sky gate 0.94 / 0.99):** Fox's ambient 1.89x the truth (4.2x on the
+  alley floor); Fox's ambient x our AOs (as shown, the previous GI) 1.38x (1.58x); the offline probe prototype 1.01x (exact) /
+  1.02x (bricks), 84-85 % within 25 %. Sky 78 %, bounce 22 % of the true ambient there.
+- **VERIFIED (snapshot):** in that alley the combine's AO multiplies the ambient by 0.36 (Fox's AO 0.82 x the bitmask AO
+  0.42); the GI target adds 0.010 against an ambient of 0.667.
+
 
 ## Grass G1 in game (ADR-0065, 2026-10-25, human tests 14:2x and 15:14, Africa riverbank)
 
@@ -1002,3 +1380,80 @@ Details: `analysis/grass_placement_recon.md`. Tools: `tools/rdc_grass_origin.py`
   - PLANTS: a reed bed with brown cattail spikes on the far bank, tall leaves and stems at the near water's edge.
   - PLACED: subtly drier and sparser than OFF.
   - Seen by the agent: near the camera our blades are lime-bright against Fox's olive grass, and a few very long dark leaves cross the frame close to the lens. The plants have no shadows yet.
+
+## Screen-space GI v2, S0 offline (ADR-0066 amendment 1, 2026-10-25, 12 traced snapshots)
+
+- **VERIFIED (`tools/ssgi_v2_s0.py`, path tracer):** with "off screen = the game's ambient", the screen's open share is about
+  twice the true sky visibility in covered places (Mother Base alley 0.80 vs 0.37; alley centre 0.44 vs 0.21), so the plain
+  rule (Fox x T + bounce) stays 1.7-2.7x too bright in the alley and the two rooms (8-17 % placed) while it wins outdoors
+  (44-67 % vs today's 2-35 %). An adaptive AO, Fox x T^(1 + 3 (1 - T)) + bounce, gives a median of 38.4 % placed at level
+  1.13x over the main six (today 24.7 %, 1.59x; vanilla 23.5 %, 1.65x).
+- **VERIFIED:** the bitmask march has 2-3x less per-frame noise than cosine rays at the same budget (4 directions, no history:
+  13-56 % vs 50-78 % of the pixels change > 3 %) and is at least as accurate; a 15 m reach did not beat 5 m.
+- **VERIFIED:** blanking the left third changes > 3 % of the remaining pixels' light on 35 % (rooms), 29 % (alley), 2-22 %
+  (outdoors).
+
+## The game's exposure meter input in the dark (ADR-0063 amendment 2, 2026-10-25, H0 snapshots)
+
+- **VERIFIED (`tools/eye_h1_check.py`):** the combine target's alpha (sqrt(L / 32), 8-bit, what Fox's own auto exposure
+  reads) has almost no precision in a dark room before Fox's exposure has caught up: in `20261024_103725` (Fox's exposure
+  still rising) the room's points sat at 1-2 of 255 levels, and a meter that put alpha 0 at its darkest bin read 0.78 stop
+  low. Counting alpha 0 as 0.2 of a step put the meter within 0.004 stop of the exact one there. On the outdoor frames and the
+  settled room, the 8-bit path is within 0.016 stop of the exact meter.
+
+## Voxel GI v2, V0 offline and the game's voxel world (ADR-0068 amendments 1-2, 2026-10-26)
+
+- **VERIFIED (`tools/vgi_v0.py`, 12 traced snapshots):** per-pixel rays through a game-like voxel world (6 cm bricks on levels
+  0-1, the sun from the triangles as the shadow map's stand-in, the sky's radiance, light stored per cell side) put a median of
+  84.6 % of the main six within 25 % of the path tracer (today's GI 24.7 %); a surface cache (each side's own light read at the
+  pixel) 74.4 %. Cone gathers (6 x 60 deg) fail both ways: rooms 7-9x too bright, the Mother Base alley 4x too dark.
+- **VERIFIED:** light stored per 0.5 m cell (one colour, the game's radiance grid) makes the rooms 3-4x too bright: a wall's
+  sunlit outside and shaded inside share a value. Per side of 0.5 m blocks still loses half the rooms' accuracy (cache 57 ->
+  25-27 %); per side at 25 cm keeps it.
+- **VERIFIED (`tools/vgi_v0_noise.py`):** per-pixel voxel rays at 4-16 rays a pixel change > 3 % between frames on 85-98 % of
+  the pixels (60-95 % after a 5 x 5 box): not usable without a screen-space history.
+- **VERIFIED (snapshot `20261025_151836`, its `pg_occ.bin`):** the game's persistent voxel world held the surfaces of only 44 %
+  of the visible pixels (own cell or a neighbour occupied): 33 % within 8 m, 42 % at 8-25 m, 81 % beyond 25 m; the house in
+  front of the camera was absent while the ground was there. The window origin matched the snapshot's PGVOX record (the slot
+  mapping is right).
+
+## Terrain blending B0: height above the ground in the finished G-buffer (ADR-0072, 2026-10-28, `phase2a_field_exhigh`, `4wd_night`)
+
+`tools/rdc_terrain_blend_b0.py` (export, `captures/emu/<capture>_tblend/`) + `tools/terrain_blend_b0.py` (numpy).
+- **VERIFIED (both captures):** the order is terrain depth pre-pass (field EID 127-1047, night 127-1121), then models (first
+  1101 / 1176), terrain colour (5864 / 6150), camera velocity (8545 / 9406); no terrain depth draw after the first model.
+  So the depth after the last pre-pass draw is the terrain alone, and `final depth == terrain-only depth` marks the
+  terrain pixels exactly; nearer = a model in front.
+- **VERIFIED:** the camera-velocity draw's `cPSScene` (PS b2, 480 B) holds camera -> world in rows 16..18 (last column = the
+  eye, row 20), projection rows 4..7 (x scale negative, -1.75 / 3.111 at 1920x1080), view z = [21].z / (depth - [21].w)
+  (0.069 / depth). Rows 8..10 are NOT the view here (river v3's forward-pass layout differs).
+- **VERIFIED:** terrain pixels against the heightmap (`terrain_height.py`, Afghanistan constants 8192 m, 566.57 m from
+  188.44): 99.9 % (field) / 100 % (night) within 10 cm, median 0.000 m. Height above the ground is exact to a few cm.
+- **VERIFIED:** G-buffer RT2 first byte (memory order B) is the material class: 19 rocks, cliffs and flat stones (the
+  terrain's rock layer has the same 19), 43 grass and bushes, 25 tree trunks, 140 / 116 / 129 / 110 / 107 Snake (clothes,
+  gloves, hair, skin), 118 / 100 the jeep; terrain pixels 19 / 20 / 42.
+- **VERIFIED:** stencil bit 0 after the object-velocity pass = moving: all of Snake, the jeep, grass in the wind (field:
+  77,786 grass px), ~1 % of the rock pixels round Snake; terrain pixels 0 (983 field px next to Snake); the terrain-only
+  depth's stencil is all 0.
+- **VERIFIED:** still model pixels within -0.25..0.5 m of the ground, grass (43) left out: field 32,473 px (3.2 % of the
+  screen, 100 % rocks), night 34,695 px (1.9 %, 96 % rocks, 4 % trunks). The band follows the cliff and boulder bases and
+  the cliff tops where the plateau's ground meets them; nothing on Snake or the jeep. Flat stones lying on the ground are
+  inside the band entirely (a full blend would turn them into ground). Walls / buildings: not in these captures (untested).
+
+## Terrain blending B1: the blend offline (ADR-0072 amendment 2, 2026-10-28, `tests\emu\run_terrain_blend_emu.bat`)
+
+`src/shaders/custom/terrain_blend_ps.hlsl` (+ `src/shaders/custom/terrain_material.hlsli`) drawn full screen over the B0
+G-buffers with Fox's terrain colour draw's own bindings (`captures/emu/<capture>_tblend_tex`).
+- **VERIFIED (GROUND, both captures):** the ground's material evaluated at a pixel's world xz (mips from the pixel's size
+  on the ground, not screen derivatives) reproduces what Fox's terrain shader wrote on its own pixels nearer than 100 m:
+  albedo error median 0.0-0.3 / 255 (p90 1.7-2.7), class 100 % equal, normal angle median 4.2-4.5 deg (p90 8.2-9.4)
+  with the heightmap slope over +-2 m (+-1 m: 5.3 deg). The far terrain shader's world-texture fade starts at 230 m
+  (VS localParam[3] = 230, 1/26): irrelevant inside the 140 m blend range.
+- **VERIFIED (KEEP):** with discard on sky, terrain (depth <= terrain-only depth), moving (stencil bit 0) and grass (class
+  43), 0 of 1.48-1.70 million such pixels differ from Fox's on all three targets.
+- **VERIFIED (images, stand-in lighting):** a 0.5 m band with full weight dissolved the flat stones lying in the grass
+  (25,601 changed px in the field frame, mostly stones). Requiring the screen points 0.6 m and 1.2 m straight above the
+  pixel to show the same still, non-grass model within 1 m of depth ("stands up") keeps the stones bit for bit and the
+  skirts on the cliff and hill bases (field 6,600 px changed, night 31,158 with the band x1.6 on up-facing surfaces and
+  0.15 m edge noise). The night rock hill's hard grey-on-sand line becomes a sand skirt with a ragged top; a ~1 m boulder
+  gets half the weight (one probe of two).

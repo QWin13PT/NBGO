@@ -118,6 +118,17 @@ A spatial anti-aliasing filter (smooths jagged edges using only this frame). ADR
 
 NVIDIA-only anti-aliasing. **DLSS** draws the world smaller, then a neural network rebuilds a sharp full-size image. **DLAA** runs that same network at full size, so it smooths edges without a speed boost. Both need depth, per-pixel motion, and usually a sub-pixel camera wobble (jitter). RTX GPU. Not the same as frame generation.
 
+## Render resolution (upscaling)
+
+The size the game actually draws the world at, before the final picture is made. Upscaling (DLSS Super Resolution,
+FSR, XeSS) draws at e.g. 67 % of the screen size and rebuilds the full size, so every pass before it gets cheaper.
+
+## Frame generation
+
+Makes an extra in-between picture from two real frames (using depth and motion), shown between them: the frame rate
+on screen doubles, but the game still reacts at the real rate, and adds a little delay (latency). In-game: DLSS Frame
+Generation (officially DirectX 12 only). Driver-level, no game code: NVIDIA Smooth Motion (NVIDIA app, RTX 40/50), AMD AFMF.
+
 ## Velocity map
 
 A texture of per-pixel motion (how far this pixel moved since last frame). TAA uses it to line up last frame with this one. Can be a dedicated RG16 buffer, or rebuilt from depth and the camera.
@@ -260,7 +271,15 @@ Shading that follows real light rules: a surface never sends out more light than
 
 ## GGX
 
-The highlight shape most engines use today. Same bright centre as Blinn-Phong, but a longer soft tail around it, which reads as a glow on wet, oily or polished surfaces.
+The highlight shape most engines use today. Same bright centre as Blinn-Phong, but a longer soft tail around it, which reads as a glow on wet, oily or polished surfaces. Also called Trowbridge-Reitz (the same formula, found twice).
+
+## Lambert diffuse
+
+The simplest matte rule: a surface is as bright as the cosine of the angle between its normal and the light, the same from every viewing angle. Newer diffuse models (Burley / Disney, Callisto) add small effects on top: rough surfaces glow a bit toward the light at grazing angles (retro-reflection), smooth ones darken there.
+
+## Dual-lobe specular
+
+Two highlights of different sharpness mixed into one, with the same total energy: a tight one (the oily sheen on skin) and a wide one (the skin's general glow). One lobe cannot show both.
 
 ## Environment BRDF (split sum)
 
@@ -405,6 +424,10 @@ A tiny physics simulation on a grid: each cell's height is pulled toward its nei
 ## Heightmap (terrain)
 
 A picture where brightness is the ground height. Fox's terrain is one: a flat grid of vertices whose height is read from a 16-bit texture, so the ground is the same function of position everywhere. We read that same texture to know exactly where the riverbed, banks and shore are, instead of guessing from what the camera sees.
+
+## Terrain blending
+
+Making an object look set into the ground instead of placed on it: near the line where a rock or wall meets the terrain, its own colour, bumps and shine fade into the ground's, as if sand had drifted against it. Done after the scene's surfaces are drawn and before they are lit, using the height of each pixel above the terrain heightmap (ADR-0072).
 
 ## Tile table / atlas
 
@@ -753,6 +776,29 @@ the strip of the screen that the ray-traced light has not reached yet after a fa
 weather; cumulus that builds through the afternoon; clouds that arrive before rain and leave after it; rain and fog decks
 without holes.
 
+## Aerial perspective
+
+Far things look paler and bluer (or greyer in bad weather) because the air between you and them scatters light toward you
+and dims what is behind. A sky model that knows the air can paint this on every distance, so mountains fade into the sky
+the way they do in real photos. It is a big part of why Death Stranding's landscapes read as huge.
+
+## Level of detail (LOD)
+
+Simpler copies of a model swapped in as it gets farther away, to save GPU time. "Higher LOD distance" means the detailed
+copy is kept on screen for longer. It is chosen by the engine from the game's own model files, not by a lighting shader.
+
+## Bokeh
+
+The shape out-of-focus lights take in a photo: discs, or ovals with an anamorphic lens. Fox's cutscenes draw real bokeh
+sprites; its gameplay depth of field is a plain blur without them.
+
+## Per-object motion blur
+
+Blur along the direction each thing moves on screen. Camera-only motion blur blurs the world when the camera turns but not
+a running horse or a swinging arm; per-object blur needs a speed for every pixel, including moving models. Fox keeps such
+a per-pixel speed image (FINDINGS "Velocity / FXAA passes", t3); whether its own blur uses it for moving models is not
+checked yet.
+
 ## Height from normals (normal integration, Frankot-Chellappa)
 
 Rebuilding a bump map from a normal map. Each normal says how steep the surface is at that texel; adding the slopes up gives the height. An FFT does it for a whole repeating texture at once. Normals that no real surface could have (painted or noisy ones) leave a "residual": how much of the slopes no height explains, 0 = a perfect height, about 0.7 = noise.
@@ -777,6 +823,165 @@ A way to draw the sun's shadow map using only the surfaces facing away from the 
 
 Invisible flat cuts a shader uses to trim a drawing: whatever lies on the wrong side of a plane is thrown away. Fox cuts each road decal into a segment with four of them (two ends, two sides), written for the camera's view; drawing the decal from above needs the planes moved into the new view first.
 
+## Debug symbols / .map file
+
+Symbols are the human names of a program's functions and global variables (for example `fox::gr::...::Render`). Shipped games strip them, so Ghidra only shows `FUN_1402a3b40`. A `.map` file is a text list the compiler writes: every name with its address in that one exe. It gives names and addresses, not struct layouts (that would be a `.pdb`).
+
+## Version Tracking (Ghidra)
+
+A Ghidra tool that compares two builds of the same program and pairs up functions that match (same bytes, same strings, same call pattern). Once paired, names from the build that has them can be copied onto the build that does not.
+
+## Lumen (Unreal Engine 5)
+
+UE5's global illumination and reflection system. It keeps a simplified copy of the whole level (distance fields plus a "surface cache" of lit cards), so its rays can hit things that are off screen, and it averages results over many frames. The default "software" Lumen traces that simplified copy; "hardware" Lumen traces the real triangles with the GPU's ray-tracing units.
+
+## Nanite (Unreal Engine 5)
+
+UE5's geometry system that draws film-level triangle counts by streaming only the detail a pixel can see. More real geometry means more small shapes that cast and receive shadows and bounce light, instead of detail painted into a normal map.
+
+## Virtual shadow maps (Unreal Engine 5)
+
+UE5's sun shadow method: one huge (16k x 16k) shadow map split into tiles, only the tiles the camera needs are rendered. Shadows stay sharp from the player's feet to the distance, unlike a few cascades whose resolution drops with distance.
+
+## Shadow map
+
+A picture of the scene taken from the sun, storing only how far each point is from the sun. When lighting a pixel, the game checks whether something nearer the sun covers it: if so, it is in shadow. Its resolution decides how sharp and how detailed shadows are; Fox uses a few of them ("cascades"), each covering a bigger area with less detail, and stops at a fixed range.
+
+## Porosity (wet surfaces)
+
+How much water a material soaks up. Porous surfaces (soil, wood, cloth, rough stone) get darker when wet because water fills the pores; smooth ones (metal, glazed tile) mostly just get shinier. Puddles form where water collects in dips and act like small mirrors.
+
+## Terrain sun visibility (ADR-0056 T1, "shadow top")
+
+The mod's own map of where hills block the sun. For every spot on a grid round the camera it stores one height: anything
+below it is in a hill's shadow, anything above it sees the sun. Built from the game's terrain in the background and only
+rebuilt when the sun moves, so the shadows do not change when the camera turns, zooms or aims. Needed because the game's own
+shadow map holds no terrain at all.
+
+## Persistent ray world (ADR-0056 W1)
+
+The copy of the level the ray-traced light uses. Today it is rebuilt from what the camera drew this frame, so anything off
+screen (a tree behind you) casts no shadow and gives no bounce. The persistent version keeps each object after it leaves the
+screen, one copy per object, until its place is seen empty.
+## Light volume (irradiance probes, DDGI-style; RTGI v3)
+
+A 3D grid of measuring points ("probes") fixed in the world round the camera, in nested boxes: close together near you, far
+apart in the distance. Each probe sends rays in all directions every so often and remembers how much light arrives from each
+direction, plus how far the nearest surface is in each direction. A pixel then asks the 8 probes around it, skipping any
+probe that is behind a wall. Because the probes do not move with the camera, the light does not shimmer or swim when you move.
+(DDGI = "dynamic diffuse global illumination", the published method this follows.)
+
+## Occupancy brick (voxel world, ADR-0064 amendment 3)
+
+Each 25 cm cube of the voxel world split into 4 x 4 x 4 small cubes of about 6 cm, one yes/no bit each (64 bits per cube):
+"is there a surface here?". A ray that enters the big cube steps through the small ones, so window bars, a fence or a gap
+narrower than 25 cm no longer block the whole cube, and the ray stops where the surface is, not at the edge of the cube.
+
+## Sun memory (probe hits, ADR-0064 amendment 3)
+
+The plan for lighting the surfaces the probes' rays hit: each one remembers whether the sun reached it, read from the game's
+own sun shadow map while that map covers it, and keeps that answer when the camera turns away (until the sun moves). The
+shadow map sees narrow openings the voxels cannot, and the memory keeps the answer from changing with the view.
+
+## Hysteresis (probe blending)
+
+How much of its old value a probe keeps at each update, for example 0.97 = keep 97 %, take 3 % of the new rays. High values
+are steady but slow to follow a change of light; "change detection" lowers it for one update when the light clearly changed
+(a lamp switched on).
+
+## Clipmap / scrolling boxes
+
+Nested boxes of data centred on the camera, each twice or three times the size of the one inside it. When the camera moves,
+a box shifts by whole cells: only the new slice at the leading edge is filled, the rest stays where it was in the world.
+
+## Surface memory (RTGI v3)
+
+The mod's record, per small world cell (0.5 m), of a surface's colour (albedo) and the direct light on it, learnt from the
+pixels the camera has shown. A ray that hits that spot later, even off screen, reads it to know how much light the surface
+sends on. Successor of the "light memory".
+
+## Near field / far field
+
+Splitting indirect light by distance: the "near field" is what lies within a short radius of a point (the darkening in a
+corner, under a crate, the colour of the wall right beside it), the "far field" everything beyond. The light volume covers the
+far field; GTAO or short rays cover the near field.
+
+## Light leaking
+
+Light appearing where it cannot reach: sunlight on the inside of a closed hut, a bright line where a wall meets the floor.
+It happens when a method blends light from points on the other side of a wall.
+
+## ReSTIR
+
+A family of methods that trace very few rays per pixel and then reuse the best rays found by neighbouring pixels and by the
+same pixel last frame. Very detailed results, but they depend on keeping a per-pixel history on the screen.
+
+## Screen probes (RTGI v2)
+
+Measuring points placed on a grid fixed to the screen: one every 8 x 8 half-resolution pixels, on the surface that pixel
+shows. Each sends 256 rays every frame and the pixels around it share its answer. Detailed, because they measure at the
+surface itself, but they move over the world whenever the camera moves, and with no memory their answer changes with them.
+
+## Screen history (temporal accumulation for GI)
+
+Keeping each pixel's light from earlier frames and blending a little of each new frame in. "World-position history" finds
+where the pixel's world point was last frame and keeps the old light only if it is the same surface. It removes most of the
+grain and shimmer, at the price of a short delay when the light changes and possible faint trails behind moving things.
+
+## Surface probes (surfels)
+
+Small measuring points that lie on the surfaces themselves and stay fixed in the world (here: stored in the surface memory's
+0.5 m cells). Like the light volume they are blended over time, but they sit on the wall or floor instead of in the air.
+
+## Contact pass (screen-space, RTGI v3 round 3)
+
+A cheap measurement made from the current frame's depth buffer: for each pixel, how much of the space right around it (a few
+centimetres to a few decimetres) is blocked by nearby surfaces, and how much light those surfaces send back. It adds the small
+shading of creases and the shadow under things standing on the ground, which the surface probes are too far apart to see. In
+round 3 its search directions are fixed in the world, not turned with the camera, so walking does not change its answer.
+
+## Horizon (in ambient occlusion)
+
+In one direction along a surface, the highest point that blocks the view of the sky, seen from the pixel. The higher the
+horizon, the less sky and bounce light reach the pixel from that side.
+
+## Buried pixels (the truth's blind spot)
+
+Pixels whose visible surface lies just behind a surface the rays see but the screen does not: ground the mod's relief
+(tessellation) draws a few cm lower than the triangles the rays see, or the shadow pass's own copy of an object that differs
+from the drawn one (a drawer drawn open, closed in its shadow copy; a character a little off). A ray that starts at such a pixel
+hits that surface from behind at once, so the old path-traced truth read it dark. Since round 4 the truth's rays, like the
+surface probes' rays, carry on past such a surface (`tools/ref_unbury.py`).
+
+## Moving-object pixels (RTGI v3 in game)
+
+The pixels that the game's own object velocity map marks as belonging to something that moves by itself: Snake, soldiers, D-Dog,
+and also trees swaying in the wind (the same map DLAA reads). Probes fixed in the world cannot follow them, so in RTGI v3 these
+pixels make no probe and take the coarser light volume instead (with the contact pass for their creases).
+
+## Packed ray output (RTGI v2 layout)
+
+The ray pass's result per half-res pixel as four 32-bit numbers: the bent normal (the average open direction), the sky
+visibility, the bounce light, and the sun visibility. The game's resolve turns it into ambient light (bounce + visibility x
+the sky light in the bent direction). RTGI v3 writes the same layout, so nothing after the ray pass has to change.
+
+## Denoiser (a-trous, SVGF)
+
+A filter that removes the grain from ray-traced results. "A-trous" averages a pixel with neighbours on the same surface, at
+growing distances; SVGF also averages over past frames and adjusts the strength by how noisy each pixel is.
+
+## Key light
+
+The one strong light a scene is lit by: the sun by day, the moon at night. Our clouds have one key light at a time; the sky's
+own glow is the soft "fill" on top.
+
+## Earth's shadow / dip angle
+
+After sunset on the ground, things higher up still see the sun for a while, because the horizon is lower from up there. The
+dip angle is how far below the horizon the sun can go before a point at height h is in the earth's shadow: about
+sqrt(2h / R) (R = the earth's radius): 1.3 deg at 1.6 km, 1.6 deg at 2.6 km, 3 deg at 9 km. That is why cloud bases glow
+pink after the land is already dark.
+
 ## Instancing / instance buffer
 
 Drawing one mesh many times in one draw call. Each copy gets its own position, rotation and scale from a separate buffer
@@ -792,3 +997,45 @@ a buffer, never read it back.
 
 A number for how points are spread: the mean distance to the nearest neighbour divided by what random points would give.
 About 1 = random, above 1.3 = evenly spaced, below 1 = in clumps.
+
+## Probe cascade (probe GI, ADR-0064 amendment 11)
+
+One grid of light probes. The game uses three, nested and centred on the camera: probes 1 m apart up close (a box 32 m wide),
+2 m apart around that (64 m), 4 m apart farther out (128 m). Each grid follows the camera in whole probe steps, so a probe never
+moves with the camera, it is only replaced when it falls off one side and a new one appears on the other. A pixel takes its
+light from the finest grid that reaches it; near a grid's edge it blends into the next coarser one, and past the last one the
+game's own ambient light is used.
+
+## Partial eye adaptation (Eye adaptation HUMAN, ADR-0063 H1)
+
+How much of a change in light the eye makes up. A camera's auto exposure makes up all of it: a room ends as bright as
+outdoors. A human eye makes up only part: with c = 0.7, a room 7 stops darker than daylight still looks about 2 stops darker
+once your eyes have adjusted. The eye also adjusts at different speeds: to bright light in about half a second (the glare
+when you step outside), to the dark slowly (most of it in a few seconds, the last stop over about a minute).
+
+## Surface cache (voxel GI v2, ADR-0068)
+
+A memory of how much light reaches every small piece of surface the camera has seen: each 25 cm voxel keeps, for each of its
+six sides, the light arriving there from the sky and bounced off everything around it (worked out by rays through our copy of
+the world, a few each frame, averaged over about a second and a half). A pixel then just reads the pieces around it. Because
+the memory lives on the surfaces, not on the screen, turning the camera does not change it and nothing smears.
+
+
+## Engine scene (ray world v4, ADR-0069)
+
+The list of everything the game has loaded into the level (buildings, rocks, props, trees, grass, characters, the
+terrain), read straight from the game's memory, whether the camera sees it or not. Rays need the whole world: a tree
+behind the camera still casts a shadow in front of you. Our first ray tracing copied only what was drawn this frame, so
+things vanished from the ray world whenever they left the screen.
+
+## Detour (in-memory hook)
+
+A way to run our code when the game calls one of its own functions. We overwrite the function's first few bytes, in memory
+only and never on disk, with a jump to our code. Our code then runs the original first bytes (kept in a small
+"trampoline") and jumps back. We check the bytes first, so on a different game version nothing is changed.
+
+## BLAS / TLAS
+
+How ray tracing hardware finds what a ray hits quickly. A BLAS (bottom-level structure) is one model's triangles sorted
+into nested boxes, built once and reused. A TLAS (top-level structure) is the list of where each model is placed this
+frame: a thousand copies of one rock are one BLAS and a thousand TLAS entries.

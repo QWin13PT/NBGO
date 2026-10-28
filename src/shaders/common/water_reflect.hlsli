@@ -79,11 +79,13 @@ cbuffer cRtWater : register(b10)
 Texture2D<uint4> g_rtLamp : register(t29);     // the ray pass's lamp output: zw = (r, g), (b, a) halves; a < 0 = a water ray
 Texture2D<float4> g_rtPosT : register(t30);    // its positions (world - E); extra row (y = the grid's height): the traced camera
 RWTexture2D<uint4> g_rtWaterOut : register(u6);
+static float2 s_wRtPixel = float2(-1.0, -1.0);   // this pixel, from WRtWaterWrite (the add-on's answers are found by it)
 
 // Leave this pixel's water surface (world wp) and the direction it mirrors along (R, from the eye's direction E = eye -> point)
 // for the ray pass. Only the half-res cell's own sample pixel writes.
 void WRtWaterWrite(float2 pixel, float3 wp, float3 R, float3 E)
 {
+    s_wRtPixel = pixel;
     if (g_rtw1.z < 0.5)
     {
         return;
@@ -120,8 +122,76 @@ float2 WRtUnpack2(uint v)
 // What the water rays of the traced pass saw round water point wp (world): the 3 x 3 cells round where the traced camera saw wp,
 // weighted by their distance from it, only cells that traced from water. hit = share that landed on a known surface (L = their mean
 // light, HDR), sky = share that reached the open sky; the rest had no answer. False when nothing could be read.
+// ADR-0071 amendment 1: the lighting add-on's rays (g_rtw0.w = 2): t29 its answer per cell of this grid (the layout above: zw
+// halves, -2 a hit with its light, -3 the open sky), t30 the water point each was traced from. Asked a frame ago: the cells round
+// this pixel's, weighted by how near the point they traced from is to this one (the camera's motion moves the cells).
+bool WNbWaterRead(float3 wp, out float3 L, out float hit, out float sky)
+{
+    L = 0.0;
+    hit = 0.0;
+    sky = 0.0;
+    if (s_wRtPixel.x < 0.0)
+    {
+        return false;
+    }
+    // one rolled loop (the sea inlines this per reflection: unrolled it added ~5 s to its compile); points within ~2 m count,
+    // half a metre apart weighs e^-1
+    int2 c0 = int2(floor((s_wRtPixel - 1.0) * 0.5 + 0.5));
+    float wAll = 0.0, wHit = 0.0, wSky = 0.0;
+    float3 Ls = 0.0;
+    [loop]
+    for (int k = 0; k < 9; ++k)
+    {
+        int2 q = c0 + int2(k % 3 - 1, k / 3 - 1);
+        if (any(q < 0) || q.x >= (int)g_rtw1.x || q.y >= (int)g_rtw1.y)
+        {
+            continue;
+        }
+        float4 p = g_rtPosT.Load(int3(q, 0));
+        float3 dp = p.xyz - wp;
+        float d2 = dot(dp, dp);
+        if (p.w < 0.5 || d2 > 4.0)
+        {
+            continue;
+        }
+        uint4 o = g_rtLamp.Load(int3(q, 0));
+        float2 ba = WRtUnpack2(o.w);
+        if (!(ba.y < -0.5))
+        {
+            continue;
+        }
+        float w = exp(-d2 * 4.0);
+        wAll += w;
+        if (ba.y < -2.5)
+        {
+            wSky += w;
+        }
+        else
+        {
+            float3 c = float3(WRtUnpack2(o.z), ba.x);
+            if (all(c == c) && all(c < 6e4))
+            {
+                Ls += w * c;
+                wHit += w;
+            }
+        }
+    }
+    if (wAll < 1e-4)
+    {
+        return false;   // nothing traced near this point (a fast turn, or new water)
+    }
+    hit = wHit / wAll;
+    sky = wSky / wAll;
+    L = wHit > 1e-6 ? Ls / wHit : 0.0;
+    return true;
+}
+
 bool WRtWaterRead(float3 wp, out float3 L, out float hit, out float sky)
 {
+    if (g_rtw0.w > 1.5)
+    {
+        return WNbWaterRead(wp, L, hit, sky);
+    }
     L = 0.0;
     hit = 0.0;
     sky = 0.0;

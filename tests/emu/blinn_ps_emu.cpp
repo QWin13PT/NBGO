@@ -347,7 +347,25 @@ static std::vector<std::string> FreeMacros(const std::string& s)
 
 // ------------------------------------------------------------------------------------------------------- W4: the patch
 // cWallReliefFrame (b12) and cWallReliefTex (b11) of src/shaders/custom/wall_relief_march.hlsli
-struct WrFrameCb { float f0[4], f1[4], f2[4]; };
+struct WrFrameCb { float f0[4], f1[4], f2[4], f3[4]; };
+
+// layered: the deepest carve in metres (MGSVCS_WR_CAP, default 0.05)
+// an emulator setting from the environment
+static float WrEnv(const char* name, float def)
+{
+    const char* e = getenv(name);
+    return e != nullptr ? (float)atof(e) : def;
+}
+
+// layered: wrf3 = deepest carve (m); crevice shading (amendment 7): strength MGSVCS_WR_CAV (0 off), fully dark at
+// MGSVCS_WR_CAVD metres below the neighbourhood, the neighbourhood MGSVCS_WR_CAVB height mips coarser
+#define WR_F3 { WrCapMetres(), WrEnv("MGSVCS_WR_CAV", 0.0f), WrEnv("MGSVCS_WR_CAVD", 0.02f), WrEnv("MGSVCS_WR_CAVB", 2.5f) }
+
+static float WrCapMetres()
+{
+    const char* e = getenv("MGSVCS_WR_CAP");
+    return e != nullptr ? (float)atof(e) : 0.05f;
+}
 struct WrTexCb { float t0[4], t1[4]; };
 
 static std::string ReadText(const char* path)
@@ -356,11 +374,22 @@ static std::string ReadText(const char* path)
     return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
 }
 
-static ID3D11PixelShader* CompilePs(const std::string& src, const std::vector<std::string>& defs, bool debug, UINT flags)
+// Amendment 5: Fox's layered rock and cliff shaders march over their detail normal maps (WR_MODE; the plugin's table)
+static int WrModeOf(const std::string& ps)
 {
+    if (ps == "9eb0160f77826c1a") return 1;   // fox3ddf_blin_lym_subnm_nu (rocks): t5 g_tex_subNormal
+    if (ps == "709aad56cac3109a") return 2;   // fox3ddf_blin_ly_sbl_2snm_nu (cliffs): t5 + t6 g_tex_subNormal_Small
+    return 0;
+}
+
+static ID3D11PixelShader* CompilePs(const std::string& src, const std::vector<std::string>& defs, bool debug, UINT flags,
+    int wrMode = 0)
+{
+    static const char* const kModes[3] = { "0", "1", "2" };
     std::vector<D3D_SHADER_MACRO> mac;
     for (auto& d : defs) mac.push_back({ d.c_str(), "1" });
     if (debug) mac.push_back({ "WR_DEBUG", "1" });
+    if (wrMode > 0) mac.push_back({ "WR_MODE", kModes[wrMode] });
     mac.push_back({ nullptr, nullptr });
     ID3DBlob* b = nullptr;
     ID3DBlob* e = nullptr;
@@ -447,6 +476,24 @@ static ID3D11ShaderResourceView* LoadMips(const std::string& dir, const std::str
     return s;
 }
 
+// A lit view of Fox's G-buffer: albedo (target 0) x a light from above and in front on its view-space normal (target 1:
+// xy x 0.5 + 0.5, z = sqrt(z x 0.5 + 0.5)).
+static std::vector<unsigned char> Lit(const std::vector<unsigned char>& alb, const std::vector<unsigned char>& nrm, size_t px)
+{
+    const float L[3] = { 0.30f, 0.80f, -0.52f };
+    std::vector<unsigned char> lit(alb.size());
+    for (size_t p = 0; p < px; ++p)
+    {
+        const float nx = nrm[p * 4 + 2] / 255.0f * 2.0f - 1.0f, ny = nrm[p * 4 + 1] / 255.0f * 2.0f - 1.0f;
+        const float ez = nrm[p * 4 + 0] / 255.0f, nz = ez * ez * 2.0f - 1.0f;
+        const float d = nx * L[0] + ny * L[1] + nz * L[2];
+        const float sh = 0.15f + 0.85f * (d > 0.0f ? d : 0.0f);
+        for (int c = 0; c < 3; ++c) lit[p * 4 + c] = (unsigned char)(alb[p * 4 + c] * sh > 255.0f ? 255 : alb[p * 4 + c] * sh);
+        lit[p * 4 + 3] = 255;
+    }
+    return lit;
+}
+
 // The albedo target (Fox's G-buffer target 0) in a box, as a binary PPM.
 static void WritePpm(const std::string& path, const std::vector<unsigned char>& bgra, int w, const int box[4])
 {
@@ -498,7 +545,10 @@ static int PatchTests(const std::vector<MDraw>& mds, const std::vector<std::arra
         b->Release();
     }
     const UINT n = 256;
-    const UINT brickSlot = (UINT)mds.size();
+    // three slots per draw: walls their normal map (t1) in 3i; rocks / cliffs their detail maps (t5 in 3i, cliffs' t6 in
+    // 3i + 1) and their main normal map (t1, in 3i + 2; weight MGSVCS_WR_MAIN, default 0 = off); the brick swap last
+    const UINT brickSlot = 3 * (UINT)mds.size();
+    const float mainWeight = getenv("MGSVCS_WR_MAIN") ? (float)atof(getenv("MGSVCS_WR_MAIN")) : 0.0f;
     if (!relief_create_pool(g_dev, r, n, brickSlot + 1))
     {
         printf("W4: pool failed\n");
@@ -509,14 +559,20 @@ static int PatchTests(const std::vector<MDraw>& mds, const std::vector<std::arra
     std::vector<float> aspect(brickSlot + 1, 1.0f);
     for (size_t i = 0; i < mds.size(); ++i)
     {
-        auto it = g_tex.find(PsTex(g_draws[i], 1));
-        if (it == g_tex.end() || it->second.tex == nullptr) continue;
-        ID3D11ShaderResourceView* s = nullptr;
-        g_dev->CreateShaderResourceView(it->second.tex, nullptr, &s);
-        const int fmt = it->second.fmt;
-        relief_build_texture(g_ctx, r, s, it->second.w, it->second.h, fmt >= 70 && fmt <= 72, (UINT)i, rp);
-        aspect[i] = (float)it->second.h / (float)it->second.w;
-        s->Release();
+        const int mode = WrModeOf(mds[i].ps);
+        for (int j = 0; j < (mode == 0 ? 1 : 3); ++j)
+        {
+            if (mode == 1 && j == 1) continue;
+            auto it = g_tex.find(PsTex(g_draws[i], mode == 0 || j == 2 ? 1 : 5 + j));
+            if (it == g_tex.end() || it->second.tex == nullptr) continue;
+            ID3D11ShaderResourceView* s = nullptr;
+            g_dev->CreateShaderResourceView(it->second.tex, nullptr, &s);
+            const int fmt = it->second.fmt;
+            const UINT slot = 3 * (UINT)i + j;
+            relief_build_texture(g_ctx, r, s, it->second.w, it->second.h, fmt >= 70 && fmt <= 72, slot, rp);
+            aspect[slot] = (float)it->second.h / (float)it->second.w;
+            s->Release();
+        }
     }
     ID3D11ShaderResourceView* brickAlb = nullptr;
     ID3D11ShaderResourceView* brickNrm = nullptr;
@@ -579,9 +635,12 @@ static int PatchTests(const std::vector<MDraw>& mds, const std::vector<std::arra
     auto bind = [&](size_t i, bool on, bool debug, bool brick) {
         float pr[4] = { 1.0f, 1.0f, 0.0f, 0.0f };
         SceneProj(g_draws[i], pr);
-        const UINT slot = brick ? brickSlot : (UINT)i;
-        WrFrameCb fc = { { on ? 1.0f : 0.0f, 1.0f, 32.0f, 3.0f }, { pr[0], pr[1], 1.0f / w, 1.0f / h }, { 1000.0f, 2000.0f, 5.0f, 4.0f } };
-        WrTexCb tc = { { on ? 1.0f : 0.0f, (float)slot, 1.0f, (float)n }, { aspect[slot], 0.0f, 0.0f, 0.0f } };
+        const UINT slot = brick ? brickSlot : 3 * (UINT)i;
+        const int mode = brick ? 0 : WrModeOf(mds[i].ps);
+        WrFrameCb fc = { { on ? 1.0f : 0.0f, 1.0f, 32.0f, 3.0f }, { pr[0], pr[1], 1.0f / w, 1.0f / h }, { 1000.0f, 2000.0f, 5.0f, 4.0f },
+            WR_F3 };
+        WrTexCb tc = { { on ? 1.0f : 0.0f, (float)slot, mode == 0 ? 1.0f : WrEnv("MGSVCS_WR_STRENGTH", 1.0f), (float)n },
+            { mode == 0 ? aspect[slot] : (float)(slot + 1), mode == 2 ? 1.0f : 0.0f, (float)(slot + 2), mode == 0 ? 0.0f : mainWeight } };
         g_ctx->UpdateSubresource(cbF, 0, nullptr, &fc, 0, 0);
         g_ctx->UpdateSubresource(cbT, 0, nullptr, &tc, 0, 0);
         return [=]() {
@@ -631,7 +690,9 @@ static int PatchTests(const std::vector<MDraw>& mds, const std::vector<std::arra
             offOk = 0;
             continue;
         }
-        printf("W4 PS %s (%zu draws), source %zu -> %zu bytes\n", kv.first.c_str(), kv.second.size(), src.size(), patched.size());
+        const int wrMode = WrModeOf(kv.first);
+        printf("W4 PS %s (%zu draws, mode %d), source %zu -> %zu bytes\n", kv.first.c_str(), kv.second.size(), wrMode, src.size(),
+            patched.size());
         if (getenv("MGSVCS_WR_DUMP") != nullptr)   // the patched source, for a look (game data: the temp image folder)
         {
             FILE* f = fopen((out + "\\w4_" + kv.first + ".hlsl").c_str(), "wb");
@@ -641,7 +702,7 @@ static int PatchTests(const std::vector<MDraw>& mds, const std::vector<std::arra
         const UINT modes[2] = { D3DCOMPILE_SKIP_OPTIMIZATION, D3DCOMPILE_OPTIMIZATION_LEVEL3 };
         for (UINT mode : modes)
         {
-            ID3D11PixelShader* ps = CompilePs(patched, d->second, false, mode);
+            ID3D11PixelShader* ps = CompilePs(patched, d->second, false, mode, wrMode);
             if (!ps) { offOk = 0; continue; }
             size_t diff = 0, values = 0;
             int maxd = 0;
@@ -679,7 +740,7 @@ static int PatchTests(const std::vector<MDraw>& mds, const std::vector<std::arra
             offOk &= maxd <= 1 && diff <= (values / 1000 > 4 ? values / 1000 : 4);
         }
         // FRAME
-        ID3D11PixelShader* dbg = CompilePs(patched, d->second, true, D3DCOMPILE_OPTIMIZATION_LEVEL3);
+        ID3D11PixelShader* dbg = CompilePs(patched, d->second, true, D3DCOMPILE_OPTIMIZATION_LEVEL3, wrMode);
         for (size_t i : kv.second)
         {
             if (!dbg) break;
@@ -697,7 +758,7 @@ static int PatchTests(const std::vector<MDraw>& mds, const std::vector<std::arra
             printf("   FRAME eid %d: %u px | T.dPdu > 0 %.1f %% (|cos| %.3f) | B.dPdv > 0 %.1f %% (|cos| %.3f) | N.face > 0 %.1f %% (|cos| %.3f) "
                    "| N to eye %.1f %% | |dPdv|/|dPdu| %.3f (texture h/w %.3f) | proj %.3f %.3f viewport %.0f x %.0f\n",
                 mds[i].eid, c[0], 100.0 * c[1] / px, c[3] / 1000.0 / px, 100.0 * c[2] / px, c[4] / 1000.0 / px,
-                100.0 * c[5] / px, c[6] / 1000.0 / px, 100.0 * c[7] / px, c[8] / 1000.0 / px, aspect[i], pr[0], pr[1], pr[2], pr[3]);
+                100.0 * c[5] / px, c[6] / 1000.0 / px, 100.0 * c[7] / px, c[8] / 1000.0 / px, aspect[3 * i], pr[0], pr[1], pr[2], pr[3]);
             printf("   MARCH eid %d: faded %u, grazing %u, marched %u | mean depth hit %.2f, shift %.2f grid texels, lod %.2f, "
                    "surface at the last step %.2f\n", mds[i].eid, c[9], c[10], c[11], c[12] / 1000.0 / mk, c[13] / 1000.0 / mk,
                 c[14] / 1000.0 / mk, c[15] / 1000.0 / mk);
@@ -708,7 +769,7 @@ static int PatchTests(const std::vector<MDraw>& mds, const std::vector<std::arra
         LARGE_INTEGER t0, t1, fq;
         QueryPerformanceFrequency(&fq);
         QueryPerformanceCounter(&t0);
-        ID3D11PixelShader* on = CompilePs(patched, d->second, false, D3DCOMPILE_OPTIMIZATION_LEVEL3);
+        ID3D11PixelShader* on = CompilePs(patched, d->second, false, D3DCOMPILE_OPTIMIZATION_LEVEL3, wrMode);
         QueryPerformanceCounter(&t1);
         printf("   compile (O3) %.0f ms\n", 1000.0 * (t1.QuadPart - t0.QuadPart) / fq.QuadPart);
         for (size_t i : kv.second)
@@ -718,7 +779,7 @@ static int PatchTests(const std::vector<MDraw>& mds, const std::vector<std::arra
             if (!box(i, b)) continue;
             Clear(fR, isDecal(i));
             DrawModel(g_draws[i], mds[i], on, fR, w, h, bind(i, true, false, false));
-            std::vector<unsigned char> o = ReadRt(fR.rt[0], w, h);
+            std::vector<unsigned char> o = ReadRt(fR.rt[0], w, h), on1 = ReadRt(fR.rt[1], w, h);
             size_t covered = 0, moved = 0;
             double sum = 0.0;
             const char* clear = isDecal(i) ? "\x80\x80\x80\x80" : "\0\0\0\0";
@@ -731,10 +792,14 @@ static int PatchTests(const std::vector<MDraw>& mds, const std::vector<std::arra
                 moved += dd > 0;
                 sum += dd / 3.0;
             }
-            printf("   ON eid %d: heights sigma %.2f grid texels (n %u, h/w %.2f); albedo changed on %.1f %% of %zu px, mean %.2f / 255\n",
-                mds[i].eid, sigma[i], n, aspect[i], covered ? 100.0 * moved / covered : 0.0, covered, covered ? sum / covered : 0.0);
-            WritePpm(out + "\\w4_" + std::to_string(mds[i].eid) + "_a_fox.ppm", ref[i][0], w, b);
-            WritePpm(out + "\\w4_" + std::to_string(mds[i].eid) + "_b_pom.ppm", o, w, b);
+            printf("   ON eid %d: heights sigma %.2f / %.2f grid texels (n %u, h/w %.2f); albedo changed on %.1f %% of %zu px, "
+                "mean %.2f / 255\n", mds[i].eid, sigma[3 * i], wrMode == 2 ? sigma[3 * i + 1] : 0.0f, n, aspect[3 * i],
+                covered ? 100.0 * moved / covered : 0.0, covered, covered ? sum / covered : 0.0);
+            const std::string tag = out + "\\w4_" + std::to_string(mds[i].eid);
+            WritePpm(tag + "_a_fox.ppm", ref[i][0], w, b);
+            WritePpm(tag + "_b_pom.ppm", o, w, b);
+            WritePpm(tag + "_lit_a_fox.ppm", Lit(ref[i][0], ref[i][1], (size_t)w * h), w, b);
+            WritePpm(tag + "_lit_b_pom.ppm", Lit(o, on1, (size_t)w * h), w, b);
         }
         if (on) on->Release();
     }
@@ -795,7 +860,8 @@ static int PatchTests(const std::vector<MDraw>& mds, const std::vector<std::arra
             std::vector<unsigned char> img[2][2];   // [off / on][albedo / lit]
             for (int on = 0; on < 2; ++on)
             {
-                WrFrameCb fc = { { (float)on, 1.0f, 32.0f, 3.0f }, { tx, ty, 1.0f / w, 1.0f / h }, { 1000.0f, 2000.0f, 5.0f, 4.0f } };
+                WrFrameCb fc = { { (float)on, 1.0f, 32.0f, 3.0f }, { tx, ty, 1.0f / w, 1.0f / h }, { 1000.0f, 2000.0f, 5.0f, 4.0f },
+                    WR_F3 };
                 WrTexCb tc = { { (float)on, (float)brickSlot, 1.0f, (float)n }, { aspect[brickSlot], 0.0f, 0.0f, 0.0f } };
                 g_ctx->UpdateSubresource(cbF, 0, nullptr, &fc, 0, 0);
                 g_ctx->UpdateSubresource(cbT, 0, nullptr, &tc, 0, 0);
@@ -848,10 +914,105 @@ static int PatchTests(const std::vector<MDraw>& mds, const std::vector<std::arra
         if (ps) ps->Release();
         if (vs) vs->Release();
     }
+    // rock / cliff close up (amendment 5): the same flat 4 x 3 m patch 2 m away, drawn with each layered shader's first
+    // draw's own textures and material; zw (the main map's set) 6 m per unit, the albedo set 25 repeats per zw unit,
+    // the layer set = zw; off and on at 55 and 75 degrees.
+    {
+        static const char kLayVs[] =
+            "cbuffer c : register(b0) { float4 g0; float4 g1; float4 g2; };"   // g0, g1 as the wall's; g2: xy per zw unit, sub per zw unit, zw offset
+            "struct O { float4 pos : SV_Position; float4 col : COLOR0; float4 uv : TEXCOORD0; float2 sub : TEXCOORD1; float3 t : TEXCOORD5; float3 b : TEXCOORD6; float3 n : TEXCOORD7; };"
+            "O main(uint id : SV_VertexID) {"
+            "  const float2 k[6] = { float2(0,0), float2(1,0), float2(0,1), float2(0,1), float2(1,0), float2(1,1) };"
+            "  float2 q = k[id];"
+            "  float3 r = float3(g0.x, 0, g0.y), u = float3(0, 1, 0);"
+            "  float s = (q.x - 0.5) * g1.z, t = (q.y - 0.5) * g1.w;"
+            "  float3 p = float3(0, 0, g0.z) + r * s + u * t;"
+            "  O o; o.pos = float4(p.x / g1.x, p.y / g1.y, 0.5 * p.z, p.z); o.col = 1;"
+            "  float2 zw = float2(s, -t) / g0.w + g2.zw;"
+            "  o.uv = float4(zw * g2.x, zw); o.sub = zw * g2.y; o.t = r; o.b = u; o.n = float3(g0.y, 0, -g0.x); return o; }";
+        ID3DBlob* vb = nullptr;
+        ID3DBlob* ve = nullptr;
+        ID3D11VertexShader* vs = nullptr;
+        if (SUCCEEDED(D3DCompile(kLayVs, sizeof(kLayVs) - 1, "layered_vs", nullptr, nullptr, "main", "vs_5_0", 0, 0, &vb, &ve)))
+        {
+            g_dev->CreateVertexShader(vb->GetBufferPointer(), vb->GetBufferSize(), nullptr, &vs);
+            vb->Release();
+        }
+        else
+        {
+            printf("W4 layered VS: %s\n", ve ? (const char*)ve->GetBufferPointer() : "?");
+        }
+        if (ve) ve->Release();
+        D3D11_RASTERIZER_DESC rd = {};
+        rd.FillMode = D3D11_FILL_SOLID;
+        rd.CullMode = D3D11_CULL_NONE;
+        rd.DepthClipEnable = TRUE;
+        ID3D11RasterizerState* rs = nullptr;
+        g_dev->CreateRasterizerState(&rd, &rs);
+        ID3D11Buffer* cbv = MakeCb(48);
+        const float tx = tanf(0.5f * 0.7854f) * w / h, ty = tanf(0.5f * 0.7854f);
+        for (auto& kv : byPs)
+        {
+            const int mode = WrModeOf(kv.first);
+            if (mode == 0 || !defsOf.count(kv.first) || !vs) continue;
+            const size_t i = kv.second[0];
+            ID3DBlob* fox = LoadBlob("sh_" + kv.first + ".dxbc");
+            std::string patched;
+            fox_source_from_dxbc(fox->GetBufferPointer(), fox->GetBufferSize(), patched);
+            fox->Release();
+            fox_patch_parallax(patched, march);
+            ID3D11PixelShader* ps = CompilePs(patched, defsOf.at(kv.first), false, D3DCOMPILE_OPTIMIZATION_LEVEL3, mode);
+            for (int a = 0; a < 2 && ps; ++a)
+            {
+                const float turn = a == 0 ? 55.0f : 75.0f, ang = turn * 3.14159265f / 180.0f;
+                const float g[12] = { cosf(ang), sinf(ang), 2.0f, 6.0f, tx, ty, 4.0f, 3.0f, 25.0f, 1.0f, 0.15f, 0.3f };
+                g_ctx->UpdateSubresource(cbv, 0, nullptr, g, 0, 0);
+                std::vector<unsigned char> img[2][2];
+                for (int on = 0; on < 2; ++on)
+                {
+                    auto extra = bind(i, on != 0, false, false);   // the draw's relief constants (slots 3i ..)
+                    Clear(fR, false);
+                    g_ctx->ClearState();
+                    BindStage(g_draws[i], "PS");
+                    extra();
+                    g_ctx->VSSetConstantBuffers(0, 1, &cbv);
+                    g_ctx->VSSetShader(vs, nullptr, 0);
+                    g_ctx->PSSetShader(ps, nullptr, 0);
+                    // our patch's projection: the close-up's own
+                    WrFrameCb fc = { { (float)on, 1.0f, 32.0f, 3.0f }, { tx, ty, 1.0f / w, 1.0f / h }, { 1000.0f, 2000.0f, 5.0f, 4.0f },
+                        WR_F3 };
+                    g_ctx->UpdateSubresource(cbF, 0, nullptr, &fc, 0, 0);
+                    g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                    g_ctx->RSSetState(rs);
+                    D3D11_VIEWPORT vp = { 0, 0, (float)w, (float)h, 0, 1 };
+                    g_ctx->RSSetViewports(1, &vp);
+                    g_ctx->OMSetRenderTargets(3, fR.rtv, nullptr);
+                    g_ctx->Draw(6, 0);
+                    g_ctx->ClearState();
+                    img[on][0] = ReadRt(fR.rt[0], w, h);
+                    img[on][1] = Lit(img[on][0], ReadRt(fR.rt[1], w, h), (size_t)w * h);
+                }
+                const int bx[4] = { 0, h / 4, w / 2, h * 3 / 4 };
+                const std::string tag = out + "\\w4_" + (mode == 1 ? "rock" : "cliff") + std::to_string(mds[i].eid) + "_" +
+                    std::to_string((int)turn);
+                WritePpm(tag + "_lit_a_fox.ppm", img[0][1], w, bx);
+                WritePpm(tag + "_lit_b_pom.ppm", img[1][1], w, bx);
+                WritePpm(tag + "_alb_a_fox.ppm", img[0][0], w, bx);
+                WritePpm(tag + "_alb_b_pom.ppm", img[1][0], w, bx);
+            }
+            printf("W4 %s close up: eid %d's textures and material, 4 x 3 m 2 m away, zw 6 m per unit, main map weight %.2f, "
+                   "deepest %.3f m\n", mode == 1 ? "rock" : "cliff", mds[i].eid, mainWeight, WrCapMetres());
+            if (ps) ps->Release();
+        }
+        if (cbv) cbv->Release();
+        if (rs) rs->Release();
+        if (vs) vs->Release();
+    }
     printf("W4 OFF %s\n", offOk ? "PASS (the patched shaders with the relief off are Fox's, to 1/255 on at most 0.1 % of values)" : "FAIL");
     return offOk;
 }
 
+#ifndef BLINN_NO_MAIN   // tests/emu/rock_tess_emu.cpp includes this file for its loaders and draw helpers
 int main(int argc, char** argv)
 {
     if (argc < 2)
@@ -988,3 +1149,4 @@ int main(int argc, char** argv)
     printf("RESULT %s\n", allOk ? "PASS" : "FAIL");
     return allOk ? 0 : 1;
 }
+#endif   // BLINN_NO_MAIN
