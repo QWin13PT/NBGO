@@ -10320,6 +10320,8 @@ static void companion_present(ID3D11DeviceContext* ctx, ID3D11Resource* backBuff
 {
     wall_relief_immediate_tick(ctx);   // ADR-0062 am. 6: wall recognition + ground relief read-backs (none of our hooks sees
                                        // the native immediate context under the add-on: walls never recognised otherwise)
+    bike_icon_after_blit(ctx);   // 2026-10-30: the icon read-backs too - under the add-on the wolf / 4WD icon stayed (no
+    dog_icon_after_blit(ctx);    // "ridgeback icon" line in a session): their after-execute and after-blit places never run
     clouds_send_params();   // ADR-0070 am. 3: once a frame, before the overlays
     at_present(ctx, backBuffer);   // the automatic test: its tick and its frame copy (the shown picture, before our overlays)
     {
