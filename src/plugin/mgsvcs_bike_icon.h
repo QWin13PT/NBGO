@@ -20,9 +20,12 @@
 // motorcycle too (accepted for now).
 
 #include "mgsvcs_bike_icon_match.h"   // BC3 decode + atlas check (+ our icon pixels)
+#include "mgsvcs_icon_seen.h"         // 2026-10-31: checked textures marked on the texture, not by address; atlas reloads
 
-static ID3D11Texture2D* volatile g_biAtlas = NULL;   // the game's atlas (kept alive)
-static ID3D11ShaderResourceView* g_biSrv = NULL;     // our copy
+static const LONG kBiAtlasMax = 8;
+static ID3D11Texture2D* volatile g_biAtlases[kBiAtlasMax];   // the game's atlases found so far (kept alive; the search
+static volatile LONG g_biAtlasN = 0;                 // keeps running: a load can make a new one) - published after its entry
+static ID3D11ShaderResourceView* g_biSrv = NULL;     // our copy (one for all: 128 x 128)
 static volatile LONG g_biSwaps = 0;
 static volatile LONG g_biChecked = 0;                // 128 x 128 BC3 textures checked (creation + draw time)
 static SRWLOCK g_biLock = SRWLOCK_INIT;
@@ -30,10 +33,8 @@ static unsigned char g_biRgba[128 * 128 * 4];        // decode buffer (under g_b
 static unsigned char g_biMips[128 * 128 * 4 * 2];
 static ID3D11Texture2D* g_biQueue[8];                // draw-time candidates waiting for the end-of-frame check (AddRef'd)
 static int g_biQueueN = 0;
-static void* g_biSeen[256];                          // already checked (address only)
 static volatile LONG g_biNearQuads = 0, g_biQueued = 0;   // diagnostics: 6-index draws near the bike, candidates queued
 static DWORD g_biDiagTick = 0;
-static int g_biSeenN = 0;
 
 static bool bike_icon_is_candidate(const D3D11_TEXTURE2D_DESC& d)
 {
@@ -44,6 +45,24 @@ static bool bike_icon_is_candidate(const D3D11_TEXTURE2D_DESC& d)
 // g_biRgba holds the decoded atlas (lock held): put our motorcycle over the 4WD cell, build the mips, make our copy
 static void bike_icon_build(ID3D11Device* dev, ID3D11Texture2D* gameTex, int worst, const char* how)
 {
+    const LONG slot = g_biAtlasN;
+    if (slot >= kBiAtlasMax)
+    {
+        return;
+    }
+    if (g_biSrv != NULL)
+    {
+        // another atlas (a load made a new one): our copy is already there
+        gameTex->AddRef();
+        g_biAtlases[slot] = gameTex;
+        MemoryBarrier();
+        g_biAtlasN = slot + 1;
+        char line[160];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: bike icon: vehicle icon atlas found again %s (worst cell "
+            "difference %d, %ld kept)", how, worst, (long)(slot + 1));
+        log_core(line);
+        return;
+    }
     for (int y = 0; y < 64; ++y)
     {
         memcpy(g_biRgba + ((64 + y) * 128 + 64) * 4, kBikeIconRGBA + y * 64 * 4, 64 * 4);
@@ -102,7 +121,9 @@ static void bike_icon_build(ID3D11Device* dev, ID3D11Texture2D* gameTex, int wor
     ours->Release();     // the view keeps it
     gameTex->AddRef();   // the game's atlas stays alive: its address is our key
     g_biSrv = srv;
-    InterlockedExchangePointer((PVOID volatile*)&g_biAtlas, gameTex);
+    g_biAtlases[slot] = gameTex;
+    MemoryBarrier();
+    g_biAtlasN = slot + 1;
     char line[200];
     _snprintf_s(line, sizeof(line), _TRUNCATE,
         "mgsvcs_core: bike icon: vehicle icon atlas found %s (worst cell difference %d, %d mips) - the motorcycle "
@@ -113,7 +134,7 @@ static void bike_icon_build(ID3D11Device* dev, ID3D11Texture2D* gameTex, int wor
 static void bike_icon_on_create(ID3D11Device* dev, const D3D11_TEXTURE2D_DESC* d, const D3D11_SUBRESOURCE_DATA* init,
     ID3D11Texture2D* tex)
 {
-    if (!g_bikeIcon || g_biAtlas != NULL || dev == NULL || d == NULL || init == NULL || init->pSysMem == NULL ||
+    if (!g_bikeIcon || g_biAtlasN >= kBiAtlasMax || dev == NULL || d == NULL || init == NULL || init->pSysMem == NULL ||
         tex == NULL || !bike_icon_is_candidate(*d) || d->Width != 128)
     {
         return;
@@ -122,7 +143,7 @@ static void bike_icon_on_create(ID3D11Device* dev, const D3D11_TEXTURE2D_DESC* d
     AcquireSRWLockExclusive(&g_biLock);
     UINT pitch = init->SysMemPitch ? init->SysMemPitch : 32 * 16;
     int worst = bike_icon_atlas_match((const unsigned char*)init->pSysMem, pitch, g_biRgba);
-    if (worst <= 6 && g_biAtlas == NULL)
+    if (worst <= 6)
     {
         bike_icon_build(dev, tex, worst, "at creation");
     }
@@ -169,22 +190,19 @@ static void bike_icon_queue(ID3D11Resource* r)
     {
         bike_icon_note_texture(t, d);
     }
-    if (bike_icon_is_candidate(d))
+    if (bike_icon_is_candidate(d) && !icon_seen(t, kIconSeenBike))
     {
         AcquireSRWLockExclusive(&g_biLock);
         bool known = false;
-        for (int i = 0; i < g_biSeenN && !known; ++i)
-        {
-            known = g_biSeen[i] == (void*)t;
-        }
         for (int i = 0; i < g_biQueueN && !known; ++i)
         {
             known = g_biQueue[i] == t;
         }
-        if (!known && g_biQueueN < 8 && g_biSeenN < 256)
+        if (!known && g_biQueueN < 8)
         {
             t->AddRef();
             g_biQueue[g_biQueueN++] = t;
+            icon_mark_seen(t, kIconSeenBike);   // checked once (the queue holds it until then)
             InterlockedIncrement(&g_biQueued);
         }
         ReleaseSRWLockExclusive(&g_biLock);
@@ -200,7 +218,7 @@ static void bike_icon_after_blit(ID3D11DeviceContext* ctx)
         return;
     }
     // diagnostics every 5 s while Snake is at the bike and the atlas is not found yet: which step stops
-    if (g_bikeIcon && g_biAtlas == NULL && water_now() - g_biNearT < 0.5 && GetTickCount() - g_biDiagTick > 5000)
+    if (g_bikeIcon && g_biAtlasN == 0 && water_now() - g_biNearT < 0.5 && GetTickCount() - g_biDiagTick > 5000)
     {
         g_biDiagTick = GetTickCount();
         char line[200];
@@ -215,10 +233,6 @@ static void bike_icon_after_blit(ID3D11DeviceContext* ctx)
     }
     AcquireSRWLockExclusive(&g_biLock);
     ID3D11Texture2D* t = g_biQueueN > 0 ? g_biQueue[--g_biQueueN] : NULL;
-    if (t != NULL && g_biSeenN < 256)
-    {
-        g_biSeen[g_biSeenN++] = t;
-    }
     ReleaseSRWLockExclusive(&g_biLock);
     if (t == NULL)
     {
@@ -271,7 +285,7 @@ static void bike_icon_after_blit(ID3D11DeviceContext* ctx)
                 }
             }
             ctx->Unmap(st, 0);
-            if (worst <= 6 && g_biAtlas == NULL)
+            if (worst <= 6)
             {
                 bike_icon_build(dev, t, worst, "at draw time");
             }
@@ -304,14 +318,15 @@ struct BikeIconScope
     BikeIconScope(ID3D11DeviceContext* c, UINT count)
     {
         // 4th test: the vehicle atlas never showed up in a 6-index draw while the bike counted as near, so finding it
-        // now runs on every 6-index draw (any 4WD's prompt will do) until it is found or 256 textures were checked;
+        // now runs on every 6-index draw (any 4WD's prompt will do) until it is found or the check budget is spent;
         // the swap itself still needs the bike right there
         if (!g_bikeIcon || count != 6)
         {
             return;
         }
         bool atBike = water_now() - g_biNearT <= 0.25;   // ('near' is a Windows macro)
-        bool searching = g_biAtlas == NULL && g_biSeenN < 256;
+        const LONG nAtlases = g_biAtlasN;
+        bool searching = nAtlases < kBiAtlasMax && g_biChecked < kIconCheckBudget;
         if (!atBike && !searching)
         {
             return;
@@ -328,8 +343,13 @@ struct BikeIconScope
         }
         ID3D11Resource* r = NULL;
         srv->GetResource(&r);
-        bool match = atBike && r != NULL && g_biAtlas != NULL && r == (ID3D11Resource*)g_biAtlas;
-        if (r != NULL && searching)
+        bool found = false;
+        for (LONG i = 0; i < nAtlases && r != NULL && !found; ++i)
+        {
+            found = r == (ID3D11Resource*)g_biAtlases[i];
+        }
+        bool match = atBike && found;
+        if (r != NULL && searching && !found)
         {
             bike_icon_queue(r);   // not found yet: check this texture after the next command list
         }
@@ -364,7 +384,7 @@ static void bike_icon_menu(void)
     bike_check("Motorcycle icon at the bike (instead of the 4WD)##bike", "icon", &g_bikeIcon);
     if (g_bikeIcon)
     {
-        if (g_biAtlas != NULL)
+        if (g_biAtlasN > 0)
         {
             ImGui::TextDisabled("icon: vehicle icon atlas found, %ld swaps", (long)g_biSwaps);
         }
