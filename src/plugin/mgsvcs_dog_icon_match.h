@@ -62,3 +62,38 @@ static void dog_icon_paste(unsigned char* rgba, int w)
         memcpy(rgba + (y * w + half) * 4, cell + y * half * 4, (size_t)half * 4);
     }
 }
+
+// the most a level of the real sheet may differ from the signature: its 256 / 128 / 64 px levels read 0 / 3 / 9. An upper
+// level the game has not loaded yet reads about 255, so this tells which levels are really there
+static int dog_icon_level_limit(int w)
+{
+    return w >= 256 ? 6 : (w >= 128 ? 8 : 24);
+}
+
+// a level w x w of the sheet -> 256 x 256, bilinear (w = 256: a copy)
+static void dog_icon_upscale(const unsigned char* src, int w, unsigned char* dst)
+{
+    if (w == 256)
+    {
+        memcpy(dst, src, 256 * 256 * 4);
+        return;
+    }
+    for (int y = 0; y < 256; ++y)
+    {
+        const float fy = (y + 0.5f) * w / 256.0f - 0.5f;
+        const int y0 = fy < 0.0f ? 0 : (int)fy, y1 = y0 + 1 < w ? y0 + 1 : w - 1;
+        const float ty = fy < 0.0f ? 0.0f : fy - (float)y0;
+        for (int x = 0; x < 256; ++x)
+        {
+            const float fx = (x + 0.5f) * w / 256.0f - 0.5f;
+            const int x0 = fx < 0.0f ? 0 : (int)fx, x1 = x0 + 1 < w ? x0 + 1 : w - 1;
+            const float tx = fx < 0.0f ? 0.0f : fx - (float)x0;
+            for (int ch = 0; ch < 4; ++ch)
+            {
+                const float a = src[(y0 * w + x0) * 4 + ch] * (1.0f - tx) + src[(y0 * w + x1) * 4 + ch] * tx;
+                const float b = src[(y1 * w + x0) * 4 + ch] * (1.0f - tx) + src[(y1 * w + x1) * 4 + ch] * tx;
+                dst[(y * 256 + x) * 4 + ch] = (unsigned char)(a * (1.0f - ty) + b * ty + 0.5f);
+            }
+        }
+    }
+}

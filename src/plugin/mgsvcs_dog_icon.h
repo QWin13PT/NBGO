@@ -1,38 +1,69 @@
 // Ridgeback side project: the Ridgeback's own HUD icon at the "pet the dog" prompt (included at the end of mgsvcs_dog.h).
 //
 // The prompt draws a 6-index quad sampling the top-right cell of hud_acticon_icon_13_alp (D-Dog's wolf + a heart;
-// analysis/ridgeback_recon.md "HUD icon"). Same method as the motorcycle's icon (mgsvcs_bike_icon.h), on its own data:
-//   find:  while Buddy dog = RIDGEBACK, every 6-index draw whose PS t0 is a 128 / 256 BC3 texture not checked yet
-//          queues it; after the next ExecuteCommandList on the immediate context one queued
-//          texture is copied to staging, decoded and compared with the game file's coarse alpha
-//          (mgsvcs_dog_icon_match.h; each texture checked once - marked on the texture, mgsvcs_icon_seen.h)
-//   build: on a match the game's texture is kept (AddRef: its address is the key) and our RGBA8 copy is made at the same
-//          size with our dog cell (tools/ridgeback_icon.py) over the wolf, mips included (once per size)
-//   draw:  a 6-index / 6-vertex draw with a found sheet at t0 gets our copy while Buddy dog = RIDGEBACK; with D-DOG the
-//          game's sheet is drawn as it is
-//   again: the search keeps running after a find (2026-10-31): a load can make a new sheet, which is then found and added
-//          (up to kDiSheetMax). Whether the game still uses a kept sheet cannot be told: its views do not count in the
-//          texture's reference count (tests\emu\run_icon_seen_emu.bat)
-// [ridgeback] icon = 0 turns it off. Nothing in the game's files changes.
+// analysis/ridgeback_recon.md "HUD icon"). While Buddy dog = RIDGEBACK:
+//   find:  every 6-index draw whose PS t0 is a square 64 / 128 / 256 BC3 texture queues it for a read-back; the read-back
+//          never waits for the GPU (one job at a time, mapped when ready), and compares the texture's 64 px level with
+//          the game file's coarse alpha (mgsvcs_dog_icon_match.h)
+//   build: our 256 x 256 copy is made from the sharpest level of the sheet that is really there, with our dog cell
+//          (tools/ridgeback_icon.py) over the wolf, mips included; made again when a sharper level shows up
+//   draw:  a 6-index draw with a recognised sheet at t0 gets our copy; with D-DOG the game's sheet is drawn as it is
+//
+// 2026-11-06, why it looks this way (the wolf kept coming back in some runs): the game streams this sheet in stages -
+// 64 px and below (.1.ftexs), 128 (.2), 256 (.3) - so at the prompt's first draw the texture can be a 64 px one, or have
+// empty upper levels. The old search looked at 128 / 256 only, read the top level only and never looked at a texture
+// twice. So now: the 64 px level recognises the sheet (wolf sheet 9, the 13 others 250+), every texture drawn is read
+// again (the first 5 times 1 s apart, then every 15 s: a texture's content can change), and a kept sheet that stopped
+// matching is dropped. [ridgeback] icon = 0 turns it off. Nothing in the game's files changes.
+// Offline test: tests\emu\run_dog_icon_search_emu.bat
 
 #include "mgsvcs_dog_icon_match.h"
-#include "mgsvcs_icon_seen.h"
+#include "mgsvcs_icon_seen.h"   // kIconSeenDog: our mark on a texture (here a DogIconMark)
 
-static const LONG kDiSheetMax = 8;
-static ID3D11Texture2D* volatile g_diSheets[kDiSheetMax];   // the game's sheets found so far (kept alive)
-static ID3D11ShaderResourceView* g_diSheetSrv[kDiSheetMax]; // our copy for each (by its size)
-static volatile LONG g_diSheetN = 0;                   // published after its entry (one writer: under g_diLock)
-static ID3D11ShaderResourceView* g_diSrvBy[2] = {};    // our copies by size (128, 256): made once
-static volatile LONG g_diSwaps = 0, g_diChecked = 0;
-static SRWLOCK g_diLock = SRWLOCK_INIT;
-static unsigned char g_diRgba[256 * 256 * 4];          // decode buffer (under g_diLock)
-static unsigned char g_diMips[256 * 256 * 4];          // mips 1.. (a w x w chain needs < w * w * 4 / 3)
+#ifndef DOG_ICON_NOW
+#define DOG_ICON_NOW() GetTickCount()
+#endif
+
+struct DogIconMark
+{
+    DWORD last;     // last time it was queued
+    DWORD checks;   // times it was queued
+};
+
+struct DogIconJob
+{
+    ID3D11Texture2D* t;    // the game's texture (our reference)
+    ID3D11Texture2D* st;   // the staging copy being waited for
+    int level, w;          // which level, its width
+    bool build;            // false: recognising; true: looking for the sharpest level to build from
+    int waits;
+};
+
+static const int kDiKeptMax = 8;
+static const int kDiRecognise = 24;       // worst cell, recognising (the wolf sheet's 64 px level: 9; other sheets: 250+)
+static const int kDiNearLog = 100;        // worst cell a miss is logged at
+static const DWORD kDiRetryMs = 1000, kDiRecheckMs = 15000, kDiRetries = 5;
+static const int kDiMaxWaits = 600;       // presents a read-back may take before it is given up
+
+static ID3D11Texture2D* volatile g_diKept[kDiKeptMax];   // the sheets recognised, kept alive (NULL = free): address = key
+static int g_diKeptNext = 0;
+static ID3D11ShaderResourceView* volatile g_diOurs = NULL;   // our copy; an older one is never released (a draw can be using it)
+static int g_diBuiltPx = 0;                                  // the sheet level our copy was made from
+static volatile LONG g_diSwaps = 0, g_diChecked = 0, g_diFailed = 0;
+static volatile LONG g_diSeen[3] = {};                       // different textures queued: 64, 128, 256 px
+static int g_diBest = 999;                                   // lowest difference read since the last log line
+static SRWLOCK g_diLock = SRWLOCK_INIT;                      // the queue
+static SRWLOCK g_diJobLock = SRWLOCK_INIT;                   // the job and everything below
+static DogIconJob g_diJob = {};
+static unsigned char g_diRgba[256 * 256 * 4];                // decoded level
+static unsigned char g_diUp[256 * 256 * 4];                  // our sheet, top level
+static unsigned char g_diMips[256 * 256 * 4];                // mips 1.. (a w x w chain needs < w * w * 4 / 3)
 static ID3D11Texture2D* g_diQueue[8];
-static int g_diQueueN = 0;
+static volatile int g_diQueueN = 0;
 
 static bool dog_icon_is_candidate(const D3D11_TEXTURE2D_DESC& d)
 {
-    return (d.Width == 128 || d.Width == 256) && d.Height == d.Width && d.ArraySize == 1 &&
+    return (d.Width == 64 || d.Width == 128 || d.Width == 256) && d.Height == d.Width && d.ArraySize == 1 &&
            (d.Format == DXGI_FORMAT_BC3_UNORM || d.Format == DXGI_FORMAT_BC3_TYPELESS || d.Format == DXGI_FORMAT_BC3_UNORM_SRGB);
 }
 
@@ -41,64 +72,44 @@ static bool dog_icon_active(void)
     return g_dogIcon && g_dogEnable && g_dogWritten == 1;   // the table says RIDGEBACK (pack installed, choice on)
 }
 
-// g_diRgba holds the decoded sheet (lock held): our cell over the wolf, mips, our copy
-static void dog_icon_build(ID3D11Device* dev, ID3D11Texture2D* gameTex, int w, int worst)
+// g_diRgba holds level w x w of the sheet (job lock held): 256 x 256, our cell over the wolf, mips, our copy
+static void dog_icon_build(ID3D11Device* dev, int w, int worst)
 {
-    const LONG slot = g_diSheetN;
-    if (slot >= kDiSheetMax)
-    {
-        return;
-    }
-    ID3D11ShaderResourceView*& made = g_diSrvBy[w == 256 ? 1 : 0];
-    if (made != NULL)
-    {
-        // another sheet (a load made a new one): our copy of that size is already there
-        gameTex->AddRef();
-        g_diSheetSrv[slot] = made;
-        g_diSheets[slot] = gameTex;
-        MemoryBarrier();
-        g_diSheetN = slot + 1;
-        char line[160];
-        _snprintf_s(line, sizeof(line), _TRUNCATE,
-            "mgsvcs_core: ridgeback icon: dog icon sheet found again (%d x %d, worst cell difference %d, %ld kept)", w, w,
-            worst, (long)(slot + 1));
-        log_core(line);
-        return;
-    }
-    dog_icon_paste(g_diRgba, w);
-    D3D11_SUBRESOURCE_DATA sub[10] = {};
-    unsigned char* level = g_diRgba;
+    dog_icon_upscale(g_diRgba, w, g_diUp);
+    dog_icon_paste(g_diUp, 256);
+    D3D11_SUBRESOURCE_DATA sub[9] = {};
+    unsigned char* level = g_diUp;
     unsigned char* next = g_diMips;
-    int n = 0;
-    while (n < 10)
+    int n = 0, lw = 256;
+    while (n < 9)
     {
         sub[n].pSysMem = level;
-        sub[n].SysMemPitch = (UINT)w * 4;
+        sub[n].SysMemPitch = (UINT)lw * 4;
         ++n;
-        if (w == 1)
+        if (lw == 1)
         {
             break;
         }
-        const int h = w / 2;
+        const int h = lw / 2;
         for (int y = 0; y < h; ++y)
         {
             for (int x = 0; x < h; ++x)
             {
                 for (int ch = 0; ch < 4; ++ch)
                 {
-                    int s = level[((2 * y) * w + 2 * x) * 4 + ch] + level[((2 * y) * w + 2 * x + 1) * 4 + ch] +
-                            level[((2 * y + 1) * w + 2 * x) * 4 + ch] + level[((2 * y + 1) * w + 2 * x + 1) * 4 + ch];
+                    int s = level[((2 * y) * lw + 2 * x) * 4 + ch] + level[((2 * y) * lw + 2 * x + 1) * 4 + ch] +
+                            level[((2 * y + 1) * lw + 2 * x) * 4 + ch] + level[((2 * y + 1) * lw + 2 * x + 1) * 4 + ch];
                     next[(y * h + x) * 4 + ch] = (unsigned char)((s + 2) / 4);
                 }
             }
         }
         level = next;
         next += h * h * 4;
-        w = h;
+        lw = h;
     }
     D3D11_TEXTURE2D_DESC od = {};
-    od.Width = (UINT)(sub[0].SysMemPitch / 4);
-    od.Height = od.Width;
+    od.Width = 256;
+    od.Height = 256;
     od.MipLevels = (UINT)n;
     od.ArraySize = 1;
     od.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -117,20 +128,17 @@ static void dog_icon_build(ID3D11Device* dev, ID3D11Texture2D* gameTex, int w, i
         log_core("mgsvcs_core: ridgeback icon: dog icon sheet found, but our copy could not be created");
         return;
     }
-    ours->Release();     // the view keeps it
-    gameTex->AddRef();   // the game's sheet stays alive: its address is our key
-    made = srv;
-    g_diSheetSrv[slot] = srv;
-    g_diSheets[slot] = gameTex;
-    MemoryBarrier();
-    g_diSheetN = slot + 1;
+    ours->Release();   // the view keeps it
+    g_diOurs = srv;
+    g_diBuiltPx = w;
     char line[200];
     _snprintf_s(line, sizeof(line), _TRUNCATE,
-        "mgsvcs_core: ridgeback icon: dog icon sheet found (%u x %u, worst cell difference %d, %d mips) - the Ridgeback "
-        "replaces the wolf at the prompt", od.Width, od.Width, worst, n);
+        "mgsvcs_core: ridgeback icon: our copy made from the sheet's %d px level (worst cell difference %d) - the Ridgeback "
+        "replaces the wolf at the prompt", w, worst);
     log_core(line);
 }
 
+// a draw: read this texture back soon, if it is a candidate and its turn has come
 static void dog_icon_queue(ID3D11Resource* r)
 {
     ID3D11Texture2D* t = NULL;
@@ -140,88 +148,259 @@ static void dog_icon_queue(ID3D11Resource* r)
     }
     D3D11_TEXTURE2D_DESC d = {};
     t->GetDesc(&d);
-    if (dog_icon_is_candidate(d) && !icon_seen(t, kIconSeenDog))
+    if (dog_icon_is_candidate(d))
     {
-        AcquireSRWLockExclusive(&g_diLock);
-        bool known = false;
-        for (int i = 0; i < g_diQueueN && !known; ++i)
+        DogIconMark mk = {};
+        UINT n = sizeof(mk);
+        const bool marked = SUCCEEDED(t->GetPrivateData(kIconSeenDog, &n, &mk)) && n == sizeof(mk);
+        const DWORD now = DOG_ICON_NOW();
+        if (!marked || now - mk.last >= (mk.checks < kDiRetries ? kDiRetryMs : kDiRecheckMs))
         {
-            known = g_diQueue[i] == t;
+            AcquireSRWLockExclusive(&g_diLock);
+            bool known = false;
+            for (int i = 0; i < g_diQueueN && !known; ++i)
+            {
+                known = g_diQueue[i] == t;
+            }
+            if (!known && g_diQueueN < 8)
+            {
+                t->AddRef();
+                g_diQueue[g_diQueueN] = t;
+                g_diQueueN = g_diQueueN + 1;
+                mk.last = now;
+                ++mk.checks;
+                t->SetPrivateData(kIconSeenDog, sizeof(mk), &mk);
+                if (!marked)
+                {
+                    InterlockedIncrement(&g_diSeen[d.Width == 64 ? 0 : (d.Width == 128 ? 1 : 2)]);
+                }
+            }
+            ReleaseSRWLockExclusive(&g_diLock);
         }
-        if (!known && g_diQueueN < 8)
-        {
-            t->AddRef();
-            g_diQueue[g_diQueueN++] = t;
-            icon_mark_seen(t, kIconSeenDog);   // checked once (the queue holds it until then)
-        }
-        ReleaseSRWLockExclusive(&g_diLock);
     }
     t->Release();
 }
 
-// after an ExecuteCommandList on the immediate context: check one queued texture by reading it back
-static void dog_icon_after_blit(ID3D11DeviceContext* ctx)
+// job lock held: the level with width 64 (or the smallest the texture has above that)
+static int dog_icon_recognise_level(const D3D11_TEXTURE2D_DESC& d)
 {
-    if (ctx == NULL || ctx->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE)
+    int level = 0;
+    while ((d.Width >> level) > 64 && level + 1 < (int)d.MipLevels)
     {
-        return;
+        ++level;
     }
-    if (g_diQueueN == 0)
+    return level;
+}
+
+static void dog_icon_job_end(void)
+{
+    if (g_diJob.st != NULL)
     {
-        return;
+        g_diJob.st->Release();
     }
-    AcquireSRWLockExclusive(&g_diLock);
-    ID3D11Texture2D* t = g_diQueueN > 0 ? g_diQueue[--g_diQueueN] : NULL;
-    ReleaseSRWLockExclusive(&g_diLock);
-    if (t == NULL)
+    if (g_diJob.t != NULL)
     {
-        return;
+        g_diJob.t->Release();
     }
-    InterlockedIncrement(&g_diChecked);
+    g_diJob = DogIconJob{};
+}
+
+// job lock held: start copying a level of g_diJob.t to staging (it is read at a later step); false = job over
+static bool dog_icon_job_read(ID3D11DeviceContext* ctx, ID3D11Device* dev, int level, bool build)
+{
     D3D11_TEXTURE2D_DESC d = {};
-    t->GetDesc(&d);
+    g_diJob.t->GetDesc(&d);
     D3D11_TEXTURE2D_DESC sd = d;
+    sd.Width = d.Width >> level;
+    sd.Height = sd.Width;
     sd.MipLevels = 1;
     sd.Usage = D3D11_USAGE_STAGING;
     sd.BindFlags = 0;
     sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     sd.MiscFlags = 0;
-    ID3D11Device* dev = NULL;
-    ctx->GetDevice(&dev);
     ID3D11Texture2D* st = NULL;
-    int worst = -1;
-    if (dev != NULL && g_diSheetN < kDiSheetMax && SUCCEEDED(dev->CreateTexture2D(&sd, NULL, &st)) && st != NULL)
+    HRESULT hr = g_origCreateTex2D != NULL ? g_origCreateTex2D(dev, &sd, NULL, &st) : dev->CreateTexture2D(&sd, NULL, &st);
+    if (FAILED(hr) || st == NULL)
     {
-        ctx->CopySubresourceRegion(st, 0, 0, 0, 0, t, 0, NULL);
-        D3D11_MAPPED_SUBRESOURCE m = {};
-        if (SUCCEEDED(ctx->Map(st, 0, D3D11_MAP_READ, 0, &m)) && m.pData != NULL)
-        {
-            AcquireSRWLockExclusive(&g_diLock);
-            dog_icon_decode((const unsigned char*)m.pData, m.RowPitch, (int)d.Width, g_diRgba);
-            ctx->Unmap(st, 0);
-            worst = dog_icon_sheet_diff(g_diRgba, (int)d.Width);
-            if (worst <= 6)
-            {
-                dog_icon_build(dev, t, (int)d.Width, worst);
-            }
-            ReleaseSRWLockExclusive(&g_diLock);
-        }
-        st->Release();
+        InterlockedIncrement(&g_diFailed);
+        return false;
     }
-    static LONG logged = 0;
-    if (worst > 6 && InterlockedIncrement(&logged) <= 20)
+    ctx->CopySubresourceRegion(st, 0, 0, 0, 0, g_diJob.t, (UINT)level, NULL);
+    g_diJob.st = st;
+    g_diJob.level = level;
+    g_diJob.w = (int)sd.Width;
+    g_diJob.build = build;
+    g_diJob.waits = 0;
+    return true;
+}
+
+// job lock held: g_diRgba holds the level just read; what next. false = job over
+static bool dog_icon_job_result(ID3D11DeviceContext* ctx, ID3D11Device* dev, int worst)
+{
+    D3D11_TEXTURE2D_DESC d = {};
+    g_diJob.t->GetDesc(&d);
+    if (g_diJob.build)
     {
-        char line[160];
-        _snprintf_s(line, sizeof(line), _TRUNCATE,
-            "mgsvcs_core: ridgeback icon: checked a %u x %u BC3 HUD texture: not the dog sheet (worst %d)", d.Width, d.Width,
-            worst);
+        if (worst <= dog_icon_level_limit(g_diJob.w))
+        {
+            if (g_diJob.w > g_diBuiltPx)
+            {
+                dog_icon_build(dev, g_diJob.w, worst);
+            }
+            return false;
+        }
+        // this level is not there yet: the next one down, if it can still beat what our copy has
+        return (g_diJob.w / 2) >= 64 && (g_diJob.w / 2) > g_diBuiltPx && dog_icon_job_read(ctx, dev, g_diJob.level + 1, true);
+    }
+    int kept = -1;
+    for (int i = 0; i < kDiKeptMax && kept < 0; ++i)
+    {
+        kept = g_diKept[i] == g_diJob.t ? i : -1;
+    }
+    g_diBest = worst < g_diBest ? worst : g_diBest;
+    char line[200];
+    if (worst > kDiRecognise)
+    {
+        if (kept >= 0)
+        {
+            ID3D11Texture2D* gone = g_diKept[kept];
+            g_diKept[kept] = NULL;
+            gone->Release();
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ridgeback icon: a kept sheet changed (worst cell difference "
+                "%d): dropped", worst);
+            log_core(line);
+        }
+        else if (worst <= kDiNearLog)
+        {
+            static LONG nearLogged = 0;
+            if (InterlockedIncrement(&nearLogged) <= 20)
+            {
+                _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ridgeback icon: a %u px texture came close (worst cell "
+                    "difference %d at its %d px level): not taken", d.Width, worst, g_diJob.w);
+                log_core(line);
+            }
+        }
+        return false;
+    }
+    if (kept < 0)
+    {
+        ID3D11Texture2D* old = g_diKept[g_diKeptNext];
+        g_diJob.t->AddRef();
+        g_diKept[g_diKeptNext] = g_diJob.t;
+        g_diKeptNext = (g_diKeptNext + 1) % kDiKeptMax;
+        if (old != NULL)
+        {
+            old->Release();   // the oldest: if the game still draws it, the next read-back takes it back
+        }
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: ridgeback icon: dog icon sheet found (%u px texture, %u levels, "
+            "worst cell difference %d at its %d px level)", d.Width, d.MipLevels, worst, g_diJob.w);
         log_core(line);
     }
-    if (dev != NULL)
+    // a sharper copy possible? Look from this texture's top level down
+    return (int)d.Width > g_diBuiltPx && dog_icon_job_read(ctx, dev, 0, true);
+}
+
+// job lock held: one step per call, never waiting for the GPU
+static void dog_icon_job_step(ID3D11DeviceContext* ctx)
+{
+    if (g_diJob.t == NULL && g_diQueueN == 0)
     {
-        dev->Release();
+        return;
     }
-    t->Release();
+    ID3D11Device* dev = NULL;
+    ctx->GetDevice(&dev);
+    if (dev == NULL)
+    {
+        return;
+    }
+    bool going = true;
+    if (g_diJob.t == NULL)
+    {
+        AcquireSRWLockExclusive(&g_diLock);
+        if (g_diQueueN > 0)
+        {
+            g_diQueueN = g_diQueueN - 1;
+            g_diJob.t = g_diQueue[g_diQueueN];   // the newest first: the prompt on screen now
+        }
+        ReleaseSRWLockExclusive(&g_diLock);
+        if (g_diJob.t != NULL)
+        {
+            D3D11_TEXTURE2D_DESC d = {};
+            g_diJob.t->GetDesc(&d);
+            InterlockedIncrement(&g_diChecked);
+            going = dog_icon_job_read(ctx, dev, dog_icon_recognise_level(d), false);
+        }
+    }
+    else
+    {
+        D3D11_MAPPED_SUBRESOURCE m = {};
+        const HRESULT hr = ctx->Map(g_diJob.st, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
+        if (hr == DXGI_ERROR_WAS_STILL_DRAWING)
+        {
+            going = ++g_diJob.waits < kDiMaxWaits;
+            if (!going)
+            {
+                InterlockedIncrement(&g_diFailed);
+            }
+        }
+        else if (FAILED(hr) || m.pData == NULL)
+        {
+            InterlockedIncrement(&g_diFailed);
+            going = false;
+        }
+        else
+        {
+            dog_icon_decode((const unsigned char*)m.pData, m.RowPitch, g_diJob.w, g_diRgba);
+            ctx->Unmap(g_diJob.st, 0);
+            g_diJob.st->Release();
+            g_diJob.st = NULL;
+            going = dog_icon_job_result(ctx, dev, dog_icon_sheet_diff(g_diRgba, g_diJob.w));
+        }
+    }
+    if (!going && g_diJob.t != NULL)
+    {
+        dog_icon_job_end();
+    }
+    dev->Release();
+}
+
+// job lock held: what the search did, every 30 s while there is something new to say
+static void dog_icon_stats(void)
+{
+    static DWORD last = 0;
+    static LONG lastChecked = 0, lastSwaps = 0;
+    const DWORD now = DOG_ICON_NOW();
+    if (now - last < 30000 || !dog_icon_active() || (g_diChecked == lastChecked && g_diSwaps == lastSwaps))
+    {
+        return;
+    }
+    last = now;
+    lastChecked = g_diChecked;
+    lastSwaps = g_diSwaps;
+    int kept = 0;
+    for (int i = 0; i < kDiKeptMax; ++i)
+    {
+        kept += g_diKept[i] != NULL;
+    }
+    char line[220];
+    _snprintf_s(line, sizeof(line), _TRUNCATE,
+        "mgsvcs_core: ridgeback icon: textures seen 64/128/256 px = %ld/%ld/%ld, %ld read-backs (%ld failed), closest %d, %d "
+        "sheets kept, our copy from %d px, %ld swaps", (long)g_diSeen[0], (long)g_diSeen[1], (long)g_diSeen[2], (long)g_diChecked,
+        (long)g_diFailed, g_diBest, kept, g_diBuiltPx, (long)g_diSwaps);
+    log_core(line);
+    g_diBest = 999;
+}
+
+// called at the immediate context's frame points (companion_present under the lighting add-on)
+static void dog_icon_after_blit(ID3D11DeviceContext* ctx)
+{
+    if (ctx == NULL || ctx->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE || !TryAcquireSRWLockExclusive(&g_diJobLock))
+    {
+        return;
+    }
+    dog_icon_job_step(ctx);
+    dog_icon_stats();
+    ReleaseSRWLockExclusive(&g_diJobLock);
 }
 
 // one draw: our sheet instead of the game's while the Ridgeback is the buddy dog
@@ -236,12 +415,6 @@ struct DogIconScope
         {
             return;
         }
-        const LONG nSheets = g_diSheetN;
-        const bool searching = nSheets < kDiSheetMax && g_diChecked < kIconCheckBudget;
-        if (!searching && nSheets == 0)
-        {
-            return;
-        }
         ID3D11ShaderResourceView* srv = NULL;
         c->PSGetShaderResources(0, 1, &srv);
         if (srv == NULL)
@@ -250,20 +423,18 @@ struct DogIconScope
         }
         ID3D11Resource* r = NULL;
         srv->GetResource(&r);
-        ID3D11ShaderResourceView* ours = NULL;
-        for (LONG i = 0; i < nSheets && r != NULL && ours == NULL; ++i)
+        bool match = false;
+        for (int i = 0; i < kDiKeptMax && r != NULL && !match; ++i)
         {
-            ours = r == (ID3D11Resource*)g_diSheets[i] ? g_diSheetSrv[i] : NULL;
-        }
-        if (r != NULL && searching && ours == NULL)
-        {
-            dog_icon_queue(r);
+            match = r == (ID3D11Resource*)g_diKept[i];
         }
         if (r != NULL)
         {
+            dog_icon_queue(r);
             r->Release();
         }
-        if (ours == NULL)
+        ID3D11ShaderResourceView* ours = g_diOurs;
+        if (!match || ours == NULL)
         {
             srv->Release();
             return;

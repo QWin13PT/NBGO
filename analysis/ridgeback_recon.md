@@ -231,3 +231,16 @@ T0 (puppy) dropped before it ran; its code stays archived ([ridgeback] puppy_tes
 - v1 = Buddy dog switch + B4 pack (hanging ears) + own prompt icon. Name switch archived: `[ridgeback] names = 0`
   (its memory scan never found the text tables and cost up to 20 background passes per start).
 - Possible later (not planned): the cut BATTLE_GEAR slot for a true second buddy entry.
+
+### HUD icon: the wolf in some runs (2026-11-06)
+- Human: the wolf still shows sometimes, after the address fix 0dd10ee. Log: no "dog icon sheet found" in about 20 runs since.
+- The game file streams the sheet in stages: 64 px and below in `.1.ftexs`, 128 in `.2`, 256 in `.3`. The log's HUD quads near
+  the bike include 64 x 64 BC3 textures. The search looked at 128 / 256 only, read the top level only (an unloaded level
+  reads as a non-match, same as any other texture) and read each texture once. NOT PROVEN which of these hit in game: the
+  old log stopped after 20 misses. The new 30 s log line says (textures seen by size, read-backs, closest, kept, swaps).
+- Worst cell against the signature, by level: wolf sheet 0 / 3 / 9 / 17 / 31 at 256 / 128 / 64 / 32 / 16 px; the 13 other
+  sheets 248+ at 256 - 64 px.
+- `mgsvcs_dog_icon.h` rebuilt: 64 px level recognises (limit 24), read-backs never wait for the GPU, every texture drawn is
+  read again (5 x 1 s, then every 15 s), a kept sheet that changed is dropped, our 256 px copy comes from the sharpest level
+  really there and is made again when a sharper one arrives. Offline: `tests\emu\run_dog_icon_search_emu.bat` 35/35, stable
+  over 6 runs (real header on WARP + real sheets). In game: pending. The bike's search still has the old limits.
