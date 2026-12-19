@@ -27,6 +27,8 @@ static int g_photoEnable = 1;
 static int g_photoActive = 0;
 static volatile int g_phPauseWant = 0;
 static volatile int g_phHideHud = 0;         // photo mode: hide the game HUD (on only for its own checks)
+static volatile LONG g_phCleanReq = 0;       // photo mode SNAKE: CLEAN pressed
+static volatile int g_phFlies = 0;           // photo mode SNAKE: flies 0 game's / 1 on / 2 off
 static volatile LONG g_skyRegion = 0;        // clouds: map region (mgsvcs_photolua.h MgsvCsPhotoWant)
 static int g_bikeSpawnProbe = 0;   // motorcycle spawn recon (mgsvcs_bike.h), off in this test
 #include "../../src/plugin/mgsvcs_hitlua.h"
@@ -58,7 +60,9 @@ static const char kGame[] =
     "                  Reset = function(a, b) rec('reset:' .. a .. ':' .. b) end }\n"
     "fob = false\n"
     "TppMission = { IsFOBMission = function() return fob end }\n"
-    "vars = { missionCode = 10010 }\n"
+    "vars = { missionCode = 10010, passageSecondsSinceOutMB = 5000 }\n"
+    "cleans = 0\n"
+    "Player = { ResetDirtyEffect = function() cleans = cleans + 1 end }\n"
     "TppDefine = { UI_STATUS_TYPE_ALL = { EquipHud = 'INVALID', PauseMenu = 'INVALID', AnnounceLog = 'SUSPEND_LOG' } }\n"
     "ui = {}\n"
     "TppUiStatusManager = { SetStatus = function(k, v) ui[k] = v end,\n"
@@ -216,6 +220,39 @@ int main()
     g_photoActive = 1;
     run(L, "TppMain.OnUpdate()");
     check(lua_str(L, "ui.EquipHud") == "nil", "Hide game HUD off: nothing hidden");
+    g_photoActive = 0;
+    run(L, "TppMain.OnUpdate()");
+
+    // SNAKE: CLEAN = one ResetDirtyEffect per press, only in photo mode; flies hold the clock, put back on leaving
+    g_photoActive = 1;
+    InterlockedExchange(&g_phCleanReq, 1);
+    run(L, "TppMain.OnUpdate() TppMain.OnUpdate()");
+    check(lua_int(L, "cleans") == 1 && count_log("Snake cleaned") == 1 && g_phCleanReq == 0, "CLEAN: one shower per press");
+    check(lua_str(L, "vars.passageSecondsSinceOutMB") == "5000", "flies GAME'S: clock untouched");
+    g_phFlies = 1;
+    run(L, "TppMain.OnUpdate()");
+    check(lua_str(L, "vars.passageSecondsSinceOutMB") == "864000" && count_log("flies on; the game's time-away clock 5000") == 1,
+        "flies ON: clock held high, the game's value logged");
+    run(L, "vars.passageSecondsSinceOutMB = 3 TppMain.OnUpdate()");
+    check(lua_str(L, "vars.passageSecondsSinceOutMB") == "864000", "flies ON: held every frame");
+    g_phFlies = 2;
+    run(L, "TppMain.OnUpdate()");
+    check(lua_str(L, "vars.passageSecondsSinceOutMB") == "0", "flies OFF: clock at 0");
+    g_photoActive = 0;   // leaving photo mode: the game's clock back (the panel still says OFF)
+    run(L, "TppMain.OnUpdate()");
+    check(lua_str(L, "vars.passageSecondsSinceOutMB") == "5000", "leaving photo mode: the game's clock put back");
+    InterlockedExchange(&g_phCleanReq, 1);
+    run(L, "TppMain.OnUpdate()");
+    check(lua_int(L, "cleans") == 1, "CLEAN outside photo mode: nothing");
+    g_phFlies = 0;
+    g_phCleanReq = 0;
+    run(L, "Player = nil");
+    g_photoActive = 1;
+    InterlockedExchange(&g_phCleanReq, 1);
+    const size_t errs = count_log("photo lua: error");
+    run(L, "TppMain.OnUpdate()");
+    check(count_log("photo lua: error") == errs + 1 && lua_int(L, "gameLibUpdates") > 0,
+        "no Player table: error logged, loop survives");
     g_photoActive = 0;
     run(L, "TppMain.OnUpdate()");
 

@@ -13,7 +13,7 @@ set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 for /f "usebackq tokens=*" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS=%%i"
 call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
 pushd "%ROOT%"
-python -I tools\tex_mips.py "%TEX%" "%OUT%" cm_afgh_wall071_nrm cm_afgh_wall023_a2_nrm mafr_tnwl003_ir_nrm
+python -I tools\tex_mips.py "%TEX%" "%OUT%" cm_afgh_wall071_nrm cm_afgh_wall023_a2_nrm mafr_tnwl003_ir_nrm cm_afgh_rock001_dc_nrm cm_afgh_wall036_d1_nrm mafr_mudd001_nrm
 if errorlevel 1 goto fail
 cl /nologo /O2 /EHsc /W3 "tests\emu\wall_height_emu.cpp" /Fe:"%OUT%\wall_height_emu.exe" /Fo:"%OUT%\\" >nul
 if errorlevel 1 goto fail

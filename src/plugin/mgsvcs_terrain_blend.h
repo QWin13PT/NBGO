@@ -10,6 +10,12 @@
 //     depth EQUAL, its own vertex stages: on the ground relief's carved terrain from inside ground_terrain_draw)
 //   - at the camera-velocity draw (the G-buffer finished, nothing lit): copies of the three targets, then one full-screen
 //     draw into Fox's targets with Fox's cPSScene (b2) left bound; the mask is cleared for the next frame
+// Style 2, TERRAIN OVER (amendment 7, the default; the method of ENB / Community Shaders' terrain blending in Skyrim,
+// human: "Do it Skyrim's way"): no full-screen pass and no mask. At the first terrain colour draw of each command list
+// Fox's target 2 is copied (the classes of what is drawn: rocks and cliffs are blended over); each terrain colour draw is
+// drawn once more with ps_terrain_over (everything of the draw kept, Fox's depth read-only, test LESS: the ground only
+// where it lies behind something), blended into Fox's targets as its ground decals are. Styles 0 / 1 (amendments 2-6)
+// are archived: developer tools only.
 // Off by default ([terrain_blend] visual = 0); every failure leaves Fox's frame as it is and is logged once.
 
 static void menu_reset_button(const char* section);   // mgsvcs_menu.h
@@ -21,7 +27,7 @@ static int g_tbEnable = 1;        // arms the hooks (restart)
 static int g_tbVisual = 0;        // the pass runs (WORLD > Terrain Blend (WIP)); not a live switch (companion mode keeps it)
 static float g_tbBand = 0.5f;     // m: height of the blend above the ground
 static float g_tbStrength = 1.0f; // weight at the ground
-static float g_tbNoise = 0.15f;   // m: ragged edge
+static float g_tbNoise = 0.0f;    // m: ragged edge (0 = a smooth gradient)
 static float g_tbUp = 1.6f;       // band scale on up-facing surfaces (sand on ledges)
 static float g_tbFade = 100.0f;   // m: fades out from here to +40 m
 static float g_tbProbe = 0.6f;    // m: "stands up" probes at 1x and 2x this above the pixel
@@ -31,6 +37,10 @@ static int g_tbGrass = 43;        // G-buffer class of grass and bushes (FINDING
 static int g_tbRock = 19;         // the classes blended: rocks and cliffs (human: "the goal is mostly to blend rocks/cliffs")
 static int g_tbRock2 = -1;        // a second class (-1 = none)
 static float g_tbFillet = 2.0f;   // how fast the normal turns from the ground's (at the foot) back to the rock's
+static int g_tbStyle = 2;         // 2 terrain over (amendment 7); archived: 0 foot dust (am. 6), 1 texture (am. 2-4)
+static float g_tbGap = 3.0f;      // terrain over: the farthest the ground may lie behind the rock's surface (m)
+static float g_tbContact = 0.08f; // m: the ground's own texture and normal at the contact (foot dust)
+static float g_tbDustBlur = 16.0f;// the dust colour's blur (x the pixel's footprint on the ground)
 static int g_tbDebug = 0;         // 0 look, 1 weight as grey, 2 the ground's material everywhere, 3 terrain mask red / rocks blue
 static int g_tbLog = 1;
 
@@ -52,6 +62,10 @@ static void tblend_ini_line(const char* line, const char* val)
     else if (strstr(line, "rock_class2")) g_tbRock2 = i;
     else if (strstr(line, "rock_class")) g_tbRock = i;
     else if (strstr(line, "fillet")) g_tbFillet = f < 0.25f ? 0.25f : f;
+    else if (strstr(line, "style")) g_tbStyle = i < 0 ? 0 : (i > 2 ? 2 : i);
+    else if (strstr(line, "max_gap")) g_tbGap = f < 0.2f ? 0.2f : f;
+    else if (strstr(line, "contact")) g_tbContact = f < 0.01f ? 0.01f : f;
+    else if (strstr(line, "dust_blur")) g_tbDustBlur = f < 1.0f ? 1.0f : f;
     else if (strstr(line, "debug")) g_tbDebug = i;
     else if (strstr(line, "log")) g_tbLog = i != 0;
 }
@@ -89,6 +103,16 @@ static int g_tbSkipWhy = 0;                             // last reason a frame w
 static double g_tbLogT = -1.0;
 static int g_tbWasOn = 0;
 static thread_local int t_tbMasked = 0;                 // this draw's mask replay is done (inside ground_terrain_draw)
+// terrain over (style 2)
+static ID3D11DepthStencilView* g_tbDepthRo = NULL;      // read-only depth + stencil view of Fox's main depth
+static ID3D11PixelShader* g_tbOverPs = NULL;
+static ID3D11BlendState* g_tbOverBs = NULL;             // source alpha into colour rgb, normal rgb, roughness / specular rg
+static ID3D11DepthStencilState* g_tbOverDss = NULL;     // test LESS (reversed depth: behind what is there), no writes
+static volatile LONG g_tbOverDraws = 0, g_tbOverMiss = 0, g_tbListCopies = 0;
+#define TB_LISTS 32
+static SRWLOCK g_tbListLock = SRWLOCK_INIT;             // per context: target 2 copied in the command list being recorded
+static ID3D11DeviceContext* g_tbListCtx[TB_LISTS] = {};
+static int g_tbListCopied[TB_LISTS] = {};
 
 template <typename T>
 static void tblend_rel(T*& p)
@@ -130,6 +154,90 @@ static int tblend_copy_cb(ID3D11DeviceContext* ctx, ID3D11Buffer* fox, UINT firs
     D3D11_BOX b = { first * 16, 0, 0, first * 16 + n, 1, 1 };
     ctx->CopySubresourceRegion(ours, 0, 0, 0, 0, fox, 0, &b);
     return 1;
+}
+
+// Terrain over: this context's slot in the list table (under g_tbListLock, exclusive); -1 when full.
+static int tblend_list_slot(ID3D11DeviceContext* ctx)
+{
+    for (int k = 0; k < TB_LISTS; ++k)
+    {
+        if (g_tbListCtx[k] == ctx) return k;
+    }
+    for (int k = 0; k < TB_LISTS; ++k)
+    {
+        if (g_tbListCtx[k] == NULL)
+        {
+            g_tbListCtx[k] = ctx;
+            g_tbListCopied[k] = 0;
+            return k;
+        }
+    }
+    return -1;
+}
+
+// Terrain over: Fox's target 2 (the classes of everything drawn before the terrain list) copied once per command list,
+// at its first terrain colour draw (rt2 = the bound target 2). 1 when this list has its copy.
+static int tblend_list_copy(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rt2)
+{
+    // no lock held across the D3D calls (a deferred context is recorded by one thread at a time)
+    AcquireSRWLockExclusive(&g_tbListLock);
+    const int k = tblend_list_slot(ctx);
+    int have = k >= 0 && g_tbListCopied[k];
+    ReleaseSRWLockExclusive(&g_tbListLock);
+    if (k < 0 || have || rt2 == NULL)
+    {
+        return have;
+    }
+    AcquireSRWLockShared(&g_tbLock);
+    ID3D11Texture2D* copy = g_tbCopy[2];
+    if (copy != NULL) copy->AddRef();
+    ReleaseSRWLockShared(&g_tbLock);
+    ID3D11Resource* r = NULL;
+    rt2->GetResource(&r);
+    if (copy != NULL && r != NULL)
+    {
+        D3D11_TEXTURE2D_DESC a = {}, b = {};
+        copy->GetDesc(&a);
+        static_cast<ID3D11Texture2D*>(r)->GetDesc(&b);
+        if (a.Width == b.Width && a.Height == b.Height && a.Format == b.Format)
+        {
+            ctx->CopyResource(copy, r);
+            have = 1;
+            InterlockedIncrement(&g_tbListCopies);
+        }
+    }
+    tblend_rel(r);
+    tblend_rel(copy);
+    if (have)
+    {
+        AcquireSRWLockExclusive(&g_tbListLock);
+        g_tbListCopied[k] = 1;
+        ReleaseSRWLockExclusive(&g_tbListLock);
+    }
+    return have;
+}
+
+static int tblend_list_has_copy(ID3D11DeviceContext* ctx)
+{
+    AcquireSRWLockShared(&g_tbListLock);
+    int have = 0;
+    for (int k = 0; k < TB_LISTS; ++k)
+    {
+        if (g_tbListCtx[k] == ctx) have = g_tbListCopied[k];
+    }
+    ReleaseSRWLockShared(&g_tbListLock);
+    return have;
+}
+
+// From HookFinishCommandList (and for the immediate context at the camera-velocity draw): the next list copies again.
+static void tblend_on_finish(ID3D11DeviceContext* ctx)
+{
+    AcquireSRWLockExclusive(&g_tbListLock);
+    for (int k = 0; k < TB_LISTS; ++k)
+    {
+        if (g_tbListCtx[k] == ctx) g_tbListCopied[k] = 0;
+    }
+    ReleaseSRWLockExclusive(&g_tbListLock);
 }
 
 // From both DrawIndexed hooks, before Fox's draw: at a terrain colour draw keep its targets, textures and constants.
@@ -180,6 +288,10 @@ static void tblend_note_terrain(ID3D11DeviceContext* ctx)
     }
     for (int k = 0; k < 9; ++k) tblend_rel(ps[k]);
     tblend_rel(height);
+    if (g_tbStyle == 2 && rtOk)
+    {
+        tblend_list_copy(ctx, rtv[2]);   // terrain over: the classes, once per command list
+    }
     for (int k = 0; k < 3; ++k) tblend_rel(rtv[k]);
     // the constants are the same for every patch of a map (FINDINGS "Terrain layers"): once a frame
     const LONG frame = g_tbFrame;
@@ -208,15 +320,149 @@ static void tblend_note_terrain(ID3D11DeviceContext* ctx)
     }
 }
 
+// Terrain over (style 2): this terrain colour draw once more, everything of it kept (vertex stages, viewport, Fox's three
+// targets) but ps_terrain_over, Fox's depth through our read-only view (test LESS: the ground only where it lies behind
+// something; no writes) and the decal blend; PS b3 = the draw's own VS b2 (its camera, jittered as the draw was: read
+// inside the JitterScope), t12 = this command list's copy of target 2 (the classes), t14 = the depth; t5 / b6 / b7 = the
+// draw's own VS t1 / b5 / b4 (Fox's heightmap and its tile geometry: the rock's height above the ground under it,
+// amendment 8). Fox's terrain PS reads none of those slots; they are put back all the same.
+static void tblend_over_replay(ID3D11DeviceContext* ctx, void* fn, int instanced, UINT count, UINT instances, UINT start,
+    INT base, UINT startInstance, int jitter)
+{
+    if (g_tbOverPs == NULL || g_tbCb == NULL || !tblend_list_has_copy(ctx))
+    {
+        InterlockedIncrement(&g_tbOverMiss);
+        return;
+    }
+    AcquireSRWLockShared(&g_tbLock);
+    ID3D11DepthStencilView* ro = g_tbDepthRo;
+    ID3D11ShaderResourceView* zs = g_tbDepthS;
+    ID3D11ShaderResourceView* cs = g_tbCopyS[2];
+    ID3D11Resource* zr = g_tbDepthRes;
+    if (ro != NULL) ro->AddRef();
+    if (zs != NULL) zs->AddRef();
+    if (cs != NULL) cs->AddRef();
+    ReleaseSRWLockShared(&g_tbLock);
+    ID3D11RenderTargetView* rtv[8] = {};
+    ID3D11DepthStencilView* dsv = NULL;
+    ctx->OMGetRenderTargets(8, rtv, &dsv);
+    ID3D11Resource* dr = NULL;
+    if (dsv != NULL) dsv->GetResource(&dr);
+    ID3D11DeviceContext1* c1 = NULL;
+    if (FAILED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), (void**)&c1))) c1 = NULL;
+    if (ro != NULL && zs != NULL && cs != NULL && dr != NULL && dr == zr && c1 != NULL)
+    {
+        ID3D11BlendState* bs = NULL;
+        float bf[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        UINT sm = 0;
+        ID3D11DepthStencilState* dss = NULL;
+        UINT sref = 0;
+        ctx->OMGetBlendState(&bs, bf, &sm);
+        ctx->OMGetDepthStencilState(&dss, &sref);
+        ID3D11PixelShader* ps = NULL;
+        ctx->PSGetShader(&ps, NULL, NULL);
+        ID3D11ShaderResourceView* old12 = NULL;
+        ID3D11ShaderResourceView* old14 = NULL;
+        ID3D11ShaderResourceView* old5 = NULL;
+        ctx->PSGetShaderResources(12, 1, &old12);
+        ctx->PSGetShaderResources(14, 1, &old14);
+        ctx->PSGetShaderResources(5, 1, &old5);
+        static const UINT kOverCbSlots[4] = { 3, 12, 6, 7 };
+        ID3D11Buffer* oldCb[4] = {};
+        UINT oF[4] = {}, oN[4] = {};
+        for (int k = 0; k < 4; ++k) c1->PSGetConstantBuffers1(kOverCbSlots[k], 1, &oldCb[k], &oF[k], &oN[k]);
+        // the heightmap: the draw's own VS t1, b5 (cVSObject), b4 (cVSMaterial; bound as ranges)
+        ID3D11ShaderResourceView* height = NULL;
+        ctx->VSGetShaderResources(1, 1, &height);
+        ID3D11Buffer* vObj = NULL;
+        ID3D11Buffer* vMat = NULL;
+        UINT voF = 0, voN = 0, vmF = 0, vmN = 0;
+        c1->VSGetConstantBuffers1(5, 1, &vObj, &voF, &voN);
+        c1->VSGetConstantBuffers1(4, 1, &vMat, &vmF, &vmN);
+        ctx->OMSetRenderTargets(8, rtv, ro);
+        ctx->OMSetBlendState(g_tbOverBs, NULL, 0xffffffff);
+        ctx->OMSetDepthStencilState(g_tbOverDss, 0);
+        g_origPSSet(ctx, g_tbOverPs, NULL, 0);   // past the hook: t_lastPs stays Fox's
+        ctx->PSSetShaderResources(12, 1, &cs);
+        ctx->PSSetShaderResources(14, 1, &zs);
+        ctx->PSSetShaderResources(5, 1, &height);
+        ctx->PSSetConstantBuffers(12, 1, &g_tbCb);
+        if (vObj != NULL) c1->PSSetConstantBuffers1(6, 1, &vObj, &voF, &voN);
+        if (vMat != NULL) c1->PSSetConstantBuffers1(7, 1, &vMat, &vmF, &vmN);
+        auto draw = [&]() {
+            ID3D11Buffer* cam = NULL;
+            UINT cF = 0, cN = 0;
+            c1->VSGetConstantBuffers1(2, 1, &cam, &cF, &cN);
+            if (cam != NULL) c1->PSSetConstantBuffers1(3, 1, &cam, &cF, &cN);
+            tblend_rel(cam);
+            if (instanced) reinterpret_cast<DrawIndexedInstancedFn>(fn)(ctx, count, instances, start, base, startInstance);
+            else reinterpret_cast<DrawIndexedFn>(fn)(ctx, count, start, base);
+        };
+        // without the heightmap b6 / b7 would be stale: nothing drawn, counted as missed (the state still goes back)
+        const int haveHeight = height != NULL && vObj != NULL && vMat != NULL;
+        if (haveHeight && jitter)
+        {
+            JitterScope js(ctx);
+            draw();
+        }
+        else if (haveHeight)
+        {
+            draw();
+        }
+        // the depth's shader view out before Fox's writable depth view goes back
+        ctx->PSSetShaderResources(12, 1, &old12);
+        ctx->PSSetShaderResources(14, 1, &old14);
+        ctx->PSSetShaderResources(5, 1, &old5);
+        for (int k = 0; k < 4; ++k)
+        {
+            const UINT slot = kOverCbSlots[k];
+            if (oldCb[k] != NULL) c1->PSSetConstantBuffers1(slot, 1, &oldCb[k], &oF[k], &oN[k]);
+            else ctx->PSSetConstantBuffers(slot, 1, &oldCb[k]);
+            tblend_rel(oldCb[k]);
+        }
+        tblend_rel(height);
+        tblend_rel(vObj);
+        tblend_rel(vMat);
+        g_origPSSet(ctx, ps, NULL, 0);
+        ctx->OMSetRenderTargets(8, rtv, dsv);
+        ctx->OMSetBlendState(bs, bf, sm);
+        ctx->OMSetDepthStencilState(dss, sref);
+        InterlockedIncrement(haveHeight ? &g_tbOverDraws : &g_tbOverMiss);
+        t_tbMasked = 1;
+        tblend_rel(bs);
+        tblend_rel(dss);
+        tblend_rel(ps);
+        tblend_rel(old12);
+        tblend_rel(old14);
+        tblend_rel(old5);
+    }
+    else
+    {
+        InterlockedIncrement(&g_tbOverMiss);
+    }
+    for (int k = 0; k < 8; ++k) tblend_rel(rtv[k]);
+    tblend_rel(dsv);
+    tblend_rel(dr);
+    tblend_rel(c1);
+    tblend_rel(ro);
+    tblend_rel(zs);
+    tblend_rel(cs);
+}
+
 // The terrain mask: this terrain colour draw once more, everything of it kept (vertex stages, viewport, Fox's depth with
 // its EQUAL test, writes off) but ps_terrain_mask and our mask as the only target. jitter: wrap the draw in JitterScope
-// (from the hooks; ground_terrain_draw calls it inside the hook's own scope with 0).
+// (from the hooks; ground_terrain_draw calls it inside the hook's own scope with 0). Style 2: terrain over instead.
 static void tblend_mask_replay(ID3D11DeviceContext* ctx, void* fn, int instanced, UINT count, UINT instances, UINT start,
     INT base, UINT startInstance, int jitter)
 {
     if (!tblend_on() || fn == NULL || g_tbMaskPs == NULL || g_origPSSet == NULL || t_lastPsCtx != ctx || t_lastPs == NULL ||
         !tblend_is_terrain_ps(t_lastPs))
     {
+        return;
+    }
+    if (g_tbStyle == 2)
+    {
+        tblend_over_replay(ctx, fn, instanced, count, instances, start, base, startInstance, jitter);
         return;
     }
     AcquireSRWLockShared(&g_tbLock);
@@ -308,15 +554,41 @@ static int tblend_prepare(ID3D11Device* dev)
     ID3DBlob* vb = water_compile_entry("terrain_blend_ps.hlsl", "vs_5_0", NULL, "vs_fullscreen");
     ID3DBlob* pb = water_compile_entry("terrain_blend_ps.hlsl", "ps_5_0", NULL, "ps_blend");
     ID3DBlob* mb = water_compile_entry("terrain_blend_ps.hlsl", "ps_5_0", NULL, "ps_terrain_mask");
-    int ok = vb != NULL && pb != NULL && mb != NULL;
+    ID3DBlob* ob = water_compile_entry("terrain_blend_ps.hlsl", "ps_5_0", NULL, "ps_terrain_over");
+    int ok = vb != NULL && pb != NULL && mb != NULL && ob != NULL;
     g_inCreateMagenta = 1;
     ok = ok && SUCCEEDED(dev->CreateVertexShader(vb->GetBufferPointer(), vb->GetBufferSize(), NULL, &g_tbVs));
     ok = ok && SUCCEEDED(dev->CreatePixelShader(pb->GetBufferPointer(), pb->GetBufferSize(), NULL, &g_tbPs));
     ok = ok && SUCCEEDED(dev->CreatePixelShader(mb->GetBufferPointer(), mb->GetBufferSize(), NULL, &g_tbMaskPs));
+    ok = ok && SUCCEEDED(dev->CreatePixelShader(ob->GetBufferPointer(), ob->GetBufferSize(), NULL, &g_tbOverPs));
     g_inCreateMagenta = 0;
     tblend_rel(vb);
     tblend_rel(pb);
     tblend_rel(mb);
+    tblend_rel(ob);
+    // terrain over: blended as Fox's ground decals (source alpha; colour rgb, normal rgb, roughness / specular rg), depth
+    // test LESS without writes (reversed depth: the ground behind what is there)
+    D3D11_BLEND_DESC bld = {};
+    bld.IndependentBlendEnable = TRUE;
+    for (int k = 0; k < 3; ++k)
+    {
+        D3D11_RENDER_TARGET_BLEND_DESC& r = bld.RenderTarget[k];
+        r.BlendEnable = TRUE;
+        r.SrcBlend = D3D11_BLEND_SRC_ALPHA;
+        r.DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+        r.BlendOp = D3D11_BLEND_OP_ADD;
+        r.SrcBlendAlpha = D3D11_BLEND_ZERO;
+        r.DestBlendAlpha = D3D11_BLEND_ONE;
+        r.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        r.RenderTargetWriteMask = k < 2 ? (D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN |
+            D3D11_COLOR_WRITE_ENABLE_BLUE) : (D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN);
+    }
+    ok = ok && SUCCEEDED(dev->CreateBlendState(&bld, &g_tbOverBs));
+    D3D11_DEPTH_STENCIL_DESC od = {};
+    od.DepthEnable = TRUE;
+    od.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+    od.DepthFunc = D3D11_COMPARISON_LESS;
+    ok = ok && SUCCEEDED(dev->CreateDepthStencilState(&od, &g_tbOverDss));
     // Fox's four terrain samplers as its terrain draw sets them (FINDINGS "Terrain blending B1" export)
     static const D3D11_FILTER kFilt[4] = { D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_FILTER_MIN_MAG_MIP_LINEAR,
         D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_FILTER_ANISOTROPIC };
@@ -334,7 +606,7 @@ static int tblend_prepare(ID3D11Device* dev)
     }
     D3D11_BUFFER_DESC bd = {};
     bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-    bd.ByteWidth = 80;
+    bd.ByteWidth = 112;
     ok = ok && SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_tbCb));
     bd.ByteWidth = 128;
     ok = ok && SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_tbPsMat)) && SUCCEEDED(dev->CreateBuffer(&bd, NULL, &g_tbVsMat));
@@ -401,37 +673,54 @@ static int tblend_mask_for(ID3D11Device* dev, UINT w, UINT h)
     return 1;
 }
 
-// Depth + stencil views on Fox's main depth (D32S8 typeless, as the footprints'; FINDINGS "Terrain blending B0").
+// Depth + stencil views and a read-only depth view (terrain over) on Fox's main depth (D32S8 typeless, as the
+// footprints'; FINDINGS "Terrain blending B0"). Made on the render thread, swapped in under the lock (the terrain-over
+// replay on the draw threads reads them).
 static int tblend_depth_views(ID3D11Device* dev, ID3D11Resource* depth)
 {
-    if (depth == g_tbDepthRes && g_tbDepthS != NULL && g_tbStencilS != NULL)
+    if (depth == g_tbDepthRes && g_tbDepthS != NULL && g_tbStencilS != NULL && g_tbDepthRo != NULL)
     {
         return 1;
     }
-    tblend_rel(g_tbDepthS);
-    tblend_rel(g_tbStencilS);
-    tblend_rel(g_tbDepthRes);
     D3D11_TEXTURE2D_DESC dd = {};
     static_cast<ID3D11Texture2D*>(depth)->GetDesc(&dd);
     if (dd.Format != DXGI_FORMAT_R32G8X24_TYPELESS)
     {
         return 0;
     }
+    ID3D11ShaderResourceView* ds = NULL;
+    ID3D11ShaderResourceView* ss = NULL;
+    ID3D11DepthStencilView* ro = NULL;
     D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
     sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
     sd.Texture2D.MipLevels = 1;
     sd.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
-    HRESULT h1 = dev->CreateShaderResourceView(depth, &sd, &g_tbDepthS);
+    HRESULT h1 = dev->CreateShaderResourceView(depth, &sd, &ds);
     sd.Format = DXGI_FORMAT_X32_TYPELESS_G8X24_UINT;
-    HRESULT h2 = dev->CreateShaderResourceView(depth, &sd, &g_tbStencilS);
-    if (FAILED(h1) || FAILED(h2))
+    HRESULT h2 = dev->CreateShaderResourceView(depth, &sd, &ss);
+    D3D11_DEPTH_STENCIL_VIEW_DESC vd = {};
+    vd.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+    vd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+    vd.Flags = D3D11_DSV_READ_ONLY_DEPTH | D3D11_DSV_READ_ONLY_STENCIL;
+    HRESULT h3 = dev->CreateDepthStencilView(depth, &vd, &ro);
+    if (FAILED(h1) || FAILED(h2) || FAILED(h3))
     {
-        tblend_rel(g_tbDepthS);
-        tblend_rel(g_tbStencilS);
+        tblend_rel(ds);
+        tblend_rel(ss);
+        tblend_rel(ro);
         return 0;
     }
     depth->AddRef();
+    AcquireSRWLockExclusive(&g_tbLock);
+    tblend_rel(g_tbDepthS);
+    tblend_rel(g_tbStencilS);
+    tblend_rel(g_tbDepthRo);
+    tblend_rel(g_tbDepthRes);
+    g_tbDepthS = ds;
+    g_tbStencilS = ss;
+    g_tbDepthRo = ro;
     g_tbDepthRes = depth;
+    ReleaseSRWLockExclusive(&g_tbLock);
     return 1;
 }
 
@@ -440,10 +729,11 @@ static void tblend_release_fox_refs(void)
     AcquireSRWLockExclusive(&g_tbLock);
     for (int k = 0; k < 3; ++k) tblend_rel(g_tbRtv[k]);
     for (int k = 0; k < 8; ++k) tblend_rel(g_tbSrv[k]);
-    ReleaseSRWLockExclusive(&g_tbLock);
     tblend_rel(g_tbDepthS);
     tblend_rel(g_tbStencilS);
+    tblend_rel(g_tbDepthRo);
     tblend_rel(g_tbDepthRes);
+    ReleaseSRWLockExclusive(&g_tbLock);
     InterlockedExchange(&g_tbSeen, 0);
 }
 
@@ -543,22 +833,26 @@ static void tblend_restore(ID3D11DeviceContext* c, TbSaved& s)
     tblend_rel(s.c1);
 }
 
-static void tblend_summary(void)
+// Every 30 s while the blend is on, and once more when it is switched off (short A/B looks leave a line too).
+static void tblend_summary(int force)
 {
     const double now = water_now();
-    if (!g_tbLog || (g_tbLogT >= 0.0 && now - g_tbLogT < 30.0))
+    if (!g_tbLog || (!force && g_tbLogT >= 0.0 && now - g_tbLogT < 30.0))
     {
         return;
     }
+    const double span = g_tbLogT >= 0.0 ? now - g_tbLogT : 0.0;
     g_tbLogT = now;
     static const char* const kWhy[] = { "-", "no scene constants", "no depth", "Fox's terrain not seen yet", "no copies",
         "no mask", "depth views" };
-    char line[300];
-    _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: terrain blend (30 s): %ld frames blended, %ld skipped (last: %s), "
-        "Fox's terrain colour draws %ld: terrain mask drawn %ld, missed %ld", (long)InterlockedExchange(&g_tbRuns, 0),
-        (long)InterlockedExchange(&g_tbSkips, 0), kWhy[g_tbSkipWhy >= 0 && g_tbSkipWhy < 7 ? g_tbSkipWhy : 0],
-        (long)InterlockedExchange(&g_tbTerrDraws, 0), (long)InterlockedExchange(&g_tbMaskDraws, 0),
-        (long)InterlockedExchange(&g_tbMaskMiss, 0));
+    char line[360];
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: terrain blend (%.0f s, style %d): %ld frames, %ld skipped (last: %s), "
+        "Fox's terrain colour draws %ld: terrain mask drawn %ld, missed %ld; terrain over drawn %ld, missed %ld, target-2 "
+        "copies %ld", span, g_tbStyle, (long)InterlockedExchange(&g_tbRuns, 0), (long)InterlockedExchange(&g_tbSkips, 0),
+        kWhy[g_tbSkipWhy >= 0 && g_tbSkipWhy < 7 ? g_tbSkipWhy : 0], (long)InterlockedExchange(&g_tbTerrDraws, 0),
+        (long)InterlockedExchange(&g_tbMaskDraws, 0), (long)InterlockedExchange(&g_tbMaskMiss, 0),
+        (long)InterlockedExchange(&g_tbOverDraws, 0), (long)InterlockedExchange(&g_tbOverMiss, 0),
+        (long)InterlockedExchange(&g_tbListCopies, 0));
     log_core(line);
 }
 
@@ -577,6 +871,7 @@ static void tblend_draw(ID3D11DeviceContext* ctx, DrawFn orig)
         if (!on)
         {
             tblend_release_fox_refs();
+            tblend_summary(1);
         }
         log_core(on ? "mgsvcs_core: terrain blend on" : "mgsvcs_core: terrain blend off: Fox's targets released");
     }
@@ -645,17 +940,41 @@ static void tblend_draw(ID3D11DeviceContext* ctx, DrawFn orig)
         static_cast<ID3D11Texture2D*>(depthRes)->GetDesc(&dd);
         if (gd.Width != dd.Width || gd.Height != dd.Height) why = 3;   // the targets we hold belong to another view
     }
-    if (!why && !(ground_copy_for(dev, gb[0], &g_tbCopy[0], &g_tbCopyS[0]) && ground_copy_for(dev, gb[1], &g_tbCopy[1], &g_tbCopyS[1]) &&
-                  ground_copy_for(dev, gb[2], &g_tbCopy[2], &g_tbCopyS[2])))
+    const int over = g_tbStyle == 2;
+    if (!why)
     {
-        why = 4;
+        // target 2's copy is what the terrain-over replay copies into on the draw threads: swapped under the lock
+        AcquireSRWLockExclusive(&g_tbLock);
+        const int c2 = ground_copy_for(dev, gb[2], &g_tbCopy[2], &g_tbCopyS[2]);
+        ReleaseSRWLockExclusive(&g_tbLock);
+        if (!c2 || (!over && !(ground_copy_for(dev, gb[0], &g_tbCopy[0], &g_tbCopyS[0]) &&
+                                ground_copy_for(dev, gb[1], &g_tbCopy[1], &g_tbCopyS[1]))))
+        {
+            why = 4;
+        }
     }
-    if (!why && !tblend_mask_for(dev, gd.Width, gd.Height)) why = 5;
+    if (!why && !over && !tblend_mask_for(dev, gd.Width, gd.Height)) why = 5;
     if (!why && !tblend_depth_views(dev, depthRes)) why = 6;
+    const float c[28] = {
+        (float)gd.Width, (float)gd.Height, gd.Width ? 1.0f / gd.Width : 0.0f, gd.Height ? 1.0f / gd.Height : 0.0f,
+        g_tbBand, g_tbStrength, g_tbNoise, g_tbUp,
+        g_tbFade, g_tbFade + 40.0f, (float)g_tbGrass, (float)g_tbDebug,
+        g_tbProbe, g_tbFlat, g_tbTol, 0.0f,
+        (float)g_tbRock, (float)g_tbRock2, g_tbFillet, 0.0f,
+        (float)g_tbStyle, g_tbContact, g_tbDustBlur, 0.0f,
+        g_tbGap, 0.0f, 0.0f, 0.0f };
     if (why)
     {
         g_tbSkipWhy = why;
         InterlockedIncrement(&g_tbSkips);
+    }
+    else if (over)
+    {
+        // terrain over: nothing to draw here; the constants for the next frame's replays, and the immediate context
+        // copies target 2 again at its next terrain list
+        ctx->UpdateSubresource(g_tbCb, 0, NULL, c, 0, 0);
+        tblend_on_finish(ctx);
+        InterlockedIncrement(&g_tbRuns);
     }
     else
     {
@@ -666,12 +985,6 @@ static void tblend_draw(ID3D11DeviceContext* ctx, DrawFn orig)
             if (r != NULL) ctx->CopyResource(g_tbCopy[k], r);
             tblend_rel(r);
         }
-        const float c[20] = {
-            (float)gd.Width, (float)gd.Height, 1.0f / gd.Width, 1.0f / gd.Height,
-            g_tbBand, g_tbStrength, g_tbNoise, g_tbUp,
-            g_tbFade, g_tbFade + 40.0f, (float)g_tbGrass, (float)g_tbDebug,
-            g_tbProbe, g_tbFlat, g_tbTol, 0.0f,
-            (float)g_tbRock, (float)g_tbRock2, g_tbFillet, 0.0f };
         ctx->UpdateSubresource(g_tbCb, 0, NULL, c, 0, 0);
         TbSaved saved;
         tblend_save(ctx, saved);
@@ -703,12 +1016,12 @@ static void tblend_draw(ID3D11DeviceContext* ctx, DrawFn orig)
         InterlockedIncrement(&g_tbRuns);
     }
     // the mask is for one frame: cleared after its use (Fox's next terrain lists execute after this draw)
-    if (g_tbMaskRtv != NULL)
+    if (!over && g_tbMaskRtv != NULL)
     {
         const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
         ctx->ClearRenderTargetView(g_tbMaskRtv, zero);
     }
-    tblend_summary();
+    tblend_summary(0);
     for (int k = 0; k < 3; ++k) tblend_rel(gb[k]);
     for (int k = 0; k < 8; ++k) tblend_rel(srv[k]);
     tblend_rel(scene);
@@ -721,9 +1034,12 @@ static void tblend_draw(ID3D11DeviceContext* ctx, DrawFn orig)
 // Developer tools section (mgsvcs_menu.h).
 static void tblend_menu_section(void)
 {
-    ImGui::TextWrapped("Where a cliff or boulder stands in the ground, its foot takes the ground's own sand and soil (colour, "
-                       "bumps, shine), projected on the rock's face so it does not stretch. Rocks and cliffs only; flat stones "
-                       "and the ground itself are left as they are.");
+    ImGui::TextWrapped("Where a cliff or boulder stands in the ground, its foot blends with the ground. TERRAIN OVER (as "
+                       "Skyrim's ENB / Community Shaders): the real ground, drawn over the rock's foot where it runs just "
+                       "behind it, fading with the height. Archived: FOOT DUST (the rock tinted with the ground's colour) "
+                       "and TEXTURE (the ground's textures on the rock's face). Rocks and cliffs only.");
+    static const char* const kStyle[] = { "Foot dust (archived)", "Texture (archived)", "Terrain over" };
+    ImGui::Combo("Style##tb", &g_tbStyle, kStyle, 3);
     bool on = g_tbVisual != 0;
     if (ImGui::Checkbox("Terrain blend##tb", &on))
     {
@@ -737,7 +1053,10 @@ static void tblend_menu_section(void)
     ImGui::SliderFloat("Stands-up probe (m)##tb", &g_tbProbe, 0.1f, 2.0f, "%.2f");
     ImGui::SliderFloat("Flat things keep##tb", &g_tbFlat, 0.0f, 1.0f, "%.2f");
     ImGui::SliderFloat("Fade from (m)##tb", &g_tbFade, 10.0f, 300.0f, "%.0f");
-    ImGui::SliderFloat("Sand fillet##tb", &g_tbFillet, 0.25f, 6.0f, "%.2f");
+    ImGui::SliderFloat("Ground at most behind (m, over)##tb", &g_tbGap, 0.2f, 10.0f, "%.1f");
+    ImGui::SliderFloat("Sand fillet (texture)##tb", &g_tbFillet, 0.25f, 6.0f, "%.2f");
+    ImGui::SliderFloat("Contact (m, dust)##tb", &g_tbContact, 0.01f, 0.3f, "%.2f");
+    ImGui::SliderFloat("Dust blur (dust)##tb", &g_tbDustBlur, 1.0f, 64.0f, "%.0f");
     static const char* const kDbg[] = { "Look", "Weight (grey)", "Ground material everywhere", "Terrain mask (red) / rocks (blue)" };
     ImGui::Combo("View##tb", &g_tbDebug, kDbg, 4);
     if (g_tbReady == -1)

@@ -28,6 +28,8 @@ static int g_photoEnable = 0;
 static int g_photoActive = 0;
 static volatile int g_phPauseWant = 0;
 static volatile int g_phHideHud = 0;         // photo mode: hide the game HUD
+static volatile LONG g_phCleanReq = 0;       // photo mode SNAKE: CLEAN pressed
+static volatile int g_phFlies = 0;           // photo mode SNAKE: flies 0 game's / 1 on / 2 off
 static volatile LONG g_skyRegion = 0;        // clouds: map region (mgsvcs_photolua.h MgsvCsPhotoWant)
 static int g_bikeSpawnProbe = 0;   // motorcycle spawn recon (mgsvcs_bike.h), off in this test
 #include "../../src/plugin/mgsvcs_hitlua.h"

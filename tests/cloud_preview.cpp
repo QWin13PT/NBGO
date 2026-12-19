@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -173,6 +174,11 @@ static const Shot kShots[] = {
     { "storm_from_above",     5, 230.0f, 25.0f,  30.0f,  1.0f, 900.0f,  5.0f },
     { "clear_from_above",     0, 230.0f, 35.0f,  40.0f, -14.0f, 900.0f,  5.0f },   // small clouds and their shadows
     { "cloudy_sheet_sunset",  1, 200.0f,  6.0f,  10.0f, 12.0f,  40.0f,  9.0f },
+    // toward the sun with broken cloud around it (the droplet phase, ADR-0070 am. 15: the glow near the sun, silver linings)
+    { "clear_towards_sun",    0,   0.0f, 14.0f,   0.0f, 10.0f,  40.0f,  4.0f },
+    { "storm_towards_sun",    5,   0.0f, 16.0f,   0.0f, 12.0f,  40.0f,  4.0f },
+    // dawn, clear, looking up across the sun (screenshot 20261030134537, 06:37: the mid-level sheet, ADR-0070 am. 16)
+    { "clear_dawn_up",        0, 270.0f,  8.0f,   0.0f, 35.0f,  40.0f,  8.0f },
 };
 
 int main(int argc, char** argv)
@@ -284,7 +290,7 @@ int main(int argc, char** argv)
     Tex ldr = Tex2(W, H, DXGI_FORMAT_R8G8B8A8_UNORM);
     Tex amb = Structured(5, nullptr);
     ID3D11Buffer* atmoCb = Cb(96);
-    ID3D11Buffer* cloudCb = Cb(15 * 16);
+    ID3D11Buffer* cloudCb = Cb(17 * 16);
     // argv[6] = 1: cloud scale v3 (cloud_common.hlsli CloudV3); argv[7] = region as the plugin (0 none, 1 Afghanistan, 2 Africa,
     // 3 the sea): cover x, base +, type + (mgsvcs_clouds.h kRegion), with v3 the clear-weather base at the region's condensation
     // level and the camera on the region's ground (from the game's log)
@@ -292,6 +298,19 @@ int main(int argc, char** argv)
     const int region = argc > 7 ? atoi(argv[7]) : 0;
     const int scaleShader = argc > 8 ? atoi(argv[8]) : scale3;   // argv[8]: the shader's v3 switch alone (A/B of its parts)
     const float scaleForce = argc > 9 ? (float)atof(argv[9]) : 0.0f;   // argv[9]: v3 weight override (1 everywhere, -1 nowhere)
+    // shape light (ADR-0070 am. 14, g_cShapeL): argv[10] strength (0 = off), [11] the diffuse light's weight at the outline,
+    // [12] deep inside, [13] 1 = debug view (the depth inside the clouds as grey)
+    const float shapeS = argc > 10 ? (float)atof(argv[10]) : 0.0f;
+    const float shapeEdge = argc > 11 ? (float)atof(argv[11]) : 0.35f;
+    const float shapeCore = argc > 12 ? (float)atof(argv[12]) : 1.0f;
+    const float shapeDebug = argc > 13 ? (float)atof(argv[13]) : 0.0f;
+    // droplet phase (ADR-0070 am. 15, g_cMie): argv[14] strength (0 = off), [15] droplet diameter (um), [16] the peak's largest g
+    const float mieS = argc > 14 ? (float)atof(argv[14]) : 0.0f;
+    const float mieD = argc > 15 ? (float)atof(argv[15]) : 20.0f;
+    const float mieCap = argc > 16 ? (float)atof(argv[16]) : 0.98f;
+    // sheet v2 (ADR-0070 am. 16): argv[17] = 1: no mid-level sheet in the clear-sky weathers (the plugin's clouds_weather) and
+    // its diffuse light by the sun's height (g_cMie.w)
+    const int sheetV2 = argc > 17 ? atoi(argv[17]) : 0;
     static const float kRegion[4][3] = { { 1.0f, 0.0f, 0.0f }, { 0.6f, 600.0f, -0.05f }, { 1.35f, -200.0f, 0.05f },
         { 1.1f, -400.0f, -0.05f } };
     static const float kRegionLcl[4] = { 1600.0f, 2600.0f, 950.0f, 650.0f };
@@ -304,6 +323,9 @@ int main(int argc, char** argv)
     rd.Usage = D3D11_USAGE_STAGING; rd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     ID3D11Texture2D* readback = nullptr;
     g_dev->CreateTexture2D(&rd, nullptr, &readback);
+    rd.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    ID3D11Texture2D* accRead = nullptr;   // the averaged cloud image (HDR) for the statistics
+    g_dev->CreateTexture2D(&rd, nullptr, &accRead);
     D3D11_QUERY_DESC qd = { D3D11_QUERY_TIMESTAMP, 0 };
     D3D11_QUERY_DESC qdj = { D3D11_QUERY_TIMESTAMP_DISJOINT, 0 };
     ID3D11Query *q0 = nullptr, *q1 = nullptr, *qj = nullptr;
@@ -364,7 +386,7 @@ int main(int argc, char** argv)
         V3 u = Cross(f, r);
         float tx = tanf(30.0f * kPi / 180.0f), ty = tx * H / W;
         const bool hazeOn = argc > 5 ? atoi(argv[5]) != 0 : true;
-        float cc[15][4] = {
+        float cc[17][4] = {
             { wx.base, 9000.0f, 32000.0f, 9000.0f },              // base, top, weather tile, cirrus altitude
             { 0.0f, 0.0f, 0.0f, 0.0f },                           // wind offsets
             { 7000.0f, 500.0f, 0.55f, 0.08f },                    // base tile, detail tile, erosion, extinction
@@ -373,13 +395,16 @@ int main(int argc, char** argv)
             { 0.8f, 1.0f, 1.0f, wx.haze },                        // ambient, powder, sun scale, haze
             { sun.x, sun.y, sun.z, evolveT },                     // w formation time (s)
             { 0.0f, ground + s.camH, 0.0f, 0.0f },
-            { r.x * tx, r.y * tx, r.z * tx, formation > 0.5f ? wx.sheet : 0.0f },   // w mid-level sheet amount
+            { r.x * tx, r.y * tx, r.z * tx,
+              formation > 0.5f && !(sheetV2 && (s.wx == 0 || s.wx == 3)) ? wx.sheet : 0.0f },   // w mid-level sheet amount
             { u.x * ty, u.y * ty, u.z * ty, wx.sheetAlt },        // w its altitude (m)
             { f.x, f.y, f.z, formation },                         // w formation v2
             { (float)W, (float)H, 300.0f, 60000.0f },             // size, longest step (m), longest march
             { 0.0f, 0.0f, 0.0f, 0.0f },                           // game only (sample pattern, history)
             { hazeOn ? 3e-5f * wx.haze : 0.0f, hazeOn ? 1.0f : 0.0f, 0.0f, 50.0f },   // g_cHaze
             { scaleShader ? 1.0f : 0.0f, spacing, scaleForce, 0.0f },                  // g_cScale (cloud scale v3)
+            { shapeS, shapeEdge, shapeCore, shapeDebug },                               // g_cShapeL (shape light)
+            { mieS, mieD, mieCap, sheetV2 ? 1.0f : 0.0f },                              // g_cMie (droplet phase; w sheet v2)
         };
         g_ctx->UpdateSubresource(cloudCb, 0, nullptr, cc, 0, 0);
         g_ctx->CSSetConstantBuffers(4, 1, &cloudCb);
@@ -441,6 +466,96 @@ int main(int argc, char** argv)
             g_ctx->CSSetShaderResources(0, 1, &ns0);
         }
 
+        {
+            // statistics of the clouds' own light (rgb / opacity, luminance) where they are mostly opaque: its level and its
+            // spread (p90 / p10), and the local contrast (mean |difference| to the right and lower neighbour / mean), so a
+            // lighting change can be judged as "same level, more shape" in numbers
+            g_ctx->CopyResource(accRead, acc.res);
+            D3D11_MAPPED_SUBRESOURCE ma = {};
+            if (SUCCEEDED(g_ctx->Map(accRead, 0, D3D11_MAP_READ, 0, &ma)))
+            {
+                std::vector<float> lum(W * H, -1.0f);
+                std::vector<float> vals;
+                double sum = 0.0;
+                for (UINT y = 0; y < H; ++y)
+                {
+                    const float* row = (const float*)((const char*)ma.pData + y * ma.RowPitch);
+                    for (UINT x = 0; x < W; ++x)
+                    {
+                        const float* c = row + x * 4;
+                        float op = 1.0f - c[3];
+                        if (op > 0.5f)
+                        {
+                            float l = (0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]) / op;
+                            lum[y * W + x] = l;
+                            vals.push_back(l);
+                            sum += l;
+                        }
+                    }
+                }
+                // the clouds' light (premultiplied: thin cloud counts) in rings around the sun
+                double ring[3] = {};
+                size_t ringN[3] = {};
+                {
+                    const float* base0 = (const float*)ma.pData;
+                    for (UINT y = 0; y < H; ++y)
+                    {
+                        const float* row = (const float*)((const char*)base0 + y * ma.RowPitch);
+                        for (UINT x = 0; x < W; ++x)
+                        {
+                            const float* c = row + x * 4;
+                            if (1.0f - c[3] < 0.02f)
+                            {
+                                continue;
+                            }
+                            float nx = (x + 0.5f) / W * 2.0f - 1.0f, ny = (y + 0.5f) / H * 2.0f - 1.0f;
+                            V3 dv = Norm(Mk(f.x + nx * r.x * tx - ny * u.x * ty, f.y + nx * r.y * tx - ny * u.y * ty,
+                                f.z + nx * r.z * tx - ny * u.z * ty));
+                            float cs = dv.x * sun.x + dv.y * sun.y + dv.z * sun.z;
+                            float ang = acosf(cs > 1.0f ? 1.0f : (cs < -1.0f ? -1.0f : cs)) * 180.0f / kPi;
+                            int k = ang < 3.0f ? 0 : (ang < 10.0f ? 1 : (ang < 30.0f ? 2 : -1));
+                            if (k >= 0)
+                            {
+                                ring[k] += 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
+                                ringN[k]++;
+                            }
+                        }
+                    }
+                }
+                g_ctx->Unmap(accRead, 0);
+                if (ringN[0] + ringN[1] + ringN[2] > 0)
+                {
+                    printf("%-22s near the sun: 0-3 deg %.4f (%zu px), 3-10 deg %.4f (%zu px), 10-30 deg %.4f (%zu px)\n", s.name,
+                        ringN[0] ? ring[0] / ringN[0] : 0.0, ringN[0], ringN[1] ? ring[1] / ringN[1] : 0.0, ringN[1],
+                        ringN[2] ? ring[2] / ringN[2] : 0.0, ringN[2]);
+                }
+                double dsum = 0.0;
+                size_t dn = 0;
+                for (UINT y = 0; y + 1 < H; ++y)
+                    for (UINT x = 0; x + 1 < W; ++x)
+                    {
+                        float a = lum[y * W + x], b = lum[y * W + x + 1], c2 = lum[(y + 1) * W + x];
+                        if (a >= 0.0f && b >= 0.0f && c2 >= 0.0f)
+                        {
+                            dsum += fabs(a - b) + fabs(a - c2);
+                            dn += 2;
+                        }
+                    }
+                if (!vals.empty())
+                {
+                    std::sort(vals.begin(), vals.end());
+                    const size_t n = vals.size();
+                    const double mean = sum / n;
+                    printf("%-22s stats: cloud px %.1f %%, light mean %.4f p10 %.4f p50 %.4f p90 %.4f, p90/p10 %.2f, local contrast %.4f\n",
+                        s.name, 100.0 * n / (W * H), mean, vals[n / 10], vals[n / 2], vals[n * 9 / 10],
+                        vals[n / 10] > 0.0f ? vals[n * 9 / 10] / vals[n / 10] : 0.0, dn ? dsum / dn / mean : 0.0);
+                }
+                else
+                {
+                    printf("%-22s stats: no opaque cloud\n", s.name);
+                }
+            }
+        }
         for (int v = 0; v < 3; ++v)
         {
             if (v == 2 && strcmp(s.name, kShots[0].name) != 0)
@@ -516,7 +631,7 @@ int main(int argc, char** argv)
                 float r21[4] = { -tx, ty, 0.0f, 0.0f };
                 memcpy(sc[8], r8, 16); memcpy(sc[9], r9, 16); memcpy(sc[10], r10, 16); memcpy(sc[20], r20, 16); memcpy(sc[21], r21, 16);
                 g_ctx->UpdateSubresource(sceneCb, 0, nullptr, sc, 0, 0);
-                float gc[15][4];
+                float gc[17][4];
                 memcpy(gc, cc, sizeof(gc));
                 gc[7][3] = (float)fr;
                 float v11[4] = { (float)cw, (float)ch, 300.0f, 60000.0f };

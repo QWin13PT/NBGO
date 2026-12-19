@@ -153,3 +153,33 @@ static int fox_patch_parallax(std::string& src, const std::string& march)
     src.swap(s);
     return 1;
 }
+
+// Road relief (ADR-0074): Fox's road decal shaders (NewTerrain_Decal / _DecalOrthogonal) have no parallax node. Their
+// NMakeGBufferColor makes the road's uv (across and along the strip; the orthogonal variant from its texcoord) and then
+// reads albedo, srm and normal at it: the march (`march`, compiled with WR_MODE 3) goes right before those reads, so all
+// three move together. NMakeGBufferColor has no pixel position: ps_main keeps it in a static first. Three edits, each on
+// text that must be there exactly once (else 0 and src unchanged).
+static int fox_patch_road(std::string& src, const std::string& march)
+{
+    static const char kFn[] = "inline void NMakeGBufferColor(";
+    static const char kRead[] = "albedoColor = TFetch2DH(inAlbedoTexture, inAlbedoSampler, uv.xy);";
+    static const char kVPos[] = "inVPos = ToVPos4( inVPos ) ;";
+    size_t fn, rd, vp, tv;
+    if (!fox_source_once(src, kFn, fn) || !fox_source_once(src, kRead, rd) || !fox_source_once(src, kVPos, vp) ||
+        !fox_source_once(src, "in\tTANGENT2VIEW\tinTangent2View\t: TEXCOORD5", tv) || fn > vp)
+    {
+        return 0;
+    }
+    const size_t line = src.rfind('\n', rd);   // the read's line: its declaration (half4) goes after the march
+    if (line == std::string::npos || line < fn || rd > vp)
+    {
+        return 0;
+    }
+    std::string s = src;
+    // back to front, so the earlier offsets stay good
+    s.insert(vp + strlen(kVPos), " g_wrRoadVPos = inVPos ;");
+    s.insert(line + 1, "\tuv = WrParallaxUV(uv, WrRay(g_wrRoadVPos, inTangent2View, uv), WrFade(g_wrRoadVPos));\n");
+    s.insert(fn, march + "\nstatic float4 g_wrRoadVPos;\n");
+    src.swap(s);
+    return 1;
+}

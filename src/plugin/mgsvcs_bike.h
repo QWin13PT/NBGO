@@ -47,6 +47,7 @@ static void bike_audio_menu(void);
 static void bike_icon_menu(void);
 static int g_bikeIcon = 1;            // [bike] icon: our motorcycle icon at the bike's prompt (mgsvcs_bike_icon.h)
 static double g_biNearT = -100.0;     // last time the bike was drawn within 9 m of the camera
+static int g_bikeIdroid = 0;          // [bike] idroid_bike: the 4WD the iDroid brings is the motorcycle (mgsvcs_bike_idroid.h)
 static int g_bsExtra = 1;             // [bike] extra: free roam loads the map's bike pack when installed (mgsvcs_bikespawn.h)
 static int g_bikeDevTests = 0;        // F1 push / Shift+F1 tip-over only when on (review: F1 by accident shoved the bike)
 static float g_bikeBrake = 8.0f;      // m/s^2 while S / left trigger is held and moving forward (0 = game brakes only)
@@ -248,6 +249,7 @@ static void bike_ini_line(const char* line, const char* val)
     else if (strstr(line, "engine_sound")) g_bikeEngineSound = i != 0;
     else if (strstr(line, "engine_volume")) g_bikeEngineVol = f;
     else if (strstr(line, "engine_crank")) g_bikeEngineCrank = i != 0;
+    else if (strstr(line, "idroid_bike")) g_bikeIdroid = i != 0;
     else if (strstr(line, "extra")) g_bsExtra = i != 0;
     else if (strstr(line, "lean_passengers")) g_bikeLeanPax = i != 0;
     else if (strstr(line, "native_lean")) g_bikeNativeLean = i != 0;

@@ -12,6 +12,14 @@
 
 #include "atmo_sky.hlsli"
 
+// Shape light (ADR-0070 am. 14, 2026-10-30), the droplet phase (am. 15) and the mid-level sheet's light (am. 16): in the preview
+// and in NBGO Lighting's march only; the plugin's own clouds (CLOUD_GAME alone) compile exactly as before
+#if !defined(CLOUD_GAME) || defined(CLOUD_NBGO)
+#define CLOUD_SHAPE_LIGHT 1
+#define CLOUD_MIE_PHASE 1
+#define CLOUD_SHEET_V2 1
+#endif
+
 cbuffer cClouds : register(b4)
 {
     float4 g_cLayer;   // x cloud base altitude (m), y highest cloud top (m), z weather map tile (m), w cirrus altitude (m)
@@ -33,6 +41,15 @@ cbuffer cClouds : register(b4)
                        // z ground fog extinction (1/m), w its scale height (m)
     float4 g_cScale;   // cloud scale v3 ([clouds] scale): x 1 = on, y convective cell spacing (m: 2.5 x the base above the
                        // ground), z test override of its weight (0 = none, 1 = everywhere, -1 = nowhere), w unused
+#ifdef CLOUD_SHAPE_LIGHT
+    float4 g_cShapeL;  // shape light ([clouds] shape_light): x strength (0 = off: the light exactly as before), y the diffuse
+                       // light's weight at a cloud's outline, z deep inside it, w 1 = debug view (the depth inside as grey)
+#endif
+#ifdef CLOUD_MIE_PHASE
+    float4 g_cMie;     // droplet phase ([clouds] mie_phase): x strength (0 = off: the dual HG as before), y droplet diameter (um,
+                       // 5..50), z the forward peak's largest g (its width), w 1 = sheet v2 ([clouds] sheet_v2, am. 16:
+                       // the mid-level sheet's diffuse light falls with the sun's height)
+#endif
 };
 
 #ifdef CLOUD_GAME
@@ -333,9 +350,12 @@ float CloudCells(float2 x, float R, float hfac, float lump)
     return b;
 }
 
-// density 0..1 (x g_cShape.w = extinction). detail = 0 skips the erosion (light rays far from the sample, shadows)
-float CloudDensity(float3 p, float alt, CloudWx wx, float detail)
+// density 0..1 (x g_cShape.w = extinction). detail = 0 skips the erosion (light rays far from the sample, shadows).
+// prof = how deep p lies inside its cloud's coarse shape, before the detail erosion: 0 at the outline .. 1 in the core (Nubis
+// Evolved's "dimensional profile": the v3 cells' distance field, else the thresholded shape noise, x the vertical profile)
+float CloudDensityP(float3 p, float alt, CloudWx wx, float detail, out float prof)
 {
+    prof = 0.0;
     if (wx.cover <= 0.001)
     {
         return 0.0;
@@ -400,6 +420,7 @@ float CloudDensity(float3 p, float alt, CloudWx wx, float detail)
     {
         return 0.0;
     }
+    prof = base;
     if (detail > 0.0)
     {
         float3 dq = p;
@@ -417,6 +438,12 @@ float CloudDensity(float3 p, float alt, CloudWx wx, float detail)
     return base * (1.0 + wx.wet * 1.5);
 }
 
+float CloudDensity(float3 p, float alt, CloudWx wx, float detail)
+{
+    float prof;
+    return CloudDensityP(p, alt, wx, detail, prof);
+}
+
 // The diffuse light deep in a thick cloud (or under a deck), as a phase-like factor on the sunlight above the air: the two-stream
 // estimate of the downward diffuse flux at vertical optical depth tauV, 1 / (1 + 0.75 (1 - g) tauV) with g = 0.85, of the flux
 // mu_s x E entering the top, seen as an isotropic radiance (/ pi). tauL = the depth along the sun ray (x mu_s = vertical).
@@ -428,6 +455,44 @@ float CloudDiffuseFloor(float tauL)
     return mu / kAtmoPi / (1.0 + 0.1125 * tauL * mu);
 }
 
+#ifdef CLOUD_SHAPE_LIGHT
+// Shape light (Nubis Evolved, Schneider 2022: multiple scattering x a remap of the dimensional profile; sky light x
+// pow(1 - profile, 0.5)). Away from the sun almost all of a cloud's light is the diffuse part (the scattering octaves and the
+// deck floor above single scattering: 0.23 against 0.04-0.08 at the sun 45 deg up), and it was the same at the outline as in
+// the core, so a sunlit face and a shaded fold differed by under 2:1 (flat "white blobs"). Here the diffuse part is weighted
+// by how deep the sample lies inside its cloud's shape (outline and base darker, the inside glowing), and the sky light falls
+// off toward the inside. Not in a deck (the weather near full cover): its light has crossed the whole deck and the floor is
+// right as it is. Strength 0 = the light exactly as before.
+// The depth range the camera sees (preview, 2026-10-30, the opacity-weighted prof along the view rays: cumulus p10 0.30, p50
+// 0.50, p90 0.81; storms 0.36 / 0.52 / 0.71; decks 0.26-0.46): the detail erosion removes the thinnest 0.2-0.3, so the outline
+// starts there, and the range is spread over what is seen
+static const float kCloudShapeLo = 0.25;   // prof at the visible outline
+static const float kCloudShapeHi = 0.85;   // prof at which a sample counts as fully inside
+static const float kCloudShapeSky = 0.75;  // share of the sky light lost fully inside
+
+float CloudShapeStrength()
+{
+    return saturate(g_cShapeL.x) * (1.0 - CloudDeckW());
+}
+
+float CloudShapeDepth(float prof)
+{
+    return smoothstep(kCloudShapeLo, kCloudShapeHi, prof);
+}
+
+// sunP0 = the single-scattering share of sunP (the phase with the octaves and the floor); the shaped phase
+float CloudShapeSun(float sunP0, float sunP, float prof, float s)
+{
+    float w = lerp(g_cShapeL.y, g_cShapeL.z, CloudShapeDepth(prof));
+    return sunP0 + (sunP - sunP0) * lerp(1.0, w, s);
+}
+
+float CloudShapeSky(float prof, float s)
+{
+    return lerp(1.0, sqrt(saturate(1.0 - kCloudShapeSky * CloudShapeDepth(prof))), s);
+}
+#endif
+
 float CloudHG(float c, float g)
 {
     float g2 = g * g;
@@ -438,6 +503,32 @@ float CloudPhase(float c, float k)   // dual lobe; k shrinks the anisotropy for 
 {
     return lerp(CloudHG(c, g_cPhase.x * k), CloudHG(c, g_cPhase.y * k), g_cPhase.z);
 }
+
+#ifdef CLOUD_MIE_PHASE
+// Single scattering by cloud droplets (ADR-0070 am. 15): the approximate Mie phase of Jendersie and d'Eon 2023 (NVIDIA,
+// SIGGRAPH talk; written from the paper, their reference draine.hlsl is MIT), fitted to water droplets of diameter d, 5..50 um:
+// an HG lobe for the forward diffraction peak + Draine's lobe for the bulk, close to Mie over the forward half (95 % of the
+// scattered light). It has no fogbow or glory (the paper: the fit leaves those out). Against the dual HG (0.8 / -0.3), 10-20 um,
+// peak g capped 0.95-0.99: 7-10x brighter 2 deg from the sun, 1-2x at 5 deg, 0.5-0.9x at 10 deg, the same at 45 deg, 0.05-0.1x
+// at 90 deg (real droplets scatter little sideways), 0.2x straight back.
+// The peak's g (0.995 at 20 um: ~0.3 deg wide, the sun's own radius) is capped at g_cMie.z: the sun is a disc, one pixel of the
+// half-size cloud image is ~0.05-0.1 deg, and CloudHG clamps beyond g 0.99 anyway.
+float CloudDraine(float u, float g, float a)
+{
+    return (1.0 - g * g) * (1.0 + a * u * u) /
+        (4.0 * kAtmoPi * (1.0 + a * (1.0 + 2.0 * g * g) / 3.0) * pow(max(1.0 + g * g - 2.0 * g * u, 1e-6), 1.5));
+}
+
+float CloudMiePhase(float u)
+{
+    float d = clamp(g_cMie.y, 5.0, 50.0);
+    float gHG = min(exp(-0.0990567 / (d - 1.67154)), g_cMie.z);
+    float gD = exp(-2.20679 / (d + 3.91029) - 0.428934);
+    float a = exp(3.62489 - 8.29288 / (d + 5.52825));
+    float wD = exp(-0.599085 / (d - 0.641583) - 0.665888);
+    return lerp(CloudHG(u, gHG), CloudDraine(u, gD, a), wD);
+}
+#endif
 
 // sunlight above the air -> at altitude alt (m), through the sky model's air (km LUT); 0 in the earth's shadow
 float3 CloudSunAt(float3 p)

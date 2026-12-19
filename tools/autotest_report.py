@@ -12,6 +12,10 @@ world with a held camera, per variant. Per variant:
             closer, the more physically right the soft shadow (same frame, same pass, only the shadow differs)
   black     frames whose lower two thirds have 2 points more near-black pixels (all channels < 0.03) than the variant's
             cleanest frame (the "terrain drawn black" fault, 2026-10-26 run 154622), and the largest such share
+  reflections (ADR-0071 am. 3, variants refl0-refl3): only where the ray-traced reflections change the picture (refl1's mean
+            frame against refl0's, the game's sky reflection, by more than 2 %): flicker there (share of those pixels changing
+            by more than 3 % between frames), temporal noise (each pixel's spread over the frames), grain (mean |pixel - its 5 x 5
+            mean| over refl0's, the game's own texture detail), and the level against refl1 (did the look move)
 A contact sheet (frame 0 of each variant, then |variant - sun0| x4) is written as sheet.png next to the frames, small enough
 to look at. --clean deletes the run's PNG frames afterwards (disk: C: is nearly full), keeping report.txt, summary.txt and
 sheet.png.
@@ -21,6 +25,7 @@ Default: the newest runs in <game_dir>/mgsvcs_autotest (config.local.json).
 """
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -34,6 +39,47 @@ THRESH = 0.03
 def luminance(path: Path) -> np.ndarray:
     a = np.asarray(Image.open(path).convert("RGB"), dtype=np.float32) / 255.0
     return a @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+
+
+def box5(a: np.ndarray) -> np.ndarray:
+    p = np.pad(a, 2, mode="edge")
+    c = np.cumsum(np.cumsum(p, axis=0), axis=1)
+    c = np.pad(c, ((1, 0), (1, 0)))
+    return (c[5:, 5:] - c[:-5, 5:] - c[5:, :-5] + c[:-5, :-5]) / 25.0
+
+
+REFL_VARIANTS = ("refl0", "refl1", "refl2", "refl3")
+
+
+def refl_lines(run: Path, order: list) -> list:
+    frames = {}
+    for v in REFL_VARIANTS:
+        have = sorted(run.glob(f"{v}_[0-9]*.png"), key=lambda f: int(f.stem.rsplit("_", 1)[1]))
+        if len(have) >= 2:
+            frames[v] = np.stack([luminance(f) for f in have])
+    if "refl0" not in frames or "refl1" not in frames or frames["refl0"].shape[1:] != frames["refl1"].shape[1:]:
+        return ["  reflections: need refl0 and refl1 (two frames or more each)"] if frames else []
+    base = frames["refl0"].mean(axis=0)
+    mask = np.abs(frames["refl1"].mean(axis=0) - base) > 0.02
+    share = float(mask.mean() * 100.0)
+    lines = [f"  reflections: {share:.2f} % of the picture changed by the ray-traced reflections (refl1 vs refl0 > 2 %)"]
+    if mask.sum() < 500:
+        lines.append("    too few reflective pixels in view to judge (stand where glossy ground, metal or water is in view)")
+        return lines
+    grain0 = float(np.abs(base - box5(base))[mask].mean())
+    level1 = float(frames["refl1"].mean(axis=0)[mask].mean())
+    for v in ("refl0", "refl1", "refl2", "refl3"):
+        if v not in frames or frames[v].shape[1:] != base.shape:
+            continue
+        f = frames[v]
+        flick = [float((np.abs(a - b)[mask] > THRESH).mean() * 100.0) for a, b in zip(f, f[1:])]
+        noise = float(f.std(axis=0)[mask].mean())
+        m = f.mean(axis=0)
+        grain = float(np.abs(m - box5(m))[mask].mean()) - grain0
+        level = float(m[mask].mean())
+        lines.append(f"    {v}: flicker {max(flick):.2f} % (mean {sum(flick) / len(flick):.2f}), temporal noise {noise:.4f},"
+                     f" grain {grain:+.4f} over the game's, level {level:.4f} ({(level / level1 - 1) * 100 if level1 > 0 else 0:+.1f} % vs refl1)")
+    return lines
 
 
 def filter_lines(run: Path, order: list) -> list:
@@ -51,7 +97,7 @@ def filter_lines(run: Path, order: list) -> list:
     ref_l = ref @ lum_w
     shade = ref_l <= np.percentile(ref_l, 20)
     out = ["  filters (frame 0 vs flt0; shade = flt0's darkest 20 %):"]
-    for v in ("flt0", "flt80", "flte3", "flte3h"):
+    for v in ("flt0", "flt80", "flte3", "flte3h", "fltd", "fltdh"):
         a = rgb(v) if v in order else None
         if a is None or a.shape != ref.shape:
             continue
@@ -65,17 +111,117 @@ def filter_lines(run: Path, order: list) -> list:
     return out
 
 
+WX_VARIANTS = ("wxc0", "wxc100", "wxcl", "wxcl0", "wxc100_w1", "wxcl_w1", "wxc100_w2", "wxcl_w2", "wxc100_w12", "wxcl_w12", "wxcl0_w12")
+
+
+def wx_lines(run: Path, order: list) -> list:
+    """The weather's light (ADR-0070 am. 18, W3): per wx variant, the sky (top fifth of the frame) and the ground (bottom
+    two fifths) as display-linear luminance (sRGB decoded), each against wxc0 (clear, no clouds), with the report's light
+    values. Gates: the sky within 10 % of wxc0's in wxcl_w12 / wxc100_w12 ("SKY SAME"); the ground under wxc100_w1 at most
+    half of wxc0's ("OVERCAST"). Level camera with sky in the top fifth assumed."""
+    wx = [v for v in order if v.startswith("wxc")]
+    if not wx:
+        return []
+    rep = run / "report.txt"
+    status = {}
+    if rep.is_file():
+        for line in rep.read_text(errors="replace").splitlines():
+            parts = line.strip().split(" ", 2)
+            if len(parts) == 3 and parts[0] in wx and parts[1] == "weather:":
+                status[parts[0]] = parts[2]
+
+    def bands(v):
+        p = run / f"{v}_0.png"
+        if not p.is_file():
+            return None
+        a = np.asarray(Image.open(p).convert("RGB"), dtype=np.float32) / 255.0
+        a = np.where(a <= 0.04045, a / 12.92, ((a + 0.055) / 1.055) ** 2.4)
+        lum = a @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+        h = lum.shape[0]
+        return float(lum[: h // 5].mean()), float(lum[h * 3 // 5:].mean())
+
+    out = ["  weather light (sky = top fifth, ground = bottom two fifths, display-linear):"]
+    ref = bands("wxc0")
+    for v in wx:
+        b = bands(v)
+        if b is None:
+            continue
+        text = f"    {v:12s} sky {b[0]:.4f} ground {b[1]:.4f}"
+        if ref is not None and v != "wxc0" and ref[0] > 0 and ref[1] > 0:
+            sky = b[0] / ref[0]
+            ground = b[1] / ref[1]
+            text += f" | vs wxc0: sky x{sky:.2f}, ground x{ground:.2f}"
+            if v in ("wxcl_w12", "wxc100_w12", "wxcl_w2", "wxc100_w2"):
+                text += f" -> {'SKY SAME' if abs(sky - 1) <= 0.10 else 'SKY CHANGES'}"
+            if v in ("wxc100_w1", "wxc100_w12"):
+                text += f" -> {'OVERCAST' if ground <= 0.5 else 'NOT OVERCAST'}"
+        if v in status:
+            text += f"\n      {status[v]}"
+        out.append(text)
+    return out
+
+
+LENS_VARIANTS = ("lens0", "lens24", "lens85", "lens200", "dof", "blur")
+LENS_WANT = {"lens24": 24.0, "lens85": 85.0, "lens200": 200.0, "dof": 85.0, "blur": 85.0}
+
+
+def lens_lines(run: Path, order: list) -> list:
+    """Photo lens (2026-10-29): Focal length = does the view follow the wanted lens (report.txt's "view .. mm" per variant,
+    and the frames: a longer lens = a different picture than lens0); depth of field = does dof / blur soften the frame
+    against lens85 (the same 85 mm view without our DOF values): sharpness = mean |Laplacian| of luminance."""
+    if not any(v in order for v in LENS_VARIANTS):
+        return []
+    rep = run / "report.txt"
+    status = {}
+    if rep.is_file():
+        for line in rep.read_text(errors="replace").splitlines():
+            parts = line.strip().split(" ", 2)
+            if len(parts) == 3 and parts[0] in LENS_VARIANTS and parts[1] == "lens:":
+                status[parts[0]] = parts[2]
+    def lum0(v):
+        p = run / f"{v}_0.png"
+        return luminance(p) if p.is_file() else None
+    def sharp(l):
+        lap = np.abs(4 * l[1:-1, 1:-1] - l[:-2, 1:-1] - l[2:, 1:-1] - l[1:-1, :-2] - l[1:-1, 2:])
+        return float(lap.mean())
+    out = ["  photo lens:"]
+    base = lum0("lens0")
+    ref85 = lum0("lens85")
+    for v in LENS_VARIANTS:
+        if v not in order:
+            continue
+        text = f"    {v}:"
+        st = status.get(v, "")
+        m = re.search(r"view ([0-9.]+) mm \(wanted ([0-9.]+)", st)
+        if m:
+            view, want = float(m.group(1)), float(m.group(2))
+            ok = abs(view - want) <= 0.05 * max(want, 1.0)
+            text += f" view {view:.1f} mm, wanted {want:.1f} -> {'FOLLOWS' if ok else 'DOES NOT FOLLOW'}"
+        l = lum0(v)
+        if l is not None:
+            text += f" | sharpness {sharp(l):.5f}"
+            if base is not None and v != "lens0" and l.shape == base.shape:
+                text += f" | vs lens0: {float((np.abs(l - base) > THRESH).mean() * 100):.1f} % of pixels changed"
+            if ref85 is not None and v in ("dof", "blur") and l.shape == ref85.shape:
+                ratio = sharp(l) / max(sharp(ref85), 1e-9)
+                text += f" | sharpness vs lens85 {ratio * 100:.0f} % -> {'BLURS' if ratio < 0.9 else 'NO VISIBLE DOF'}"
+        out.append(text)
+        if st:
+            out.append(f"      {st}")
+    return out
+
+
 def measure(run: Path) -> str:
     variants = []
     for p in sorted(run.glob("*_0.png")):
         variants.append(p.name[:-6])
     known = ("sun0", "sun1", "sun2", "debug", "norelief", "not1", "off", "alloff", "x_ground", "x_water", "x_sun", "x_gi", "x_air", "x_post", "only_ground", "only_water", "only_sun", "only_gi", "only_air", "only_post", "nohooks", "nofeed", "bare", "nogi", "gi", "gi_sun1", "gi_r1", "gi_r4", "pcss_ours", "pcss_pfx",
-             "fog0", "fog1", "fogphys", "lamp0", "lamp1", "flt0", "flt80", "flte3", "flte3h")
+             "fog0", "fog1", "fogphys", "lamp0", "lamp1", "flt0", "flt80", "flte3", "flte3h", "fltd", "fltdh", "ultra0", "ultra1") + LENS_VARIANTS + REFL_VARIANTS + WX_VARIANTS
     order = [v for v in known if v in variants] + [v for v in variants if v not in known]
     lines = [f"run {run.name}"]
     # the base: sun0's frame with the brightest ground (a dark-ground frame must not be the reference); without sun0, fog0
     # (ADR-0069 am. 18: their fog off), else the first variant
-    base_name = next((b for b in ("sun0", "fog0", "lamp0", "flt0") if b in variants), order[0] if order else "sun0")
+    base_name = next((b for b in ("sun0", "fog0", "lamp0", "flt0", "refl0", "wxc0") if b in variants), order[0] if order else "sun0")
     base = None
     first = sorted(run.glob(f"{base_name}_[0-9]*.png"))
     if first:
@@ -129,6 +275,9 @@ def measure(run: Path) -> str:
                 d = np.abs(picked[v][h0:] - ref[h0:])
                 lines.append(f"  realism {v} vs rays (sun1): mean |diff| {float(d.mean()):.4f}, {float((d > THRESH).mean() * 100):.2f} % of pixels off by > 3 %")
     lines += filter_lines(run, order)
+    lines += lens_lines(run, order)
+    lines += refl_lines(run, order)
+    lines += wx_lines(run, order)
     if thumbs:
         w = 640
         h = int(thumbs[0][1].height * w / thumbs[0][1].width)
@@ -144,7 +293,7 @@ def measure(run: Path) -> str:
         lines.append(f"  sheet: {run / 'sheet.png'} (top: frame 0 of {', '.join(v for v, _, _ in thumbs)}; bottom: |x - {base_name}| x 4)")
     report = run / "report.txt"
     if report.is_file():
-        import re
+
         for l in report.read_text(encoding="utf-8", errors="replace").splitlines():
             m = re.match(r"variant (\S+) .*GPU frame ([0-9.]+) ms \((\d+) frames\)", l)
             if m:

@@ -68,6 +68,11 @@ VsOut main(uint vid : SV_VertexID)
     float2 xz = snap + r * float2(cos(ang), sin(ang));
     float h = 0.0;
     float3 disp = g_o2C.w > 0.5 ? Ocean2Displacement(g_o2Disp, g_samplerLinearWrap, Ocean2GameParams(), xz, g_eyepos.xz, spacing, h) : 0.0;
+    if (g_o2I.w > 0.0)
+    {
+        float4 lw = Ocean2LegWaves(g_samplerLinearWrap, xz + disp.xz);   // the legs' ripples where this vertex lands
+        disp += float3(lw.y, lw.x, lw.z) * g_o2J.z;
+    }
     float4 p = float4(xz.x + disp.x, seaLevel + disp.y, xz.y + disp.z, 1.0);
     float4 clip = float4(dot(g_pv[0], p), dot(g_pv[1], p), dot(g_pv[2], p), dot(g_pv[3], p));
     float3 viewPos = float3(dot(g_view[0], p), dot(g_view[1], p), dot(g_view[2], p));

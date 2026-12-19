@@ -1,0 +1,8 @@
+maxlines 60
+maxfuncs 3
+qwords 0x14215a7a0 2
+ptrs 0x14044e960
+disasm 0x140998bb0 40
+str SKL_400_HEADROOT
+str playerRotY
+str playerPosX

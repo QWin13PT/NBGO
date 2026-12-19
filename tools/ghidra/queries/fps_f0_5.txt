@@ -1,0 +1,8 @@
+maxlines 200
+decomp 0x1409daf90
+decomp 0x1409dcd80
+decomp 0x1409dce00
+decomp 0x1409e1800
+decomp 0x1409db0d0
+decomp 0x1409de050
+decomp 0x1409d0b90

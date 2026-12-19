@@ -1,0 +1,3 @@
+strre (?i)veh_rl_|veh_bd_
+strre (?i)^(LoadCarry|SaveCarry|buddyVehicle|playerVehicle|vehicleType|EntryBuddyType|BuddyVehicle)
+strre (?i)LightVehicle|LIGHT_VEHICLE|lightVehicle

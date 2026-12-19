@@ -20,7 +20,16 @@ struct NlSettings
     float sunSize = 0.53f;
     int sunContact = 0, lampContact = 0, rtShadows = 0, rtWithMaps = 0, rtLights = 0, rayQuality = 4;
     int rtReflections = 0;            // ADR-0071: our build's ray-traced reflections (with the ray-traced sun shadows)
+    // ADR-0070 am. 21 (their 2.0.0): each off by default but short rays (their default): path tracing with Ray Reconstruction, opacity
+    // micromaps (restart), the background's Lens blur, their pass over the game's river draws
+    int pathTracing = 0, rayRecon = 0, shortRays = 1, micromaps = 0, dofLens = 0, forwardRivers = 0;
+    int reflSky = 0, reflSteady = 0;  // ADR-0071 am. 3: misses carry the game's sky; steadier rays (developer tools, testing)
     int drawDistance = 0;             // their draw distance (1.5.0-1.7.0, restored in our build, 2026-10-28): 0 vanilla, 1 extended, 2 far
+    // their 1.9.0 (2026-10-29): lamp soft shadows (PCSS), the contact shadows' shape (sun and lamps), the game's motion blur
+    int lampSoft = 0;
+    float csContrast = 1.0f, csReach = 80.0f, csThickness = 0.005f, csFade = 500.0f;
+    int motionBlur = 1;
+    float motionBlurStrength = 1.0f;
     float flashlight = 8.0f;
     int ao = 0;
     float aoRadius = 1.0f, aoStrength = 1.0f;
@@ -105,11 +114,18 @@ static void nl_parse(const std::wstring& path, NlSettings& s)
         else if (strcmp(key, "soft_shadows") == 0) s.softShadows = iv != 0;
         else if (strcmp(key, "sun_size") == 0) s.sunSize = fv;
         else if (strcmp(key, "sun_screen_space_shadows") == 0) s.sunContact = iv != 0;
-        else if (strcmp(key, "light_screen_space_shadows") == 0) s.lampContact = iv != 0;
         else if (strcmp(key, "ray_traced_shadows") == 0) s.rtShadows = iv != 0;
         else if (strcmp(key, "vanilla_shadows_with_ray_tracing") == 0) s.rtWithMaps = iv != 0;
         else if (strcmp(key, "ray_traced_lights") == 0) s.rtLights = iv != 0;
         else if (strcmp(key, "ray_traced_reflections") == 0) s.rtReflections = iv != 0;
+        else if (strcmp(key, "path_tracing") == 0) s.pathTracing = iv != 0;
+        else if (strcmp(key, "ray_reconstruction") == 0) s.rayRecon = iv != 0;
+        else if (strcmp(key, "global_illumination_short_rays") == 0) s.shortRays = iv != 0;
+        else if (strcmp(key, "opacity_micromaps") == 0) s.micromaps = iv != 0;
+        else if (strcmp(key, "depth_of_field_far_blur") == 0) s.dofLens = strstr(val, "lens") != NULL;
+        else if (strcmp(key, "nbgo_forward_rivers") == 0) s.forwardRivers = iv != 0;
+        else if (strcmp(key, "reflections_sky_in_rays") == 0) s.reflSky = iv != 0;
+        else if (strcmp(key, "reflections_steady_rays") == 0) s.reflSteady = iv != 0;
         else if (strcmp(key, "draw_distance") == 0) { const int k = nl_key_index(val, kNlDrawDistanceKeys, 3); if (k >= 0) s.drawDistance = k; }
         else if (strcmp(key, "ray_quality") == 0) s.rayQuality = iv;
         else if (strcmp(key, "flashlight_brightness") == 0) s.flashlight = fv;
@@ -129,6 +145,12 @@ static void nl_parse(const std::wstring& path, NlSettings& s)
         else if (strcmp(key, "hdr") == 0) s.hdr = iv != 0;
         else if (strcmp(key, "hdr_peak_nits") == 0) s.peakNits = fv;
         else if (strcmp(key, "hdr_paper_white_nits") == 0) s.paperWhite = fv;
+        else if (strcmp(key, "contact_shadow_contrast") == 0) s.csContrast = fv;
+        else if (strcmp(key, "contact_shadow_reach") == 0) s.csReach = fv;
+        else if (strcmp(key, "contact_shadow_thickness") == 0) s.csThickness = fv;
+        else if (strcmp(key, "contact_shadow_fade") == 0) s.csFade = fv;
+        else if (strcmp(key, "motion_blur") == 0) s.motionBlur = iv != 0;
+        else if (strcmp(key, "motion_blur_strength") == 0) s.motionBlurStrength = fv;
     }
     fclose(f);
 }
@@ -141,18 +163,23 @@ static int nl_write(const std::wstring& path, const NlSettings& s)
         return 0;
     }
     fprintf(f, "upscaler=%s\nmode=%s\npreset=%d\nsharpness=%g\ncustom_scale=%g\nmip_bias_offset=%g\nunlock_fps=%d\n"
-        "frame_generation=%s\nsoft_shadows=%d\nsun_size=%g\nsun_screen_space_shadows=%d\nlight_screen_space_shadows=%d\n"
+        "frame_generation=%s\nsoft_shadows=%d\nsun_size=%g\nsun_screen_space_shadows=%d\n"
         "ray_traced_shadows=%d\nvanilla_shadows_with_ray_tracing=%d\nray_traced_lights=%d\nray_quality=%d\nflashlight_brightness=%g\n"
         "ambient_occlusion=%d\nocclusion_radius=%g\nocclusion_strength=%g\nindirect_light=%d\nindirect_light_radius=%g\n"
         "indirect_light_strength=%g\nglobal_illumination=%d\nglobal_illumination_strength=%g\nglobal_illumination_rays=%d\n"
         "volumetric_fog=%d\natmosphere_look=%s\natmosphere_haze=%g\nf_number=%g\nhdr=%d\nhdr_peak_nits=%g\nhdr_paper_white_nits=%g\n"
-        "ray_traced_reflections=%d\ndraw_distance=%s\n",
+        "ray_traced_reflections=%d\ndraw_distance=%s\ncontact_shadow_contrast=%g\ncontact_shadow_reach=%g\n"
+        "contact_shadow_thickness=%g\ncontact_shadow_fade=%g\nmotion_blur=%d\nmotion_blur_strength=%g\n"
+        "reflections_sky_in_rays=%d\nreflections_steady_rays=%d\npath_tracing=%d\nray_reconstruction=%d\n"
+        "global_illumination_short_rays=%d\nopacity_micromaps=%d\ndepth_of_field_far_blur=%s\nnbgo_forward_rivers=%d\nwater_caustics=0\nsea=0\n",
         s.upscaler ? "fsr" : "dlss", kNlModeKeys[s.mode < 0 || s.mode > 6 ? 1 : s.mode], s.preset, s.sharpness, s.customScale,
         s.mipBias, s.unlockFps, kNlFrameGenKeys[s.frameGen < 0 || s.frameGen > 7 ? 0 : s.frameGen], s.softShadows, s.sunSize,
-        s.sunContact, s.lampContact, s.rtShadows, s.rtWithMaps, s.rtLights, s.rayQuality, s.flashlight, s.ao, s.aoRadius,
+        s.sunContact || (s.lampContact && !s.rtLights), s.rtShadows, s.rtWithMaps, s.rtLights, s.rayQuality, s.flashlight, s.ao, s.aoRadius,
         s.aoStrength, s.indirect, s.indirectRadius, s.indirectStrength, s.gi, s.giStrength, s.giRays, s.fog,
         s.fogPhysical ? "physical" : "mgsv", s.haze, s.fNumber, s.hdr, s.peakNits, s.paperWhite, s.rtReflections,
-        kNlDrawDistanceKeys[s.drawDistance < 0 || s.drawDistance > 2 ? 0 : s.drawDistance]);
+        kNlDrawDistanceKeys[s.drawDistance < 0 || s.drawDistance > 2 ? 0 : s.drawDistance], s.csContrast, s.csReach,
+        s.csThickness, s.csFade, s.motionBlur, s.motionBlurStrength, s.reflSky, s.reflSteady, s.pathTracing, s.rayRecon, s.shortRays, s.micromaps,
+        s.dofLens ? "lens" : "mgsv", s.forwardRivers);
     fclose(f);
     return 1;
 }
@@ -219,6 +246,60 @@ static const char* nl_restart_note(void)
     return g_nlSendFailed ? "The lighting add-on did not take the change (see NBGO-Lighting.log)." : nullptr;
 }
 
+// 2026-10-30 (human: "the hdr should only work when monitor hdr/or windows hdr is turned on"): whether the game's display has
+// Windows HDR on, refreshed every 2 s at companion_present (at_display_hdr, as the add-on decides its output); -1 = not known.
+// With HDR ON and Windows HDR off the add-on still runs its HDR pipeline, then shows SDR clipped as the game did: cost only.
+static int g_nlWinHdr = -1;
+
+// ADR-0071 am. 3: the developer tools' REFLECTION NOISE switches (mgsvcs_menu.h, above this file): 0 the reflections, 1 the sky in
+// the rays, 2 the steadier rays
+// ADR-0070 am. 21: and their 2.0's: 3 Ray traced: Ultra (path tracing with Ray Reconstruction, which it needs), 4 short rays,
+// 5 opacity micromaps, 6 the background's Lens blur, 7 their river pass
+static int nl_refl(int which)
+{
+    switch (which)
+    {
+    case 0: return g_nl.rtReflections;
+    case 1: return g_nl.reflSky;
+    case 2: return g_nl.reflSteady;
+    case 3: return g_nl.pathTracing && g_nl.rayRecon;
+    case 4: return g_nl.shortRays;
+    case 5: return g_nl.micromaps;
+    case 6: return g_nl.dofLens;
+    default: return g_nl.forwardRivers;
+    }
+}
+
+static void nl_refl_set(int which, int on)
+{
+    const int v = on ? 1 : 0;
+    switch (which)
+    {
+    case 1: g_nl.reflSky = v; break;
+    case 2: g_nl.reflSteady = v; break;
+    case 3: g_nl.pathTracing = g_nl.rayRecon = v; break;
+    case 4: g_nl.shortRays = v; break;
+    case 5: g_nl.micromaps = v; break;
+    case 6: g_nl.dofLens = v; break;
+    case 7: g_nl.forwardRivers = v; break;
+    default: break;
+    }
+}
+
+static const char* nl_hdr_note(void)
+{
+    if (g_nl.hdr && g_nlWinHdr == 0)
+    {
+        return "Windows HDR is off for this display, so the game shows SDR: HDR here only costs. Turn on Use HDR in Windows' "
+            "display settings, or set this OFF (restart).";
+    }
+    if (!g_nl.hdr && g_nlWinHdr == 1)
+    {
+        return "Windows HDR is on for this display: set this ON (restart) for HDR10 output.";
+    }
+    return nl_restart_note();
+}
+
 static const char* const kNlSun[] = { "GAME", "SOFT", "RAY TRACED" };
 static const char* const kNlLamp[] = { "GAME", "CONTACT", "RAY TRACED" };
 static const char* const kNlAo[] = { "GAME", "GTVBAO" };
@@ -279,6 +360,7 @@ static UiRow g_nlLightRows[] = {
             g_nl.lampContact = v >= 1;
         },
         NULL, NULL, NULL, 0 },
+    // their 2.0.0 (ADR-0070 am. 21): one soft shadow switch for the sun and the lamps, so the Lamp Soft Shadows row of 1.9 is gone
     { NULL, "Ambient Occlusion",
         "Darkens creases, corners and the ground under things where light from the sky can't reach. GTVBAO: a more "
         "accurate one in place of the game's.", "medium", kNlAo, 2, 1,
@@ -320,11 +402,22 @@ static UiRow g_nlLightRows[] = {
         [](void) -> int { return g_nl.rtReflections; },
         [](int v) { g_nl.rtReflections = v; },
         NULL, NULL, NULL, 0, "REFLECTIONS" },
+    // ADR-0075 Character Light: ARCHIVED 2026-10-30 (amendment 5, human: "the player accent light is not working, archive it
+    // for now"): developer tools only (CHARACTER LIGHT (ARCHIVED)), off, not saved.
 };
 
 static UiSlider g_nlLightAdv[] = {
     { "light_sun_size", "Sun size", "The sun's angular diameter in degrees: 0.53 is the real sun; bigger gives softer "
         "shadows.", &g_nl.sunSize, 0.1f, 4.0f, "%.2f", 0, 0.53f, "SHADOWS" },
+    // their 1.9.0: the shape of the contact shadows, the sun's and the lamps' alike
+    { "light_cs_contrast", "Contact shadow contrast", "How dark and hard the contact shadows are; 1 is their default.",
+        &g_nl.csContrast, 0.5f, 4.0f, "%.2f", 0, 1.0f },
+    { "light_cs_reach", "Contact shadow reach", "How far along the screen they march, in pixels.", &g_nl.csReach, 8.0f, 120.0f,
+        "%.0f", 0, 80.0f },
+    { "light_cs_thickness", "Contact shadow thickness", "How deep a surface counts as touching, as a share of its distance (the "
+        "sun's contact shadows only).", &g_nl.csThickness, 0.002f, 0.025f, "%.3f", 0, 0.005f },
+    { "light_cs_fade", "Contact shadow fade", "How far away they still show, in metres (full strength to 60 % of it).",
+        &g_nl.csFade, 50.0f, 700.0f, "%.0f", 0, 500.0f },
     { "light_flashlight", "Flashlight brightness", "Multiplies the flashlights' light; 8 is about a real weapon light "
         "against the game's night.", &g_nl.flashlight, 1.0f, 16.0f, "%.1f", 0, 8.0f },
     { "light_ao_radius", "Occlusion radius", "How far ambient occlusion looks, in metres.", &g_nl.aoRadius, 0.25f, 4.0f, "%.2f",
@@ -449,7 +542,15 @@ static UiRow g_nlImageRows[] = {
         NULL,
         [](void) -> int { return g_nl.hdr; },
         [](int v) { g_nl.hdr = v; },
-        nl_restart_note, NULL, NULL, 0, "HDR" },
+        nl_hdr_note, NULL, NULL, 0, "HDR" },
+    // their 1.9.0: the game's own motion blur, now with the upscaler on too
+    { NULL, "Motion Blur",
+        "The game's own motion blur, also while upscaling (no longer pixelated), and with HDR it keeps highlights bright. Off "
+        "leaves it out whatever the game's setting says.", "low", kUiOffOn, 2, -1,
+        NULL,
+        [](void) -> int { return g_nl.motionBlur; },
+        [](int v) { g_nl.motionBlur = v; },
+        NULL, NULL, NULL, 0, "MOTION BLUR" },
 };
 
 static UiSlider g_nlImageAdv[] = {
@@ -457,6 +558,8 @@ static UiSlider g_nlImageAdv[] = {
         1.0f, "%.2f", 0, 0.33f, "UPSCALING AND FRAMES" },
     { "light_custom_scale", "Custom render scale", "Upscaling: CUSTOM renders at this share of the screen's size.",
         &g_nl.customScale, 0.33f, 1.0f, "%.2f", 0, 0.75f },
+    { "light_motion_blur", "Motion blur strength", "How far each pixel's motion smears: 1 the game's own, 0 none, 2 twice it.",
+        &g_nl.motionBlurStrength, 0.0f, 2.0f, "%.2f", 0, 1.0f },
     { "light_paper_white", "HDR paper white", "HDR: how bright white paper and the HUD are, in nits.", &g_nl.paperWhite,
         80.0f, 500.0f, "%.0f", 0, 203.0f, "HDR" },
     // am. 9: the add-on's settings that had no row
@@ -496,8 +599,11 @@ static void nl_send_grade_override(ID3D11PixelShader* twin)
     {
         return;
     }
-    ID3D11ShaderResourceView* views[5] = { g_filmLutSrv, g_filmTabSrv, g_filmStateSrv, g_filmHalSrv[0],
-        eye_grade_on() ? g_eyeCurveSrv : NULL };
+    // ADR-0073: t20 = what the grade bound (the print LUT or a filter system look table); the look's HDR roll-off ends at
+    // the display's peak (0 = the add-on's own reading of it: taken as 1000 nits here)
+    g_filmHdrPeak = (g_nl.peakNits > 0.0f ? g_nl.peakNits : 1000.0f) / (g_nl.paperWhite > 1.0f ? g_nl.paperWhite : 203.0f);
+    ID3D11ShaderResourceView* views[5] = { g_filmBoundLutSrv != NULL ? g_filmBoundLutSrv : g_filmLutSrv, g_filmTabSrv,
+        g_filmStateSrv, g_filmHalSrv[0], eye_grade_on() ? g_eyeCurveSrv : NULL };
     send(twin, views, g_filmCb);
 }
 
@@ -862,6 +968,24 @@ static UiRow g_nlCloudsDarkRow = { NULL, "Clouds Darken the Land",
     },
     NULL, NULL, NULL, 1, NULL, [](void) -> int { return g_cloudsOn ? 1 : 0; }, 24.0f };
 
+// ADR-0070 am. 22 Local Air (human 2026-11-06: "Do it, and add that note on the menu, so users know how much we go into
+// detail"): the physical sky's haze and ground per map (mgsvcs_clouds.h kLocalAir). Off by default, not in HOME's Quality (one
+// layer at a time).
+static UiRow g_nlLocalAirRow = { NULL, "Local Air",
+    "The air changes with where you are, as it does on Earth. The gases that make the sky blue are the same everywhere; the "
+    "haze in the air and the ground under it are not. Afghanistan: high, dry country (the real land is about 1.8 km up), so "
+    "thinner air, a deeper blue overhead, a little dust, warm rock below. Central Africa: humid savanna and the dry season's "
+    "grass-fire smoke: a paler, milky sky, a warm horizon, redder sunsets, green and brown ground. Mother Base: sea salt "
+    "low over the open ocean: a bright white horizon under clean blue, and water that reflects little light. Off: one air "
+    "for every map. The sun's path and the time of day stay the game's.", "none",
+    kUiOffOn, 2, -1, NULL,
+    [](void) -> int { return g_localAir ? 1 : 0; },
+    [](int v) {
+        g_localAir = v ? 1 : 0;
+        ini_set_int("phantom_fx", "local_air", g_localAir);
+    },
+    NULL, NULL, NULL, 0, NULL, NULL, 24.0f, nl_off_haze };
+
 // HOME > Quality: the Light, Sky & Weather and World pages at once (Image, 3D Walls and the frame options are left alone).
 // Values per level, -1 = left alone; rows by label (the add-on's have no key) or key.
 struct NlLevel
@@ -965,6 +1089,8 @@ struct NlTune
 };
 static const NlTune kNlTunes[] = {
     { "light_sun_size", "Sun Shadows" }, { "light_flashlight", "Lamp Shadows" },
+    { "light_cs_contrast", "Contact Shadows" }, { "light_cs_reach", "Contact Shadows" }, { "light_cs_thickness", "Contact Shadows" },
+    { "light_cs_fade", "Contact Shadows" }, { "light_motion_blur", "Motion Blur" },
     { "light_ao_radius", "Ambient Occlusion" }, { "light_ao_strength", "Ambient Occlusion" },
     { "light_indirect_radius", "Global Illumination" }, { "light_indirect_strength", "Global Illumination" },
     { "light_gi_strength", "Global Illumination" },
@@ -1063,6 +1189,7 @@ static void nl_install_pages(void)
 
     NlPageBuild sky = nl_page(2);
     nl_add(sky, nl_orig(const_cast<UiRow*>(A), nA, "Volumetric Fog"), "SKY AND FOG", 0, "Sky & Fog");
+    nl_add(sky, &g_nlLocalAirRow, NULL, 1);
     nl_add(sky, nl_orig(const_cast<UiRow*>(A), nA, "clouds"), "CLOUDS", 0, "Clouds");
     nl_add(sky, &g_nlCloudsDarkRow, NULL, 1);
     nl_add_sliders(sky, g_nlAtmoAdv, UI_N(g_nlAtmoAdv));
@@ -1091,6 +1218,7 @@ static void nl_install_pages(void)
     nl_add(image, nl_orig(const_cast<UiRow*>(I), nI, "Frame Generation"), NULL);
     nl_add(image, nl_orig(const_cast<UiRow*>(I), nI, "Frame Rate"), NULL);
     nl_add(image, nl_orig(const_cast<UiRow*>(I), nI, "HDR"), "HDR");
+    nl_add(image, nl_orig(const_cast<UiRow*>(I), nI, "Motion Blur"), "MOTION BLUR");
     nl_add(image, nl_orig(g_uiImageRows, UI_N(g_uiImageRows), "film_print"), "FILTERS");
     nl_add(image, nl_orig(g_uiImageRows, UI_N(g_uiImageRows), "filter_intensity"), NULL, 1);
     nl_add(image, nl_orig(g_uiImageRows, UI_N(g_uiImageRows), "print_timing"), NULL, 1);

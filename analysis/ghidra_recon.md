@@ -172,3 +172,22 @@ line type appeared; no errors.
 
 **Next for the ACC stall:** log +0xA88, +0x1CBC, +0x1CB8, +0x1CB4 of the sync object once a second during a deploy.
 A stall then shows which state the sync waits in. Still read only; never force or skip it.
+
+## 10. Snake's blood, mud and the demon blood (2026-10-30, photo mode SNAKE)
+
+Human: CLEAN (the shower's `Player.ResetDirtyEffect`) did nothing on a Demon Snake. Queries `tools/ghidra/queries/snake_blood_1..12.txt`.
+
+- **`Player.ResetDirtyEffect` = `FUN_1409dc400`:** it only zeroes the saved blood spots in `vars` (base `[0x142c16920]`): `dirtyEffectCount` +0x6BC (2 bytes, one count per slot), `dirtyEffectBoneIndex` +0x6BE (64 bytes). It never touches the model, so what is already painted stays until the spots are re-painted at a load. Also in `vars`: `dirtyEffectPosition` +0x700 (64 x xyz), `dirtyEffectRadius` +0xA00 (64), `playerOgrePointOnStartMission` +0x150.
+- **The paint:** blood and mud are painted into a per-model dirt texture by `TppDirtyModelController` (instance pointer `[0x142be1d30]`; 0xA0-byte entries, model id at +0x74, the dirt model at +8). Its calls:
+  - `FUN_1406cf1b0(ctrl, id)`: full clear (`FUN_1407a6240` queues a type-0 command into the dirt model's 3-entry ring at +0xA8);
+  - `FUN_1406cf2f0(ctrl, id, float4 mask, flag)`: a masked clear (`FUN_1407a6400`, type 1 / 2);
+  - `FUN_1406cfa20(ctrl, id, r, g, b)`: the tint bytes (+0x20 of the entry, +0xA0 of the dirt model);
+  - `FUN_1406ce940` / `FUN_1406ce8b0`: lookups.
+- **Player side:** the player is `*(0x142a82c30)` (`FUN_140aec8d0` returns 0x142a82c28; callers read +8). Its dirt plugin is player +0x58 (plugin +0x138 = the player); the player's index is player +0x218; the model id is `plugin[+0x5F0][index - plugin[+0xC]]`. Plugin methods (table at 0x1422952a8.., slot of `FUN_1409c96a0` at 0x1422952d8):
+  - `FUN_1409c9f80`: records a hit into the saved spots (max 32 per slot);
+  - `FUN_1409cad60`: re-paints the saved spots (two layers, masks (0,1,0,1) and (1,0,0,1)) through method +0xB0;
+  - **`FUN_1409c96a0(plugin, index, resetVars)` = the model clean:** if player method **+0x288** says no, it does the full clear; if yes, only the masked clear (1,0,0,1);
+  - `FUN_1409c2e90`: the tint, (4,4,4) or (0,4,4) by the same +0x288.
+  - `SetWetEffect` (`FUN_1409e0150`) branches on +0x288 too.
+- **Reading:** player +0x288 is most likely "is Demon Snake". The demon blood is a dirt-texture channel the game's own clean keeps on purpose; the full clear `FUN_1406cf1b0` would take it off too. VERIFIED 2026-10-30: on the human's Demon Snake +0x288 answered 1, and the full clear took the blood off (human: "It worked, the blood is gone").
+- `Player.SetBloodToModel` = `FUN_1409dd4e0` (Lua table: position, `radius` default 0.3): paints one spot at a bone-relative point; the base for "add blood" later. "blood" / "AddBlood" strings are the footprints' (`TppFootPrint`), not the body.

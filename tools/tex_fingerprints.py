@@ -5,7 +5,7 @@ GPU copy. Prints / writes "<fingerprint> <width>x<height> <asset path>" per text
 Usage: python -I tools/tex_fingerprints.py <texture folder> <out.txt> [name filter file]
        (filter: texture names, one per line, '#' comments; e.g. analysis/surface_relief/picks_20261023.txt)
        python -I tools/tex_fingerprints.py --match <out.txt> <analysis/frames/rdc_texfp_*.txt>
-       python -I tools/tex_fingerprints.py --allowlist <texture folder> <picks.txt> <src/ini/mgsvcs_wall_relief.txt>
+       python -I tools/tex_fingerprints.py --allowlist <texture folder> <picks.txt> [<picks.txt> ...] <src/ini/mgsvcs_wall_relief.txt>
        (the plugin's list, ADR-0062: "<fingerprint> <gain> <name>" per picked texture; numbers and names only)
 """
 from __future__ import annotations
@@ -80,15 +80,18 @@ def match(table: str, capture: str) -> None:
     print("capture textures %d, found in the table %d" % (total, hit))
 
 
-def allowlist(folder: str, picks: str, out: str) -> None:
-    names = [l.strip() for l in open(picks) if l.strip() and not l.startswith("#")]
+def allowlist(folder: str, picks: list[str], out: str) -> None:
+    names = []
+    for pf in picks:   # several picks files (10-23 walls, 10-29 second page): one list, in file order
+        names += [l.strip() for l in open(pf) if l.strip() and not l.startswith("#") and l.strip() not in names]
     found = {}
     for root, _, fs in os.walk(folder):
         for f in fs:
             if f.endswith(".ftex") and f[:-5].lower() in {n.lower() for n in names}:
                 fp, w, h = fingerprint(os.path.join(root, f))
                 found[f[:-5].lower()] = (fp, w, h)
-    lines = ["# Wall relief allow-list (ADR-0062), from %s by tools/tex_fingerprints.py --allowlist." % os.path.basename(picks),
+    lines = ["# Wall relief allow-list (ADR-0062), from %s by tools/tex_fingerprints.py --allowlist." %
+             " + ".join(os.path.basename(pf) for pf in picks),
              "# <fingerprint> <gain> <name>: FNV-1a 64 of the texture's 16-texel-wide mip (raw BC blocks, as uploaded), the",
              "# relief gain (1 = the depth the normal map describes), the texture name (for the log). No game data."]
     for n in names:
@@ -101,7 +104,7 @@ def allowlist(folder: str, picks: str, out: str) -> None:
 
 if __name__ == "__main__":
     if sys.argv[1] == "--allowlist":
-        allowlist(sys.argv[2], sys.argv[3], sys.argv[4])
+        allowlist(sys.argv[2], sys.argv[3:-1], sys.argv[-1])
     elif sys.argv[1] == "--match":
         match(sys.argv[2], sys.argv[3])
     else:

@@ -143,18 +143,33 @@ OceanOut main(O2In i)
         srf.roughness += 0.2 * rain;
     }
 
+    // leg waves (ADR-0077, leg_waves_cs.hlsl): the legs' ripples tilt the surface; their foam joins the waves' foam below
+    float legFoam = 0.0;
+    if (g_o2I.w > 0.0)
+    {
+        float c = g_o2I.z;
+        float4 lw = Ocean2LegWaves(g_samplerLinearWrap, wp.xz);
+        float hx = Ocean2LegWaves(g_samplerLinearWrap, wp.xz + float2(c, 0.0)).x - Ocean2LegWaves(g_samplerLinearWrap, wp.xz - float2(c, 0.0)).x;
+        float hz = Ocean2LegWaves(g_samplerLinearWrap, wp.xz + float2(0.0, c)).x - Ocean2LegWaves(g_samplerLinearWrap, wp.xz - float2(0.0, c)).x;
+        float2 tilt = float2(hx, hz) / (2.0 * c) * g_o2J.x * g_o2J.z;
+        srf.normal = normalize(srf.normal + float3(-tilt.x, 0.0, -tilt.y));
+        legFoam = lw.w * g_o2J.y;
+    }
+
     // contact foam: the water meeting anything solid in Fox's depth (legs, hulls). It is the waves' own foam (human
     // 2026-10-26: "foam generated on the legs should be the same foam created by the waves"): added into the same foam signal
     // before the same transfer (smoothstep x 0.75), textured by the finest cascade's foam and slopes, and thrown higher when a
     // crest reaches the leg.
     float shoreDepth = max(sceneZ - viewZ, 0.0);
-    if (g_o2Foam.w > 0.0 && sceneZ < 1e5)
+    if ((g_o2Foam.w > 0.0 && sceneZ < 1e5) || legFoam > 0.0)
     {
-        float band = saturate(1.0 - shoreDepth / max(g_o2Water.w, 0.05));
+        float band = g_o2Foam.w > 0.0 && sceneZ < 1e5 ? saturate(1.0 - shoreDepth / max(g_o2Water.w, 0.05)) : 0.0;
         uint fc = max(p.numCascades, 1u) - 1u;
         float4 fine = g_o2Normals.SampleLevel(g_samplerLinearWrap, float3(i.uvz.xy * p.scales[fc].xy * 2.7, float(fc)), 0);
         float pattern = saturate(0.35 + length(fine.xy) * 2.0 + fine.w);
         float add = band * band * (0.7 + 0.6 * pattern) * (0.6 + 0.8 * crestN) * g_o2Foam.w * 2.5;
+        add += legFoam * (0.7 + 0.6 * pattern) * 2.5;
+        band = max(band, saturate(legFoam * 4.0));
         float before = srf.foamFactor;
         srf.foamFactor = smoothstep(0.0, 1.0, (srf.foamRaw + add) * 0.75) * max(srf.foamFade, band);
         srf.albedo = lerp(p.waterColor, p.foamColor, srf.foamFactor);

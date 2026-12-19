@@ -48,6 +48,7 @@ static int is_menu_input_msg(UINT msg)
 
 static LRESULT CALLBACK menu_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+    fps_key_message(msg, wp, lp);   // FPS hotkeys latched here (mgsvcs_fps_cam.h): taps survive low frame rates
     if ((g_menuVisible || photo_needs_frame()) && g_menuReady)
     {
         EnterCriticalSection(&g_menuLock);
@@ -562,6 +563,7 @@ static MenuIntSetting g_menuInts[] = {
     { "water", "river3_bullet_hits", &g_river3BulletHits, 0 },
     { "water", "river3_region_look", &g_river3RegionLook, 0 },
     { "water", "river3_reflect_chain", &g_river3Chain, 0 },
+    { "water", "river3_ray_reflections", &g_river3Rays, 0 },
     { "water", "river3_look", &g_river3Look, 0 },
     { "water", "underwater_photo", &g_waterUnderwater, 0 },
     { "water", "rt_reflections", &g_waterRtRefl, 0 },
@@ -802,6 +804,12 @@ static void menu_mode_marker(ID3D11DeviceContext* ctx)
 
 // ---- UI ----
 
+// ADR-0071 am. 3: the REFLECTION NOISE switches, in mgsvcs_nblight.h (included at the end of this file)
+static int nl_refl(int which);
+static void nl_refl_set(int which, int on);
+// 2026-10-31: the automatic test started from the menu, as its hotkey does (mgsvcs_autotest.h, included after this file, takes it)
+static volatile LONG g_atMenuRun = 0;
+
 static void menu_help(const char* text)
 {
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.72f, 0.75f, 0.80f, 1.0f));
@@ -855,6 +863,7 @@ static void water_new_layers_off(void)
     g_river3RainRipples = 0.0f;
     g_river3RegionLook = 0;
     g_river3Chain = 0;
+    g_river3Rays = 0;
     g_river3Splash = 0.0f;
     g_river3Swirl = 0.0f;
     g_river3Rafts = 0.0f;
@@ -914,11 +923,208 @@ static void menu_draw_ui(void)
     {
         wall_relief_menu_section();
     }
-    // ADR-0072 (2026-10-28): terrain blending, work in progress, off by default (mgsvcs_terrain_blend.h); end-user menu:
-    // WORLD > Terrain Blend (WIP)
-    if (ImGui::CollapsingHeader("TERRAIN BLEND (WIP, ADR-0072): rock and wall feet take the ground's material"))
+    // ADR-0072 (2026-10-28): terrain blending (mgsvcs_terrain_blend.h), ARCHIVED 2026-10-29 (amendment 9): off, out of the
+    // end-user menu, [terrain_blend] enable = 0 (restart to arm it again)
+    if (ImGui::CollapsingHeader("TERRAIN BLEND (ARCHIVED, ADR-0072): rock feet take the ground's material"))
     {
         tblend_menu_section();
+    }
+    // ADR-0075 (2026-10-29): character light (mgsvcs_charlight.h), ARCHIVED 2026-10-30 (amendment 5): off, out of the end-user
+    // menu, not saved; live from here
+    if (ImGui::CollapsingHeader("CHARACTER LIGHT (ARCHIVED, ADR-0075): a kicker from behind the characters"))
+    {
+        bool on = g_clEnable != 0;
+        if (ImGui::Checkbox("Character light (kicker)##clight", &on))
+        {
+            g_clEnable = on ? 1 : 0;
+        }
+        menu_help("A light from behind Snake and the other characters (Horizon / The Last of Us), its side following the sun, "
+            "with a highlight into the specular light. Mask: the meshes the velocity pass draws, replayed depth-only from their "
+            "G-buffer draws. Archived: not working in the human's test (2026-10-30). Live, not saved.");
+        if (g_clFailed)
+        {
+            ImGui::TextDisabled("  The pass failed to build (see mgsvcs_core.log).");
+        }
+        ImGui::BeginDisabled(!on);
+        ImGui::SliderFloat("Strength##clight", &g_clStrength, 0.0f, 2.0f, "%.2f");
+        ImGui::SliderFloat("Width (Fresnel power)##clight", &g_clWidth, 1.5f, 8.0f, "%.1f");
+        bool dbg = g_clDebug != 0;
+        if (ImGui::Checkbox("Debug: the mask alone, bright green##clight", &dbg))
+        {
+            g_clDebug = dbg ? 1 : 0;
+        }
+        ImGui::EndDisabled();
+    }
+    // ADR-0071 am. 3 (2026-10-30): the ray-traced reflections' noise, two switches A/B'd one at a time (the add-on's
+    // reflections_sky_in_rays / reflections_steady_rays); the automatic test's refl0-refl3 variants measure them
+    // ADR-0070 am. 21 (2026-11-06): what the add-on's merge with Phantom FX 2.0.0 brings, one switch each
+    if (ImGui::CollapsingHeader("PHANTOM FX 2.0 (NOW TESTING, ADR-0070 am. 21)", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        static const struct { int which; const char* label; const char* help; } kPfx2[] = {
+            { 3, "Ray traced: Ultra (path tracing + Ray Reconstruction)##pfx2", "Their path tracing: traced reflections on every surface, "
+                "glass and mirrors, and the sun and lamps from the rays, denoised by DLSS Ray Reconstruction. Replaces the Reflections row "
+                "and the ray-traced sun and lamp shadows while on. Needs Global Illumination: RAY TRACED and DLSS running on an NVIDIA RTX "
+                "GPU. Cost unmeasured here. Off = as before." },
+            { 4, "Short rays##pfx2", "Global illumination's rays look 100 m and take the sky's light past that (their default; on). Off = the "
+                "full length, slower." },
+            { 5, "Opacity micromaps (restart)##pfx2", "Faster rays through foliage on RTX 40 and newer, from another Direct3D 12 runtime "
+                "(NBGO-Lighting\\D3D12). Takes effect at the next start." },
+            { 6, "Background blur: Lens##pfx2", "Their lens-shaped background blur in place of the game's. Off = the game's." },
+            { 7, "Their river pass##pfx2", "Their pass over the game's river draws: traced shadow and light on the river, their caustics' "
+                "hook. May fight our river: leave off unless comparing." },
+        };
+        for (const auto& row : kPfx2)
+        {
+            bool on = nl_refl(row.which) != 0;
+            if (ImGui::Checkbox(row.label, &on))
+            {
+                nl_refl_set(row.which, on);
+            }
+            menu_help(row.help);
+        }
+    }
+    if (ImGui::CollapsingHeader("REFLECTION NOISE (NOW TESTING, ADR-0071 am. 3): calmer ray-traced reflections",
+            ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        bool sky = nl_refl(1) != 0;
+        if (ImGui::Checkbox("The sky in the rays##reflnoise", &sky))
+        {
+            nl_refl_set(1, sky);
+        }
+        menu_help("A reflection ray that misses carries the game's sky (its sky reflection map, with our clouds), so the "
+            "denoiser cleans one signal instead of the light and a separate hit / sky share that never agreed: less flicker where "
+            "a glossy surface mirrors both things and the sky. Off = as before. Needs Light > Reflections: RAY TRACED. Live.");
+        bool steady = nl_refl(2) != 0;
+        if (ImGui::Checkbox("Steadier rays##reflnoise", &steady))
+        {
+            nl_refl_set(2, steady);
+        }
+        menu_help("Ray directions spread evenly over the screen and from frame to frame (interleaved gradient noise + the R2 "
+            "sequence) instead of plain random, and any one ray's light capped at 8x white, so the denoiser settles sooner "
+            "and sparkles in the shade go. Off = as before (the water's rays too, ADR-0071 am. 4). Live.");
+        bool river = g_river3Rays != 0;
+        if (ImGui::Checkbox("The river in the rays##reflnoise", &river))
+        {
+            g_river3Rays = river ? 1 : 0;
+        }
+        menu_help("The river (Fox's look, as approved) takes the ray-traced reflections where the screen has nothing: banks off "
+            "screen, trees behind the camera. Same switch as Water > Ray-traced reflections. The first time: ~2 s pause (two "
+            "shaders compile). The sea at Mother Base reads the rays already.");
+        if (!nl_refl(0))
+        {
+            ImGui::TextDisabled("  Light > Reflections is GAME: these do nothing until it is RAY TRACED.");
+        }
+        if (ImGui::Button("Run the test now##reflnoise"))
+        {
+            InterlockedExchange(&g_atMenuRun, 1);
+        }
+        menu_help("Starts the automatic test (as its hotkey does): photo mode and the game's pause on their own, then each "
+            "variant in [autotest] variants (refl0 = the game's reflection, refl1 = ray traced as before, refl2 = + the sky in "
+            "the rays, refl3 = + steadier rays) with still frames saved. Stand where shiny ground, metal or a vehicle is in "
+            "view, close the menu, and touch nothing for about a minute and a half. Needs [autotest] enable = 1.");
+    }
+    // ADR-0070 am. 14 (2026-10-30): cloud shape light, ON by default since the human's A/B (mgsvcs_clouds.h g_cloudsShape)
+    if (ImGui::CollapsingHeader("CLOUD SHAPE LIGHT (ON, ADR-0070 am. 14): clouds lit by their depth"))
+    {
+        bool shapeOn = g_cloudsShape > 0.0f;
+        if (ImGui::Checkbox("Cloud shape light##shapel", &shapeOn))
+        {
+            g_cloudsShape = shapeOn ? 1.0f : 0.0f;
+        }
+        menu_help("Each cloud's soft light is weighted by how deep a point sits inside it (Guerrilla's Nubis, 2022): darker "
+            "outlines and bases, lit insides, less sky light deep in, so puffs read as rounded volumes instead of flat white "
+            "shapes. Overcast and rain decks are unchanged. Off = the clouds exactly as before. NBGO Lighting's clouds only; "
+            "live, no restart.");
+        ImGui::BeginDisabled(!shapeOn);
+        ImGui::SliderFloat("Strength##shapel", &g_cloudsShape, 0.0f, 1.0f, "%.2f");
+        ImGui::SliderFloat("Outline light (x)##shapel", &g_cloudsShapeEdge, 0.0f, 1.0f, "%.2f");
+        ImGui::SliderFloat("Inside light (x)##shapel", &g_cloudsShapeCore, 1.0f, 2.0f, "%.2f");
+        bool dbg = g_cloudsShapeDebug != 0;
+        if (ImGui::Checkbox("Debug: show the depth inside the clouds (grey)##shapel", &dbg))
+        {
+            g_cloudsShapeDebug = dbg ? 1 : 0;
+        }
+        if (ImGui::Button("Back to the tested values (0.5 / 1.5)##shapel"))
+        {
+            g_cloudsShapeEdge = 0.5f;
+            g_cloudsShapeCore = 1.5f;
+        }
+        ImGui::EndDisabled();
+    }
+    // ADR-0070 am. 15 (2026-10-30): cloud droplet phase, off by default, A/B it alone (mgsvcs_clouds.h g_cloudsMie)
+    if (ImGui::CollapsingHeader("CLOUD SILVER LINING (NOW TESTING, ADR-0070 am. 15): the droplets' own scattering",
+            ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        bool mieOn = g_cloudsMie > 0.0f;
+        if (ImGui::Checkbox("Droplet phase (silver lining)##mie", &mieOn))
+        {
+            g_cloudsMie = mieOn ? 1.0f : 0.0f;
+        }
+        menu_help("How sunlight bounces once off the clouds' water droplets, from NVIDIA's 2023 fit to real droplet "
+            "scattering, in place of the old two-lobe guess: thin cloud near the sun glows much brighter and cloud edges "
+            "within ~10 degrees of it get a brighter silver lining; real droplets scatter little sideways. Away from the sun "
+            "and in overcast nothing changes. Off = exactly as before. Look toward the sun with broken cloud around it. Live.");
+        ImGui::BeginDisabled(!mieOn);
+        ImGui::SliderFloat("Strength##mie", &g_cloudsMie, 0.0f, 1.0f, "%.2f");
+        ImGui::SliderFloat("Droplet size (micrometres)##mie", &g_cloudsMieDrop, 5.0f, 50.0f, "%.0f");
+        ImGui::SliderFloat("Glow width (lower = wider)##mie", &g_cloudsMieCap, 0.90f, 0.99f, "%.3f");
+        if (ImGui::Button("Back to the tested values (20 / 0.95)##mie"))
+        {
+            g_cloudsMieDrop = 20.0f;
+            g_cloudsMieCap = 0.95f;
+        }
+        ImGui::EndDisabled();
+    }
+    // ADR-0070 am. 18 (2026-10-30): the weather's light from our clouds (W1 sky light, W2 exposure), off by default, A/B singly
+    if (ImGui::CollapsingHeader("CLOUD WEATHER LIGHT (NOW TESTING, ADR-0070 am. 18): the clouds make the weather's light",
+            ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        bool w1 = g_cloudsSkyLight > 0.0f;
+        if (ImGui::Checkbox("W1: sky light through our clouds##wl1", &w1))
+        {
+            g_cloudsSkyLight = w1 ? 1.0f : 0.0f;
+        }
+        menu_help("The soft light in every shade (the game's baked light and sky light) follows our clouds: more clouds than the "
+            "game's weather makes = dimmer and greyer shade, fewer = brighter. With the photo-mode Clouds slider on Clear: 100 % "
+            "looks overcast, not a clear day with the sun blocked. NBGO Lighting with GI and screen-space bounce off. Live.");
+        ImGui::BeginDisabled(!w1);
+        ImGui::SliderFloat("W1 strength##wl1", &g_cloudsSkyLight, 0.0f, 1.0f, "%.2f");
+        ImGui::EndDisabled();
+        bool w2 = g_cloudsExposureV2 != 0;
+        if (ImGui::Checkbox("W2: the sky as bright as in clear weather##wl2", &w2))
+        {
+            g_cloudsExposureV2 = w2 ? 1 : 0;
+        }
+        menu_help("By day the sky keeps the brightness clear weather shows at this time of day, in every weather and under any "
+            "amount of our clouds; the land darkens under them instead of the picture brightening. It learns clear weather's level "
+            "per half hour as you play (or scrub photo mode's time on Clear). Replaces the Clouds Darken the Land hold while on. Live.");
+        float wl[8] = {};
+        const int got = clouds_weather_light(wl);
+        ImGui::Text("Shade light x %.2f %.2f %.2f (%s) | sky lock x %.2f (weight %.2f, %d half hours known)", wl[0], wl[1], wl[2],
+            got >= 8 && wl[3] > 0.5f ? "live" : "not running", g_eyeLockShown, g_eyeLockWeight, g_eyeLockBins);
+        bool dbg = g_cloudsShadowDebug != 0;
+        if (ImGui::Checkbox("Debug: show only the sun through our clouds (no other shadow)##wldbg", &dbg))
+        {
+            g_cloudsShadowDebug = dbg ? 1 : 0;
+        }
+        menu_help("ADR-0070 am. 20, for finding the cloud shadow fault: the lighting add-on's sun pass draws only the sun times our "
+            "clouds' shadow. Where clouds cover the sun the ground is black (only the sky's soft light); object shadows vanish. "
+            "If the ground stays sunlit under 100 % clouds with this on, the add-on's lookup misses; if it goes dark but the picture "
+            "is still sunlit with it off, another sun light adds on top. Not saved.");
+    }
+    // ADR-0070 am. 16 (2026-10-30): the mid-level sheet v2, off by default, A/B it alone (mgsvcs_clouds.h g_cloudsSheetV2)
+    if (ImGui::CollapsingHeader("CLOUD SHEET v2 (NOW TESTING, ADR-0070 am. 16): no white patches in clear skies",
+            ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        bool sheetV2 = g_cloudsSheetV2 != 0;
+        if (ImGui::Checkbox("Mid-level sheet v2##sheet2", &sheetV2))
+        {
+            g_cloudsSheetV2 = sheetV2 ? 1 : 0;
+        }
+        menu_help("The flat altocumulus layer at 4-6 km: off in clear weather and sandstorm, where only a few flat white "
+            "patches with holes showed over the cumulus; in cloudy and rain it stays behind the deck, and its soft light now "
+            "falls with the sun's height like the big clouds' (it stayed white at dawn). The cirrus streaks are unchanged. "
+            "Off = as before. Live.");
     }
 
     // Lighting v1, frozen 2026-10-21 (ADR-0044 amendment): every switch here as ticked is the frozen look (code defaults = INI).
@@ -2988,6 +3194,14 @@ static void menu_draw_ui(void)
                     }
                     menu_help("Fox's look reflecting through the chain shared with the sea (screen, voxel world, real sky); "
                         "our look always does. The first time: ~2 s pause (two shaders compile).");
+                    bool rr = g_river3Rays != 0;
+                    if (ImGui::Checkbox("Ray-traced reflections (Fox's look)##water", &rr))
+                    {
+                        g_river3Rays = rr ? 1 : 0;
+                    }
+                    menu_help("Fox's look with the lighting add-on's reflection rays where the screen has nothing (banks off "
+                        "screen, behind the camera); the rest as approved. Needs Light > Reflections: RAY TRACED. The reflection "
+                        "chain and our look read the rays already. The first time: ~2 s pause (two shaders compile).");
                 }
                 if (g_river3Chain && !g_river3Look)
                 {
@@ -3792,6 +4006,7 @@ static void menu_draw_ui(void)
     ImGui::End();
 }
 
+#include "mgsvcs_logo.h"   // the NBGO logo as the end-user menu's title
 #include "mgsvcs_ui.h"   // ADR-0044: the end-user menu; the window above is its developer tools
 #include "mgsvcs_nblight.h"   // ADR-0070: the lighting add-on's options as rows of that menu
 

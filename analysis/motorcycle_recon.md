@@ -740,6 +740,17 @@ spawn path with stock content only, before any pack is built.
   (first in-game use of that route) loads a new pack into free roam.
 - Open: Afghanistan variant (type 1) not tried yet; uninstall the T9 test pack (stock 4WD back) and recheck both maps.
 
+### "The bike no longer spawns" (2026-10-29) — same cause as the 1st S3 try
+- Latest session's log: the press reached our Lua (bridge + update wrap fine under companion mode) and was refused:
+  "bike spawn: bike: free roam only - this is mission 10020". Sessions 656 / 657 / 660 / 661 are all Mission 1
+  (Afghanistan, no "bike pack added" at load); the last free-roam loads (654 / 655) added the packs normally, and no
+  free-roam press happened since the 10-16 success. Packs still in snakebite.xml, [bike] extra = 1, spawn_probe = 1.
+- Fix (UX, the spawn path is unchanged): Lua passes vars.missionCode to MgsvCsBikeWant every update; the menu shows
+  "Free roam only: this is mission N" and disables the button in a story mission (poll < 3 s old); refusals are also
+  put on screen with TppUiCommand.AnnounceLogView (pcall; a failure logs "on-screen message failed").
+- Story missions are NOT supported on purpose: their vehicles are mission-scripted slots (Respawning one could break
+  the mission) and their body types are unknown per mission.
+
 ## Engine sound (2026-10-16)
 - No motorcycle sound in the game: vehicle banks are plv / wav / smt / slv / nmt / sav / mbt / nbt only; the bike's
   Prologue pack (s10010_s06) carries no sound; the `p11_*` Prologue banks in the name dictionary are in no archive
@@ -953,3 +964,16 @@ spawn path with stock content only, before any pack is built.
   SKL_122_SPRRF (the steering head, like the hands) at the same world spot, so the beam turns with the bars; flare off
   (HEAD_FLARE = False, code kept). Diff vs X2: model + connection points only. UNTESTED. The beam does not lean (the
   lean is drawn by the plugin; a leaning beam = plugin edit of the light in the lighting pass, later if wanted).
+
+## iDroid delivery (2026-10-29, Ghidra bike_idroid_1..4 + game Lua)
+- The vehicle you bring is the "relief vehicle" (TppMission SeizeReliefVehicle*, TppVehicle2 index 0), a buddy of
+  EntryBuddyType.VEHICLE (TppLandingZone.OverwriteBuddyVehiclePosForALZ, Vehicle.SaveCarry / LoadCarry). Light vehicles
+  are no Mother Base resource (always available); trucks / APCs / tanks are captured resources (MbmCommonSetting20).
+- The exe keeps the 10 relief packs in one list (FUN_140b3a1e0, start-up): veh_rl_west_lv, east_lv, west_trc, east_trc,
+  west_wav_machinegun, west_wav_cannon, east_wav, east_wav_rocket, west_tnk, east_tnk - each a 64-bit Fox path hash
+  (FUN_1400858d0 -> FUN_14003db30(path)), list at *(u64**)(exe+0x2c36a00), count exe+0x2c369f8. The relief block loads
+  list[type - 1] each time (FUN_140b39340 / FUN_140b3abf0, type byte +0x2b of the request): 1 = west 4WD, 2 = east 4WD.
+- Built (src/plugin/mgsvcs_bike_idroid.h, [bike] idroid_bike, menu, deployed 2026-10-29, UNTESTED): verified against the
+  game's own hashes of the two 4WD paths, then entries 0 / 1 = mgsvcs_bike_afgh (type 1) / mgsvcs_bike_mafr (type 2);
+  off restores them. The free-roam extra pack is not added while it is on. Open: whether the relief bike conflicts with
+  enemy 4WDs of the same type on the map.

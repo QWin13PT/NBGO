@@ -42,7 +42,12 @@ static volatile int g_wrRockCavity = 0;   // rock_crevices: on / off (ARCHIVED 2
 static float g_wrCavStrength = 0.5f;      // rock_crevice_strength: how dark at most
 static float g_wrCavDepth = 0.03f;        // rock_crevice_depth (m): half dark this far below the neighbourhood
 static float g_wrCavBlur = 1.5f;          // rock_crevice_blur: the neighbourhood, in height mips
-#define WR_ROCK_SLOTS 128                 // pool slices for rock / cliff textures, after the wall list's
+// ADR-0074: Fox's road decals ([wall_relief] road_*); the carve cap is rock_cap's. Amendment 1 (human 2026-10-29: "maybe it
+// should be part of the 3d terrain, no need to have a separate option"): roads take the parallax while 3D Terrain is on
+// (g_gRelief, either technique), at its Intensity (g_gReliefStrength) x road_strength; no menu row of their own.
+static volatile int g_wrRoadVisual = 1;   // road_visual: roads follow 3D Terrain (developer tools override: 0 = never)
+static float g_wrRoadStrength = 1.0f;     // road_strength: x 3D Terrain's Intensity x the depth the normal maps describe
+#define WR_ROCK_SLOTS 128                 // pool slices for rock / cliff / road textures, after the wall list's
 
 struct WallReliefEntry
 {
@@ -58,6 +63,8 @@ static volatile LONG g_wrLoaded = 0;   // 0 not read, 1 read, -1 missing / faile
 // The Blinn families (PS hashes from analysis/frames/rdc_family_*.txt): normal map t1, detail normal t3 (subnorm).
 // Amendment 5: Fox's layered Afghan rock and cliff shaders (fam 3 / 4, march mode 1 / 2 of wall_relief_march.hlsli):
 // no list, their own switch; heights from their detail normal maps (t5, cliffs also t6) and main normal map (t1).
+// ADR-0074: Fox's road decal shaders (fam 5, march mode 3, mgsvcs_fox_source.h fox_patch_road): no list, their own
+// switch; heights from their normal map (t1).
 static const struct { uint64_t hash; int fam; int mode; const char* name; } kWallReliefPs[] = {
     { 0x216ecb4da0982682ull, 0, 0, "fox3ddf_blin" },
     { 0x221ccccf39f95d84ull, 0, 0, "fox3ddf_blin_clone" },
@@ -68,10 +75,12 @@ static const struct { uint64_t hash; int fam; int mode; const char* name; } kWal
     { 0xf35dbee02ba20683ull, 2, 0, "fox3ddf_blin_decal" },
     { 0x9eb0160f77826c1aull, 3, 1, "fox3ddf_blin_lym_subnm_nu" },     // field rocks
     { 0x709aad56cac3109aull, 4, 2, "fox3ddf_blin_ly_sbl_2snm_nu" },   // hill cliffs
+    { 0xc0083949156c6f00ull, 5, 3, "NewTerrain_Decal" },              // roads and tracks
+    { 0x375663097f33f17bull, 5, 3, "NewTerrain_DecalOrthogonal" },
 };
 #define WR_PS_KINDS (sizeof(kWallReliefPs) / sizeof(kWallReliefPs[0]))
 #define WR_PS_MAX 32
-#define WR_FAMS 5
+#define WR_FAMS 6
 static ID3D11PixelShader* g_wrPs[WR_PS_MAX];   // every instance Fox creates of those shaders
 static int g_wrPsKind[WR_PS_MAX];               // index into kWallReliefPs
 static volatile LONG g_wrPsCount = 0;
@@ -79,8 +88,9 @@ static volatile LONG g_wrFamDraws[WR_FAMS] = {};
 
 // W4: the compile line of each kind (tests/emu/blinn_ps_emu.cpp: the defines that rebuilt Fox's bytecode bit for bit
 // from its source); NULL = not verified (fox3ddf_blin_nc: its Mother Base draws render nothing in the emulator), never
-// patched.
-static const char* const kWrDefines[WR_PS_KINDS] = { "", "", NULL, "", "", "USE_NRMMASKUV", "USE_DECAL", "", "USE_SRGB_BLEND" };
+// patched. NewTerrain_Decal: none (4wd_night, 97 draws); _DecalOrthogonal: in no capture kept, not verified.
+static const char* const kWrDefines[WR_PS_KINDS] = { "", "", NULL, "", "", "USE_NRMMASKUV", "USE_DECAL", "", "USE_SRGB_BLEND", "",
+    NULL };
 static void* volatile g_wrFoxCode[WR_PS_KINDS];   // Fox's bytecode of each kind (its first instance), for the source
 static SIZE_T g_wrFoxLen[WR_PS_KINDS];
 static ID3D11PixelShader* g_wrPatched[WR_PS_KINDS];
@@ -121,6 +131,7 @@ static int g_wrRockFree[WR_ROCK_SLOTS];           // slices of textures since go
 static int g_wrRockFreeN = 0;
 static volatile LONG g_wrRockBuilt = 0;
 static volatile LONG g_wrRockSwaps = 0;
+static volatile LONG g_wrRoadSwaps = 0;           // ADR-0074: road draws given the patched shader
 #define WR_ROCK_CBS 64
 static float g_wrRockCbKey[WR_ROCK_CBS][8];
 static ID3D11Buffer* g_wrRockCb[WR_ROCK_CBS];
@@ -181,6 +192,12 @@ static void wall_relief_ini_line(const char* line, const char* val)
         else if (strstr(line, "rock_strength")) g_wrRockStrength = f;
         else if (strstr(line, "rock_main")) g_wrRockMain = f;
         else if (strstr(line, "rock_cap")) g_wrRockCap = f;
+        return;
+    }
+    if (strstr(line, "road_"))   // ADR-0074; first too (its keys hold "visual", "strength")
+    {
+        if (strstr(line, "road_visual")) g_wrRoadVisual = atoi(val) != 0;
+        else if (strstr(line, "road_strength")) g_wrRoadStrength = f;
         return;
     }
     if (strstr(line, "enable")) g_wrEnable = atoi(val) != 0;
@@ -560,13 +577,14 @@ static ID3D11PixelShader* wall_relief_patched(ID3D11Device* dev, int kind)
     {
         strcpy_s(why, sizeof(why), "no source in the shader's bytecode");
     }
-    else if (!fox_patch_parallax(src, march))
+    else if (!(kWallReliefPs[kind].mode == 3 ? fox_patch_road(src, march) : fox_patch_parallax(src, march)))
     {
-        strcpy_s(why, sizeof(why), "the parallax node was not found in the source");
+        strcpy_s(why, sizeof(why), kWallReliefPs[kind].mode == 3 ? "the road's uv and reads were not found in the source" :
+            "the parallax node was not found in the source");
     }
     else
     {
-        static const char* const kModes[3] = { "0", "1", "2" };
+        static const char* const kModes[4] = { "0", "1", "2", "3" };
         D3D_SHADER_MACRO mac[3] = { { NULL, NULL }, { NULL, NULL }, { NULL, NULL } };
         int m = 0;
         if (kWrDefines[kind][0] != 0)
@@ -574,7 +592,7 @@ static ID3D11PixelShader* wall_relief_patched(ID3D11Device* dev, int kind)
             mac[m].Name = kWrDefines[kind];
             mac[m++].Definition = "1";
         }
-        if (kWallReliefPs[kind].mode > 0)   // amendment 5: the layered march (rocks 1, cliffs 2)
+        if (kWallReliefPs[kind].mode > 0)   // amendment 5: the layered march (rocks 1, cliffs 2); ADR-0074 roads 3
         {
             mac[m].Name = "WR_MODE";
             mac[m++].Definition = kModes[kWallReliefPs[kind].mode];
@@ -809,7 +827,7 @@ static int wall_relief_rock_slice(ID3D11DeviceContext* ctx, ID3D11ShaderResource
             if (g_wrLog)
             {
                 char msg[160];
-                _snprintf_s(msg, sizeof(msg), _TRUNCATE, "mgsvcs_core: wall relief: rock heights %s (%ux%u as sampled, slice %d)",
+                _snprintf_s(msg, sizeof(msg), _TRUNCATE, "mgsvcs_core: wall relief: rock / road heights %s (%ux%u as sampled, slice %d)",
                     ok ? "built" : "FAILED", w, h, mine - 1);
                 log_core(msg);
             }
@@ -1008,6 +1026,33 @@ static void wall_relief_swap_rock(ID3D11DeviceContext* ctx, int kind, WallRelief
     }
 }
 
+// ADR-0074, before Fox's draw of a road decal: its normal map's (t1) heights built if they are not yet (the rocks'
+// per-texture slices), then the patched shader; b11 as the walls' with aspect 1 (march mode 3 measures v's stretch).
+static void wall_relief_swap_road(ID3D11DeviceContext* ctx, int kind, WallReliefSaved& s)
+{
+    if (g_origPSSet == NULL)
+    {
+        return;
+    }
+    ID3D11ShaderResourceView* v = NULL;
+    ctx->PSGetShaderResources(1, 1, &v);
+    const int sl = v != NULL ? wall_relief_rock_slice(ctx, v) : -1;
+    if (v != NULL) v->Release();
+    if (sl < 0 || g_wrGpuState != 2)
+    {
+        return;
+    }
+    const float c[8] = { 1.0f, (float)sl, g_wrRoadStrength * g_gReliefStrength, (float)g_wrGpu.n, 1.0f, 0.0f, 0.0f, 0.0f };
+    ID3D11Device* dev = NULL;
+    ctx->GetDevice(&dev);
+    ID3D11Buffer* tcb = dev != NULL ? wall_relief_rock_cb(dev, c) : NULL;
+    if (dev != NULL) dev->Release();
+    if (tcb != NULL && wall_relief_bind(ctx, kind, tcb, s))
+    {
+        InterlockedIncrement(&g_wrRoadSwaps);
+    }
+}
+
 // The patched shader of `kind` and the relief's bindings (b11 = tcb, b12 the frame's, t13 / s13 the heights) in place of
 // Fox's for this draw; Fox's saved in s for wall_relief_after_draw. 0 when the shader or Fox's projection is not ready.
 static int wall_relief_bind(ID3D11DeviceContext* ctx, int kind, ID3D11Buffer* tcb, WallReliefSaved& s)
@@ -1097,7 +1142,7 @@ static void wall_relief_summary(void)
 {
     const ULONGLONG now = GetTickCount64();
     if (!g_wrLog || now - g_wrLogT <= 30000 ||
-        !(g_wrFamDraws[0] | g_wrFamDraws[1] | g_wrFamDraws[2] | g_wrFamDraws[3] | g_wrFamDraws[4]) ||
+        !(g_wrFamDraws[0] | g_wrFamDraws[1] | g_wrFamDraws[2] | g_wrFamDraws[3] | g_wrFamDraws[4] | g_wrFamDraws[5]) ||
         InterlockedCompareExchange(&g_wrLogging, 1, 0) != 0)
     {
         return;
@@ -1111,10 +1156,12 @@ static void wall_relief_summary(void)
         _snprintf_s(msg, sizeof(msg), _TRUNCATE, "mgsvcs_core: wall relief: draws blin %ld, subnorm %ld, decal %ld | normal maps "
             "checked %ld, listed found %ld, read-backs waiting %d | compressed textures created with data %ld, without %ld | "
             "relief %s: heights built %ld, draws with the march %ld, skipped for no projection %ld | rocks %s, crevices %s: draws "
-            "rocks %ld, cliffs %ld, heights built %ld, draws patched %ld", (long)g_wrFamDraws[0], (long)g_wrFamDraws[1],
+            "rocks %ld, cliffs %ld, heights built %ld, draws patched %ld | roads %s: draws %ld, patched %ld", (long)g_wrFamDraws[0],
+            (long)g_wrFamDraws[1],
             (long)g_wrFamDraws[2], (long)g_wrChecked, (long)g_wrHits, waiting, (long)g_wrWithData, (long)g_wrWithoutData,
             g_wrVisual ? "on" : "off", (long)g_wrBuilt, (long)g_wrSwaps, (long)g_wrNoProj, g_wrRockVisual ? "on" : "off",
-            g_wrRockCavity ? "on" : "off", (long)g_wrFamDraws[3], (long)g_wrFamDraws[4], (long)g_wrRockBuilt, (long)g_wrRockSwaps);
+            g_wrRockCavity ? "on" : "off", (long)g_wrFamDraws[3], (long)g_wrFamDraws[4], (long)g_wrRockBuilt, (long)g_wrRockSwaps,
+            g_wrRoadVisual && g_gRelief != 0 ? "on" : "off", (long)g_wrFamDraws[5], (long)g_wrRoadSwaps);
         log_core(msg);
     }
     InterlockedExchange(&g_wrLogging, 0);
@@ -1168,6 +1215,17 @@ static void wall_relief_note_draw(ID3D11DeviceContext* ctx, WallReliefSaved& sv)
         return;
     }
     const int fam = kWallReliefPs[kind].fam;
+    if (kWallReliefPs[kind].mode == 3)   // ADR-0074: a road, no list and no recognition
+    {
+        InterlockedIncrement(&g_wrFamDraws[fam]);
+#ifndef WR_NO_MARCH
+        if (g_wrRoadVisual && g_gRelief != 0 && !menu_all_off_now())   // with 3D Terrain (amendment 1)
+        {
+            wall_relief_swap_road(ctx, kind, sv);
+        }
+#endif
+        return;
+    }
     if (kWallReliefPs[kind].mode > 0)   // amendment 5: an Afghan rock / cliff, no list and no recognition
     {
         InterlockedIncrement(&g_wrFamDraws[fam]);
@@ -1342,5 +1400,17 @@ static void wall_relief_menu_section(void)
     ImGui::SliderFloat("Neighbourhood (height mips)##wrc", &g_wrCavBlur, 0.5f, 3.0f, "%.1f");
     menu_help("Wider = broad dips darken too (offline: 2.5 gave blotches on cliffs; 1-1.5 follows the cracks).");
     ImGui::Text("Rock heights built %ld | rock / cliff draws patched %ld", (long)g_wrRockBuilt, (long)g_wrRockSwaps);
+    ImGui::SeparatorText("Roads and tracks (ADR-0074, WIP)");
+    bool road = g_wrRoadVisual != 0;
+    if (ImGui::Checkbox("Parallax on roads (while 3D Terrain is on)##wrd", &road))
+    {
+        g_wrRoadVisual = road ? 1 : 0;
+    }
+    menu_help("Fox's road decals (dirt roads, tyre tracks, paths) laid over the ground: the march over their own normal map. "
+        "The ground detail stays flat under them; this gives them their own stones and ruts. Part of WORLD > 3D Terrain (on "
+        "with it, either technique, at its Intensity); this box only turns roads off. Shares the steps, grazing limit, "
+        "distances above and the rocks' deepest carve. The orthogonal road variant is not patched yet (unverified).");
+    ImGui::SliderFloat("Strength (x 3D Terrain's)##wrd", &g_wrRoadStrength, 0.0f, 3.0f, "%.2f");
+    ImGui::Text("Road draws %ld | patched %ld", (long)g_wrFamDraws[5], (long)g_wrRoadSwaps);
 }
 #endif   // WR_NO_MARCH

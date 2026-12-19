@@ -59,6 +59,7 @@ static volatile unsigned char g_phFovOverride = 0;           // stub skips Fox's
 static volatile unsigned char g_phFreecam = 0;               // stub skips Fox's camera writes while set
 static volatile unsigned long long g_phClock = 0;           // clock object (rbp at the ToD site)
 static int g_phInstalled = 0;                                // bit per site
+static volatile LONG g_phHits[kPhSiteCount];                 // stub runs of the lens and camera sites (ph_lens_status)
 static int g_photoEnable = 1;                                // [photo] enable
 
 // ---- pattern scan over the exe's executable sections, in memory ----
@@ -174,6 +175,21 @@ static void ph_capture(PhEmit* e, int reg, volatile void* dst)
     ph_u8(e, (unsigned char)(0x58 + scratch));                       // pop scratch
 }
 
+// lock inc dword [counter]; pushfq / popfq keep the flags
+static void ph_count(PhEmit* e, volatile LONG* counter)
+{
+    ph_u8(e, 0x9C);                                                  // pushfq
+    ph_u8(e, 0x50);                                                  // push rax
+    ph_u8(e, 0x48);
+    ph_u8(e, 0xB8);                                                  // mov rax, imm64
+    ph_u64(e, (unsigned long long)(const void*)counter);
+    ph_u8(e, 0xF0);
+    ph_u8(e, 0xFF);
+    ph_u8(e, 0x00);                                                  // lock inc dword [rax]
+    ph_u8(e, 0x58);                                                  // pop rax
+    ph_u8(e, 0x9D);                                                  // popfq
+}
+
 // sets ZF = (*flag == 0); pop keeps the flags. Follow with ph_jnz_over.
 static void ph_test_flag(PhEmit* e, volatile unsigned char* flag)
 {
@@ -210,6 +226,10 @@ static unsigned char* ph_build(int i, const unsigned char* t)
     PhEmit e = { g_phPool + g_phPoolUsed };
     unsigned char* start = e.p;
     const unsigned char* back = t + kPhSites[i].length;
+    if (i >= kPhDofStruct)
+    {
+        ph_count(&e, &g_phHits[i]);   // how often the game runs the lens and camera code (one camera = once a frame)
+    }
     switch (i)
     {
     case kPhTod:
@@ -501,6 +521,11 @@ static volatile int g_photoWanted = 0;   // hotkey / menu button (any thread)
 static int g_photoActive = 0;            // render thread: entered, restore on leave
 static int g_photoHotkey = VK_DELETE;    // [photo] hotkey
 static int g_phPanelHidden = 0;          // H: hide the panel (and the cursor) for a clean frame
+// TIME AND WEATHER > Clouds (ADR-0070 am. 17, 2026-10-30; human: "a slider ... so I can select the amount of clouds I want in
+// the screen and its impact on weather"): our clouds' cover for the shot, through [clouds] cover_override (that cover
+// everywhere, at once). The value before photo mode comes back when it closes.
+static float g_phCloudsSaved = -1.0f;
+static int g_phCloudsSet = 0;
 
 struct PhPhoto
 {
@@ -552,16 +577,21 @@ static volatile int g_phPauseWant = 0;
 // TppDefine.UI_STATUS_TYPE_ALL except the pause menu set INVALID, and put back with UnsetStatus. Our own overlays
 // (hitmarker) check this too.
 static volatile int g_phHideHud = 1;
+// SNAKE (2026-10-29, human: "my snake has its body full of blood"), through the same Lua module: CLEAN = the shower
+// (Player.ResetDirtyEffect: blood and mud off, for good); FLIES = the game's / ON / OFF while photo mode is open (the
+// time-away-from-base clock held, put back on leaving)
+static volatile LONG g_phCleanReq = 0;
+static volatile int g_phFlies = 0;
 static int photo_lua_hud_hidden(void);   // mgsvcs_photolua.h
 static int photo_lua_alive(void);    // mgsvcs_photolua.h
 static int photo_lua_paused(void);   // mgsvcs_photolua.h
 // Filters: VANILLA (Fox's image), BLACK & WHITE and MGS1 CODEC (photo_filter.hlsl), 80s MOVIE and E3 2013 (the Image
 // page's filters, ADR-0047, each with its Intensity). Opening photo mode starts on the filter the game is using; leaving
 // puts the game's filter and intensity back exactly as they were.
-enum { kPhFilterVanilla, kPhFilterBw, kPhFilter80s, kPhFilterE3, kPhFilterCodec, kPhFilterCount };
+enum { kPhFilterVanilla, kPhFilterBw, kPhFilter80s, kPhFilterE3, kPhFilterCodec, kPhFilterDelta, kPhFilterCount };
 static int g_phFilter = kPhFilterVanilla;
 static int g_phFilmSaved = 0;        // 1 = the game's filter state is saved (photo_film_save), put back on leaving
-static int photo_filter_get(void);   // mgsvcs_core.cpp, after mgsvcs_film.h: 0 off, 1 80s MOVIE, 2 E3 2013
+static int photo_filter_get(void);   // mgsvcs_core.cpp, after mgsvcs_film.h: 0 off, 1 80s MOVIE, 2 E3 2013, 3 MGS DELTA
 static void photo_filter_set(int v);
 static int photo_intensity_get(void);   // 0 LOW, 1 MEDIUM, 2 HIGH, -1 custom (sliders moved on the Image page)
 static void photo_intensity_set(int v);
@@ -574,7 +604,8 @@ static const char* const kPhAspectNames[] = { "SCREEN", "2.39 : 1", "2 : 1", "1.
     "1 : 1", "4 : 5", "9 : 16" };
 static const float kPhAspects[] = { 0.0f, 2.39f, 2.0f, 1.85f, 16.0f / 9.0f, 1.5f, 4.0f / 3.0f, 1.0f, 0.8f, 9.0f / 16.0f };
 static const char* const kPhGridNames[] = { "OFF", "THIRDS", "GOLDEN RATIO", "CENTRE" };
-static const char* const kPhFilterNames[] = { "VANILLA", "BLACK & WHITE", "KOJIMA 80s", "E3 2013 REVEAL", "MGS1 CODEC" };
+static const char* const kPhFilterNames[] = { "VANILLA", "BLACK & WHITE", "KOJIMA 80s", "E3 2013 REVEAL", "MGS1 CODEC",
+    "MGS DELTA" };
 static const char* const kPhIntensityNames[] = { "LOW", "MEDIUM", "HIGH", "CUSTOM" };
 
 static void ph_set_pause(int on)
@@ -616,9 +647,12 @@ static void ph_enter(void)
     g_ph.recapture = 0;
     g_phLensLogged = 0;
     g_phFocalTarget = 0.0f;   // Focal length starts at the view the game had
+    g_phFlies = 0;            // flies start as the game has them
     g_phFovK = 0.0f;
     g_phFovChanged = 0;
     g_phPickNote[0] = 0;
+    g_phCloudsSaved = g_cloudsCoverTest;
+    g_phCloudsSet = 0;
     if (cam != NULL)
     {
         ph_cam_from_game(&g_phCam, cam);
@@ -635,7 +669,7 @@ static void ph_enter(void)
     g_phFilmSaved = 1;
     {
         const int f = photo_filter_get();   // start on the filter the game is using
-        g_phFilter = f == 1 ? kPhFilter80s : (f == 2 ? kPhFilterE3 : kPhFilterVanilla);
+        g_phFilter = f == 1 ? kPhFilter80s : (f == 2 ? kPhFilterE3 : (f == 3 ? kPhFilterDelta : kPhFilterVanilla));
     }
     log_core(cam != NULL ? "mgsvcs_core: photo mode on (free camera)" : "mgsvcs_core: photo mode on (camera not seen yet)");
 }
@@ -657,6 +691,16 @@ static void ph_leave(void)
     {
         photo_film_restore();
         g_phFilmSaved = 0;
+    }
+    if (g_phCloudsSet)
+    {
+        char line[160];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: photo: clouds were %s %.0f %%, back to %s", g_cloudsCoverTest < 0.0f ?
+            "following the weather," : "set to", (double)(g_cloudsCoverTest < 0.0f ? g_cloudCoverShown : g_cloudsCoverTest) * 100.0,
+            g_phCloudsSaved < 0.0f ? "the weather's" : "the developer override");
+        log_core(line);
+        g_cloudsCoverTest = g_phCloudsSaved;
+        g_phCloudsSet = 0;
     }
     g_photoActive = 0;
     log_core("mgsvcs_core: photo mode off");
@@ -725,6 +769,96 @@ static float ph_view_focal_mm(void)
     }
     const float sy = fabsf(g_phScene[4 * 5 + 1]);
     return sy > 0.05f && sy < 1000.0f ? 12.0f * sy : 0.0f;
+}
+
+// ---- lens status (2026-10-29: Focal length and DOF stopped working under the lighting add-on) ----
+// Whether the game still runs our lens sites once a frame for one camera, and whether what we write is what the view
+// shows. Logged every 5 s in photo mode and written into autotest reports (lens variants).
+static unsigned long long g_phLastPtr[kPhSiteCount];
+static LONG g_phPtrChanges[kPhSiteCount];   // the captured struct changed between two frames (two cameras through a site?)
+static LONG g_phStatusFrames = 0;
+static LONG g_phStatusHits[kPhSiteCount];   // g_phHits at the last status line
+static DWORD g_phStatusTick = 0;
+static int g_phStatusQuiet = 0;            // set by the autotest during a run: its report takes the lines
+
+// once a frame in photo mode (photo_draw)
+static void ph_lens_sample(void)
+{
+    for (int i = kPhDofStruct; i < kPhSiteCount; i++)
+    {
+        const unsigned long long p = g_phStruct[i];
+        if (p != g_phLastPtr[i] && g_phLastPtr[i] != 0)
+        {
+            g_phPtrChanges[i]++;
+        }
+        g_phLastPtr[i] = p;
+    }
+    g_phStatusFrames++;
+}
+
+// Hits per frame and pointer changes since the last call, then the lens as we want it against what the structs and
+// the view hold. Resets the counts.
+static void ph_lens_status(char* out, size_t cap)
+{
+    const DWORD now = GetTickCount();
+    LONG hits[kPhSiteCount] = {};
+    for (int i = kPhDofStruct; i < kPhSiteCount; i++)
+    {
+        const LONG h = g_phHits[i];
+        hits[i] = h - g_phStatusHits[i];
+        g_phStatusHits[i] = h;
+    }
+    const float frames = g_phStatusFrames > 0 ? (float)g_phStatusFrames : 1.0f;
+    unsigned char* fovs = ph_struct(kPhFovWrite, kPhFov + 4);
+    unsigned char* dof = ph_struct(kPhDofStruct, kPhDofAperture + 4);
+    _snprintf_s(out, cap, _TRUNCATE,
+        "lens: %ld frames in %.1f s; site runs per frame: DOF focus %.2f, DOF lens %.2f, FOV %.2f, camera %.2f; struct "
+        "changes: DOF %ld, FOV %ld, camera %ld; view %.1f mm (wanted %.1f, factor %.3f); Fox zoom ours %.3f, in the "
+        "struct %.3f (override %d); DOF override %d: struct focus %.2f m focal %.2f f/%.2f, ours %.2f m %.2f f/%.2f; "
+        "lens blur %d",
+        (long)g_phStatusFrames, (double)(g_phStatusTick != 0 ? (now - g_phStatusTick) / 1000.0f : 0.0f),
+        (double)(hits[kPhDofStruct] / frames), (double)(hits[kPhDofWrite] / frames), (double)(hits[kPhFovWrite] / frames),
+        (double)(hits[kPhCamera] / frames), (long)g_phPtrChanges[kPhDofStruct], (long)g_phPtrChanges[kPhFovWrite],
+        (long)g_phPtrChanges[kPhCamera], (double)ph_view_focal_mm(), (double)g_phFocalTarget, (double)g_phFovK,
+        (double)g_ph.fov, fovs != NULL ? (double)*(float*)(fovs + kPhFov) : -1.0, (int)g_phFovOverride,
+        (int)g_phDofOverride, dof != NULL ? (double)*(float*)(dof + kPhDofFocus) : -1.0,
+        dof != NULL ? (double)*(float*)(dof + kPhDofFocal) : -1.0,
+        dof != NULL ? (double)*(float*)(dof + kPhDofAperture) : -1.0, (double)g_ph.dofFocus, (double)g_ph.dofFocal,
+        (double)g_ph.dofAperture, g_phLensBlur);
+    for (int i = 0; i < kPhSiteCount; i++)
+    {
+        g_phPtrChanges[i] = 0;
+    }
+    g_phStatusFrames = 0;
+    g_phStatusTick = now;
+}
+
+// Autotest lens variants (mgsvcs_autotest.h): focalMm 0 = the view photo mode opened with; dof = our lens values on
+// (focus m, f-number), blur = our lens blur (ADR-0055) on top. Photo mode must be open.
+static float g_phTestBaseMm = 0.0f;
+static void photo_test_lens(float focalMm, int dof, float focusM, float fnum, int blur, int savedBlur)
+{
+    if (g_phTestBaseMm <= 0.0f)
+    {
+        g_phTestBaseMm = g_phFocalTarget > 0.0f ? g_phFocalTarget : ph_view_focal_mm();
+    }
+    g_phFocalTarget = focalMm > 0.0f ? focalMm : g_phTestBaseMm;
+    unsigned char* d = ph_struct(kPhDofStruct, kPhDofAperture + 4);
+    if (dof && d != NULL)
+    {
+        if (!g_phDofOverride)
+        {
+            g_ph.dofFocal = *(float*)(d + kPhDofFocal);
+        }
+        g_ph.dofFocus = focusM;
+        g_ph.dofAperture = fnum;
+        g_phDofOverride = 1;
+    }
+    else
+    {
+        g_phDofOverride = 0;
+    }
+    g_phLensBlur = blur ? 1 : savedBlur;
 }
 
 static void ph_focus_lock(void)
@@ -1493,7 +1627,7 @@ static void ph_aperture_icon(float fnum, int blades, float size)
 // ---- accordion (human 2026-10-21: "so photo mode does not become this tall card"): one section open at a time ----
 // A game-style header row: title, +/- on the right, the pause menu's thin rule under it; hover / open = a light wash of
 // the cursor colour. Clicking an open header closes it. Fixed width, so the bottom-right panel only changes height.
-enum { kPhSecCamera, kPhSecSettings, kPhSecImage, kPhSecTime };
+enum { kPhSecCamera, kPhSecSettings, kPhSecImage, kPhSecSnake, kPhSecTime };
 static int g_phOpenSection = kPhSecCamera;
 
 static bool ph_section(const char* title, int id)
@@ -1685,9 +1819,9 @@ static void ph_controls(void)
         if (ph_choice("Filter", "##phfilter", &g_phFilter, kPhFilterNames, kPhFilterCount))
         {
             // the other filters work on Fox's own image
-            photo_filter_set(g_phFilter == kPhFilter80s ? 1 : (g_phFilter == kPhFilterE3 ? 2 : 0));
+            photo_filter_set(g_phFilter == kPhFilter80s ? 1 : (g_phFilter == kPhFilterE3 ? 2 : (g_phFilter == kPhFilterDelta ? 3 : 0)));
         }
-        if (g_phFilter == kPhFilter80s || g_phFilter == kPhFilterE3)
+        if (g_phFilter == kPhFilter80s || g_phFilter == kPhFilterE3 || g_phFilter == kPhFilterDelta)
         {
             int iv = photo_intensity_get();
             iv = iv < 0 ? 3 : iv;   // CUSTOM: shown, not selectable
@@ -1700,6 +1834,33 @@ static void ph_controls(void)
         }
         ph_choice("Aspect", "##phaspect", &g_phAspect, kPhAspectNames, (int)(sizeof(kPhAspectNames) / sizeof(kPhAspectNames[0])));
         ph_choice("Grid", "##phgrid", &g_phGrid, kPhGridNames, (int)(sizeof(kPhGridNames) / sizeof(kPhGridNames[0])));
+    }
+
+    if (ph_section("SNAKE", kPhSecSnake))
+    {
+        const int alive = photo_lua_alive();
+        ImGui::BeginDisabled(!alive);
+        if (ImGui::Button("CLEAN (A SHOWER)##ph"))
+        {
+            InterlockedExchange(&g_phCleanReq, 1);
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("blood and mud off, for good");
+        static const char* const kFlies[] = { "GAME'S", "ON", "OFF" };
+        int fl = g_phFlies;
+        if (ph_choice("Flies", "##phflies", &fl, kFlies, 3))
+        {
+            g_phFlies = fl;
+        }
+        ImGui::EndDisabled();
+        if (!alive)
+        {
+            ImGui::TextDisabled("(after a checkpoint load)");
+        }
+        else
+        {
+            ImGui::TextDisabled("Flies go back to the game's when photo mode closes");
+        }
     }
 
     if (!ph_section("TIME AND WEATHER", kPhSecTime))
@@ -1777,6 +1938,26 @@ static void ph_controls(void)
             ids[1] = cur;
         }
         ImGui::EndDisabled();
+    }
+    {
+        // our clouds' amount (ADR-0070 am. 17): the weather decides the kind of cloud (fair-weather cumulus, storm, rain deck)
+        // and the game's rain, wet ground and fog; this decides how much of the sky they cover, at once. The light follows by
+        // itself: NBGO Lighting takes the weather's light from our clouds (their shadow map shades the sun on the ground and in
+        // the fog, no flat overcast), and by day the picture keeps the clear weather's exposure, so the land darkens under them
+        const int follow = g_cloudsCoverTest < 0.0f;
+        float pct = (follow ? g_cloudCoverShown : g_cloudsCoverTest) * 100.0f;
+        if (ImGui::SliderFloat("Clouds##ph", &pct, 0.0f, 100.0f, follow ? "WEATHER (%.0f %%)" : "%.0f %%"))
+        {
+            g_cloudsCoverTest = (pct < 0.0f ? 0.0f : (pct > 100.0f ? 100.0f : pct)) * 0.01f;
+            g_phCloudsSet = 1;
+        }
+        bool f = follow != 0;
+        if (ImGui::Checkbox("Clouds follow the weather##ph", &f))
+        {
+            // unticked: starts from the cover shown now (no jump)
+            g_cloudsCoverTest = f ? -1.0f : g_cloudCoverShown;
+            g_phCloudsSet = 1;
+        }
     }
 
 }
@@ -1893,6 +2074,14 @@ static void photo_draw(void)
     if (g_phFovOverride && fovs != NULL && g_ph.fovValid)
     {
         *(float*)(fovs + kPhFov) = g_ph.fov;
+    }
+    ph_lens_sample();
+    if (GetTickCount() - g_phStatusTick >= 5000u && !g_phStatusQuiet)
+    {
+        char line[720] = "mgsvcs_core: photo ";
+        const size_t pre = strlen(line);
+        ph_lens_status(line + pre, sizeof(line) - pre);
+        log_core(line);
     }
     if (ImGui::IsKeyPressed(ImGuiKey_H, false) && !ImGui::GetIO().WantTextInput)
     {

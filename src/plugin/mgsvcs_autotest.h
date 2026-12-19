@@ -1,8 +1,9 @@
 // Automatic in-game test run (ADR-0069 amendment 4): the human plays; the plugin tests. Human 2026-10-26: "I dont want to
 // test every single step - I want to run this in the most auto way possible".
 //
-// [autotest] enable = 1 and the ray tracing (rt4) running: once the 3D view has run for a while, and again each time the camera
-// has moved far (a new place) or after `interval` minutes, a run starts by itself:
+// [autotest] enable = 1: the hotkey (Page Down) starts a run. With auto = 1 (off since 2026-10-30) runs also start by
+// themselves once the 3D view has run for a while, and again each time the camera has moved far (a new place) or after
+// `interval` minutes. A run:
 //   1. photo mode on and its "Pause the game" (our Lua pause: the world stands still; the camera is held; the HUD hidden);
 //   2. for each variant in `variants` (sun0 / sun1 / sun2: [rt_world] rt4_sun_apply 0 / 1 / 2; debug: the shadow debug view;
 //      off: the ray tracing idle (as if rt4 = 0); norelief: sun0 with our 3D Terrain off; not1: sun0 without T1): set it live, wait `settle_ms` (the
@@ -26,6 +27,10 @@ static int g_atIntervalMin = 10;         // [autotest] interval (minutes; 0 = on
 static float g_atMoveM = 250.0f;         // [autotest] new_place_m
 static int g_atMaxRuns = 6;              // [autotest] max_runs
 static int g_atHotkey = 0;               // [autotest] hotkey: start a run now
+// [autotest] auto: 1 = also start runs by themselves (after 45 s of 3D, at a new place, every `interval` minutes); 0
+// (default since 2026-10-30, human: "remove that function that takes a capture automatically") = only the hotkey. Kept,
+// off. max_runs limits the automatic runs only: a run the human asks for always starts.
+static int g_atAuto = 0;
 
 enum { kAtIdle, kAtEnter, kAtSettle, kAtGrab, kAtLeave };
 static int g_atState = kAtIdle;
@@ -57,8 +62,20 @@ static int g_atSavedPcss = 0;
 static int g_atSavedLights = 0;          // ADR-0069 am. 19: their ray-traced lamps (lamp0 / lamp1)
 static int g_atSavedFog = 0;             // ADR-0069 am. 18: their volumetric fog (fog0 / fog1 / fogphys), and its look
 static int g_atSavedFogLook = 0;
+static int g_atSavedLensBlur = 0;        // photo lens variants (lens0 / lens24 / lens85 / lens200 / dof / blur)
+static int g_atLensUsed = 0;
 static int g_atSavedE3Int = 1;           // filters (flt0 / flt80 / flte3 / flte3h): E3 2013's intensity as the human left it
+static int g_atSavedUltra = 0;           // ADR-0070 am. 21 (ultra0, ultra1): their path tracing with Ray Reconstruction
+static int g_atSavedRefl[3] = {};        // ADR-0071 am. 3 (refl0-refl3): the add-on's reflections, sky in the rays, steady rays
 static int g_atPaused = 0;              // the game's pause took (Lua) before the first variant
+// ADR-0070 am. 18 (W3): the weather's light. wxc0 / wxc100 = the game's weather clear with our clouds at 0 / 100 %, wxcl = cloudy
+// with the clouds as its weather makes them, wxcl0 = cloudy with none; a suffix _w1 / _w2 / _w12 turns W1 (the sky light through
+// our clouds) / W2 (the clear sky's level) on for it. The weather, the cover override and both switches go back after the run.
+static int g_atWxUsed = 0;
+static int g_atSavedWeather = -1;
+static float g_atSavedCover = -1.0f;
+static float g_atSavedSkyLight = 0.0f;
+static int g_atSavedExpV2 = 0;
 static volatile LONG g_atHotkeyHit = 0;
 // Bisection of our effects (2026-10-26: black terrain in some frames, gone with End = every effect off). A variant "x_<group>"
 // turns that group off for its frames; "alloff" = End's whole list. The switches are snapshot at the run's start and put
@@ -88,6 +105,7 @@ struct AtPending
     UINT w;
     UINT h;
     int frames;   // frame ends since the copy
+    int space;    // the picture's colour space when copied: 1 SDR, 2 scRGB, 3 HDR10 PQ
     std::string path;
 };
 static SRWLOCK g_atLock = SRWLOCK_INIT;
@@ -197,6 +215,10 @@ static void autotest_ini_line(const char* line, const char* value)
     else if (strstr(line, "hotkey"))
     {
         g_atHotkey = parse_hotkey(value);
+    }
+    else if (strstr(line, "auto"))
+    {
+        g_atAuto = atoi(value) != 0;
     }
     else if (strstr(line, "enable"))
     {
@@ -321,12 +343,24 @@ static void at_parse_variants(void)
             {
                 g_atSkipped += (g_atSkipped.empty() ? "" : ",") + cur;
             }
-            else if (fog || lamp || cur == "flt0" || cur == "flt80" || cur == "flte3" || cur == "flte3h")
+            else if (fog || lamp || cur == "flt0" || cur == "flt80" || cur == "flte3" || cur == "flte3h" || cur == "fltd" ||
+                cur == "fltdh" ||
+                // 2026-10-31: these were applied below but never let through here, so a list of only them was "empty"
+                cur == "ultra0" || cur == "ultra1" ||
+                cur == "refl0" || cur == "refl1" || cur == "refl2" || cur == "refl3" || cur == "lens0" || cur == "lens24" ||
+                cur == "lens85" || cur == "lens200" || cur == "dof" || cur == "blur" || cur.rfind("wxc", 0) == 0)
             {
                 g_atNames.push_back(cur);
             }
             else if (cur == "sun0" || cur == "sun1" || cur == "sun2" || cur == "debug" || cur == "off" || cur == "norelief" || cur == "not1" || cur == "alloff" || cur.rfind("x_", 0) == 0 || cur.rfind("only_", 0) == 0 || cur == "nohooks" || cur == "nofeed" || cur == "bare" || cur == "gi" || cur == "nogi" || cur == "gi_sun1" || cur == "gi_r1" || cur == "gi_r4" || cur == "pcss_ours" || cur == "pcss_pfx")
             {
+                g_atNames.push_back(cur);
+            }
+            else if (cur == "refl0" || cur == "refl1" || cur == "refl2" || cur == "refl3" || cur == "lens0" || cur == "lens24" ||
+                cur == "lens85" || cur == "lens200" || cur == "dof" || cur == "blur" || cur.rfind("wxc", 0) == 0)
+            {
+                // 2026-10-31: the reflections' (ADR-0071 am. 3), the photo lens' and the weather light's (ADR-0070 am. 18) variants
+                // were missing here, so a list of only them parsed empty ("hotkey ignored: [autotest] variants is empty")
                 g_atNames.push_back(cur);
             }
             cur.clear();
@@ -340,6 +374,25 @@ static void at_parse_variants(void)
             cur += *c;
         }
     }
+}
+
+static int at_set_weather(int id)
+{
+    unsigned char* w = ph_struct(kPhWeatherSite, kPhWeatherBlend + 4);
+    if (w == NULL)
+    {
+        return 0;
+    }
+    int* ids = (int*)(w + kPhWeather);
+    ids[0] = id;   // as photo mode's Weather list: current, requested, next, all the same: no fade
+    ids[2] = id;
+    ids[1] = id;
+    return 1;
+}
+
+static int at_weather_variant(const std::string& v)
+{
+    return v.rfind("wxc", 0) == 0;
 }
 
 static void at_apply_variant(const std::string& v)
@@ -404,20 +457,79 @@ static void at_apply_variant(const std::string& v)
     }
     g_svtTerrain = v == "not1" ? 0 : g_atSavedT1;               // ADR-0056 T1 terrain sun visibility, live
     g_rt4Lights = v == "lamp0" ? 0 : (v == "lamp1" ? 1 : g_atSavedLights);   // am. 19, after End's list (it holds the lamps)
-    // filters under the new lighting (2026-10-28): the game's grade, 80s MOVIE, E3 2013 at the human's intensity / at HIGH;
-    // other variants keep the filter the human left on (restored above with End's list)
-    if (v == "flt0" || v == "flt80" || v == "flte3" || v == "flte3h")
+    // ADR-0071 am. 3 (2026-10-30): the reflections' noise. refl0 = the game's sky reflection, refl1 = ray traced as before,
+    // refl2 = + the sky in the rays, refl3 = + steadier rays; other variants keep what the human left (sent to the add-on
+    // within 250 ms, inside settle_ms)
+    nl_refl_set(3, v == "ultra1" ? 1 : (v == "ultra0" ? 0 : g_atSavedUltra));   // ADR-0070 am. 21, sent the same way
+    if (v == "refl0" || v == "refl1" || v == "refl2" || v == "refl3")
+    {
+        g_nl.rtReflections = v == "refl0" ? 0 : 1;
+        g_nl.reflSky = (v == "refl2" || v == "refl3") ? 1 : 0;
+        g_nl.reflSteady = v == "refl3" ? 1 : 0;
+    }
+    else
+    {
+        g_nl.rtReflections = g_atSavedRefl[0];
+        g_nl.reflSky = g_atSavedRefl[1];
+        g_nl.reflSteady = g_atSavedRefl[2];
+    }
+    // filters under the new lighting (2026-10-28): the game's grade, 80s MOVIE, E3 2013 / MGS DELTA (ADR-0073) at the
+    // human's intensity / at HIGH; other variants keep the filter the human left on (restored above with End's list)
+    const bool delta = v == "fltd" || v == "fltdh";
+    if (v == "flt0" || v == "flt80" || v == "flte3" || v == "flte3h" || delta)
     {
         g_filmOn = v == "flt80" ? 1 : 0;
-        g_e3On = (v == "flte3" || v == "flte3h") ? 1 : 0;
+        g_e3On = (v == "flte3" || v == "flte3h") ? 1 : (delta ? 2 : 0);
     }
-    g_e3Intensity = v == "flte3h" ? 2 : g_atSavedE3Int;
+    g_e3Intensity = (v == "flte3h" || v == "fltdh") ? 2 : g_atSavedE3Int;
+    // photo lens (2026-10-29, Focal length and DOF dead under the lighting add-on): lens0 = the view photo mode opened with,
+    // lens24 / lens85 / lens200 = Focal length, dof = 85 mm with our DOF values (focus 3 m, f/1.4), blur = that through our
+    // lens blur. Their report lines carry the lens status (ph_lens_status): did the view follow, does the game run our sites.
+    if (v == "lens0" || v == "lens24" || v == "lens85" || v == "lens200" || v == "dof" || v == "blur")
+    {
+        const float mm = v == "lens24" ? 24.0f : (v == "lens85" || v == "dof" || v == "blur" ? 85.0f : (v == "lens200" ? 200.0f : 0.0f));
+        photo_test_lens(mm, v == "dof" || v == "blur", 3.0f, 1.4f, v == "blur", g_atSavedLensBlur);
+        g_atLensUsed = 1;
+    }
+    else if (g_atLensUsed)
+    {
+        photo_test_lens(0.0f, 0, 0.0f, 0.0f, 0, g_atSavedLensBlur);
+    }
+    if (g_atLensUsed)
+    {
+        char reset[700];
+        ph_lens_status(reset, sizeof(reset));   // the variant's line counts from here
+    }
     if (g_pfxFogArmed)
     {
         // am. 18: their volumetric fog off / on in the game's colours / on in the physical look; other variants as the human left it
         g_pfxFog = v == "fog0" ? 0 : ((v == "fog1" || v == "fogphys") ? 1 : g_atSavedFog);
         g_pfxFogLook = v == "fogphys" ? 1 : (v == "fog1" ? 0 : g_atSavedFogLook);
         pfx_atmo_options();
+    }
+    // ADR-0070 am. 18 (W3): the weather's light (wxc0, wxc100, wxcl, wxcl0, + _w1 / _w2 / _w12); other variants as the human left it
+    if (at_weather_variant(v))
+    {
+        const size_t us = v.find('_');
+        const std::string base = v.substr(0, us);
+        const std::string sw = us == std::string::npos ? "" : v.substr(us + 1);
+        at_set_weather(base.rfind("wxcl", 0) == 0 ? 1 : 0);
+        g_cloudsCoverTest = base == "wxc0" || base == "wxcl0" ? 0.0f : (base == "wxc100" ? 1.0f : -1.0f);
+        g_cloudsSkyLight = sw.find('1') != std::string::npos ? 1.0f : 0.0f;
+        g_cloudsExposureV2 = sw.find('2') != std::string::npos ? 1 : 0;
+        g_cloudsShadowDebug = sw.find("dbg") != std::string::npos ? 1 : 0;   // am. 20: the sun x our clouds' shadow only
+        g_atWxUsed = 1;
+    }
+    else if (g_atWxUsed)
+    {
+        if (g_atSavedWeather >= 0)
+        {
+            at_set_weather(g_atSavedWeather);
+        }
+        g_cloudsCoverTest = g_atSavedCover;
+        g_cloudsSkyLight = g_atSavedSkyLight;
+        g_cloudsExposureV2 = g_atSavedExpV2;
+        g_cloudsShadowDebug = 0;
     }
     // am. 9: the Phantom FX integration's always-on parts (only with rt4 = 1): its MinHook patches, our per-draw feed
     if (g_rt4On)
@@ -448,6 +560,36 @@ static int at_camera_pos(float* out)
 static int g_atFromPresent = 0;          // companion mode: at_tick runs from companion_present only
 static int g_atFormatLogged = 0;
 
+// 1 = the monitor showing the game has Windows HDR on (HDR10), as the lighting add-on decides its output (hdr.cpp): the
+// output of the device's adapter that holds the game's window, its colour space PQ / BT.2020.
+static int at_display_hdr(ID3D11Device* dev)
+{
+    HMONITOR mon = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
+    IDXGIDevice* dxgi = NULL;
+    IDXGIAdapter* adapter = NULL;
+    int hdr = 0;
+    if (dev != NULL && SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice), (void**)&dxgi)) && dxgi != NULL &&
+        SUCCEEDED(dxgi->GetAdapter(&adapter)) && adapter != NULL)
+    {
+        IDXGIOutput* out = NULL;
+        for (UINT i = 0; adapter->EnumOutputs(i, &out) != DXGI_ERROR_NOT_FOUND; ++i)
+        {
+            IDXGIOutput6* out6 = NULL;
+            DXGI_OUTPUT_DESC1 d = {};
+            if (out != NULL && SUCCEEDED(out->QueryInterface(__uuidof(IDXGIOutput6), (void**)&out6)) && out6 != NULL &&
+                SUCCEEDED(out6->GetDesc1(&d)) && d.Monitor == mon)
+            {
+                hdr = d.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+            }
+            gi_release((IUnknown**)&out6);
+            gi_release((IUnknown**)&out);
+        }
+    }
+    gi_release((IUnknown**)&adapter);
+    gi_release((IUnknown**)&dxgi);
+    return hdr;
+}
+
 // Copy `tex` (the frame) to a staging copy, read back a few frames later.
 static void at_grab(ID3D11DeviceContext* ctx, ID3D11Texture2D* tex)
 {
@@ -458,12 +600,28 @@ static void at_grab(ID3D11DeviceContext* ctx, ID3D11Texture2D* tex)
         tex->Release();
         return;
     }
+    // 2026-10-28 (human: "I took that with hdr off. You need to detect the hdr when the photo is taken"): the format alone does
+    // not say it (the lighting add-on keeps a 10-bit swap chain with the display's HDR off); the display's colour space does.
+    // 3 = HDR10 (PQ), 2 = scRGB (FP16), 1 = SDR.
+    int space = 1;
+    if (d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT)
+    {
+        space = 2;
+    }
+    else if (d.Format == DXGI_FORMAT_R10G10B10A2_UNORM)
+    {
+        ID3D11Device* hd = NULL;
+        ctx->GetDevice(&hd);
+        space = at_display_hdr(hd) ? 3 : 1;
+        gi_release((IUnknown**)&hd);
+    }
     if (!g_atFormatLogged)
     {
         g_atFormatLogged = 1;
-        char line[160];
-        _snprintf_s(line, sizeof(line), _TRUNCATE, "frames copied from %s, %ux%u, format %d (10 = FP16 scRGB, 24 = 10-bit HDR10: saved as an SDR preview, 203 nits = white)",
-            g_companion ? "the shown picture (companion mode)" : "the game's final blit", d.Width, d.Height, (int)d.Format);
+        char line[200];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "frames copied from %s, %ux%u, format %d, %s",
+            g_companion ? "the shown picture (companion mode)" : "the game's final blit", d.Width, d.Height, (int)d.Format,
+            space == 3 ? "HDR10 (saved as an SDR preview, 203 nits = white)" : (space == 2 ? "scRGB HDR (saved as an SDR preview, 203 nits = white)" : "SDR"));
         at_append(line);
     }
     D3D11_TEXTURE2D_DESC sd = d;
@@ -484,6 +642,7 @@ static void at_grab(ID3D11DeviceContext* ctx, ID3D11Texture2D* tex)
         p.w = d.Width;
         p.h = d.Height;
         p.frames = 0;
+        p.space = space;
         AcquireSRWLockExclusive(&g_atLock);
         p.path = g_atGrabPath;
         g_atPending.push_back(p);
@@ -616,10 +775,13 @@ static void at_readback(ID3D11DeviceContext* ctx)
             p.format == DXGI_FORMAT_R8G8B8A8_TYPELESS;
         const int bgra = p.format == DXGI_FORMAT_B8G8R8A8_UNORM || p.format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
             p.format == DXGI_FORMAT_B8G8R8A8_TYPELESS;
-        // HDR back buffers (companion mode with HDR): an SDR preview, 203 nits (BT.2408 reference white) = 1.0, sRGB-encoded
+        // HDR pictures (companion mode with the display's HDR on): an SDR preview, 203 nits (BT.2408 reference white) = 1.0,
+        // sRGB-encoded. A 10-bit SDR picture: its 10-bit sRGB values to 8 bits.
         const int fp16 = p.format == DXGI_FORMAT_R16G16B16A16_FLOAT;
-        const int pq = p.format == DXGI_FORMAT_R10G10B10A2_UNORM;
-        if (SUCCEEDED(hr) && (rgba || bgra || fp16 || pq))
+        const int ten = p.format == DXGI_FORMAT_R10G10B10A2_UNORM;
+        const int pq = ten && p.space == 3;
+        const int sdr10 = ten && !pq;
+        if (SUCCEEDED(hr) && (rgba || bgra || fp16 || ten))
         {
             AtPng* job = new AtPng();
             job->w = p.w;
@@ -632,6 +794,17 @@ static void at_readback(ID3D11DeviceContext* ctx)
                 unsigned char* dst = job->bgra.data() + (size_t)y * p.w * 4;
                 for (UINT x = 0; x < p.w; ++x)
                 {
+                    if (sdr10)
+                    {
+                        unsigned int v;
+                        memcpy(&v, src + 4 * x, 4);
+                        for (int k = 0; k < 3; ++k)
+                        {
+                            dst[4 * x + 2 - k] = (unsigned char)((((v >> (10 * k)) & 0x3FFu) * 255u + 511u) / 1023u);
+                        }
+                        dst[4 * x + 3] = 255;
+                        continue;
+                    }
                     if (fp16 || pq)
                     {
                         float c[3];
@@ -708,11 +881,29 @@ static void at_start_run(void)
     g_atSavedFog = g_pfxFog;
     g_atSavedFogLook = g_pfxFogLook;
     g_atSavedE3Int = g_e3Intensity;
+    g_atSavedUltra = nl_refl(3);
+    g_atSavedRefl[0] = g_nl.rtReflections;
+    g_atSavedRefl[1] = g_nl.reflSky;
+    g_atSavedRefl[2] = g_nl.reflSteady;
+    {
+        const unsigned char* w = ph_struct(kPhWeatherSite, kPhWeatherBlend + 4);
+        const int* ids = w != NULL ? (const int*)(w + kPhWeather) : NULL;
+        g_atSavedWeather = ids != NULL && ids[0] >= 0 && ids[0] < 6 ? ids[0] : -1;
+    }
+    g_atSavedCover = g_cloudsCoverTest;
+    g_atSavedSkyLight = g_cloudsSkyLight;
+    g_atSavedExpV2 = g_cloudsExposureV2;
+    g_atWxUsed = 0;
     for (int i = 0; i < kAtSwN; ++i)
     {
         g_atSwSaved[i] = *kAtSw[i];
     }
     fd_request(g_atDir);   // ADR-0073 S0: the grade's inputs of this place, for the filter bake and gates
+    g_atSavedLensBlur = g_phLensBlur;
+    g_atLensUsed = 0;
+    g_phTestBaseMm = 0.0f;
+    g_phStatusQuiet = 1;
+    g_atFormatLogged = 0;  // each run's report says how its frames were decoded (HDR can be switched between runs)
     g_atPaused = 0;
     g_atVar = 0;
     g_atShot = 0;
@@ -746,6 +937,24 @@ static void at_finish_run(const char* why)
     }
     g_rt4Lights = g_atSavedLights;
     rt4_configure();
+    nl_refl_set(3, g_atSavedUltra);
+    g_nl.rtReflections = g_atSavedRefl[0];
+    g_nl.reflSky = g_atSavedRefl[1];
+    g_nl.reflSteady = g_atSavedRefl[2];
+    g_phLensBlur = g_atSavedLensBlur;
+    if (g_atWxUsed)
+    {
+        if (g_atSavedWeather >= 0)
+        {
+            at_set_weather(g_atSavedWeather);
+        }
+        g_cloudsCoverTest = g_atSavedCover;
+        g_cloudsSkyLight = g_atSavedSkyLight;
+        g_cloudsExposureV2 = g_atSavedExpV2;
+        g_cloudsShadowDebug = 0;
+        g_atWxUsed = 0;
+    }
+    g_phStatusQuiet = 0;
     if (g_photoActive || g_photoWanted)
     {
         g_photoWanted = 0;
@@ -799,12 +1008,29 @@ static void at_tick(ID3D11DeviceContext* ctx, int in3d)
         // also what photo mode's pause needs
         in3d = in3d && photo_lua_alive();
         g_at3dSince = in3d ? (g_at3dSince == 0 ? now : g_at3dSince) : 0;
-        if (g_atRuns >= g_atMaxRuns || g_atNames.empty() || g_photoActive || g_photoWanted || !g_photoEnable)
+        const int keyHit = InterlockedExchange(&g_atHotkeyHit, 0) != 0;
+        const int menuHit = InterlockedExchange(&g_atMenuRun, 0) != 0;   // developer tools' "Run the test now"
+        const int hot = keyHit || menuHit;
+        if (hot)
         {
-            InterlockedExchange(&g_atHotkeyHit, 0);
+            log_core(menuHit ? "mgsvcs_core: autotest: start asked from the menu" : "mgsvcs_core: autotest: start asked by the hotkey");
+        }
+        if (g_atNames.empty() || !g_photoEnable)
+        {
+            if (hot)
+            {
+                log_core(g_atNames.empty() ? "mgsvcs_core: autotest: hotkey ignored: [autotest] variants is empty" :
+                    "mgsvcs_core: autotest: hotkey ignored: photo mode is off ([photo] enable = 0)");
+            }
             return;
         }
-        const int hot = InterlockedExchange(&g_atHotkeyHit, 0) != 0;
+        // 2026-10-31 (the reflection run never started: Page Down was pressed inside photo mode, and ignored without a word):
+        // the hotkey also starts a run from inside photo mode; the automatic runs still never start in the player's photo mode
+        if ((g_photoActive || g_photoWanted) && !hot)
+        {
+            return;
+        }
+        const int autoOk = g_atAuto && g_atRuns < g_atMaxRuns;
         const int settled3d = g_at3dSince != 0 && now - g_at3dSince > 45000u;   // 45 s of 3D: past loading and streaming
         float pos[3];
         const int havePos = at_camera_pos(pos);
@@ -812,9 +1038,13 @@ static void at_tick(ID3D11DeviceContext* ctx, int in3d)
         const float dz = pos[2] - g_atLastPos[2];
         const int newPlace = g_atRuns == 0 || (havePos && dx * dx + dz * dz > g_atMoveM * g_atMoveM);
         const int interval = g_atIntervalMin > 0 && now - g_atLastRunTick > (DWORD)g_atIntervalMin * 60000u;
-        if (havePos && (hot || (settled3d && (newPlace || interval))))   // havePos: photo mode can take the camera
+        if (havePos && (hot || (autoOk && settled3d && (newPlace || interval))))   // havePos: photo mode can take the camera
         {
             at_start_run();
+        }
+        else if (hot)
+        {
+            log_core("mgsvcs_core: autotest: hotkey ignored: the camera's position is not readable yet (not in free roam?)");
         }
         return;
     }
@@ -841,7 +1071,8 @@ static void at_tick(ID3D11DeviceContext* ctx, int in3d)
         }
         return;
     case kAtSettle:
-        if (now - g_atT0 >= (DWORD)g_atSettleMs)
+        // a weather variant: 4 s more (the game's exposure follows the land; W1's scale and W2's lock follow within ~1 s)
+        if (now - g_atT0 >= (DWORD)g_atSettleMs + (at_weather_variant(g_atNames[g_atVar]) ? 4000u : 0u))
         {
             g_atGpuTag = g_atVar;   // time this variant's frames from here
             g_atGpuSum = 0.0;
@@ -893,6 +1124,27 @@ static void at_tick(ID3D11DeviceContext* ctx, int in3d)
                     g_atGpuN > 0 ? g_atGpuSum / g_atGpuN : 0.0, g_atGpuN, status);
                 g_atGpuTag = -1;
                 at_append(line);
+                if (g_atLensUsed)
+                {
+                    char lens[700];
+                    ph_lens_status(lens, sizeof(lens));
+                    at_append((std::string("  ") + g_atNames[g_atVar] + " " + lens).c_str());
+                }
+                if (at_weather_variant(g_atNames[g_atVar]))
+                {
+                    // am. 18 (W3): what made the frame's light: the add-on's scale of the game's ambient, the sky's sun x the
+                    // game's exposure, the game's exposure, the eye's factor, W2's lock, the cover drawn
+                    float wl[8] = {};
+                    const int got = clouds_weather_light(wl);
+                    char wline[600];
+                    _snprintf_s(wline, sizeof(wline), _TRUNCATE, "  %s weather: ambient scale %.3f %.3f %.3f (%s) | sky sun x exposure %.5g "
+                        "(%s) | game exposure %.5g, eye factor %.4f, lock %.3f (weight %.2f, %d half hours), hold %.3f | cover %.2f, weather %d, "
+                        "time %.2f h", g_atNames[g_atVar].c_str(), (double)wl[0], (double)wl[1], (double)wl[2],
+                        got >= 8 && wl[3] > 0.5f ? "current" : "none", (double)wl[5], got >= 8 && wl[7] > 0.5f ? "read" : "not read",
+                        (double)g_expFox, (double)g_expK, (double)g_eyeLockShown, (double)g_eyeLockWeight, g_eyeLockBins,
+                        (double)g_eyeHoldShown, (double)g_cloudCoverShown, g_atmo.weather[0], (double)g_atmo.todHours);
+                    at_append(wline);
+                }
                 if (++g_atVar >= (int)g_atNames.size())
                 {
                     g_atState = kAtLeave;

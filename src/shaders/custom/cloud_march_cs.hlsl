@@ -158,6 +158,9 @@ float4 CloudMarch(float3 cam, float3 dir, uint2 seedPx, uint frame)
     float T = 1.0;
     float depthW = 0.0;
     float wSum = 0.0;
+#ifdef CLOUD_SHAPE_LIGHT
+    float profW = 0.0;   // the depth inside the clouds as seen (shape light's debug view)
+#endif
     float tA, tB;
     float cosT = dot(dir, s_cloudSun);
     float3 up = g_cloudAmb[0].rgb;
@@ -170,6 +173,17 @@ float4 CloudMarch(float3 cam, float3 dir, uint2 seedPx, uint frame)
         float ph0 = CloudPhase(cosT, 1.0);
         float ph1 = CloudPhase(cosT, ms);
         float ph2 = CloudPhase(cosT, ms * ms);
+#ifdef CLOUD_MIE_PHASE
+        // the droplets' own phase for the single scattering; the octaves keep the dual HG (light scattered many times is
+        // smoother than one droplet's lobe; Nubis also splits a primary and a secondary phase)
+        if (g_cMie.x > 0.0)
+        {
+            ph0 = lerp(ph0, CloudMiePhase(cosT), saturate(g_cMie.x));
+        }
+#endif
+#ifdef CLOUD_SHAPE_LIGHT
+        const float shapeS = CloudShapeStrength();
+#endif
         // steps grow with distance (a cloud far away covers few pixels): 1.2 % of the distance, 40..g_cView.z m
         float ds = clamp(tA * 0.012, 40.0, g_cView.z);
         float t = tA + ds * Rand(seedPx, frame);
@@ -184,7 +198,8 @@ float4 CloudMarch(float3 cam, float3 dir, uint2 seedPx, uint frame)
             float3 p = cam + dir * t;
             float alt = CloudAltitude(p);
             CloudWx wx = CloudWeatherAt(p.xz);
-            float dens = CloudDensity(p, alt, wx, 1.0);
+            float prof;
+            float dens = CloudDensityP(p, alt, wx, 1.0, prof);
             if (dens > 0.0)
             {
                 float sigma = dens * g_cShape.w;
@@ -195,6 +210,13 @@ float4 CloudMarch(float3 cam, float3 dir, uint2 seedPx, uint frame)
                 // deep inside thick cloud the octaves die out exponentially, but real decks pass diffused light: the two-stream
                 // diffuse transmission 1 / (1 + 0.75 (1 - g) tau) with g ~ 0.8, isotropic (grey overcast light under a deck)
                 sunP = max(sunP, CloudDiffuseFloor(tauL));
+#ifdef CLOUD_SHAPE_LIGHT
+                // shape light: the diffuse part by the depth inside the cloud (cloud_common.hlsli CloudShapeSun)
+                if (shapeS > 0.0)
+                {
+                    sunP = CloudShapeSun(ph0 * exp(-tauL), sunP, prof, shapeS);
+                }
+#endif
                 // powder: the dark rims of a cloud seen away from the sun (light has not built up in its thin outer layer yet)
                 float powder = 1.0 - exp(-sigma * 400.0);
                 sunP *= lerp(1.0, powder, g_cLight.y * saturate(0.5 - 0.5 * cosT));
@@ -203,6 +225,12 @@ float4 CloudMarch(float3 cam, float3 dir, uint2 seedPx, uint frame)
                 float3 amb = (up * lerp(0.12, 1.0, hf * hf) + dn * (1.0 - hf) * (1.0 - 0.6 * wx.cover)) * g_cLight.x;
                 // rain clouds: big droplets absorb more and the deck above shades the sky light
                 amb *= 1.0 - 0.6 * wx.wet;
+#ifdef CLOUD_SHAPE_LIGHT
+                if (shapeS > 0.0)
+                {
+                    amb *= CloudShapeSky(prof, shapeS);
+                }
+#endif
                 float albedo = 1.0 - 0.45 * wx.wet;
                 float3 S = sigma * albedo * (sunE * sunP + amb);
                 float Ts = exp(-sigma * ds);
@@ -210,6 +238,9 @@ float4 CloudMarch(float3 cam, float3 dir, uint2 seedPx, uint frame)
                 float a = T * (1.0 - Ts);
                 depthW += a * t;
                 wSum += a;
+#ifdef CLOUD_SHAPE_LIGHT
+                profW += a * prof;
+#endif
                 T *= Ts;
             }
             t += ds;
@@ -237,6 +268,14 @@ float4 CloudMarch(float3 cam, float3 dir, uint2 seedPx, uint frame)
         float3 Ta = CloudAirHazeT(cam, dir, depthW / wSum);
         L = L * Ta + sky * (1.0 - Ta) * (1.0 - T);
     }
+#ifdef CLOUD_SHAPE_LIGHT
+    if (g_cShapeL.w > 0.5)
+    {
+        // debug view: the depth inside the clouds as seen (0 outline .. 1 core) as grey, the clouds' opacity kept; no sheets
+        float d = wSum > 1e-4 ? profW / wSum : 0.0;
+        return float4(d * 0.05 * (1.0 - T), d * 0.05 * (1.0 - T), d * 0.05 * (1.0 - T), T);
+    }
+#endif
 
     // mid-level sheet (formation v2: altocumulus / altostratus, g_cCamR.w amount, g_cCamU.w altitude): small cells ("mackerel
     // sky") in patches that come and go, a uniform grey-white sheet when there is a lot of it; behind the volumetric layer
@@ -264,7 +303,17 @@ float4 CloudMarch(float3 cam, float3 dir, uint2 seedPx, uint frame)
                     // in wet weather the sheet is the upper part of a deep system: more cloud above it, less sun (a gap in a
                     // rain deck showed a sunlit white sheet, preview 2026-10-18)
                     float wetDim = 1.0 - 0.75 * g_cWeather.z;
-                    float3 Lc = alpha * (CloudSunAt(p) * wetDim * (ph * exp(-tau * 0.5) + 0.06) + up * lerp(0.8, 0.5, g_cWeather.z));
+                    float diffuse = 0.06;
+#ifdef CLOUD_SHEET_V2
+                    // sheet v2 (ADR-0070 am. 16): its diffuse light falls with the sun's height, as the cumulus' floor does
+                    // (mu / pi): a fixed 0.06 kept the sheet bright white at dawn over the dim orange cumulus below (screenshot
+                    // 20261030134537, 06:37 clear). The same as before with the sun 30 deg or more up.
+                    if (g_cMie.w > 0.5)
+                    {
+                        diffuse *= saturate(s_cloudSun.y / 0.5);
+                    }
+#endif
+                    float3 Lc = alpha * (CloudSunAt(p) * wetDim * (ph * exp(-tau * 0.5) + diffuse) + up * lerp(0.8, 0.5, g_cWeather.z));
                     float3 Ta = CloudAirHazeT(cam, dir, ta);
                     Lc = Lc * Ta + sky * (1.0 - Ta) * alpha;
                     L += T * Lc;

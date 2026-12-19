@@ -255,6 +255,7 @@ MENU_SAVED_KEYS = {
         "grain_amount",
         # ADR-0046 hitmarker (GAMEPLAY page)
         "hitmarker", "hitmarker_size", "hitmarker_opacity",
+        # ADR-0075 character light: archived 2026-10-30 (developer tools only, not saved)
         # Ridgeback side project (GAMEPLAY page, BUDDY section)
         "buddy_dog",
         # ADR-0069 am. 19: Phantom FX in the player menu (Light > Lamp Lighting, Atmosphere > Advanced > Physical fog haze)
@@ -265,6 +266,7 @@ MENU_SAVED_KEYS = {
     # ADR-0070: companion mode and the idle switch (the baseline session), set for the human
     ("core", "idle"),
     ("phantom_fx", "companion"),
+    ("phantom_fx", "local_air"),      # ADR-0070 am. 22: Sky & Fog > Local Air
     ("clouds", "weather_exposure"),   # ADR-0070 am. 8: SKY & WEATHER > Clouds Darken the Land
     # ADR-0064 P4-1 (2026-10-25): probe GI's switch (Developer tools > NOW TESTING), saved by the menu
     ("probe_gi", "enable"),
@@ -278,7 +280,7 @@ MENU_SAVED_KEYS = {
         "lean", "lean_gain", "lean_max", "lean_smooth", "lean_passengers", "legs", "rev_pose", "spin", "grip", "grip_side", "slip_time",
         "turn_lat_g", "turn_low", "brake", "assist", "assist_low", "assist_g", "rev_max", "rev_plugin", "accel", "slide",
         "dev_tests", "engine_sound", "engine_volume", "icon",
-        "light_probe", "native_lean", "native_rider", "native_mode", "native_pose_all", "lights_follow",   # INI-only recon switch (mgsvcs_bike_lights.h): kept so other sessions' deploys do not reset it
+        "light_probe", "native_lean", "native_rider", "native_mode", "native_pose_all", "lights_follow", "idroid_bike",   # INI-only recon switch (mgsvcs_bike_lights.h): kept so other sessions' deploys do not reset it
     )},
     ("lighting", "model"),
     ("lighting", "contact_radius"),
@@ -307,6 +309,10 @@ MENU_SAVED_KEYS = {
     ("rt_world", "rt4_lights"),
     ("rt_world", "rt4_smooth_sun"),
     ("phantom_fx", "unlock_fps"),
+    ("fps", "camera"),  # ADR-0076 F1 first-person camera (the F0 probe / nudge test keys dropped 2026-10-31)
+    ("fps", "focal_mm"),  # ADR-0076 F1.1 first-person focal length (Ctrl+Shift+O / P in game)
+    ("fps", "alpha_distance"),  # ADR-0076 F2 near fade (Ctrl+Shift+K / L in game)
+    ("fps", "aim_probe"),  # ADR-0076 F2 aim probe TEST key; drop once read
     ("phantom_fx", "draw_distance"),
     ("phantom_fx", "upscale_mode"),
     ("phantom_fx", "upscaler"),
@@ -477,6 +483,7 @@ MENU_SAVED_KEYS = {
     ("water", "river3_region_afghanistan"),
     ("water", "river3_region_africa"),
     ("water", "river3_reflect_chain"),
+    ("water", "river3_ray_reflections"),
     ("water", "river3_real_sky"),
     ("water", "river3_reflect_occlusion"),
     ("water", "river3_splash_drops"),
@@ -535,8 +542,6 @@ MENU_SAVED_KEYS = {
     ("wall_relief", "strength"),   # ... and its Intensity
     ("wall_relief", "rock_visual"),   # ADR-0062 am. 5: the WORLD menu's 3D Rocks (WIP) switch
     ("wall_relief", "rock_strength"),   # ... and its Intensity
-    ("terrain_blend", "visual"),   # ADR-0072: the WORLD menu's Terrain Blend (WIP) switch
-    ("terrain_blend", "band"),   # ... and its Height
 }
 
 

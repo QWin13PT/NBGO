@@ -1,0 +1,10 @@
+maxlines 250
+maxfuncs 4
+str SUBJECTIVE_CAMERA
+str Subjective
+strd SKL_004_HEAD
+strd GetCameraDirection
+str RequestToSetCameraRotation
+str SetAroundCameraManualMode
+str playerCameraRotation
+str PlayerCamera

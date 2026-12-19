@@ -1,0 +1,7 @@
+decomp 1409dc400
+decomp 1409dd4e0
+decomp 1409e0150
+callees 1409dc400
+callees 1409dd4e0
+strd AddBlood
+str dirtyEffectCount

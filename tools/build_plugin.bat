@@ -86,6 +86,9 @@ copy /Y "%ROOT%\src\shaders\custom\wall_relief_march.hlsli" "%ROOT%\dist\mgsvcs_
 copy /Y "%ROOT%\src\shaders\custom\terrain_blend_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\terrain_material.hlsli" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\replacements\47d41359f6b415ce-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+REM ADR-0073: the filter system's look tables (tools/filter_system.py bake)
+if not exist "%ROOT%\dist\mgsvcs_shaders\filters" mkdir "%ROOT%\dist\mgsvcs_shaders\filters"
+copy /Y "%ROOT%\src\shaders\filters\*.lut" "%ROOT%\dist\mgsvcs_shaders\filters\" >nul
 copy /Y "%ROOT%\src\shaders\replacements\b94d5406d4afc98b-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 REM S2: the rain combine wrappers (the plugin inlines the normal copy above into them before compiling)
 copy /Y "%ROOT%\src\shaders\replacements\d7138b85de8a18b7-ps_replace.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
@@ -159,6 +162,7 @@ REM ADR-0047 film print: the print timing meter (mgsvcs_film.h); the film path l
 copy /Y "%ROOT%\src\shaders\custom\film_meter_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\film_hal_cs.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 copy /Y "%ROOT%\src\shaders\custom\film_grain_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
+copy /Y "%ROOT%\src\shaders\custom\char_light_ps.hlsl" "%ROOT%\dist\mgsvcs_shaders\" >nul
 dxc -nologo -T cs_6_5 -E main -O3 "%ROOT%\src\shaders\custom\rt_vis_cs.hlsl" -Fo "%ROOT%\dist\mgsvcs_shaders\rt_vis_cs.cso" >nul
 if errorlevel 1 echo dxc failed: rt_vis_cs.cso not built (the ray tracing test reports it missing)
 REM relief lift (2026-10-20): ray origins above Fox's flat ground under 3D ground relief (mgsvcs_rt_lift.h)

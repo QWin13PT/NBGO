@@ -107,6 +107,16 @@ static int g_river3Chain = 0;
 static float g_river3RealSky = 1.0f;        // share of the real sky in the added reflection where the sky map has seen it (0..1)
 static int g_river3ReflOcclusion = 1;       // rays blocked by what the sun's shadow map holds mirror its underside
 static ID3D11PixelShader* g_river3ChainPs[2] = { NULL, NULL };   // [0] Fox's tiled river, [1] river models
+// The river in the lighting add-on's rays (ADR-0071 am. 4, human 2026-10-31: "Yes, wire it"): Fox's look keeps its own reflection
+// (screen space, then Fox's sky picture) and the add-on's water rays answer between the two, where the screen has nothing. Drawn by
+// the chain variant in a "rays only" form (no real sky, no blocked-ray guess: r16.z = -1). Needs Light > Reflections: RAY TRACED.
+// Our look and the full chain read the rays already. Off by default (a new layer).
+static int g_river3Rays = 0;                 // [water] river3_ray_reflections
+static int nbw_on(void);
+static int river3_rays_only(void)
+{
+    return g_river3Rays && !g_river3Chain && !g_river3Look && nbw_on();
+}
 static int g_river3ChainTried = 0;
 static int g_river3ChainLogged = 0;
 static int g_river3BulletHits = 0;          // bullets / grenades hitting the river make waves and rings (amendment 21; 0 = off)
@@ -987,7 +997,7 @@ static void river3_fill_constants(float c[R3_CB_FLOATS], int gsColour, int diag)
     }
     c[64] = g_waterDebug == 10 ? 1.0f : 0.0f;   // r16.x: the reflection chain's debug view (water View "Reflection chain")
     c[65] = g_river3RealSky;                    // r16.y: share of the real sky
-    c[66] = g_r3CostPhase == 2 ? 0.0f : (float)g_river3ReflOcclusion;   // r16.z: blocked rays mirror the underside
+    c[66] = river3_rays_only() ? -1.0f : (g_r3CostPhase == 2 ? 0.0f : (float)g_river3ReflOcclusion);   // r16.z: blocked rays mirror the underside (-1: rays only, am. 4)
     c[67] = river3_ripples_on() ? g_river3Splash : 0.0f;   // r16.w: splash droplets round moving legs (river_ripple_cs)
     c[68] = g_river3LookRough;                  // r17: our river look (MGSVCS_R3_LOOK): sun roughness,
     c[69] = g_river3LookRipRefl;                //      how much the ripples bend the reflection,
@@ -1813,7 +1823,7 @@ static int river3_model_active(void)
 // cache). Returns 1 when the variant for this kind of river is ready.
 static int river3_chain_ready(ID3D11DeviceContext* ctx, int model)
 {
-    if (!g_river3Chain)
+    if (!g_river3Chain && !river3_rays_only())
     {
         return 0;
     }
@@ -1916,7 +1926,21 @@ static void river3_surface_draw(ID3D11DeviceContext* ctx, CsDrawFn issue, void* 
     ID3D11Buffer* oldSunCb = NULL;
     int look = river3_look_ready(ctx, model);
     int chain = look || river3_chain_ready(ctx, model);   // our look reflects through the chain too (its sky map below)
-    if (chain)
+    const int raysOnly = chain && !look && river3_rays_only();   // ADR-0071 am. 4: the chain with the add-on's rays only
+    if (raysOnly)
+    {
+        // no sky map: the chain's sky is Fox's picture, as in Fox's look
+        ctx->PSGetShaderResources(27, 2, oSky);
+        ID3D11ShaderResourceView* none[2] = { NULL, NULL };
+        ctx->PSSetShaderResources(27, 2, none);
+        static int raysLogged = 0;
+        if (!raysLogged)
+        {
+            raysLogged = 1;
+            log_core("mgsvcs_core: river drawn with the lighting add-on's reflection rays (Fox's look, ADR-0071 am. 4)");
+        }
+    }
+    else if (chain)
     {
         // the real sky for the chain: the sky pixels of this draw's own scene copy (t3; Fox drew its sky before the river) folded
         // into the sky map, once a frame (the sea does the same from its copy where both are in view)
@@ -2491,6 +2515,7 @@ static int river3_ini_line(const char* line, const char* val)
     else if (strstr(line, "river3_profile")) g_river3Profile = atoi(val) != 0;
     else if (strstr(line, "river3_whitewater")) g_river3FoxWhitewater = atoi(val) != 0;
     else if (strstr(line, "river3_reflect_chain")) g_river3Chain = atoi(val) != 0;
+    else if (strstr(line, "river3_ray_reflections")) g_river3Rays = atoi(val) != 0;
     else if (strstr(line, "river3_look_roughness")) g_river3LookRough = water_clampf(val, 0.01f, 0.4f);
     else if (strstr(line, "river3_look_ripple_reflect")) g_river3LookRipRefl = water_clampf(val, 0.0f, 1.0f);
     else if (strstr(line, "river3_look_fox_waves")) g_river3LookFoxWaves = water_clampf(val, 0.0f, 2.0f);

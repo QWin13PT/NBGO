@@ -9,7 +9,9 @@ import subprocess
 import sys
 
 CASES = [("cm_afgh_wall071_nrm", 0), ("cm_afgh_wall071_nrm", 1), ("cm_afgh_wall071_nrm", 2),
-         ("cm_afgh_wall023_a2_nrm", 0), ("mafr_tnwl003_ir_nrm", 0)]
+         ("cm_afgh_wall023_a2_nrm", 0), ("mafr_tnwl003_ir_nrm", 0),
+         # picks 2 (2026-10-29): a 512 x 128 decal that does not tile (aspect 4, new), a wall decal, an Africa mud wall
+         ("cm_afgh_rock001_dc_nrm", 0), ("cm_afgh_wall036_d1_nrm", 0), ("mafr_mudd001_nrm", 0)]
 N = 512
 
 

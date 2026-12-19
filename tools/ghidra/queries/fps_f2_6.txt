@@ -1,0 +1,10 @@
+maxlines 120
+bytes f7 ?? c4 03 00 00 00 80 00 00
+bytes 81 ?? c4 03 00 00 00 80 00 00
+bytes 81 ?? c4 03 00 00 ff 7f ff ff
+bytes 0f ba ?? c4 03 00 00 0f
+bytes 48 89 ?? 50 0d 00 00
+bytes 4c 89 ?? 50 0d 00 00
+disasm 0x14101eb5c 8
+qwords 0x1423b3d60 8
+qwords 0x1423d1d90 8

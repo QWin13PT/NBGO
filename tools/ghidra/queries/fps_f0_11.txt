@@ -1,0 +1,7 @@
+maxlines 160
+disasm 0x141ad1f50 8
+disasm 0x141ad2060 8
+disasm 0x141ad2400 6
+disasm 0x141ad2348 6
+decomp 0x140b6c3d3
+decomp 0x140af1130

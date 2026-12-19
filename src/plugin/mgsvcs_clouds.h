@@ -46,6 +46,40 @@ static int g_cloudsWeatherExposure = 1;
 // Africa humid ~7 deg: ~0.9 km; the sea ~5 deg: ~0.65 km; ground heights from the log: Afghanistan ~350 m, Africa ~50 m, sea 0)
 static int g_cloudsScale = 1;
 static float g_cloudSpacing = 4000.0f;   // this frame's convective cell spacing (m)
+// [clouds] shape_light (ADR-0070 am. 14, 2026-10-30; ON since the human's A/B the same day: "Keep it on"): the clouds' diffuse
+// light weighted by how
+// deep each point lies inside its cloud (Nubis Evolved 2022): darker outlines and bases, lit insides, less sky light deep in;
+// decks unchanged. NBGO Lighting's clouds only (cloud_common.hlsli CLOUD_SHAPE_LIGHT); the plugin's own clouds ignore it.
+// Preview 2026-10-30 (edge 0.5, core 1.5): fair-weather and storm clouds 3-10 % darker on average, local contrast +12..+44 %.
+static float g_cloudsShape = 1.0f;        // strength 0..1 (0 = the light exactly as before)
+static float g_cloudsShapeEdge = 0.5f;    // the diffuse light's weight at a cloud's outline
+static float g_cloudsShapeCore = 1.5f;    // ... deep inside it
+static int g_cloudsShapeDebug = 0;        // 1 = the depth inside the clouds as grey (no light)
+// [clouds] mie_phase (ADR-0070 am. 15, 2026-10-30, off by default, NOW TESTING): single scattering with the cloud droplets'
+// own phase (approximate Mie, Jendersie and d'Eon 2023: HG peak + Draine bulk) in place of the dual HG: thin cloud near the sun
+// 2.4-3.9x brighter (0-3 deg), silver linings +16-47 % at 3-10 deg, the rest of the sky and decks unchanged (preview 2026-10-30).
+// NBGO Lighting's clouds only (cloud_common.hlsli CLOUD_MIE_PHASE).
+static float g_cloudsMie = 0.0f;          // strength 0..1 (0 = the dual HG exactly as before)
+static float g_cloudsMieDrop = 20.0f;     // droplet diameter (um, 5..50)
+static float g_cloudsMieCap = 0.95f;      // the forward peak's largest g (0.95: ~3 deg wide; the fit's 0.995 is ~0.3 deg)
+// [clouds] sheet_v2 (ADR-0070 am. 16, 2026-10-30, off by default, NOW TESTING; human on screenshot 20261030134537, 06:37 clear:
+// "does it make sense to have that formation as well as the big blob clouds?"): (1) no mid-level sheet in the clear-sky
+// weathers (clear, sandstorm): at their 5 % only the patch field's peaks showed, cut by its cells into flat white blobs with
+// round holes over the cumulus; (2) the sheet's diffuse light falls with the sun's height (it stayed white at dawn). The other
+// weathers keep the sheet behind their decks. Its light: NBGO Lighting's clouds only (cloud_common.hlsli CLOUD_SHEET_V2).
+static int g_cloudsSheetV2 = 0;
+// ADR-0070 am. 18 (2026-10-30, human: "the weather doesnt change to cloudy as I increase the clouds in the sky"; "the sky
+// brightness should be the same across the weathers, what should impact the lighting on the ground is the amount of clouds"):
+// W1 [clouds] sky_light_v2 (strength 0..1, off): the game's ambient (its baked probes and sky light, the light in every shade)
+// scaled by our clouds' sky light against the cover the game's weather makes (NBGO Lighting: nbgo_clouds drawAmbient).
+// W2 [clouds] exposure_v2 (off): by day, while the weather is not clear or our clouds cover more than a clear sky's, the sky's
+// gain (the game's sky sun x its exposure x our eye factor) is held at what clear weather showed at this time of day
+// (mgsvcs_eye.h eye_weather_lock) in place of the am. 7 hold.
+static float g_cloudsSkyLight = 0.0f;
+static int g_cloudsExposureV2 = 0;
+// ADR-0070 am. 20 (debug, not saved): NBGO Lighting's sun pass paints only the sun x our clouds' shadow (no other shadow): black
+// where the clouds block the sun. Developer tools > CLOUD WEATHER LIGHT; autotest suffix _dbg
+static int g_cloudsShadowDebug = 0;
 static float g_cloudsEvolve = 2.0f;       // formation time per real second (cells, boil)
 static double g_cloudEvolveT = 0.0;       // formation time (s), wraps at 10 000 (the shader's drift speeds tile there)
 // The clear sky behind our clouds in every weather ([clouds] clear_sky, on with the clouds; human 2026-10-19): a copy of Fox's
@@ -121,7 +155,17 @@ static void clouds_ini_line(const char* line, const char* val)
 {
     float f = (float)atof(val);
     int i = atoi(val);
-    if (strstr(line, "weather_exposure")) g_cloudsWeatherExposure = i != 0;
+    if (strstr(line, "sky_light_v2")) g_cloudsSkyLight = f;
+    else if (strstr(line, "exposure_v2")) g_cloudsExposureV2 = i != 0;
+    else if (strstr(line, "sheet_v2")) g_cloudsSheetV2 = i != 0;
+    else if (strstr(line, "mie_phase")) g_cloudsMie = f;
+    else if (strstr(line, "mie_droplet")) g_cloudsMieDrop = f;
+    else if (strstr(line, "mie_peak")) g_cloudsMieCap = f;
+    else if (strstr(line, "shape_light_edge")) g_cloudsShapeEdge = f;
+    else if (strstr(line, "shape_light_core")) g_cloudsShapeCore = f;
+    else if (strstr(line, "shape_light_debug")) g_cloudsShapeDebug = i != 0;
+    else if (strstr(line, "shape_light")) g_cloudsShape = f;
+    else if (strstr(line, "weather_exposure")) g_cloudsWeatherExposure = i != 0;
     else if (strstr(line, "enable")) g_cloudsEnable = i != 0;
     else if (strstr(line, "clouds_on")) g_cloudsOn = i != 0;
     else if (strstr(line, "fox_too")) g_cloudsFoxToo = i != 0;
@@ -288,7 +332,7 @@ static int clouds_ensure(ID3D11Device* dev)
     if (ok)
     {
         D3D11_BUFFER_DESC cd = {};
-        cd.ByteWidth = 15 * 16;   // + g_cHaze, g_cScale
+        cd.ByteWidth = 18 * 16;   // + g_cHaze, g_cScale, g_cShapeL, g_cMie, the add-on's weather light row
         cd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         D3D11_BUFFER_DESC nd = {};
         nd.ByteWidth = 16;
@@ -455,14 +499,83 @@ static void clouds_weather(float* out, int n = 5)
     for (int k = 0; k < n && k < 7; ++k)
     {
         const float tk = k == 2 ? tw : tc;
-        out[k] = g_atmoWx[a].cloud[k] + (g_atmoWx[b].cloud[k] - g_atmoWx[a].cloud[k]) * tk;
+        float va = g_atmoWx[a].cloud[k];
+        float vb = g_atmoWx[b].cloud[k];
+        if (k == 5 && g_cloudsSheetV2)
+        {
+            // sheet v2: no mid-level sheet in the clear-sky weathers (clear, sandstorm), faded with the weather
+            va = (a == 0 || a == 3) ? 0.0f : va;
+            vb = (b == 0 || b == 3) ? 0.0f : vb;
+        }
+        out[k] = va + (vb - va) * tk;
     }
+}
+
+// ADR-0070 am. 22 (Local Air, human 2026-11-06: "should it change like real life based on location?" -> "Do it"): the physical
+// sky's air and ground per map, in NBGO Lighting's NbgoLocalAir order (atmosphere_shaders.hpp). The gas (Rayleigh's blue,
+// ozone) is the same over the whole Earth; what changes is the haze (aerosols: amount, depth, how it absorbs and how it scatters)
+// and the ground under the air. Starting points from the literature, set by eye in the game (no measured sky to fit):
+// - Afghanistan: dry highland. The real ground is ~1.8 km up (Kabul), the game's ~350 m: the air above is ~20 % thinner
+//   (e^(-1.8 / 8) = 0.80), a deeper blue overhead; a little less haze, dusty (absorbs a little more blue), mixed ~1.5 km deep;
+//   sand and rock (~0.3, warm).
+// - Central Africa (Angola-Zaire border): humid savanna, the dry season's smoke (the world's largest biomass burning): more haze,
+//   deeper (~2 km), browner (smoke absorbs, most in the blue), a wider glow (finer particles, g 0.72); grass and scrub (~0.2).
+// - Mother Base (Seychelles, open sea): sea salt in a shallow marine layer (~0.8 km): more haze that hardly absorbs, a white
+//   horizon; the sea reflects ~6 %.
+// Row 0 (unknown) = Hillaire's, as the add-on has it. {haze x, air x, g, haze km}, {absorption rgb x, 0}, {albedo rgb, 0}.
+static const float kLocalAir[4][3][4] = {
+    { { 1.0f, 1.0f, 0.8f, 1.2f }, { 1.0f, 1.0f, 1.0f, 0.0f }, { 0.30f, 0.30f, 0.30f, 0.0f } },
+    { { 0.8f, 0.8f, 0.78f, 1.5f }, { 1.0f, 1.15f, 1.4f, 0.0f }, { 0.32f, 0.28f, 0.22f, 0.0f } },
+    { { 2.2f, 1.0f, 0.72f, 2.0f }, { 1.6f, 2.0f, 2.8f, 0.0f }, { 0.20f, 0.19f, 0.13f, 0.0f } },
+    { { 1.6f, 1.0f, 0.78f, 0.8f }, { 0.25f, 0.25f, 0.25f, 0.0f }, { 0.05f, 0.06f, 0.07f, 0.0f } },
+};
+
+// The map whose air the sky takes: as the clouds' (no weather yet = the title's helicopter and the ACC over open water: the sea)
+static int local_air_region(void)
+{
+    const LONG rg = !g_atmo.known ? 3 : g_skyRegion;
+    return rg >= 0 && rg < 4 ? (int)rg : 0;
+}
+
+// The haze amount the physical sky takes now (1 = the add-on's own), for the air in front of our clouds (g_cLight.w)
+static float local_air_haze(void)
+{
+    return g_localAir ? kLocalAir[local_air_region()][0][0] : 1.0f;
+}
+
+// Once a frame at ReShade's present, beside clouds_send_params: this map's air, or null (the add-on's own) while off
+static void local_air_send(void)
+{
+    static HMODULE s_addon = NULL;
+    static void (*s_set)(const float*, int) = NULL;
+    HMODULE addon = GetModuleHandleW(L"NBGO-Lighting.addon64");
+    if (addon != s_addon)
+    {
+        s_addon = addon;
+        s_set = addon != NULL ? reinterpret_cast<void (*)(const float*, int)>(GetProcAddress(addon, "NbgoSetLocalAir")) : NULL;
+    }
+    if (s_set == NULL)
+    {
+        return;   // an add-on from before am. 22
+    }
+    static int s_logged = -1;
+    const int rg = local_air_region();
+    const int state = g_localAir ? rg : -2;
+    if (state != s_logged)
+    {
+        s_logged = state;
+        static const char* const kName[4] = { "unknown (the add-on's own)", "Afghanistan", "Central Africa", "Mother Base" };
+        char line[128];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: local air: %s", g_localAir ? kName[rg] : "off");
+        log_core(line);
+    }
+    s_set(g_localAir ? &kLocalAir[rg][0][0] : NULL, g_localAir ? 12 : 0);
 }
 
 // The passes, on the sky draw's context, before the draw. sceneCb = that draw's cPSScene (PS b2). Returns 1 = the image is ready.
 // The cClouds rows (cloud_common.hlsli) for this frame: the weather, the region, the wind, the formation; called once a
 // frame (it moves the wind and the cover). nbgo = 1: for NBGO Lighting's physical sky (its brightness setting).
-static void clouds_params(float cb[15][4], int nbgo)
+static void clouds_params(float cb[18][4], int nbgo)
 {
     // wind: real time (a frame-rate independent drift)
     LARGE_INTEGER now, freq;
@@ -567,13 +680,14 @@ static void clouds_params(float cb[15][4], int nbgo)
             fogH = atmo_wx_mix(g_atmo, &AtmoWx::fogHeight);
         }
     }
-    const float rows[15][4] = {
+    const float rows[18][4] = {
         { g_cloudBaseNow, 9000.0f, 32000.0f, 9000.0f },
         { (float)g_cloudWindX, (float)g_cloudWindZ, (float)g_cloudWindX * 0.3f, (float)g_cloudWindZ * 0.3f },
         { 7000.0f, 500.0f, g_cloudsErosion, 0.08f * g_cloudsDensity },
         { cover, wx[1], wx[2], wx[3] },
         { 0.8f, -0.3f, 0.25f, 0.5f },
-        { g_cloudsAmbient, g_cloudsPowder, nbgo ? g_cloudsNbBright : 1.0f, g_atmo.haze > 0.0f ? g_atmo.haze : 1.0f },
+        { g_cloudsAmbient, g_cloudsPowder, nbgo ? g_cloudsNbBright : 1.0f,
+          (g_atmo.haze > 0.0f ? g_atmo.haze : 1.0f) * (nbgo ? local_air_haze() : 1.0f) },   // w: x the sky's Local Air haze (am. 22)
         { 0.0f, 1.0f, 0.0f, (float)g_cloudEvolveT },                                // w formation time
         { 0.0f, 0.0f, 0.0f, (float)(g_cloudFrame & 0xffff) },
         { 0.0f, 0.0f, 0.0f, g_cloudsFormation ? wx[5] : 0.0f },                        // w mid-level sheet amount
@@ -583,6 +697,15 @@ static void clouds_params(float cb[15][4], int nbgo)
         { (float)(g_cloudFrame & 3), g_cloudHistValid ? 1.0f : 0.0f, g_cloudsFresh, 0.06f },
         { hazeExt, g_cloudsOwnHaze ? 1.0f : 0.0f, fogExt, fogH },                      // g_cHaze
         { g_cloudsScale ? 1.0f : 0.0f, g_cloudSpacing, 0.0f, 0.0f },                    // g_cScale (cloud scale v3)
+        { g_cloudsShape < 0.0f ? 0.0f : (g_cloudsShape > 1.0f ? 1.0f : g_cloudsShape), g_cloudsShapeEdge, g_cloudsShapeCore,
+          g_cloudsShapeDebug ? 1.0f : 0.0f },                                           // g_cShapeL (shape light)
+        { g_cloudsMie < 0.0f ? 0.0f : (g_cloudsMie > 1.0f ? 1.0f : g_cloudsMie), g_cloudsMieDrop,
+          g_cloudsMieCap < 0.5f ? 0.5f : (g_cloudsMieCap > 0.99f ? 0.99f : g_cloudsMieCap),
+          g_cloudsSheetV2 ? 1.0f : 0.0f },                                              // g_cMie (droplet phase; w sheet v2)
+        // am. 18: the add-on's alone (no shader reads it): W1's strength, and the cover the game's weather makes (the weather x
+        // map, before the menu's amount and the testing / photo-mode override)
+        { g_cloudsSkyLight < 0.0f ? 0.0f : (g_cloudsSkyLight > 1.0f ? 1.0f : g_cloudsSkyLight),
+          g_cloudCoverNow < 0.0f ? 0.0f : (g_cloudCoverNow > 1.0f ? 1.0f : g_cloudCoverNow), g_cloudsShadowDebug ? 1.0f : 0.0f, 0.0f },
     };
     memcpy(cb, rows, sizeof(rows));
 }
@@ -603,7 +726,7 @@ static int clouds_run(ID3D11DeviceContext* ctx, ID3D11Buffer* sceneCb, UINT full
     {
         return 0;
     }
-    float cb[15][4];
+    float cb[18][4];
     clouds_params(cb, nb != NULL);
     ctx->UpdateSubresource(g_cloudCb, 0, NULL, cb, 0, 0);
 
@@ -843,6 +966,17 @@ static void clouds_alpha_pass(ID3D11DeviceContext* ctx, int set, UINT w, UINT h)
     gi_release((IUnknown**)&oldRs);
 }
 
+// ADR-0070 am. 18: the add-on's weather light (NbgoWeatherLight): [0..3] its scale of the game's ambient under our clouds (rgb,
+// current), [4..7] the physical sky's levels (sunlight above the air, the game's sky sun x exposure, its ground sun x exposure,
+// current). 0 = no add-on (or an older one).
+static int clouds_weather_light(float out[8])
+{
+    typedef int (*Fn)(float*, int);
+    HMODULE addon = GetModuleHandleW(L"NBGO-Lighting.addon64");
+    Fn fn = addon != NULL ? reinterpret_cast<Fn>(GetProcAddress(addon, "NbgoWeatherLight")) : NULL;
+    return fn != NULL ? fn(out, 8) : 0;
+}
+
 // Draw hooks (Draw / DrawIndexed), before Fox's draw. 1 = handled (the draw was issued or skipped here).
 // ADR-0070 am. 3 (C0): with NBGO Lighting the clouds are marched in the add-on, at its own physical sky's draw
 // (nbgo_clouds.cpp, our shaders lit by its tables); the plugin sends it the cClouds rows once a frame (the weather,
@@ -861,13 +995,13 @@ static void clouds_send_params(void)
         set(NULL, 0);
         return;
     }
-    float cb[15][4];
+    float cb[18][4];
     clouds_params(cb, 1);
     // ADR-0063 am. 3: row 14's w (unused by the shaders) = 1 + the day weight: the add-on lifts the sun to its clear weather's
     // level only by day (at night the game's light is the moon, which the lift raised up to 8 times)
     cb[14][3] = 1.0f + (g_atmo.day < 0.0f ? 0.0f : (g_atmo.day > 1.0f ? 1.0f : g_atmo.day));
     g_cloudTick = GetTickCount();   // drawn: the cover does not jump to the weather's at the next send
-    set(&cb[0][0], 60);
+    set(&cb[0][0], 72);   // 18 rows (an add-on from before am. 14 / 15 / 18 takes the first 15 / 16 / 17)
     const DWORD now = g_cloudTick;
     if (now - g_cloudLogTick > 60000)
     {

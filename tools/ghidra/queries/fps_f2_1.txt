@@ -1,0 +1,4 @@
+maxlines 200
+strre (?i)subjective
+strre (?i)^(Request|Set|Get|Is|Change|Reset)[A-Za-z]*Camera[A-Za-z]*$
+str SetAroundCameraManualMode

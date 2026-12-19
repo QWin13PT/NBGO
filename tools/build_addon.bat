@@ -1,5 +1,5 @@
 @echo off
-REM ADR-0070: our build of the lighting add-on (third_party\phantom_fx_addon, branch nbgo, from their MIT source v1.8.0).
+REM ADR-0070: our build of the lighting add-on (third_party\phantom_fx_addon, branch nbgo, from their MIT source v1.9.0).
 REM Their own CMake build: it downloads its pinned dependencies once, checked by SHA-256, into the build folder.
 REM Output: third_party\phantom_fx_addon\build\release\NBGO-Lighting.addon64 and its runtime DLLs.
 REM Requires Visual Studio Build Tools (C++ x64) with its CMake and Ninja.
@@ -23,6 +23,14 @@ popd
 REM Into the deploy payload: the add-on, and every licence it ships with (MIT for the add-on's own code: keep it with it).
 REM The runtime DLLs (DLSS, Streamline, FSR) are the same pinned files the game folder already has.
 copy /y "%SRC%\build\release\NBGO-Lighting.addon64" "%ROOT%\dist\" >nul
+if errorlevel 1 goto :fail
+REM ADR-0070 am. 21 (their 2.0): DLSS Ray Reconstruction, and the Agility SDK runtime for opacity micromaps
+copy /y "%SRC%\build\release\nvngx_dlssd.dll" "%ROOT%\dist\" >nul
+if errorlevel 1 goto :fail
+if not exist "%ROOT%\dist\NBGO-Lighting\D3D12" mkdir "%ROOT%\dist\NBGO-Lighting\D3D12"
+copy /y "%SRC%\build\release\NBGO-Lighting\D3D12\D3D12Core.dll" "%ROOT%\dist\NBGO-Lighting\D3D12\" >nul
+if errorlevel 1 goto :fail
+copy /y "%SRC%\build\release\_deps\agility-sdk-1.620.1\LICENSE.txt" "%ROOT%\dist\NBGO-Lighting\Microsoft-Agility-SDK-LICENSE.txt" >nul
 if errorlevel 1 goto :fail
 if not exist "%ROOT%\dist\NBGO-Lighting" mkdir "%ROOT%\dist\NBGO-Lighting"
 copy /y "%SRC%\LICENSE" "%ROOT%\dist\NBGO-Lighting\LICENSE.txt" >nul

@@ -498,6 +498,9 @@ static std::string SaveShot(ID3D11Texture2D* src, const std::string& path)
 }
 
 #include "ocean2_godot.h"   // ocean v2: the GodotOceanWaves port (its own sim, shading, sky, fog, tone)
+#include "leg_waves_sim.h"  // leg waves (ADR-0077): Crest's ripples + foam around the legs, ocean model 2 only
+
+static ID3DBlob* LegCompile(const char* path, const char* target, const char* entry) { return Compile(path, target, nullptr, entry); }
 
 // ------------------------------------------------------------------ the synthetic scene (sky, sea floor, struts, deck)
 static const char* kSceneHlsl = R"(
@@ -793,7 +796,7 @@ int main(int argc, char** argv)
     ID3D11Buffer* labCb = Cb(6 * 16);
     ID3D11Buffer* lookCb = Cb(6 * 16);
     // the game's v2 sea shaders (ocean model 2), compiled as the plugin compiles them
-    ID3D11Buffer* o2Cb = Cb(15 * 16);
+    ID3D11Buffer* o2Cb = Cb(16 * 16);   // the plugin's 15 rows + the leg waves' strengths (g_o2J)
     ID3D11VertexShader* o2Vs = nullptr;
     ID3D11PixelShader* o2Ps = nullptr;
     {
@@ -822,6 +825,16 @@ int main(int argc, char** argv)
     // ocean model: 0 = ours (to be archived), 1 = ocean v2, the GodotOceanWaves port (tests/ocean2_godot.h, built on first use)
     Ocean2Lab godot;
     bool godotInit = false;
+    // leg waves (ADR-0077; model 2): OCEAN_LAB_LEGWAVES="on push impact_foam pinch_foam" (self-tests)
+    LegWavesSim legw;
+    bool legInit = false, legOk = false, legOn = false;
+    float legNormal = 1.0f, legFoam = 1.0f, legHeight = 1.0f;
+    if (const char* lw = getenv("OCEAN_LAB_LEGWAVES"))
+    {
+        int on = 0;
+        sscanf_s(lw, "%d %f %f %f", &on, &legw.push, &legw.impactFoam, &legw.pinchFoam);
+        legOn = on != 0;
+    }
     int model = !getenv("OCEAN_LAB_MODEL") ? 0 : (strcmp(getenv("OCEAN_LAB_MODEL"), "godot") == 0 ? 1 : (strcmp(getenv("OCEAN_LAB_MODEL"), "game") == 0 ? 2 : 0));
     // OCEAN_LAB_SET="wind_speed=15;choppiness=1.5": INI keys over the game's values (self-tests)
     if (const char* ov = getenv("OCEAN_LAB_SET"))
@@ -895,6 +908,8 @@ int main(int argc, char** argv)
         QueryPerformanceCounter(&tn);
         double now = (double)(tn.QuadPart - t0.QuadPart) / (double)qf.QuadPart;
         float dt = (float)fmin(now - lastT, 0.1);
+        static float fixedDt = getenv("OCEAN_LAB_DT") ? (float)atof(getenv("OCEAN_LAB_DT")) : 0.0f;   // self-test: a fixed step (s)
+        if (fixedDt > 0.0f) dt = fixedDt;
         lastT = now;
         fpsAcc += dt; ++fpsN;
         if (fpsAcc > 0.5) { fps = (float)(fpsN / fpsAcc); fpsAcc = 0.0; fpsN = 0; }
@@ -991,6 +1006,24 @@ int main(int argc, char** argv)
             ImGui::SliderFloat("Sun elevation##o2", &sunEl, 1.0f, 89.0f, "%.1f deg");
             ImGui::SliderFloat("Sun azimuth##o2", &sunAz, -180.0f, 180.0f, "%.1f deg");
             godot.Ui();
+            if (model == 2 && ImGui::CollapsingHeader("Leg waves (ADR-0077, Crest)", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                ImGui::TextWrapped("Crest Ocean System 4 (MIT): ripples pushed out where the waves run past the legs, reflecting off "
+                    "them, and foam that lingers. %s", legInit && !legOk ? "DID NOT START (see the console)" : "");
+                ImGui::Checkbox("Leg waves", &legOn);
+                ImGui::SliderFloat("Push (ripples from the legs)", &legw.push, 0.0f, 20.0f, "%.2f");
+                ImGui::SliderFloat("Damping (1/s)", &legw.damping, 0.0f, 1.0f, "%.3f");
+                ImGui::SliderFloat("Impact foam", &legw.impactFoam, 0.0f, 10.0f, "%.2f");
+                ImGui::SliderFloat("Pinch foam", &legw.pinchFoam, 0.0f, 10.0f, "%.2f");
+                ImGui::SliderFloat("Foam fade (1/s)", &legw.foamFade, 0.05f, 4.0f, "%.2f");
+                ImGui::SliderFloat("Impact band (m)", &legw.impactBand, 0.25f, 4.0f, "%.2f");
+                ImGui::SliderFloat("Sharp crests", &legw.horizDisp, 0.0f, 10.0f, "%.1f");
+                ImGui::SliderFloat("Ripple height x", &legHeight, 0.0f, 4.0f, "%.2f");
+                ImGui::SliderFloat("Ripple tilt x", &legNormal, 0.0f, 4.0f, "%.2f");
+                ImGui::SliderFloat("Foam x", &legFoam, 0.0f, 4.0f, "%.2f");
+                if (ImGui::Button("Reset ripples")) legw.Reset();
+                ImGui::Text("wave speed %.2f m/s, %d steps this frame", legw.WaveSpeed(), legw.stepsLast);
+            }
         }
         else
         {
@@ -1240,6 +1273,26 @@ int main(int argc, char** argv)
         else
         {
         if (model == 2 && !paused) godot.Update(dt);   // v2 waves, drawn below by the game's v2 shaders
+        if (model == 2 && legOn)
+        {
+            if (!legInit)
+            {
+                legInit = true;
+                legOk = legw.Init(g_dev, g_ctx, LegCompile);
+                const float legs[16] = { -24, 36, -16, 44, 16, 36, 24, 44, -24, 76, -16, 84, 16, 76, 24, 84 };   // kSceneHlsl's struts
+                legw.boxes.assign(legs, legs + 16);
+            }
+            if (legOk && !paused)
+            {
+                float gc[16][4] = {};
+                godot.GameCb(gc);
+                g_ctx->UpdateSubresource(o2Cb, 0, nullptr, gc, 0, 0);
+                ID3D11ShaderResourceView* nv = nullptr;
+                g_ctx->VSSetShaderResources(33, 1, &nv);
+                g_ctx->PSSetShaderResources(33, 1, &nv);
+                legw.Frame(dt, eye.x, eye.z, godot.dispSrv, o2Cb, smp[10]);
+            }
+        }
         // ---- 1. the scene: colour + depth (R32 for the sea shader, D32 for the depth test)
         {
             D3D11_VIEWPORT vp = { 0, 0, (float)W, (float)H, 0, 1 };
@@ -1353,8 +1406,9 @@ int main(int argc, char** argv)
             g_ctx->UpdateSubresource(lookCb, 0, nullptr, lk, 0, 0);
             if (model == 2)
             {
-                float gc[15][4];
+                float gc[16][4] = {};
                 godot.GameCb(gc);
+                if (legOn && legOk) legw.DrawCb(&gc[14], 1.0f, legNormal, legFoam, legHeight);
                 g_ctx->UpdateSubresource(o2Cb, 0, nullptr, gc, 0, 0);
             }
             ID3D11Buffer* b11 = model == 2 ? o2Cb : lookCb;
@@ -1373,6 +1427,7 @@ int main(int argc, char** argv)
             srv[28] = (s.skyRefl && panoValid) ? rowsS : nullptr;
             g_ctx->PSSetShaderResources(0, 29, srv);
             if (model == 2) { g_ctx->PSSetShaderResources(31, 1, &godot.normSrv); g_ctx->PSSetShaderResources(32, 1, &godot.dispSrv); }
+            if (model == 2 && legOn && legOk) { g_ctx->VSSetShaderResources(33, 1, &legw.out.srv); g_ctx->PSSetShaderResources(33, 1, &legw.out.srv); }
             g_ctx->RSSetState(wire ? rsWire : rs);
             g_ctx->OMSetRenderTargets(1, &colRtv, dsv);
             float bf[4] = {};
@@ -1383,10 +1438,11 @@ int main(int argc, char** argv)
             g_ctx->VSSetShader(model == 2 && o2Vs ? o2Vs : oceanVs, nullptr, 0);
             g_ctx->PSSetShader(model == 2 && o2Ps ? o2Ps : oceanPs, nullptr, 0);
             g_ctx->Draw((200u - 1u) * 192u * 6u, 0);
-            ID3D11ShaderResourceView* nsrv[33] = {};
-            g_ctx->PSSetShaderResources(0, 33, nsrv);
+            ID3D11ShaderResourceView* nsrv[34] = {};
+            g_ctx->PSSetShaderResources(0, 34, nsrv);
             ID3D11ShaderResourceView* nv = nullptr;
             g_ctx->VSSetShaderResources(21, 1, &nv);
+            g_ctx->VSSetShaderResources(33, 1, &nv);
             g_ctx->RSSetState(rs);
         }
         }   // model 0

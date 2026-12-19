@@ -29,8 +29,11 @@ static volatile LONG g_bsErrors = 0;
 static volatile LONG g_bsArmed = 0;      // the update wrapper is in (from the next mission start / checkpoint load)
 static DWORD g_bsTick = 0;               // last time the Lua side polled (0 = never)
 static volatile LONG g_bsPackMission = 0;   // the mission code the pack was last added to (0 = none yet)
+static volatile LONG g_bsMission = 0;       // vars.missionCode at the last Lua poll (0 = not polled yet)
 static char g_bsLast[200] = "";          // the last "bike:" result, shown under the menu button (1st test: the log said
-                                         // "free roam only (mission 10020)" = Mission 1, the menu said nothing)
+                                         // "free roam only (mission 10020)" = Mission 1, the menu said nothing; 2nd
+                                         // time 2026-10-29 the line under the button was missed too -> the button is
+                                         // off outside free roam and refusals go on screen, TppUiCommand.AnnounceLogView)
 static SRWLOCK g_bsLastLock = SRWLOCK_INIT;
 static int g_bsInstalled[2] = { -1, -1 };   // afgh, mafr: listed in snakebite.xml (-1 = not checked yet)
 static const char* const kBikeExtraPack[2] = { "/Assets/tpp/pack/vehicle/mgsvcs_bike_afgh.fpk",
@@ -181,23 +184,32 @@ static const char kBikeSpawnChunk[] =
     "  end\n"
     "  return best, bestD\n"
     "end\n"
+    "local function say(text)\n"
+    "  local ok, err = pcall(TppUiCommand.AnnounceLogView, text)\n"
+    "  if not ok then log('on-screen message failed: ' .. tostring(err)) end\n"
+    "end\n"
     "local function spawnBike()\n"
     "  local code = vars.missionCode\n"
-    "  if not freeRoam(code) then log('bike: free roam only - this is mission ' .. tostring(code) .. ' (free roam = 30010 Afghanistan, 30020 Africa)') return end\n"
+    "  if not freeRoam(code) then\n"
+    "    log('bike: free roam only - this is mission ' .. tostring(code) .. ' (free roam = 30010 Afghanistan, 30020 Africa)')\n"
+    "    say('Motorcycle: free roam only (ACC > Free Roam > Afghanistan or Africa)')\n"
+    "    return\n"
+    "  end\n"
     "  if M.packFor ~= code then\n"
     "    log('bike: no bike pack in this mission (installed with SnakeBite? then restart free roam or reload the checkpoint)')\n"
+    "    say('Motorcycle: not loaded in this free roam - reload the checkpoint')\n"
     "    return\n"
     "  end\n"
     "  local slot, d = bike.slot, 0\n"
     "  if not slot then slot, d = farthest() end\n"
-    "  if not slot then log('bike: no light-vehicle slot found') return end\n"
+    "  if not slot then log('bike: no light-vehicle slot found') say('Motorcycle: no vehicle slot free here') return end\n"
     "  local okR, rR = pcall(GameObject.SendCommand, {type = 'TppVehicle2'}, {id = 'Respawn', name = slot, type = BIKE_TYPE[code]})\n"
     "  log(string.format('bike: Respawn %s (%.0f m away) type %d -> %s %s', slot, d, BIKE_TYPE[code], tostring(okR), tostring(rR)))\n"
     "  bike.slot = slot\n"
     "  job = {name = slot, frame = 0}\n"
     "end\n"
     "local function step()\n"
-    "  local w = want()\n"
+    "  local w = want(vars.missionCode)\n"
     "  if w == 1 then\n"
     "    if freeRoam(vars.missionCode) then start() else log('spawn test: free roam only (mission ' .. tostring(vars.missionCode) .. ')') end\n"
     "  elseif w == 2 then\n"
@@ -276,10 +288,18 @@ static int bs_lua_log_cf(lua_State* L)
     return 0;
 }
 
-// MgsvCsBikeWant() -> 1 once per menu button press
+// MgsvCsBikeWant(missionCode) -> 1 / 2 once per menu button press (the menu shows the mission it was given)
+static void bike_idroid_apply(void);
+static void bike_idroid_menu(void);
+
 static int bs_lua_want_cf(lua_State* L)
 {
     g_bsTick = GetTickCount();
+    bike_idroid_apply();   // the iDroid's 4WD list follows [bike] idroid_bike (mgsvcs_bike_idroid.h)
+    if (g_hlType(L, 1) == kHlTNumber)
+    {
+        InterlockedExchange(&g_bsMission, (LONG)g_hlTonumber(L, 1));
+    }
     g_hlPushnumber(L, (double)InterlockedExchange(&g_bsReq, 0));
     return 1;
 }
@@ -289,9 +309,13 @@ static int bs_lua_pack_cf(lua_State* L)
 {
     int code = g_hlType(L, 1) == kHlTNumber ? (int)g_hlTonumber(L, 1) : 0;
     int map = code == 30010 ? 0 : (code == 30020 ? 1 : -1);
-    if (!g_bsExtra || map < 0 || !bs_pack_installed(map, 1))
+    if (!g_bsExtra || g_bikeIdroid || map < 0 || !bs_pack_installed(map, 1))
     {
-        if (map >= 0 && g_bsExtra)
+        if (map >= 0 && g_bikeIdroid)
+        {
+            log_core("mgsvcs_core: bike spawn: iDroid delivery is on - the bike comes as the iDroid's 4WD, no extra pack");
+        }
+        else if (map >= 0 && g_bsExtra)
         {
             log_core(map == 0 ? "mgsvcs_core: bike spawn: mgsvcs_bike_afgh not in snakebite.xml - no bike in this free roam"
                               : "mgsvcs_core: bike spawn: mgsvcs_bike_mafr not in snakebite.xml - no bike in this free roam");
@@ -401,6 +425,7 @@ static void bike_spawn_main_menu(void)
         return;
     }
     ImGui::SeparatorText("Extra motorcycle (free roam)");
+    bike_idroid_menu();
     int a = bs_pack_installed(0, 0), m = bs_pack_installed(1, 0);
     if (!g_bsExtra)
     {
@@ -417,10 +442,23 @@ static void bike_spawn_main_menu(void)
         }
         return;
     }
+    // the mission at the last Lua poll; a poll older than 3 s = title / loading / paused: let the press through (Lua
+    // answers it when it runs)
+    LONG mission = g_bsMission;
+    DWORD tick = g_bsTick;
+    const bool known = mission != 0 && tick != 0 && GetTickCount() - tick < 3000;
+    const bool story = known && mission != 30010 && mission != 30020;
+    if (story)
+    {
+        ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Free roam only: this is mission %ld (a story mission).", mission);
+        ImGui::TextWrapped("Go to the ACC (helicopter), choose Free Roam, then Afghanistan or Africa.");
+    }
+    ImGui::BeginDisabled(story);
     if (ImGui::Button("Spawn the motorcycle next to Snake##bikespawn"))
     {
         InterlockedExchange(&g_bsReq, 2);
     }
+    ImGui::EndDisabled();
     char last[200];
     AcquireSRWLockShared(&g_bsLastLock);
     strcpy_s(last, sizeof(last), g_bsLast);
@@ -436,3 +474,5 @@ static void bike_spawn_main_menu(void)
 
 // hand the menus to the bike layer (mgsvcs_bike.h calls them through these pointers)
 static const int g_bsMenuReg = (g_bikeSpawnMenuFn = bike_spawn_menu, g_bikeSpawnMainMenuFn = bike_spawn_main_menu, 0);
+
+#include "mgsvcs_bike_idroid.h"   // the iDroid delivers the motorcycle

@@ -98,14 +98,13 @@ static const char* const kUiGameFilmic[] = { "GAME", "FILMIC" };
 static const char* const kUiAa[] = { "GAME", "SMAA", "DLAA" };
 static const char* const kUiReliefTech[] = { "POM", "TESSELLATION" };   // ADR-0054 amendment 2 (Ground detail)
 static const float kUiReliefIntensity[3] = { 0.5f, 1.0f, 1.6f };       // LOW / MEDIUM / HIGH x the depth the textures describe
-static const float kUiBlendHeight[3] = { 0.3f, 0.5f, 0.8f };           // terrain blend (ADR-0072): LOW / MEDIUM / HIGH, m
 // RAY TRACED archived 2026-10-23 (ADR-0060): a saved 2 takes the last choice, SCREEN-SPACE; the rays are in the developer tools
 // (ARCHIVED > Ray-traced lighting)
 static const char* const kUiGi[] = { "OFF", "VOXEL", "SCREEN", "VOXEL 2", "RAY TRACED" };   // ADR-0066: SCREEN = screen-space GI
                                                    // v2; ADR-0068: VOXEL 2 = voxel GI v2; ADR-0069 am. 19: RAY TRACED = Phantom FX's
 static const char* const kUiAction[] = { "PRESS" };
 static const char* const kUiPreset[] = { "GAME", "ENHANCED" };
-static const char* const kUiFilter[] = { "OFF", "KOJIMA 80s", "E3 2013 REVEAL" };
+static const char* const kUiFilter[] = { "OFF", "KOJIMA 80s", "E3 2013 REVEAL", "MGS DELTA" };
 static const char* const kUiIntensity[] = { "LOW", "MEDIUM", "HIGH" };
 static const char* const kUiGrain[] = { "OFF", "FINE", "FILM" };
 static void ui_film_save_sliders(void);
@@ -556,16 +555,18 @@ static UiRow g_uiImageRows[] = {
         "filter\" or \"Apocalypse Now filter\" (the full-screen effect was too heavy for the consoles of the time). The game "
         "is shown as if shot on Eastman Color Negative 5247, the film Vittorio Storaro shot Apocalypse Now on, and "
         "projected from a Kodak 2383 cinema print, built from Kodak's published measurements. E3 2013: the colours of the "
-        "June 2013 demo, before the release's warm desert tint: neutral light, deeper blue skies, a little more contrast. "
-        "The game's own colour grade for each area stays under both.", "low", kUiFilter, 3, -1,
+        "June 2013 demo, before the release's warm desert tint: neutral light, deeper blue skies, calmer mid-tones and "
+        "highlights, shadows kept. MGS DELTA: the look of Metal Gear Solid Delta (2025, Unreal Engine 5): UE5's filmic tone "
+        "curve and colour pipeline, with the remake's muted, olive-grey grade. The game's own contrast for each area stays "
+        "under all three.", "low", kUiFilter, 4, -1,
         [](void) -> int { return film_available(); },
         [](void) -> int { return film_filter_get(); },
         [](int v) { film_filter_set(v); },
         NULL, NULL, NULL, 0, "FILTERS" },
     { "filter_intensity", "Intensity",
         "How strong the filter is. 80s MOVIE: Low is the soft print at half strength, Medium the soft print (open shadows, "
-        "gentle colour), High the print as measured (deepest blacks, richest reds). E3 2013: how far the image goes "
-        "toward the demo's look.", "none", kUiIntensity, 3, -1,
+        "gentle colour), High the print as measured (deepest blacks, richest reds). E3 2013 and MGS DELTA: how far the "
+        "image goes toward that look.", "none", kUiIntensity, 3, -1,
         [](void) -> int { return film_available(); },
         [](void) -> int { return film_intensity_get(); },
         [](int v) {
@@ -796,7 +797,8 @@ static UiRow g_uiWorldRows[] = {
     // Saved as [ui] keys; [ground] relief / relief_tech / relief_strength are kept in step for the developer tools.
     { "ground_detail", "3D Terrain",
         "Sand ripples, ruts, stones and rock plates in the ground near you, rebuilt from the shapes the ground's own textures "
-        "already describe (no texture is changed). Works with footprints off.", "medium",
+        "already describe (no texture is changed). Dirt roads, tyre tracks and paths get their own stones and ruts too. Works "
+        "with footprints off.", "medium",
         kUiOffOn, 2, -1,
         [](void) -> int { return ground_armed() && !g_gReliefFailed; },
         [](void) -> int { return g_gRelief ? 1 : 0; },
@@ -812,7 +814,8 @@ static UiRow g_uiWorldRows[] = {
     { "ground_detail_tech", "Technique",
         "POM (parallax occlusion): the ground's picture is shifted so it looks carved; its shape stays flat, so nothing floats "
         "or sinks, and it is lighter on the graphics card. TESSELLATION: the ground itself is reshaped into small triangles, "
-        "with real outlines and contact shading; roads stay flat.", "medium",
+        "with real outlines and contact shading. Roads and tracks are shifted (POM) with either choice: they are strips laid "
+        "over the ground.", "medium",
         kUiReliefTech, 2, -1,
         [](void) -> int { return ground_armed() && !g_gReliefFailed; },
         [](void) -> int { return g_gReliefTech == 2 ? 0 : 1; },
@@ -826,8 +829,8 @@ static UiRow g_uiWorldRows[] = {
         [](int v) -> int { return v ? !g_gTessFailed : !g_gPomFailed; },
         NULL, 1, NULL, [](void) -> int { return g_gRelief ? 1 : 0; }, 24.0f },
     { "ground_detail_intensity", "Intensity",
-        "How deep the shapes are. Medium is the depth the ground's textures describe (sand ripples about 2 cm, rock plates "
-        "up to about 10 cm); Low is half of that, High about one and a half times.", "none",
+        "How deep the shapes are, roads included. Medium is the depth the ground's textures describe (sand ripples about 2 cm, "
+        "rock plates up to about 10 cm, road stones up to 5 cm); Low is half of that, High about one and a half times.", "none",
         kUiIntensity, 3, -1,
         [](void) -> int { return ground_armed() && !g_gReliefFailed; },
         [](void) -> int {
@@ -845,8 +848,9 @@ static UiRow g_uiWorldRows[] = {
     { "wall_detail", "3D Walls (WIP)",
         "WORK IN PROGRESS. The brick, stone and mud-plaster walls of villages and outposts get depth: the bricks stand out "
         "and hide the mortar as you walk past, rebuilt from the shapes the walls' own textures describe (no texture is "
-        "changed). Not finished yet: 74 wall textures are covered so far, the mortar can smear when you look along a wall, "
-        "and the cost on the graphics card is not measured.", "medium",
+        "changed). Also floors, stairs, pillars, mud buildings, the cracks and patches laid over walls and roads, and "
+        "rubble. Not finished yet: 179 textures are covered so far, the mortar can smear when you look along a wall, and "
+        "the cost on the graphics card is not measured.", "medium",
         kUiOffOn, 2, -1,
         [](void) -> int { return g_wrEnable && g_wrLoaded != -1; },
         [](void) -> int { return g_wrVisual ? 1 : 0; },
@@ -921,43 +925,12 @@ static UiRow g_uiWorldRows[] = {
             ini_set_float("wall_relief", "rock_strength", g_wrRockStrength);
         },
         NULL, NULL, NULL, 1, NULL, [](void) -> int { return g_wrRockVisual ? 1 : 0; }, 24.0f },
+    // ADR-0074 roads: no rows of their own (amendment 1, human 2026-10-29: "maybe it should be part of the 3d terrain, no
+    // need to have a separate option"): they follow 3D Terrain and its Intensity (mgsvcs_wall_relief.h).
     // ADR-0062 am. 7 crevice shading: archived 2026-10-28 (human: "Crevice shading is not the answer, you can remove it"):
     // developer tools only (WALL RELIEF (WIP)), off.
-    // ADR-0072 B2 (2026-10-28, human: "how about we build terrain blending", "Build B2"): off by default; [terrain_blend]
-    // visual / band, kept by deploys.
-    { "terrain_blend", "Terrain Blend (WIP)",
-        "WORK IN PROGRESS. Where a cliff or boulder stands in the ground, its foot takes the ground's own sand and soil, so "
-        "it looks set into the ground instead of placed on it. Only rocks and cliffs; stones lying flat are left as they "
-        "are. Not finished yet: tested on Afghan rocks, the cost on the graphics card is not measured.",
-        "low",
-        kUiOffOn, 2, -1,
-        NULL,
-        [](void) -> int { return g_tbVisual ? 1 : 0; },
-        [](int v) {
-            g_tbVisual = v ? 1 : 0;
-            ini_set_int("terrain_blend", "visual", g_tbVisual);
-        },
-        [](void) -> const char* {
-            if (!g_tbEnable) return "Off in mgsvcs.ini ([terrain_blend] enable = 0).";
-            return g_tbReady == -1 ? "The terrain blend could not start (see mgsvcs_core.log): the ground stays as it is." : nullptr;
-        },
-        NULL, NULL, 0, "TERRAIN BLEND (WIP)" },
-    { "terrain_blend_height", "Height",
-        "How far up the ground's material climbs: Low about 30 cm, Medium 50 cm, High 80 cm (more on ledges).", "none",
-        kUiIntensity, 3, -1,
-        NULL,
-        [](void) -> int {
-            for (int k = 0; k < 3; ++k)
-            {
-                if (fabsf(g_tbBand - kUiBlendHeight[k]) < 0.02f) return k;
-            }
-            return -1;   // set in the developer tools: CUSTOM
-        },
-        [](int v) {
-            g_tbBand = kUiBlendHeight[v < 0 ? 1 : (v > 2 ? 2 : v)];
-            ini_set_float("terrain_blend", "band", g_tbBand);
-        },
-        NULL, NULL, NULL, 1, NULL, [](void) -> int { return g_tbVisual ? 1 : 0; }, 24.0f },
+    // ADR-0072 terrain blending (Terrain Blend (WIP) + Height): archived 2026-10-29 (human: "That doesnt look good - lets
+    // archive that"): developer tools only (TERRAIN BLEND (ARCHIVED)), [terrain_blend] enable = 0.
 };
 
 static int g_uiHelpMore = 0;   // the help box shows the whole text (TAB), not only its first sentence
@@ -1635,7 +1608,11 @@ static void ui_draw(void)
             }
         }
 
-        ph_title("NBGO", s);   // am. 8 (human: "instead of repeating the name of the section, have the NBGO text"); the tab names the page
+        if (!logo_title(s))   // the NBGO logo (human 2026-10-30: "add the nbgo logo ... replacing the text")
+        {
+            ph_title("NBGO", s);
+        }
+        // am. 8 (human: "instead of repeating the name of the section, have the NBGO text"); the tab names the page
         ui_tabs(s);
 
         // the rows, under their section titles, in a region that scrolls when the page is taller than the screen

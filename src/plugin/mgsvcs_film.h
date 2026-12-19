@@ -51,6 +51,7 @@ static float g_filmGrainColour = 0.4f;    // share of grain that differs between
 static int g_filmGrainStyle = 0;
 static const float kFilmGrainFine = 0.35f;
 static int g_filmFailed = 0;
+static int g_e3Legacy = 0;                // [film] e3_legacy: the archived E3 2013 grade (e3_grade) instead (ADR-0073)
 
 static const int kFilmLutN = 65;
 static const int kFilmTabN = 1024;
@@ -59,7 +60,8 @@ static void film_ini_line(const char* line, const char* val)
 {
     float f = (float)atof(val);
     int i = atoi(val);
-    if (strstr(line, "enable")) g_filmEnable = i != 0;
+    if (strstr(line, "e3_legacy")) g_e3Legacy = i != 0;
+    else if (strstr(line, "enable")) g_filmEnable = i != 0;
     else if (strstr(line, "film_on")) g_filmOn = i != 0;
     else if (strstr(line, "timing_strength")) g_filmTimingStrength = f < 0.0f ? 0.0f : (f > 1.0f ? 1.0f : f);
     else if (strstr(line, "timing_ease")) g_filmEase = f < 0.005f ? 0.005f : (f > 1.0f ? 1.0f : f);
@@ -134,23 +136,27 @@ static void film_look_set(int v)
     g_filmOn = 1;
 }
 
-// ---- Image > FILTERS: Filter (OFF / 80s MOVIE / E3 2013) and its Intensity (LOW / MEDIUM / HIGH) ----
+// ---- Image > FILTERS: Filter (OFF / 80s MOVIE / E3 2013 / MGS DELTA) and its Intensity (LOW / MEDIUM / HIGH) ----
 // 80s MOVIE intensity: LOW = the SUBTLE print at half strength, MEDIUM = the SUBTLE print, HIGH = the STRONG print.
-// E3 2013 intensity: how far the grade goes from the game's image (e3_grade in the grade copy).
-static volatile int g_e3On = 0;              // live: Filter = E3 2013
+// E3 2013 / MGS DELTA intensity: how far the picture goes from the game's (an Oklab mix in the grade copy).
+// ADR-0073: E3 2013 and MGS DELTA are looks of the filter system (scene light -> a baked look table -> a shared display
+// step; tools/filter_system.py bakes mgsvcs_shaders\filters\<name>.lut). They share this switch: g_e3On 0 = off,
+// 1 = E3 2013, 2 = MGS DELTA. The E3 2013 grade from before ADR-0073 stays, archived: [film] e3_legacy = 1.
+static volatile int g_e3On = 0;              // live: 0 off, 1 E3 2013, 2 MGS DELTA
 static int g_e3Intensity = 1;
 static const float kE3Strength[3] = { 0.4f, 0.7f, 1.0f };
+static float g_filmHdrPeak = 1000.0f / 203.0f;   // the HDR display's peak in paper whites (the add-on's settings)
 
 static int film_filter_get(void)
 {
-    return g_filmOn ? 1 : (g_e3On ? 2 : 0);
+    return g_filmOn ? 1 : (g_e3On == 1 ? 2 : (g_e3On == 2 ? 3 : 0));
 }
 
 static void film_filter_set(int v)
 {
     const int ok = film_available();
     g_filmOn = (v == 1 && ok) ? 1 : 0;
-    g_e3On = (v == 2 && ok) ? 1 : 0;
+    g_e3On = !ok ? 0 : (v == 2 ? 1 : (v == 3 ? 2 : 0));
 }
 
 static int film_intensity_get(void)
@@ -447,11 +453,13 @@ static int film_create(ID3D11Device* dev)
     static const float stZero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };   // y = 0: "no measurement yet" for the shaders
     D3D11_SUBRESOURCE_DATA stInit = { stZero, 16, 0 };
     D3D11_BUFFER_DESC cb = {};
-    cb.ByteWidth = 48;
+    cb.ByteWidth = 64;   // FilmParams g_film0..3 (g_film3: the filter system, ADR-0073)
     cb.Usage = D3D11_USAGE_DEFAULT;
     cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     D3D11_BUFFER_DESC cb32 = cb;
     cb32.ByteWidth = 32;
+    D3D11_BUFFER_DESC cb48 = cb;
+    cb48.ByteWidth = 48;   // MeterParams g_m0..2
     int ok = g_filmLutCpu != NULL && g_filmTabCpu != NULL && g_filmPs != NULL && g_filmMeterCs != NULL &&
         SUCCEEDED(dev->CreateTexture3D(&t3, NULL, &g_filmLutTex)) &&
         SUCCEEDED(dev->CreateShaderResourceView(g_filmLutTex, NULL, &g_filmLutSrv)) &&
@@ -460,7 +468,7 @@ static int film_create(ID3D11Device* dev)
         SUCCEEDED(dev->CreateTexture2D(&st, &stInit, &g_filmStateTex)) &&
         SUCCEEDED(dev->CreateShaderResourceView(g_filmStateTex, NULL, &g_filmStateSrv)) &&
         SUCCEEDED(dev->CreateUnorderedAccessView(g_filmStateTex, NULL, &g_filmStateUav)) &&
-        SUCCEEDED(dev->CreateBuffer(&cb, NULL, &g_filmCb)) && SUCCEEDED(dev->CreateBuffer(&cb32, NULL, &g_filmMeterCb)) &&
+        SUCCEEDED(dev->CreateBuffer(&cb, NULL, &g_filmCb)) && SUCCEEDED(dev->CreateBuffer(&cb48, NULL, &g_filmMeterCb)) &&
         SUCCEEDED(dev->CreateBuffer(&cb32, NULL, &g_filmHalCb)) && SUCCEEDED(dev->CreateBuffer(&cb32, NULL, &g_filmGrainCb));
     if (ok)
     {
@@ -777,6 +785,88 @@ static void film_grain_pass(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rt
     }
 }
 
+// ---- ADR-0073: the filter system's look tables (tools/filter_system.py write_lut, NBGOLUT1) ----
+// magic "NBGOLUT1", int32 n, k, display (0 game, 1 print, 2 UE5 Filmic), fox colour, float32 bias, min stops, max stops,
+// then n^3 RGBA half floats ([b][g][r] = a 3D texture's z, y, x). Loaded at the first use, kept for the session.
+struct FsLook
+{
+    const char* name;
+    ID3D11ShaderResourceView* srv;
+    int n;
+    int k;
+    int display;
+    float bias;
+    float lo;
+    float range;
+    int failed;
+};
+static FsLook g_fsLooks[2] = { { "e3_2013" }, { "mgs_delta" } };
+static ID3D11ShaderResourceView* g_filmBoundLutSrv = NULL;   // what t20 holds at the grade: the print LUT or a look table
+
+static FsLook* fs_look(ID3D11Device* dev, int i)
+{
+    FsLook& l = g_fsLooks[i];
+    if (l.srv != NULL || l.failed)
+    {
+        return l.srv != NULL ? &l : NULL;
+    }
+    l.failed = 1;
+    char path[MAX_PATH];
+    _snprintf_s(path, sizeof(path), _TRUNCATE, "mgsvcs_shaders\\filters\\%s.lut", l.name);
+    FILE* f = NULL;
+    char line[200];
+    if (fopen_s(&f, path, "rb") != 0 || f == NULL)
+    {
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: filter system: %s missing; the filter stays off", path);
+        log_core(line);
+        return NULL;
+    }
+    char magic[8] = {};
+    int hi[4] = {};
+    float hf[3] = {};
+    void* data = NULL;
+    size_t bytes = 0;
+    if (fread(magic, 1, 8, f) == 8 && memcmp(magic, "NBGOLUT1", 8) == 0 && fread(hi, 4, 4, f) == 4 && fread(hf, 4, 3, f) == 3 &&
+        hi[0] >= 2 && hi[0] <= 129)
+    {
+        bytes = (size_t)hi[0] * hi[0] * hi[0] * 8;
+        data = malloc(bytes);
+        if (data != NULL && fread(data, 1, bytes, f) != bytes)
+        {
+            free(data);
+            data = NULL;
+        }
+    }
+    fclose(f);
+    if (data != NULL)
+    {
+        D3D11_TEXTURE3D_DESC d = {};
+        d.Width = d.Height = d.Depth = (UINT)hi[0];
+        d.MipLevels = 1;
+        d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        d.Usage = D3D11_USAGE_IMMUTABLE;
+        d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA init = { data, (UINT)hi[0] * 8, (UINT)(hi[0] * hi[0] * 8) };
+        ID3D11Texture3D* tex = NULL;
+        if (SUCCEEDED(dev->CreateTexture3D(&d, &init, &tex)) && SUCCEEDED(dev->CreateShaderResourceView(tex, NULL, &l.srv)))
+        {
+            l.n = hi[0];
+            l.k = hi[1];
+            l.display = hi[2];
+            l.bias = hf[0];
+            l.lo = hf[1];
+            l.range = hf[2] - hf[1];
+            l.failed = 0;
+        }
+        gi_release((IUnknown**)&tex);
+        free(data);
+    }
+    _snprintf_s(line, sizeof(line), _TRUNCATE, l.failed ? "mgsvcs_core: filter system: %s unreadable; the filter stays off" :
+        "mgsvcs_core: filter system: %s loaded (%d^3, display %d, k %d, bias %+.2f stops)", path, l.n, l.display, l.k, l.bias);
+    log_core(line);
+    return l.failed ? NULL : &l;
+}
+
 // ---- per frame ----
 
 static __declspec(thread) int t_filmPending = 0;
@@ -832,8 +922,15 @@ static void film_before_grade(ID3D11DeviceContext* ctx, int e3)
     if ((g_filmTiming || e3) && g_filmMeterCs != NULL && g_filmUpGen != 0 && w >= 8 && h >= 8)
     {
         const DWORD now = GetTickCount();
-        float mp[8] = { g_filmTimingStrength, g_filmEase, (float)kFilmTabN, (float)kFilmCubeMin,
-            (float)(kFilmCubeMax - kFilmCubeMin), (float)w, (float)h, (now - g_filmMeterTick > 1000) ? 1.0f : 0.0f };
+        // A float input already holds scene light (the lighting add-on's HDR form): metered as it is (ADR-0073; read
+        // through the game's curve undone, every highlight counted as a clipped one and the average came out too bright)
+        D3D11_SHADER_RESOURCE_VIEW_DESC vd = {};
+        image->GetDesc(&vd);
+        const int sceneLight = vd.Format == DXGI_FORMAT_R16G16B16A16_FLOAT || vd.Format == DXGI_FORMAT_R32G32B32A32_FLOAT ||
+            vd.Format == DXGI_FORMAT_R11G11B10_FLOAT;
+        float mp[12] = { g_filmTimingStrength, g_filmEase, (float)kFilmTabN, (float)kFilmCubeMin,
+            (float)(kFilmCubeMax - kFilmCubeMin), (float)w, (float)h, (now - g_filmMeterTick > 1000) ? 1.0f : 0.0f,
+            sceneLight ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f };
         g_filmMeterTick = now;
         ctx->UpdateSubresource(g_filmMeterCb, 0, NULL, mp, 0, 0);
         film_dispatch(ctx, g_filmMeterCs, image, g_filmTabSrv, g_filmStateUav, g_filmMeterCb, 1, 1);
@@ -841,7 +938,8 @@ static void film_before_grade(ID3D11DeviceContext* ctx, int e3)
         {
             g_filmLogged = 2;
             char line[160];
-            sprintf_s(line, sizeof(line), "mgsvcs_core: film: timing meter ran (first) at the grade bind, on its %ux%u input", w, h);
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: film: timing meter ran (first) at the grade bind, on its "
+                "%ux%u input (%s)", w, h, sceneLight ? "scene light" : "the game's toned image");
             log_core(line);
         }
     }
@@ -893,15 +991,31 @@ static ID3D11PixelShader* film_bind(ID3D11DeviceContext* ctx, ID3D11PixelShader*
     {
         return NULL;   // first bake still running (a fraction of a second after switching on)
     }
+    // ADR-0073: E3 2013 (unless archived: e3_legacy) and MGS DELTA run as looks of the filter system
+    FsLook* look = NULL;
+    if (e3 && !(g_e3On == 1 && g_e3Legacy))
+    {
+        ID3D11Device* d2 = NULL;
+        ctx->GetDevice(&d2);
+        look = d2 != NULL ? fs_look(d2, g_e3On == 2 ? 1 : 0) : NULL;
+        gi_release((IUnknown**)&d2);
+        if (look == NULL)
+        {
+            return NULL;   // table missing (logged once): the game's own grade
+        }
+    }
     film_before_grade(ctx, e3);
     const int hal = e3 ? 0 : film_halation(ctx);
-    float p[12] = { strength, g_filmExposure, g_filmFoxContrast, (float)kFilmLutN, (float)kFilmCubeMin,
-        (float)(kFilmCubeMax - kFilmCubeMin), (float)kFilmTabN, g_filmTiming ? 1.0f : 0.0f, hal ? g_filmHalStrength : 0.0f,
-        e3 ? 1.0f : 0.0f, 0.0f, 0.0f };
+    float p[16] = { strength, g_filmExposure, g_filmFoxContrast, look != NULL ? (float)look->n : (float)kFilmLutN,
+        (float)kFilmCubeMin, (float)(kFilmCubeMax - kFilmCubeMin), (float)kFilmTabN, g_filmTiming ? 1.0f : 0.0f,
+        hal ? g_filmHalStrength : 0.0f, look != NULL ? 2.0f : (e3 ? 1.0f : 0.0f), look != NULL ? (float)look->display : 0.0f,
+        g_filmHdrPeak, look != NULL ? (float)look->k : 0.0f, look != NULL ? look->bias : 0.0f, look != NULL ? look->lo : 0.0f,
+        look != NULL ? look->range : 1.0f };
     ctx->UpdateSubresource(g_filmCb, 0, NULL, p, 0, 0);
     ctx->PSGetShaderResources(20, 4, t_filmOldSrv);
     ctx->PSGetConstantBuffers(12, 1, &t_filmOldCb);
-    ID3D11ShaderResourceView* srv[4] = { g_filmLutSrv, g_filmTabSrv, g_filmStateSrv, hal ? g_filmHalSrv[0] : NULL };
+    g_filmBoundLutSrv = look != NULL ? look->srv : g_filmLutSrv;
+    ID3D11ShaderResourceView* srv[4] = { g_filmBoundLutSrv, g_filmTabSrv, g_filmStateSrv, hal ? g_filmHalSrv[0] : NULL };
     ctx->PSSetShaderResources(20, 4, srv);
     ctx->PSSetConstantBuffers(12, 1, &g_filmCb);
     t_filmPending = 1;
@@ -911,7 +1025,8 @@ static ID3D11PixelShader* film_bind(ID3D11DeviceContext* ctx, ID3D11PixelShader*
     if (g_filmLogged == 0)
     {
         g_filmLogged = 1;
-        log_core("mgsvcs_core: film: print bound at Fox's grade (first)");
+        log_core(look != NULL ? "mgsvcs_core: film: a filter system look bound at Fox's grade (first)" :
+            "mgsvcs_core: film: print bound at Fox's grade (first)");
     }
     return g_filmPs;
 }

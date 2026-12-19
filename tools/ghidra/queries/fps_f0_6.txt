@@ -1,0 +1,6 @@
+maxlines 120
+maxfuncs 3
+decomp 0x141fffd70
+bytes 0F 28 02 0F 29 81 F0 00 00 00 0F 28 4A 10 0F 29 89 00 01 00 00 C3
+strre ^(TppPlayerCamera|PlayerCamera|TppCamera|CameraSystem|AroundCamera|SubjectiveCamera|TppAroundCamera|TppSubjectiveCamera)[A-Za-z0-9_]*$
+strre (?i)^Tpp[A-Za-z]*Camera[A-Za-z]*$

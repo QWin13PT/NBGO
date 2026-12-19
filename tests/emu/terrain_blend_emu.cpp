@@ -128,8 +128,11 @@ int main(int argc, char** argv)
         printf("no D3D11 device\n");
         return 1;
     }
-    // Fox's terrain colour draw: textures, samplers, cPSMaterial
-    g_dir = "captures\\emu\\" + cap + "_tblend_tex";
+    // Fox's terrain colour draws: textures, samplers, cPSMaterial (every one of them in <capture>_tblend_over, for the
+    // terrain-over style; else the first few in <capture>_tblend_tex)
+    g_dir = "captures\\emu\\" + cap + "_tblend_over";
+    if (ReadText((g_dir + "\\scene.txt").c_str()).empty()) g_dir = "captures\\emu\\" + cap + "_tblend_tex";
+    const std::string terDir = g_dir;
     Parse();
     if (g_draws.empty())
     {
@@ -208,18 +211,25 @@ int main(int argc, char** argv)
     // Fox's cPSScene of the camera-velocity draw goes to b2 as it is (the shader reads the camera there)
     const float* S = (const float*)scene.data();
     ID3D11Buffer* sceneCb = MakeBuffer(scene.data(), 480, D3D11_BIND_CONSTANT_BUFFER);
-    const float band = WrEnv("MGSVCS_TB_BAND", 0.5f), strength = WrEnv("MGSVCS_TB_STRENGTH", 1.0f);
-    const float noise = WrEnv("MGSVCS_TB_NOISE", 0.15f), up = WrEnv("MGSVCS_TB_UP", 1.6f), fade = WrEnv("MGSVCS_TB_FADE", 100.0f);
+    float style = WrEnv("MGSVCS_TB_STYLE", 0.0f);   // 0 foot dust (amendment 6), 1 texture (amendments 2-4), 2 terrain over
+    const float maxGap = WrEnv("MGSVCS_TB_GAP", 3.0f);   // terrain over: the farthest the ground may lie behind the rock (m)
+    const float contact = WrEnv("MGSVCS_TB_CONTACT", 0.08f), dustBlur = WrEnv("MGSVCS_TB_DUSTBLUR", 16.0f);
+    const bool texStyle = style > 0.5f && style < 1.5f;
+    const float band = WrEnv("MGSVCS_TB_BAND", texStyle ? 0.5f : 0.35f), strength = WrEnv("MGSVCS_TB_STRENGTH", 1.0f);
+    const float noise = WrEnv("MGSVCS_TB_NOISE", texStyle ? 0.15f : (style > 1.5f ? 0.0f : 0.1f)), up = WrEnv("MGSVCS_TB_UP", 1.6f),
+        fade = WrEnv("MGSVCS_TB_FADE", 100.0f);
     const float probe = WrEnv("MGSVCS_TB_PROBE", 0.6f), flat = WrEnv("MGSVCS_TB_FLAT", 0.0f), tol = WrEnv("MGSVCS_TB_TOL", 1.0f);
     const float grass = 43.0f, rock = WrEnv("MGSVCS_TB_ROCK", 19.0f), fillet = WrEnv("MGSVCS_TB_FILLET", 2.0f);
     float topOnly = 0.0f;   // 1: textures from above only (B2's projection), for the STRETCH comparison
     auto cbFor = [&](float debug) {
-        const float c[20] = {
+        const float c[28] = {
             (float)w, (float)h, 1.0f / w, 1.0f / h,
             band, strength, noise, up,
             fade, fade + 40.0f, grass, debug,
             probe, flat, tol, 0.0f,
-            rock, -1.0f, fillet, topOnly };
+            rock, -1.0f, fillet, topOnly,
+            style, contact, dustBlur, 0.0f,
+            maxGap, 0.0f, 0.0f, 0.0f };
         return MakeBuffer(c, sizeof(c), D3D11_BIND_CONSTANT_BUFFER);
     };
     ID3D11Buffer* cbObj = MakeBuffer(tObj.data(), 208, D3D11_BIND_CONSTANT_BUFFER);
@@ -232,9 +242,13 @@ int main(int argc, char** argv)
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     if (!vsb || !psb || !mpb) return 1;
     {
-        g_dir = "captures\\emu\\" + cap + "_tblend_tex";
+        g_dir = terDir;
         printf("LINK: ps_terrain_mask inputs against Fox's terrain colour VS %s\n", ter.vs.c_str());
-        const int link = LinkCheck(mpb, "sh_" + ter.vs + ".dxbc");
+        int link = LinkCheck(mpb, "sh_" + ter.vs + ".dxbc");
+        printf("LINK: ps_terrain_over inputs against the same VS\n");
+        ID3DBlob* ob = CompileFile(L"src\\shaders\\custom\\terrain_blend_ps.hlsl", "ps_terrain_over", "ps_5_0");
+        link = link && ob != nullptr && LinkCheck(ob, "sh_" + ter.vs + ".dxbc");
+        if (ob) ob->Release();
         printf("LINK %s\n", link ? "PASS" : "FAIL");
         ok_link = link;
         g_dir = b0;
@@ -244,7 +258,135 @@ int main(int argc, char** argv)
     g_dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &vs);
     g_dev->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &ps);
     Frame f = MakeFrame(w, h);
+    // TERRAIN OVER (style 2, amendment 7): every exported terrain colour draw again, Fox's VS, our ps_terrain_over, Fox's
+    // final depth read-only (test LESS: the terrain only where it lies behind something), target 2's copy for the class,
+    // blended as Fox's ground decals (source alpha; colour rgb, normal rgb, roughness / specular rg)
+    ID3D11Texture2D* zTex = nullptr;
+    ID3D11DepthStencilView* zRo = nullptr;
+    ID3D11ShaderResourceView* zSrv = nullptr;
+    ID3D11PixelShader* overPs = nullptr;
+    ID3D11BlendState* overBs = nullptr;
+    ID3D11DepthStencilState* overDss = nullptr;
+    ID3D11RasterizerState* overRs = nullptr;
+    {
+        D3D11_TEXTURE2D_DESC zd = {};
+        zd.Width = w;
+        zd.Height = h;
+        zd.MipLevels = 1;
+        zd.ArraySize = 1;
+        zd.Format = DXGI_FORMAT_R32G8X24_TYPELESS;
+        zd.SampleDesc.Count = 1;
+        zd.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA zi = { dsF.data(), (UINT)w * 8, 0 };
+        if (FAILED(g_dev->CreateTexture2D(&zd, &zi, &zTex)))
+        {
+            printf("depth texture with Fox's depth failed\n");
+            return 1;
+        }
+        D3D11_DEPTH_STENCIL_VIEW_DESC dv = {};
+        dv.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+        dv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+        dv.Flags = D3D11_DSV_READ_ONLY_DEPTH | D3D11_DSV_READ_ONLY_STENCIL;
+        g_dev->CreateDepthStencilView(zTex, &dv, &zRo);
+        zSrv = MakeSrv(zTex, DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS);
+        ID3DBlob* ob = CompileFile(L"src\\shaders\\custom\\terrain_blend_ps.hlsl", "ps_terrain_over", "ps_5_0");
+        if (!ob || !zRo || !zSrv) return 1;
+        g_dev->CreatePixelShader(ob->GetBufferPointer(), ob->GetBufferSize(), nullptr, &overPs);
+        ob->Release();
+        D3D11_BLEND_DESC bd = {};
+        bd.IndependentBlendEnable = TRUE;
+        for (int k = 0; k < 3; ++k)
+        {
+            D3D11_RENDER_TARGET_BLEND_DESC& r = bd.RenderTarget[k];
+            r.BlendEnable = TRUE;
+            r.SrcBlend = D3D11_BLEND_SRC_ALPHA;
+            r.DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+            r.BlendOp = D3D11_BLEND_OP_ADD;
+            r.SrcBlendAlpha = D3D11_BLEND_ZERO;
+            r.DestBlendAlpha = D3D11_BLEND_ONE;
+            r.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+            r.RenderTargetWriteMask = k < 2 ? (D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN |
+                D3D11_COLOR_WRITE_ENABLE_BLUE) : (D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN);
+        }
+        g_dev->CreateBlendState(&bd, &overBs);
+        D3D11_DEPTH_STENCIL_DESC dd = {};
+        dd.DepthEnable = TRUE;
+        dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+        dd.DepthFunc = D3D11_COMPARISON_LESS;   // reversed depth: behind what is there
+        g_dev->CreateDepthStencilState(&dd, &overDss);
+        D3D11_RASTERIZER_DESC rd = {};
+        rd.FillMode = D3D11_FILL_SOLID;
+        rd.CullMode = D3D11_CULL_BACK;
+        rd.DepthClipEnable = TRUE;
+        g_dev->CreateRasterizerState(&rd, &overRs);
+    }
+    auto runOver = [&](float debug, std::array<std::vector<unsigned char>, 3>& o) {
+        for (int k = 0; k < 3; ++k) g_ctx->UpdateSubresource(f.rt[k], 0, nullptr, gb[k].data(), w * 4, 0);
+        ID3D11Buffer* cbT = cbFor(debug);
+        g_dir = terDir;
+        for (const Draw& dr : g_draws)
+        {
+            g_ctx->ClearState();
+            BindStage(dr, "VS");
+            BindStage(dr, "PS");
+            std::vector<char> sc = ReadFile("cb_" + std::to_string(dr.eid) + "_VS_2.bin");   // cVSScene -> PS b3
+            ID3D11Buffer* scb = MakeBuffer(sc.data(), sc.size(), D3D11_BIND_CONSTANT_BUFFER);
+            g_ctx->PSSetConstantBuffers(3, 1, &scb);
+            g_ctx->PSSetConstantBuffers(12, 1, &cbT);
+            // the heightmap as the plugin binds it (amendment 8): the draw's VS t1 / b5 / b4 -> PS t5 / b6 / b7
+            std::vector<char> ob = ReadFile("cb_" + std::to_string(dr.eid) + "_VS_5.bin");
+            std::vector<char> mb = ReadFile("cb_" + std::to_string(dr.eid) + "_VS_4.bin");
+            ID3D11Buffer* dObj = ob.size() >= 208 ? MakeBuffer(ob.data(), 208, D3D11_BIND_CONSTANT_BUFFER) : nullptr;
+            ID3D11Buffer* dMat = mb.size() >= 128 ? MakeBuffer(mb.data(), 128, D3D11_BIND_CONSTANT_BUFFER) : nullptr;
+            ID3D11Buffer* hcb[2] = { dObj ? dObj : cbObj, dMat ? dMat : cbMat };
+            g_ctx->PSSetConstantBuffers(6, 2, hcb);
+            g_ctx->PSSetShaderResources(5, 1, &heightSrv);
+            g_ctx->PSSetShaderResources(12, 1, &gbSrv[2]);
+            g_ctx->PSSetShaderResources(14, 1, &zSrv);
+            ID3DBlob* vb = LoadBlob("sh_" + dr.vs + ".dxbc");
+            ID3D11VertexShader* fv = nullptr;
+            g_dev->CreateVertexShader(vb->GetBufferPointer(), vb->GetBufferSize(), nullptr, &fv);
+            D3D11_INPUT_ELEMENT_DESC ie = { "POSITION", 0, DXGI_FORMAT_R16G16_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 };
+            ID3D11InputLayout* il = nullptr;
+            g_dev->CreateInputLayout(&ie, 1, vb->GetBufferPointer(), vb->GetBufferSize(), &il);
+            std::vector<char> ib = ReadFile("buf_" + std::to_string(dr.ib) + ".bin");
+            std::vector<char> vbd = ReadFile("buf_" + std::to_string(dr.vbId) + ".bin");
+            ID3D11Buffer* ibb = MakeBuffer(ib.data(), ib.size(), D3D11_BIND_INDEX_BUFFER);
+            ID3D11Buffer* vbb = MakeBuffer(vbd.data(), vbd.size(), D3D11_BIND_VERTEX_BUFFER);
+            UINT stride = dr.vbStride, off = dr.vbOff;
+            g_ctx->IASetVertexBuffers(0, 1, &vbb, &stride, &off);
+            g_ctx->IASetIndexBuffer(ibb, dr.ibFmt == 42 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT, dr.ibOff);
+            g_ctx->IASetInputLayout(il);
+            g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            g_ctx->VSSetShader(fv, nullptr, 0);
+            g_ctx->PSSetShader(overPs, nullptr, 0);
+            g_ctx->RSSetState(overRs);
+            D3D11_VIEWPORT vp = { 0, 0, (float)w, (float)h, 0, 1 };
+            g_ctx->RSSetViewports(1, &vp);
+            g_ctx->OMSetRenderTargets(3, f.rtv, zRo);
+            g_ctx->OMSetBlendState(overBs, nullptr, 0xffffffff);
+            g_ctx->OMSetDepthStencilState(overDss, 0);
+            g_ctx->DrawIndexed(dr.count, dr.start, dr.base);
+            g_ctx->ClearState();
+            scb->Release();
+            if (dObj) dObj->Release();
+            if (dMat) dMat->Release();
+            ibb->Release();
+            vbb->Release();
+            il->Release();
+            fv->Release();
+            vb->Release();
+        }
+        g_dir = b0;
+        cbT->Release();
+        for (int k = 0; k < 3; ++k) o[k] = ReadRt(f.rt[k], w, h);
+    };
     auto run = [&](float debug, std::array<std::vector<unsigned char>, 3>& o) {
+        if (style > 1.5f && debug < 1.5f)
+        {
+            runOver(debug, o);
+            return;
+        }
         for (int k = 0; k < 3; ++k) g_ctx->UpdateSubresource(f.rt[k], 0, nullptr, gb[k].data(), w * 4, 0);
         g_ctx->ClearState();
         BindStage(ter, "PS");   // Fox's terrain bindings: b4 (b5), t0-t2, t4, t6-t9, s8, s10, s11, s13
@@ -325,8 +467,10 @@ int main(int argc, char** argv)
     std::vector<unsigned char> mask(px, 0);
     for (size_t p = 0; p < px; ++p)
     {
-        const bool keep = !(d[p] > 0.0f) || d[p] <= dt[p] || (st[p] & 1) || fox[2][p * 4] == (unsigned char)grass ||
-            fox[2][p * 4] != (unsigned char)rock;
+        // (terrain over runs in Fox's G-buffer pass, before the velocity pass marks moving pixels: rock pixels round Snake
+        // carry that mark later but are rock when it runs)
+        const bool keep = !(d[p] > 0.0f) || d[p] <= dt[p] || ((st[p] & 1) && style < 1.5f) ||
+            fox[2][p * 4] == (unsigned char)grass || fox[2][p * 4] != (unsigned char)rock;
         bool diff = false;
         for (int k = 0; k < 3 && !diff; ++k) diff = memcmp(&b[k][p * 4], &fox[k][p * 4], 4) != 0;
         if (keep)
@@ -361,13 +505,66 @@ int main(int argc, char** argv)
         }
         return gx > 0.0 ? gy / gx : 0.0;
     };
+    std::array<std::vector<unsigned char>, 3> tex;   // the texture style, for the STRETCH numbers and its close-ups
     {
         std::array<std::vector<unsigned char>, 3> old;
+        const float keepStyle = style;
+        style = 1.0f;
+        run(0.0f, tex);
         topOnly = 1.0f;
         run(0.0f, old);
         topOnly = 0.0f;
-        printf("STRETCH (detail up-down / across on the changed pixels; Fox's rock there %.2f): projected %.2f, from above"
-            " only (B2) %.2f\n", stretch(std::vector<unsigned char>(fox[0], fox[0] + px * 4)), stretch(b[0]), stretch(old[0]));
+        style = keepStyle;
+        printf("STRETCH, texture style (detail up-down / across on the changed pixels; Fox's rock there %.2f): projected %.2f,"
+            " from above only (B2) %.2f; this run's style %.2f\n", stretch(std::vector<unsigned char>(fox[0], fox[0] + px * 4)),
+            stretch(tex[0]), stretch(old[0]), stretch(b[0]));
+    }
+    {
+        size_t n = 0;
+        for (size_t p = 0; p < px; ++p) n += mask[p];
+        printf("style %s: %zu rock pixels changed\n", style < 0.5f ? "FOOT DUST" : (style < 1.5f ? "TEXTURE" : "TERRAIN OVER"), n);
+    }
+    if (style > 1.5f)
+    {
+        // HEIGHTS (amendment 8): the heightmap under the ground fragments the pass draws (must be ~0: the lookup and the
+        // camera agree) and the rocks' heights above it there
+        std::array<std::vector<unsigned char>, 3> hd;
+        runOver(4.0f, hd);
+        std::vector<float> eT;
+        size_t lowRock = 0;
+        for (size_t p = 0; p < px; ++p)
+        {
+            if (hd[1][p * 4] != 255 || hd[1][p * 4 + 1] != 0 || hd[1][p * 4 + 2] != 255) continue;
+            eT.push_back(fabsf((hd[0][p * 4 + 2] / 255.0f - 0.5f) / 5.0f));
+            lowRock += (hd[0][p * 4 + 1] / 255.0f - 0.5f) / 0.25f < band;
+        }
+        std::sort(eT.begin(), eT.end());
+        auto q = [&](double f) { return eT.empty() ? 0.0f : eT[(size_t)(f * (eT.size() - 1))]; };
+        printf("HEIGHTS: %zu rock px with ground behind (< %.1f m); the ground fragment off the heightmap median %.3f m p90 %.3f m;"
+            " rock px within the band of the heightmap %zu\n", eT.size(), maxGap, q(0.5), q(0.9), lowRock);
+        ok &= !eT.empty() && q(0.5) <= 0.10f;
+        // FOOT: of the pixels this style changed, how many stand higher above the heightmap than the band (off the rocks'
+        // feet: the first in-game test's patches up slanted faces and on cliff tops; the height read back at 1.6 cm steps)
+        size_t n = 0, off = 0;
+        std::vector<unsigned char> offImg(fox[0], fox[0] + px * 4);
+        for (size_t p = 0; p < px; ++p)
+        {
+            if (!mask[p]) continue;
+            ++n;
+            if ((hd[0][p * 4 + 1] / 255.0f - 0.5f) / 0.25f > band + 0.02f)
+            {
+                ++off;
+                offImg[p * 4] = 0;
+                offImg[p * 4 + 1] = 0;
+                offImg[p * 4 + 2] = 255;
+            }
+        }
+        printf("FOOT: %zu of %zu changed px higher than the band above the ground under them (%.1f %%)\n", off, n,
+            n ? 100.0 * off / n : 0.0);
+        const int full4[4] = { 0, 0, w, h };
+        WritePpm(out + "\\tb_" + cap + "_foot_a_fox.ppm", std::vector<unsigned char>(fox[0], fox[0] + px * 4), w, full4);
+        WritePpm(out + "\\tb_" + cap + "_foot_b_pom.ppm", offImg, w, full4);
+        ok &= off * 100 <= n;
     }
     // images: Fox | blended, the albedo and a lit view, the weight; close-ups of the two busiest 480x270 windows
     std::array<std::vector<unsigned char>, 3> wt;
@@ -404,6 +601,9 @@ int main(int argc, char** argv)
         const int box[4] = { tx, ty, tx + cw, ty + ch };
         WritePpm(tag + "_close" + std::to_string(k) + "_lit_a_fox.ppm", foxLit, w, box);
         WritePpm(tag + "_close" + std::to_string(k) + "_lit_b_pom.ppm", bLit, w, box);
+        // the other style at the same place (texture vs this run's)
+        WritePpm(tag + "_close" + std::to_string(k) + "_tex_a_fox.ppm", bLit, w, box);
+        WritePpm(tag + "_close" + std::to_string(k) + "_tex_b_pom.ppm", Lit(tex[0], tex[1], px), w, box);
         printf("close-up %d: x %d y %d (%zu changed px)\n", k, tx, ty, win[k].first);
     }
     printf("RESULT %s\n", ok ? "PASS" : "FAIL");

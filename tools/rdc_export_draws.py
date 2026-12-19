@@ -34,6 +34,9 @@ for part in os.environ.get("MGSVCS_EIDS", "").split(","):
     elif part.strip():
         EIDS.add(int(part))
 OUT = os.path.join(ROOT, "captures", "emu", NAME + os.environ.get("MGSVCS_EMU_TAG", ""))
+# MGSVCS_PS_ONLY=4ee9adc038d68116,b712a123bdfffa62: only the draws with these pixel shaders (FNV-1a 64 of the bytecode,
+# as the plugin hashes), e.g. every terrain colour draw of a range (ADR-0072 terrain over).
+PS_ONLY = {int(x, 16) for x in os.environ.get("MGSVCS_PS_ONLY", "").split(",") if x.strip()}
 
 # RenderDoc ResourceFormat name -> DXGI_FORMAT value (extend when the log reports an unknown name)
 DXGI = {
@@ -136,6 +139,10 @@ def run(c):
             c.SetFrameEvent(a.eventId, False)
             p = c.GetPipelineState()
             d = c.GetD3D11PipelineState()
+            if PS_ONLY:
+                refl = p.GetShaderReflection(rd.ShaderStage.Pixel)
+                if refl is None or fnv(bytes(refl.rawBytes)) not in PS_ONLY:
+                    continue
             sc.write("DRAW %d %d %d %d %d %d %d\n" % (a.eventId, a.numIndices, a.indexOffset, a.baseVertex,
                                                     max(a.numInstances, 1), a.instanceOffset,
                                                     1 if (int(a.flags) & int(rd.ActionFlags.Indexed)) else 0))

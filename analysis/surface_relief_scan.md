@@ -77,3 +77,11 @@ captures. Names and numbers only here; the textures and previews stay in scratch
   47a3710029508468 none; `_subnorm_nmu` 25d6456f87b7799f USE_NRMMASKUV; `_decal` f35dbee02ba20683 USE_DECAL. Compile
   mode does not matter (skip optimisation, IEEE strict and O3 all exact); one shader compiles in ~0.04 s.
 - `_nc` dcf053eddda7772b (two-sided) not verified: the Mother Base export draws 0 pixels in the emulator (to look at).
+
+## Second picker (2026-10-29)
+
+- Human: "there are still several textures and decals that arent 3d ... build the html page again". `tools/relief_gallery.py`
+  over the same scan: all 967 normal maps (the 10-23 page showed tiling ones of three groups), the 74 picks shown as done,
+  groups walls 300 / decals (main technique `18ecaba1dbcf`) 81 / rock 195 / ground models 50 / other 267, plus the
+  terrain's own decals (roads, tracks: not in the scan) as one choice. Per card: the share of its material uses drawn by
+  a shader 3D Walls patches (Blinn, two-sided, subnorm, decal): 644 of 893 at least partly. Page in scratch (game data).

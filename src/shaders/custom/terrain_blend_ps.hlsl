@@ -29,7 +29,8 @@
 //     the heightmap), the normal turned toward the ground's.
 // The camera is Fox's own cPSScene at that draw (b2, left bound). tb_s1.w debug: 1 = weight as grey in the albedo, 2 = the
 // ground's material on every drawn pixel, terrain included (tests/emu/terrain_blend_emu.cpp compares that with Fox's),
-// 3 = the terrain mask in red over everything else (in game: does the mask cover all the ground).
+// 3 = the terrain mask in red over everything else (in game: does the mask cover all the ground), 4 = terrain over's
+// heights (the emulator's HEIGHTS / FOOT checks).
 
 #include "terrain_material.hlsli"
 
@@ -45,8 +46,14 @@ cbuffer cTerrainBlend : register(b12)
     float4 tb_s2;   // x height of the first "stands up" probe (m), y weight kept on flat things, z depth tolerance (m)
     float4 tb_s3;   // xy the G-buffer classes blended (rocks and cliffs: 19; -1 = none), z fillet power, w 1 = textures
                     // from above only (the first test's projection, for comparison)
-    float4 tb_s4;   // x style (0 foot dust, 1 texture), y contact height (m: the ground's own texture and normal),
-                    // z dust colour blur (x the pixel's footprint), w unused
+    float4 tb_s4;   // x style (0 foot dust, 1 texture, 2 terrain over), y contact height (m: the ground's own texture and
+                    // normal), z dust colour blur (x the pixel's footprint), w unused
+    float4 tb_s5;   // terrain over: x the farthest the ground may lie behind the object's surface (m), yzw unused
+};
+cbuffer cTerrainVsScene : register(b3)
+{
+    float4 tv[30];   // terrain over: Fox's terrain VS cVSScene (b2 there): rows 4..7 projection, 8..10 world -> view,
+                     // 20 eye, 21 depth parameters (view z = z / (depth - w)), 22 viewport size
 };
 cbuffer cTerrainObj : register(b6)
 {
@@ -93,6 +100,134 @@ struct MaskIn
 float4 ps_terrain_mask(MaskIn i) : SV_Target0
 {
     return float4(1.0, 1.0, 1.0, 1.0);
+}
+
+// ---- Style 2, TERRAIN OVER (amendment 7, the method of ENB / Community Shaders' terrain blending in Skyrim; human
+// 2026-10-28: "Do it Skyrim's way"). Drawn in Fox's G-buffer pass right after each of its terrain colour draws, with
+// everything of that draw (its vertex stages, textures, constants) and Fox's depth read-only, test LESS: the terrain only
+// where it lies BEHIND something already drawn. Where that something is a rock or cliff (class from a copy of target 2
+// taken at the start of the terrain list) and stands just above the ground, the real ground (Fox's own material on its
+// own geometry and mapping) is blended over it, fading with the height of the rock's surface above the ground STRAIGHT
+// UNDER it (Fox's heightmap, as the texture style: 0 exactly on the line where rock and ground meet; amendment 8, human
+// 2026-10-28 after the first test: "it should happen on the exact line where objects and ground connect, and be blurred
+// in a smooth gradient" - measured against the ground behind on the ray, a hill rising behind a rock or the ground beyond
+// a cliff's top edge counted as its foot: patches far up slanted faces and on cliff tops), and fading out as the ground
+// behind lies farther than half of tb_s5.x (no hard edge where it runs out). Into the three targets as Fox's ground
+// decals blend (source alpha; colour, normal, roughness / specular; the class stays). Needs PS t5 / b6 / b7 = the draw's
+// own VS t1 / b5 / b4 (the heightmap; the plugin binds them). Debug 4: every pixel the pass reaches gets the ground's
+// height error at the fragment (red, 0.5 + 5 x m) and the rock's height (green, 0.5 + 0.25 x m), target 1 = (1, 0, 1).
+struct OverIn
+{
+    float4 uv : TEXCOORD0;
+    float lod : TEXCOORD1;
+    float3 physical : TEXCOORD2;
+    float3 tangentX : TEXCOORD5;
+    float3 tangentZ : TEXCOORD6;
+    float3 normal : TEXCOORD7;
+    float4 pos : SV_Position;
+};
+
+float3 OverView(float2 px, float depth)
+{
+    const float vz = tv[21].z / (depth - tv[21].w);
+    const float2 ndc = float2(px.x / tv[22].x * 2.0 - 1.0, 1.0 - px.y / tv[22].y * 2.0);
+    return float3((ndc.x - tv[4].z - tv[4].w / vz) * vz / tv[4].x, (ndc.y - tv[5].z - tv[5].w / vz) * vz / tv[5].y, vz);
+}
+
+// Does the rock stand up (the flat-stone test of the other styles, here on Fox's depth and the class copy): the screen
+// points tb_s2.x and 2 x tb_s2.x metres above still show a rock no farther than tb_s2.z behind.
+float OverStandsUp(float3 v)
+{
+    const float3 up = float3(tv[8].y, tv[9].y, tv[10].y);
+    float t = 0.0;
+    [unroll]
+    for (int k = 1; k <= 2; ++k)
+    {
+        const float3 q = v + up * (tb_s2.x * k);
+        const float2 ndc = float2((tv[4].x * q.x + tv[4].z * q.z + tv[4].w) / q.z, (tv[5].y * q.y + tv[5].z * q.z + tv[5].w) / q.z);
+        const float2 spx = float2((ndc.x * 0.5 + 0.5) * tv[22].x, (0.5 - ndc.y * 0.5) * tv[22].y);
+        if (q.z <= 0.0 || any(spx < 0.0) || any(spx >= tv[22].xy))
+        {
+            t += 0.5;
+            continue;
+        }
+        const int3 sp = int3(spx, 0);
+        const float ds = t_depth.Load(sp);
+        const float c = round(t_gb2.Load(sp).z * 255.0);
+        if (ds > 0.0 && (c == tb_s3.x || c == tb_s3.y) && tv[21].z / (ds - tv[21].w) < q.z + tb_s2.z)
+        {
+            t += 0.5;
+        }
+    }
+    return t;
+}
+
+float OverNoise(float2 xz);
+float TerrainHeight(float2 xz);
+
+// view -> world on the draw's own camera (rows 8..10 world -> view, eye in row 20)
+float3 OverWorld(float3 v)
+{
+    return float3(dot(float3(tv[8].x, tv[9].x, tv[10].x), v), dot(float3(tv[8].y, tv[9].y, tv[10].y), v),
+        dot(float3(tv[8].z, tv[9].z, tv[10].z), v)) + tv[20].xyz;
+}
+
+TbOut ps_terrain_over(OverIn i)
+{
+    const float2 dUx = ddx(i.uv.xy), dUy = ddy(i.uv.xy);   // before any discard (the material's mips)
+    const int3 px = int3(i.pos.xy, 0);
+    const float dObj = t_depth.Load(px);
+    const float cls = round(t_gb2.Load(px).z * 255.0);
+    if (dObj <= 0.0 || (cls != tb_s3.x && cls != tb_s3.y))
+    {
+        discard;   // only over rocks and cliffs
+    }
+    const float3 vT = OverView(i.pos.xy, i.pos.z);   // this ground fragment
+    const float3 vO = OverView(i.pos.xy, dObj);      // the rock's surface in front of it
+    const float gap = length(vO - vT);
+    if (gap > tb_s5.x)
+    {
+        discard;   // the ground lies too far behind (a hill behind a rock): nothing of it to show
+    }
+    const float3 wO = OverWorld(vO);
+    const float h = wO.y - TerrainHeight(wO.xz);     // the rock's surface above the ground straight under it
+    if (tb_s1.w > 3.5)
+    {
+        const float3 wT = OverWorld(vT);
+        TbOut d;
+        d.c0 = float4(saturate(0.5 + (wT.y - TerrainHeight(wT.xz)) * 5.0), saturate(0.5 + h * 0.25), 0.0, 1.0);
+        d.c1 = float4(1.0, 0.0, 1.0, 1.0);
+        d.c2 = float4(0.0, 0.0, 0.0, 1.0);
+        return d;
+    }
+    if (h < -0.3)
+    {
+        discard;   // well under the ground and still seen (a hole in it): no foot
+    }
+    const float fade = (1.0 - saturate((vO.z - tb_s1.x) / max(tb_s1.y - tb_s1.x, 0.001))) *
+        (1.0 - smoothstep(0.5 * tb_s5.x, tb_s5.x, gap));
+    float a = tb_s0.y * (1.0 - smoothstep(0.0, tb_s0.x, h + OverNoise(wO.xz) * tb_s0.z)) * fade;
+    if (a > 0.002)
+    {
+        a *= lerp(tb_s2.y, 1.0, OverStandsUp(vO));
+    }
+    if (a <= 0.002)
+    {
+        discard;
+    }
+    float4 index, weight;
+    float topClass;
+    SelectMaterials(i.uv.xy, i.uv.zw, index, weight, topClass);
+    float4 albedo;
+    float3 nrm;
+    float2 srm;
+    FetchMaterialGrad(i.uv.xy, dUx, dUy, index, weight, albedo, nrm, srm);
+    const float3 n = normalize(normalize(i.tangentX) * nrm.x + normalize(i.tangentZ) * nrm.y + normalize(i.normal) * nrm.z);
+    TbOut o;
+    o.c0 = tb_s1.w > 0.5 && tb_s1.w < 1.5 ? float4(a, a, a, 1.0) : float4(albedo.rgb, a);
+    o.c1 = float4(n.xy * 0.5 + 0.5, sqrt(n.z * 0.5 + 0.5), a);
+    o.c2 = float4(srm.yx, topClass, a);
+    return o;
 }
 
 // Fox's terrain height at world xz (river_terrain.hlsli, Fox's NewTerrain_Depth_vs lookup), on this pass's registers.
@@ -172,9 +307,10 @@ float StandsUp(float3 v)
 
 // Metres straight down from the point at view position v to the visible ground below it: the first of 8 steps whose
 // projected point shows the terrain (our mask) no farther than tb_s2.z behind it (the ground there, or nearer and hiding
-// the point under it). -1 when no ground shows within maxD: not the foot of anything (a ledge, the middle of a face, a
-// block standing on a block, rock where the heightmap runs inside it).
-float FootDistance(float3 v, float maxD)
+// the point under it); where grass stands in front of the point (the ground hidden), the heightmap decides (the step has
+// reached h, the pixel's height above it). -1 when no ground is found within maxD: not the foot of anything (a ledge,
+// the middle of a face, a block standing on a block, rock where the heightmap runs inside it: the probe sees rock there).
+float FootDistance(float3 v, float maxD, float h)
 {
     [loop]
     for (int k = 1; k <= 8; ++k)
@@ -193,9 +329,17 @@ float FootDistance(float3 v, float maxD)
             return -1.0;
         }
         const int3 sp = int3(spx, 0);
-        if (IsTerrain(sp) && ViewZ(t_depth.Load(sp)) <= q.z + tb_s2.z)
+        const float zs = ViewZ(t_depth.Load(sp));
+        if (IsTerrain(sp))
         {
-            return d - maxD / 16.0;   // the middle of the step
+            if (zs <= q.z + tb_s2.z)
+            {
+                return d - maxD / 16.0;   // the middle of the step
+            }
+        }
+        else if (zs < q.z && round(t_gb2.Load(sp).z * 255.0) == tb_s1.z && d >= h - 0.05)
+        {
+            return max(h, 0.0);   // grass in front: the heightmap's ground is within this step
         }
     }
     return -1.0;
@@ -246,6 +390,11 @@ float EdgeNoise(float2 xz)
     return (ValueNoise(xz * 1.3) * 0.65 + ValueNoise(xz * 4.1 + 17.0) * 0.35) * 2.0 - 1.0;
 }
 
+float OverNoise(float2 xz)
+{
+    return EdgeNoise(xz);
+}
+
 TbOut ps_blend(float4 pos : SV_Position)
 {
     const int3 px = int3(pos.xy, 0);
@@ -286,7 +435,7 @@ TbOut ps_blend(float4 pos : SV_Position)
     if (!everywhere && tb_s4.x < 0.5)
     {
         // FOOT DUST: how far down the visible ground is, the dust band and the contact on it
-        const float foot = FootDistance(v, tb_s0.x + tb_s0.z);
+        const float foot = FootDistance(v, tb_s0.x + tb_s0.z, h);
         if (foot < 0.0)
         {
             discard;

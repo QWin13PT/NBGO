@@ -17,11 +17,15 @@
 // channel and a strength (.x); the albedo is on inBaseUV.xy (the node's uv), the layer albedo on inSubUV. The march
 // runs in the zw set over those detail heights; its shift then moves all three sets together, converted through the
 // screen derivatives of each (zw -> screen -> xy / sub). The patch adds the zw and sub shifts where ps_main reads them.
+// WR_MODE 3 (ADR-0074): Fox's road decals (NewTerrain_Decal / _DecalOrthogonal, mgsvcs_fox_source.h fox_patch_road). Their uv
+// is made in the pixel shader (across and along the road strip), so the march takes +u and +v straight from the screen
+// derivatives instead of the vertex frame, corrects v's stretch as the layered modes, and caps the carve in metres
+// (wrf3.x); otherwise the walls' march over the road's own normal map (wrt1.x = 1: the stretch is measured).
 
 #ifndef WR_MODE
-#define WR_MODE 0   // 0 walls: the parallax uv's own normal map; 1 rocks, 2 cliffs: Fox's layered detail maps
+#define WR_MODE 0   // 0 walls: the parallax uv's own normal map; 1 rocks, 2 cliffs: Fox's layered detail maps; 3 roads
 #endif
-#if WR_MODE == 0
+#if WR_MODE == 0 || WR_MODE == 3
 #define WR_CALLSITE_PREP
 #define WR_HEIGHT_UV NGetParallaxUV_getParallaxUV_inTexcoord
 #define WR_DZW float2(0.0, 0.0)
@@ -43,7 +47,7 @@ cbuffer cWallReliefFrame : register(b12)
     float4 wrf2;   // x full depth up to (m), y gone at (m), z deepest carve (grid texels, x strength x gain), w gone at
                    // height mip (full two mips finer: further out the heights are blurred flat and a march would only
                    // slide the texture)
-    float4 wrf3;   // layered: x deepest carve in metres (the main map spans a whole rock or cliff: its texels can be
+    float4 wrf3;   // layered and roads: x deepest carve in metres (the main map spans a whole rock or cliff: its texels can be
                    // tens of cm); crevice shading (amendment 7): y strength (0 = off), z the depth below the
                    // neighbourhood that is fully dark (m), w the neighbourhood (height mips coarser)
 };
@@ -56,13 +60,13 @@ cbuffer cWallReliefTex : register(b11)
 Texture2DArray<float> t_wrHeight : register(t13);
 SamplerState s_wrWrap : register(s13);
 
-#if WR_MODE > 0
+static float g_wrMetresPerU = 0.0;   // |dP/du| of the zw set (WrRay; roads: of their uv), for the carve cap in metres
+static float g_wrDist = 0.0;         // the pixel's distance (WrFade)
+#if WR_MODE == 1 || WR_MODE == 2
 // the uv sets at the call site and their screen derivatives (WrPrepare), and the shifts the march leaves for the
 // reads of zw and sub
 static float2 g_wrH, g_wrHdx, g_wrHdy, g_wrXYdx, g_wrXYdy, g_wrSdx, g_wrSdy;
 static float g_wrMaskLod;
-static float g_wrMetresPerU = 0.0;   // |dP/du| of the zw set (WrRay), for the carve cap in metres
-static float g_wrDist = 0.0;         // the pixel's distance (WrFade)
 static float g_wrCavity = 1.0;       // amendment 7: albedo x this (crevice shading), 1 = none
 static float2 g_wrDzw = float2(0.0, 0.0);
 static float2 g_wrDsub = float2(0.0, 0.0);
@@ -96,7 +100,12 @@ float3 WrViewRay(float4 vpos, out float3 viewPos)
 }
 
 // Tangent-space view ray: xy sideways travel per unit of depth along +u and +v (capped), z how steeply it enters.
-float3 WrRay(float4 vpos, HTANGENT2VIEW t2v, float2 uv)
+#if WR_MODE == 3
+#define WR_T2V TANGENT2VIEW    // roads: Fox's full-precision frame (float3[3])
+#else
+#define WR_T2V HTANGENT2VIEW   // the model shaders' half3[3]
+#endif
+float3 WrRay(float4 vpos, WR_T2V t2v, float2 uv)
 {
     float3 viewPos;
     float3 ray = WrViewRay(vpos, viewPos);
@@ -111,6 +120,17 @@ float3 WrRay(float4 vpos, HTANGENT2VIEW t2v, float2 uv)
     float3 pv = (py * ux.x - px * uy.x) * det;
     float su = dot(t, pu) < 0.0 ? -1.0 : 1.0;    // Fox's tangent along +u (mirrored islands: -u)
     float sv = dot(b, pv) > 0.0 ? 1.0 : -1.0;    // Fox's binormal along -v (mirrored: +v)
+#if WR_MODE == 3
+    // roads: the uv is the pixel shader's own (across and along the strip): +u and +v from the derivatives themselves
+    if (length(pu) < 1e-36 || length(pv) < 1e-36)
+    {
+        return 0.0;
+    }
+    t = normalize(pu);
+    b = normalize(pv);
+    su = 1.0;
+    sv = 1.0;
+#endif
 #if WR_MODE > 0
     g_wrMetresPerU = length(pu) / max(det * det, 1e-36);   // pu is dP/du x det^2 (before any early return: the crevices)
 #endif
@@ -162,7 +182,7 @@ float3 WrFade(float4 vpos)
     return float3(saturate((wrf2.y - dist) / max(wrf2.y - wrf2.x, 0.01)), 0.0, 0.0);
 }
 
-#if WR_MODE == 0
+#if WR_MODE == 0 || WR_MODE == 3
 // Depth of the carved surface below Fox's surface at a uv (grid texels, >= 0).
 float WrDepth(float2 uv, float lod, float scale, float deepest)
 {
@@ -192,6 +212,9 @@ float2 WrParallaxUV(float2 uv, float3 ray, float3 fade)
     float k = wrf0.y * wrt0.z * fade.x * saturate((wrf2.w - lod) * 0.5);
     float scale = k * saturate(ray.z * 4.0);
     float deepest = wrf2.z * k;
+#if WR_MODE == 3
+    deepest = min(deepest, wrf3.x * k * n / max(g_wrMetresPerU, 1e-6));   // roads: at most wrf3.x metres (a grid texel = |dP/du| / n)
+#endif
     if (deepest <= 1e-3)
     {
         return uv;

@@ -528,6 +528,8 @@ static int hl_inject_cf(lua_State* L)
 static void photo_lua_after_load(lua_State* L);   // mgsvcs_photolua.h (ADR-0045 photo pause)
 static void bike_spawn_after_load(lua_State* L);   // mgsvcs_bikespawn.h (motorcycle spawn recon)
 static void (*g_hlAfterLoadExtra)(lua_State* L) = NULL;   // set by mgsvcs_dog.h when [ridgeback] puppy_test = 1
+static void fps_cam_lua_after_load(lua_State* L);           // mgsvcs_fps_cam.h (included later)
+static int fps_cam_wants_lua(void);                         // mgsvcs_fps_cam.h: [fps] camera = 1
 
 static void hl_after_load(lua_State* L)
 {
@@ -567,6 +569,7 @@ static void hl_after_load(lua_State* L)
     }
     g_hlSettop(L, top);
     photo_lua_after_load(L);   // ADR-0045: photo mode pause module, same thread and state
+    fps_cam_lua_after_load(L); // ADR-0076 F1: first-person camera module ([fps] camera, off)
     bike_spawn_after_load(L);  // motorcycle side project: spawn recon (developer tests button)
     if (g_hlAfterLoadExtra != NULL)
     {
@@ -747,7 +750,8 @@ static DWORD WINAPI hl_install_thread(LPVOID param)
 static void hitlua_start(void)
 {
     g_hlEnable = g_hmMarkerEnable || g_hlLogLines || g_photoEnable || g_dogLuaTest || g_bikeSpawnProbe   // photo pause / Ridgeback puppy test use it too
-        || g_hlSyncProbe;                                                                                // ACC deploy stall probe
+        || g_hlSyncProbe                                                                                 // ACC deploy stall probe
+        || fps_cam_wants_lua();                                                                          // ADR-0076 F1 camera
     if (g_hlEnable)
     {
         CreateThread(NULL, 0, hl_install_thread, NULL, 0, NULL);

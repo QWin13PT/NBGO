@@ -25,6 +25,7 @@ static volatile LONG g_phLuaStates = 0;
 static const char kPhLuaChunk[] =
     "local want, state = MgsvCsPhotoWant, MgsvCsPhotoState\n"
     "local hud, hudstate = MgsvCsPhotoHud, MgsvCsPhotoHudState\n"
+    "local snake, snakestate = MgsvCsPhotoSnake, MgsvCsPhotoSnakeState\n"
     "local M = {}\n"
     "local paused = false\n"
     "local hudHidden = false\n"
@@ -87,12 +88,29 @@ static const char kPhLuaChunk[] =
     "  hudHidden = h\n"
     "  hudstate(h and 1 or 0)\n"
     "end\n"
+    // SNAKE (2026-10-29): CLEAN = the shower's Player.ResetDirtyEffect() (TppPlayer.Refresh: blood and mud off, for good);
+    // FLIES 1 on / 2 off = the time-away-from-base clock (vars.passageSecondsSinceOutMB, which brings the flies) held high
+    // or at 0 while photo mode is open; 0 = the game's: the clock put back as it was
+    "local fliesMode, savedClock = 0, nil\n"
+    "local FLY_CLOCK = 864000\n"
+    "local function snakeStep()\n"
+    "  local clean, fl = snake()\n"
+    "  if clean == 1 then Player.ResetDirtyEffect() snakestate(1, 0, -1) end\n"
+    "  if fl ~= 0 and savedClock == nil then savedClock = vars.passageSecondsSinceOutMB end\n"
+    "  if fl == 1 then vars.passageSecondsSinceOutMB = FLY_CLOCK elseif fl == 2 then vars.passageSecondsSinceOutMB = 0 end\n"
+    "  if fl == 0 and savedClock ~= nil then vars.passageSecondsSinceOutMB = savedClock savedClock = nil end\n"
+    "  if fl ~= fliesMode then fliesMode = fl snakestate(2, fl, savedClock or vars.passageSecondsSinceOutMB) end\n"
+    "end\n"
     "function M.OnUpdate()\n"
     "  local ok, err = pcall(step)\n"
     "  if not ok then pcall(state, -1, tostring(err)) end\n"
     "  if hud then\n"
     "    local okh, errh = pcall(hudStep)\n"
     "    if not okh then pcall(state, -1, tostring(errh)) end\n"
+    "  end\n"
+    "  if snake then\n"
+    "    local oks, errs = pcall(snakeStep)\n"
+    "    if not oks then pcall(state, -1, tostring(errs)) end\n"
     "  end\n"
     "  local sp = rawget(_G, 'MgsvCsSyncProbe')\n"   // [hitmarker] sync_probe (mgsvcs_hitlua.h); nil when off
     "  if sp then pcall(sp) end\n"
@@ -155,6 +173,118 @@ static int ph_lua_hud_state_cf(lua_State* L)
 static int photo_lua_hud_hidden(void)
 {
     return g_phLuaHudHidden;
+}
+
+// ---- native clean (analysis/ghidra_recon.md section 10, exe 1.0.15.4) ----
+// Player.ResetDirtyEffect only empties the saved blood spots; the paint on the model stays, and the game's own model
+// clean (FUN_1409c96a0) keeps the demon blood channel when the player's method +0x288 says yes. This calls the dirt
+// texture's full clear (FUN_1406cf1b0) for Snake's model directly: blood, mud and the demon blood. Every address is
+// checked first (bytes of the functions, the globals their code loads); anything unexpected = nothing called.
+static const unsigned int kPhRvaFullClear = 0x6cf1b0;     // FUN_1406cf1b0(controller, model id)
+static const unsigned int kPhRvaPlayerGet = 0xaec8d0;     // FUN_140aec8d0: lea rax,[player holder] / ret
+static const unsigned int kPhRvaPlayerHolder = 0x2a82c28; // the player at +8
+static const unsigned int kPhRvaCleanLoad = 0x9c96bc;     // FUN_1409c96a0: mov rsi,[controller]
+static const unsigned int kPhRvaController = 0x2be1d30;   // TppDirtyModelController instance pointer
+
+static int ph_rip_target(const unsigned char* insn, int len, const unsigned char* want)
+{
+    int rel;
+    memcpy(&rel, insn + len - 4, 4);
+    return insn + len + rel == want;
+}
+
+// Game Lua thread (inside MgsvCsPhotoSnake). 1 = the clear was queued; note says what happened either way.
+static int ph_native_clean(char* note, size_t cap)
+{
+    unsigned char* base = (unsigned char*)GetModuleHandleA(NULL);
+    const IMAGE_DOS_HEADER* dos = (const IMAGE_DOS_HEADER*)base;
+    const IMAGE_NT_HEADERS64* nt = (const IMAGE_NT_HEADERS64*)(base + dos->e_lfanew);
+    const size_t size = nt->OptionalHeader.SizeOfImage;
+    if (size < (size_t)kPhRvaController + 0x1000)
+    {
+        _snprintf_s(note, cap, _TRUNCATE, "not the game's exe");
+        return 0;
+    }
+    static const unsigned char kClear[5] = { 0x83, 0xFA, 0xFF, 0x0F, 0x84 };   // cmp edx,-1 / jz
+    const unsigned char* g = base + kPhRvaPlayerGet;
+    const unsigned char* c = base + kPhRvaCleanLoad;
+    if (memcmp(base + kPhRvaFullClear, kClear, sizeof(kClear)) != 0 ||
+        !(g[0] == 0x48 && g[1] == 0x8D && g[2] == 0x05 && g[7] == 0xC3 && ph_rip_target(g, 7, base + kPhRvaPlayerHolder)) ||
+        !(c[0] == 0x48 && c[1] == 0x8B && c[2] == 0x35 && ph_rip_target(c, 7, base + kPhRvaController)))
+    {
+        _snprintf_s(note, cap, _TRUNCATE, "the game's code is not the expected build: not called");
+        return 0;
+    }
+    unsigned char* player = *(unsigned char**)(base + kPhRvaPlayerHolder + 8);
+    if (player == NULL || !ll_readable(player, 0x220))
+    {
+        _snprintf_s(note, cap, _TRUNCATE, "no player");
+        return 0;
+    }
+    unsigned char* plugin = *(unsigned char**)(player + 0x58);
+    void* ctrl = *(void**)(base + kPhRvaController);
+    if (plugin == NULL || ctrl == NULL || !ll_readable(plugin, 0x5f8))
+    {
+        _snprintf_s(note, cap, _TRUNCATE, "no dirt plugin / controller");
+        return 0;
+    }
+    const int index = *(int*)(player + 0x218);
+    const unsigned int slot = (unsigned int)(index - *(int*)(plugin + 0xc));
+    const int* ids = *(const int**)(plugin + 0x5f0);
+    if (ids == NULL || slot > 64 || !ll_readable(ids + slot, 4) || ids[slot] == -1)
+    {
+        _snprintf_s(note, cap, _TRUNCATE, "no dirt model for the player (index %d)", index);
+        return 0;
+    }
+    const int model = ids[slot];
+    // the game's own demon question (player method +0x288), only for the log
+    int demon = -1;
+    void* const* vt = *(void* const* const*)player;
+    if (ll_readable(vt, 0x290))
+    {
+        const unsigned char* f = (const unsigned char*)vt[0x288 / 8];
+        if (f >= base && f < base + size)
+        {
+            demon = ((char (*)(void*, int))f)(player, index) != 0;
+        }
+    }
+    ((void (*)(void*, int))(base + kPhRvaFullClear))(ctrl, model);
+    _snprintf_s(note, cap, _TRUNCATE, "dirt texture cleared (model %d, the game's demon check says %d)", model, demon);
+    return 1;
+}
+
+// MgsvCsPhotoSnake() -> clean (1 once per CLEAN press), flies (0 the game's, 1 on, 2 off; 0 whenever photo mode is closed)
+static int ph_lua_snake_cf(lua_State* L)
+{
+    const LONG clean = g_photoActive ? InterlockedExchange(&g_phCleanReq, 0) : 0;
+    if (clean != 0)
+    {
+        char note[160];
+        char line[220];
+        ph_native_clean(note, sizeof(note));
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: photo lua: native clean: %s", note);
+        log_core(line);
+    }
+    g_hlPushnumber(L, clean != 0 ? 1.0 : 0.0);
+    g_hlPushnumber(L, g_photoActive ? (double)g_phFlies : 0.0);
+    return 2;
+}
+
+// MgsvCsPhotoSnakeState(1, ...) = cleaned; (2, flies, clock) = the flies mode applied, with the game's own clock
+static int ph_lua_snake_state_cf(lua_State* L)
+{
+    char line[160];
+    if ((int)g_hlTonumber(L, 1) == 1)
+    {
+        log_core("mgsvcs_core: photo lua: Snake cleaned (Player.ResetDirtyEffect, the shower)");
+        return 0;
+    }
+    static const char* const kFly[3] = { "the game's (clock put back)", "on", "off" };
+    const int fl = (int)g_hlTonumber(L, 2);
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: photo lua: flies %s; the game's time-away clock %.0f s",
+        kFly[fl >= 0 && fl < 3 ? fl : 0], g_hlTonumber(L, 3));
+    log_core(line);
+    return 0;
 }
 
 // MgsvCsPhotoState(state [, error]): 1 paused, 0 running, -1 a Lua error (logged, at most 10)
@@ -227,6 +357,12 @@ static int ph_lua_inject_cf(lua_State* L)
         g_hlRawset(L, g);
         g_hlPushstring(L, "MgsvCsPhotoHudState");
         g_hlPushcclosure(L, ph_lua_hud_state_cf, 0);
+        g_hlRawset(L, g);
+        g_hlPushstring(L, "MgsvCsPhotoSnake");
+        g_hlPushcclosure(L, ph_lua_snake_cf, 0);
+        g_hlRawset(L, g);
+        g_hlPushstring(L, "MgsvCsPhotoSnakeState");
+        g_hlPushcclosure(L, ph_lua_snake_state_cf, 0);
         g_hlRawset(L, g);
         g_hlPushstring(L, "MgsvCsPhotoState");
         g_hlPushcclosure(L, ph_lua_state_cf, 0);

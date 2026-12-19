@@ -1,0 +1,6 @@
+maxlines 160
+maxfuncs 8
+xrefs 0x142c36a00
+xrefs 0x142c369f8
+decomp 0x1400858d0
+decomp 0x140085760

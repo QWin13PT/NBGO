@@ -1039,3 +1039,55 @@ only and never on disk, with a jump to our code. Our code then runs the original
 How ray tracing hardware finds what a ray hits quickly. A BLAS (bottom-level structure) is one model's triangles sorted
 into nested boxes, built once and reused. A TLAS (top-level structure) is the list of where each model is placed this
 frame: a thousand copies of one rock are one BLAS and a thousand TLAS entries.
+
+## Multiple scattering (clouds)
+
+Light that bounces many times inside a cloud before it leaves. It is why a thick cloud's inside glows softly instead of being black where the sun cannot reach directly. Games approximate it with a few cheap "octaves" instead of tracing every bounce.
+
+## Dimensional profile (clouds)
+
+Guerrilla's name (Nubis) for a 0-1 measure of how deep a point is inside a cloud: 0 at the edge, 1 at the core. Lighting uses it to make edges darker and the inside glow, and to darken the ambient sky light deep inside.
+
+## Draine phase function
+
+A phase function shape (from astronomy) that, blended with Henyey-Greenstein, matches real water-droplet (Mie) scattering closely (NVIDIA 2023): a very strong forward peak (silver lining) plus the faint backward glow (glory) that a double HG misses.
+
+## Field of view (FOV)
+
+How wide the camera sees, as an angle. Wider = more of the scene on screen, things look smaller and stretched at the edges.
+
+## Weapon FOV (viewmodel FOV)
+
+In first-person games, the gun and hands are drawn with their own, narrower field of view than the world, so they neither stretch nor poke into walls.
+
+## ADS (aim down sights)
+
+Aiming by looking through the weapon's own sights (iron sights or scope) instead of shooting from the hip.
+
+## Aim assist
+
+The game nudging your aim toward a target (slowing the camera near an enemy, or snapping onto one). Common for controllers; usually unwanted with a mouse.
+
+## Near clip plane
+
+The closest distance a camera draws. Anything nearer is cut away, which is why a camera inside a head can show the inside of the face.
+
+## Inverse kinematics (IK)
+
+Working out how to bend a chain of bones (hip, knee, ankle) so its end (the foot) reaches a chosen point. The motorcycle's feet-on-pegs uses it.
+
+## Bone palette
+
+The list of bone matrices the game uploads for one skinned draw (here 32 per draw). Each vertex is moved by a few of them. Reading it gives where each bone is this frame.
+
+## Correlation (r)
+
+A number from -1 to 1 for how closely two series move together: 1 = always together, -1 = always opposite, 0 = unrelated. The FPS probe uses it to find which value in the game's memory is the camera's angle.
+
+## Courant number
+
+In a grid simulation of waves: how many cells a wave may travel in one time step. Above 1, the numbers blow up (the screen fills with spikes or NaN). Crest keeps it at 0.7 by capping the wave speed, which is why its leg ripples stay stable (ADR-0077).
+
+## Jacobian (foam)
+
+A measure of how much a small patch of water is stretched or squeezed by the waves: above 1 = stretched, below 1 = squeezed, below 0 = the wave has folded over itself (a breaking crest). Ocean foam is drawn where it is low (ADR-0077).

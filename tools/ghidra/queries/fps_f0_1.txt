@@ -1,0 +1,4 @@
+strre (?i)AroundCamera|Subjective|FirstPerson|first_person|FPSCamera|FpsCam|PlayerCamera
+strre (?i)^(Request|Set|Get|Is)[A-Za-z]*(Camera|Aim|Rotation|Direction|Angle)[A-Za-z]*$
+strre (?i)playerCamera|playerRot|cameraRot|aimDir|AimDir|aimTarget
+strre (?i)^(SKL_0[0-9][0-9]_HEAD|SKL_0[0-9][0-9]_NECK|.*HEAD.*)$

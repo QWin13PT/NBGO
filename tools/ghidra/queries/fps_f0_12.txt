@@ -1,0 +1,5 @@
+maxlines 60
+decomp 0x141e02520
+decomp 0x14124a040
+disasm 0x141041110 4
+disasm 0x141115ed0 4

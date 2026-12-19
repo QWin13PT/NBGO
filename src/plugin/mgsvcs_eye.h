@@ -8,7 +8,8 @@
 //               the rest log-averaged (H0's meter, tools/eye_h0.py)
 //   adaptation  the eye's level A (log2) follows the meter: to brighter with human_up_seconds (0.5 s), to darker in two steps
 //               (human_dark_fast_seconds 4 s while more than human_dark_split_ev 1 stop away, then human_dark_slow_seconds
-//               40 s); held in photo mode; starts adapted (first meter, or after a pause / load of more than 3 s)
+//               40 s); held in photo mode while the light stays within human_photo_snap_ev (2026-10-30: a time or weather
+//               change there re-adapts at once); starts adapted (first meter, or after a pause / load of more than 3 s)
 //   exposure    E = 8e-5 x 2^(Exposure slider - c (A - A_ref)), c = human_c (0.7: a room 5 stops darker than day stays
 //               1.5 stops darker once adapted), A_ref = human_reference (cd/m^2 metered on a clear day, shown as the game shows
 //               a clear day); the combine factor g_expK = E / Fox's exposure (photo mode Exposure on top, in exposure_update)
@@ -22,6 +23,7 @@ static float g_eyeUpS = 0.5f;            // human_up_seconds: time constant towa
 static float g_eyeDarkFastS = 4.0f;      // human_dark_fast_seconds: toward darker light while more than the split away
 static float g_eyeDarkSlowS = 40.0f;     // human_dark_slow_seconds: the last stretch toward darker light
 static float g_eyeDarkSplitEv = 1.0f;    // human_dark_split_ev (stops)
+static float g_eyePhotoSnapEv = 2.5f;    // human_photo_snap_ev: photo mode re-adapts at once past this many stops for 0.5 s
 static float g_eyeRefCd = 3000.0f;       // human_reference (cd/m^2): this meter reading is shown like a clear day (EV 0)
 static int g_eyeLog = 1;                 // human_log
 
@@ -65,6 +67,7 @@ static double g_eyeAdaptL2 = 0.0;                    // the eye's level (log2, F
 static int g_eyeAdaptOk = 0;
 static LARGE_INTEGER g_eyeLast = {};
 static const char* g_eyePhase = "waiting for the meter";
+static DWORD g_eyePhotoFarTick = 0;     // photo mode: since when the meter is more than human_photo_snap_ev from the eye (0 = not)
 static DWORD g_eyeLogTick = 0;
 static float g_eyeLastEv = 0.0f;                     // menu / log: exposure in stops against a clear day
 
@@ -94,6 +97,10 @@ static int eye_parse_key(const char* section, const char* line, const char* eq)
     else if (strstr(line, "human_dark_split_ev"))
     {
         g_eyeDarkSplitEv = v < 0.0f ? 0.0f : v;
+    }
+    else if (strstr(line, "human_photo_snap_ev"))
+    {
+        g_eyePhotoSnapEv = v < 0.5f ? 0.5f : v;
     }
     else if (strstr(line, "human_reference"))
     {
@@ -396,7 +403,28 @@ static float eye_human_factor(float fox)
     }
     else if (fresh && g_photoActive)
     {
-        g_eyePhase = "held (photo mode)";
+        // 2026-10-30 (human: "Eye adaption is not working properly"): the hold kept a night eye over a day scene set from photo
+        // mode's time of day (eye 1.1 cd/m2, meter 750: factor 222, the picture white). Held while the light stays near the eye
+        // (framing the shot), re-adapted at once when it stays far from it for 0.5 s (the time or the weather changed).
+        const double gap = target - g_eyeAdaptL2;
+        if (gap > (double)g_eyePhotoSnapEv || -gap > (double)g_eyePhotoSnapEv)
+        {
+            if (g_eyePhotoFarTick == 0) g_eyePhotoFarTick = tick != 0 ? tick : 1;
+        }
+        else
+        {
+            g_eyePhotoFarTick = 0;
+        }
+        if (g_eyePhotoFarTick != 0 && tick - g_eyePhotoFarTick >= 500)
+        {
+            g_eyeAdaptL2 = target;
+            g_eyePhotoFarTick = 0;
+            g_eyePhase = "re-adapted (photo mode: the light changed)";
+        }
+        else
+        {
+            g_eyePhase = "held (photo mode)";
+        }
     }
     else if (fresh)
     {
@@ -690,6 +718,105 @@ static float eye_weather_hold(float fox)
     return k;
 }
 
+// ADR-0070 am. 18 (W2, [clouds] exposure_v2): the sky's level is the same in every weather; only our clouds change the light on
+// the ground. The sky's gain G = the game's sky sun x its exposure (the add-on's sky parameters, NbgoWeatherLight [5]) x the eye's
+// factor. In clear weather, by day, with no more than a clear sky's cloud, G is learned per half hour of the game's clock (a 2 s
+// average; photo mode's time slider fills it fast). Elsewhere by day (another weather, or our clouds past a clear sky's: the
+// photo-mode slider) the factor is moved so G is that half hour's clear G (between learned half hours: interpolated, at most
+// 3 h away; none: no change), at most -3 / +2 EV. In place of eye_weather_hold, which took the rise of the game's exposure since
+// the last clear moment (another time of day after a photo-mode jump: the hold swung 0.31 -> 1.00 in a minute, 2026-10-30).
+static float g_eyeLockT[48];             // log2 of the clear sky's gain, per half hour
+static unsigned char g_eyeLockOk[48];
+static LARGE_INTEGER g_eyeLockLast = {};
+static float g_eyeLockShown = 1.0f;     // the last factor
+static float g_eyeLockSky = 0.0f;       // the game's sky sun x exposure, last read
+static float g_eyeLockWeight = 0.0f;    // how far the lock applied (0 clear .. 1)
+static int g_eyeLockBins = 0;           // half hours learned
+
+static int eye_lock_lookup(float hours, double* out)
+{
+    const float x = hours * 2.0f;
+    int lo = -1;
+    int hi = -1;
+    for (int d = 0; d <= 6; ++d)
+    {
+        const int a = ((int)floorf(x) - d + 48) % 48;
+        const int b = ((int)floorf(x) + 1 + d) % 48;
+        if (lo < 0 && g_eyeLockOk[a])
+        {
+            lo = d;
+        }
+        if (hi < 0 && g_eyeLockOk[b])
+        {
+            hi = d;
+        }
+    }
+    const int ia = ((int)floorf(x) - (lo < 0 ? 0 : lo) + 48) % 48;
+    const int ib = ((int)floorf(x) + 1 + (hi < 0 ? 0 : hi)) % 48;
+    if (lo < 0 && hi < 0)
+    {
+        return 0;
+    }
+    if (lo < 0 || hi < 0)
+    {
+        *out = g_eyeLockT[lo < 0 ? ib : ia];
+        return 1;
+    }
+    const float xa = floorf(x) - (float)lo;
+    const float xb = floorf(x) + 1.0f + (float)hi;
+    const float t = (x - xa) / (xb - xa > 1e-3f ? xb - xa : 1.0f);
+    *out = g_eyeLockT[ia] + ((double)g_eyeLockT[ib] - (double)g_eyeLockT[ia]) * (double)t;
+    return 1;
+}
+
+static float eye_weather_lock(float k)
+{
+    LARGE_INTEGER now, freq;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&freq);
+    const double dt = g_eyeLockLast.QuadPart != 0 ? (double)(now.QuadPart - g_eyeLockLast.QuadPart) / (double)freq.QuadPart : 1e9;
+    g_eyeLockLast = now;
+    float wl[8] = {};
+    g_eyeLockWeight = 0.0f;
+    if (!g_cloudsOn || GetTickCount() - g_cloudsDrawTick > 1000 || !g_atmo.known || clouds_weather_light(wl) < 8 || wl[7] < 0.5f ||
+        !(wl[5] > 0.0f) || wl[5] >= 999.0f || !(k > 0.0f))
+    {
+        g_eyeLockShown = 1.0f;
+        return 1.0f;
+    }
+    g_eyeLockSky = wl[5];
+    const double g = log2((double)wl[5] * (double)k);
+    const float hours = g_atmo.todHours < 0.0f ? 0.0f : (g_atmo.todHours >= 24.0f ? 0.0f : g_atmo.todHours);
+    const int bin = ((int)(hours * 2.0f)) % 48;
+    const float day = g_atmo.day < 0.0f ? 0.0f : (g_atmo.day > 1.0f ? 1.0f : g_atmo.day);
+    const float bt = g_atmo.blend < 0.0f ? 0.0f : (g_atmo.blend > 1.0f ? 1.0f : g_atmo.blend);
+    const float notClear = (g_atmo.weather[0] != 0 ? 1.0f - bt : 0.0f) + (g_atmo.weather[2] != 0 ? bt : 0.0f);
+    const float cover = g_cloudCoverShown < 0.0f ? 0.0f : (g_cloudCoverShown > 1.0f ? 1.0f : g_cloudCoverShown);
+    if (notClear < 0.01f && cover < 0.3f && day > 0.5f)
+    {
+        g_eyeLockT[bin] = g_eyeLockOk[bin] && dt < 3.0 ? (float)(g_eyeLockT[bin] + (g - g_eyeLockT[bin]) * (1.0 - exp(-dt / 2.0))) : (float)g;
+        if (!g_eyeLockOk[bin])
+        {
+            g_eyeLockOk[bin] = 1;
+            ++g_eyeLockBins;
+        }
+    }
+    const float overcast = (cover - 0.3f) / 0.4f;
+    float w = notClear > overcast ? notClear : overcast;
+    w = (w < 0.0f ? 0.0f : (w > 1.0f ? 1.0f : w)) * day;
+    double target = 0.0;
+    if (w <= 0.0f || !eye_lock_lookup(hours, &target))
+    {
+        g_eyeLockShown = 1.0f;
+        return 1.0f;
+    }
+    double corr = target - g;
+    corr = corr < -3.0 ? -3.0 : (corr > 2.0 ? 2.0 : corr);
+    g_eyeLockWeight = w;
+    g_eyeLockShown = (float)exp2(corr * (double)w);
+    return g_eyeLockShown;
+}
+
 // am. 3: HookDrawInstanced's issue: the 4-argument DrawInstanced through CsDrawFn (a = count, b = start; one instance)
 static thread_local UINT t_eyeStartInstance = 0;
 static void eye_issue_draw_instanced(ID3D11DeviceContext* ctx, void* fn, UINT a, UINT b, INT c)
@@ -720,11 +847,67 @@ static int eye_companion_combine_instanced(ID3D11DeviceContext* ctx, void* orig,
 // HookDraw, the lighting combine while the add-on runs (it may draw the combine itself, inside `issue`): this frame's exposure
 // (exposure_update: NATURAL, OFF's fixed exposure, HUMAN's eye, photo mode Exposure), the curve and factor for the grade, photo
 // mode's focus inputs; after the draw, HUMAN's meter on what it drew (the alpha is the game's meter input either way).
+// ADR-0063 am. 4 (2026-10-29, the first 1.9.0 session): about two combines a frame reach here (~110 a second), and the
+// factor in the log flipped between 0 and ~0.95 every 10 s, night darkness at 0 EV in the night: a second, smaller view's
+// combine (its scene constants not captured) set the factor to 0 ("off") after the main view's, and the grade took the last.
+// Only the main view's combine (the largest target, within 10 % of its width) drives the eye; a main-view combine whose scene
+// constants can't be read keeps the last good factor for half a second.
+static UINT g_eyeMainW = 0, g_eyeMainH = 0;
+static DWORD g_eyeMainTick = 0;
+static volatile LONG g_eyeOtherViews = 0, g_eyeReadMissed = 0;
+static float g_eyeGoodK = 0.0f;
+static DWORD g_eyeGoodTick = 0;
+
+static int eye_main_view(ID3D11DeviceContext* ctx)
+{
+    ID3D11RenderTargetView* rtv = NULL;
+    ctx->OMGetRenderTargets(1, &rtv, NULL);
+    UINT w = 0, h = 0;
+    if (rtv != NULL)
+    {
+        ID3D11Resource* res = NULL;
+        rtv->GetResource(&res);
+        ID3D11Texture2D* tex = NULL;
+        if (res != NULL && SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex)) && tex != NULL)
+        {
+            D3D11_TEXTURE2D_DESC td = {};
+            tex->GetDesc(&td);
+            w = td.Width;
+            h = td.Height;
+        }
+        gi_release((IUnknown**)&tex);
+        gi_release((IUnknown**)&res);
+        gi_release((IUnknown**)&rtv);
+    }
+    if (w == 0)
+    {
+        return 1;   // unknown: as before
+    }
+    const DWORD now = GetTickCount();
+    if (w >= g_eyeMainW || now - g_eyeMainTick > 2000)   // the largest, or the main view not seen for 2 s (a resolution change)
+    {
+        g_eyeMainW = w;
+        g_eyeMainH = h;
+    }
+    if ((double)w >= 0.9 * (double)g_eyeMainW)
+    {
+        g_eyeMainTick = now;
+        return 1;
+    }
+    return 0;
+}
+
 static int eye_companion_combine(ID3D11DeviceContext* ctx, CsDrawFn issue, void* fn, UINT a, UINT b, INT c)
 {
     if (!g_companion || fn == NULL || t_lastPsCtx != ctx || !companion_combine_ps(t_lastPs))
     {
         return 0;
+    }
+    if (!eye_main_view(ctx))
+    {
+        InterlockedIncrement(&g_eyeOtherViews);
+        issue(ctx, fn, a, b, c);   // another view's combine: drawn as it is, the eye's factor, curve and meter untouched
+        return 1;
     }
     ID3D11Buffer* sc = NULL;
     ctx->PSGetConstantBuffers(2, 1, &sc);
@@ -732,12 +915,29 @@ static int eye_companion_combine(ID3D11DeviceContext* ctx, CsDrawFn issue, void*
     {
         // am. 7: the weather's exposure hold on top of the eye's factor (whatever the eye mode)
         float r[120];
-        if (sc != NULL && (load_scene_upload(ctx, sc, r) || load_scene_upload_any(sc, r)) && r[94] > 0.0f)
+        const int read = sc != NULL && (load_scene_upload(ctx, sc, r) || load_scene_upload_any(sc, r)) && r[94] > 0.0f;
+        if (read)
         {
-            const float hold = eye_weather_hold(r[94]);
-            if (hold < 0.9999f)
+            // am. 18 (W2): the lock to the clear sky's level in place of the hold; it learns clear weather's level either way
+            const float lock = eye_weather_lock(g_expK > 0.0f ? g_expK : 1.0f);
+            const float hold = g_cloudsExposureV2 ? lock : eye_weather_hold(r[94]);
+            if (fabsf(hold - 1.0f) > 1e-4f)
             {
                 g_expK = (g_expK > 0.0f ? g_expK : 1.0f) * hold;
+            }
+        }
+        const DWORD now = GetTickCount();
+        if (read && g_expK > 0.0f)
+        {
+            g_eyeGoodK = g_expK;
+            g_eyeGoodTick = now;
+        }
+        else if (!read)
+        {
+            InterlockedIncrement(&g_eyeReadMissed);
+            if (g_eyeGoodK > 0.0f && now - g_eyeGoodTick < 500)
+            {
+                g_expK = g_eyeGoodK;   // am. 4: the last good factor, not "off"
             }
         }
     }
@@ -747,7 +947,9 @@ static int eye_companion_combine(ID3D11DeviceContext* ctx, CsDrawFn issue, void*
         eye_curve_capture(ctx, g_expK);   // a factor of 0 (off) is written too, so the grade copy stops scaling at once
     }
     photo_note_combine(ctx);   // ADR-0045: depth + scene for the focus overlay
+    cl_apply(ctx);             // ADR-0075: the character light into the diffuse light it reads
     issue(ctx, fn, a, b, c);
+    cl_after_combine(ctx);     // ADR-0075 am. 1: its mask emptied for the next frame, in the GPU's order
     {
         // am. 6: every 10 s while an eye mode is on, what the combine saw (the 2026-10-28 session logged nothing)
         static volatile LONG draws = 0;
@@ -757,14 +959,29 @@ static int eye_companion_combine(ID3D11DeviceContext* ctx, CsDrawFn issue, void*
         if ((g_expEnable || g_expFixed || g_expHuman || g_eyeHoldShown < 0.9999f) && now - lastLog >= 10000)
         {
             lastLog = now;
-            char line[360];
-            _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: eye adaptation (lighting add-on): %ld combine draws (%ld redrawn by its GI), game exposure "
+            char line[440];
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: eye adaptation (lighting add-on): %ld combine draws (%ld redrawn by its GI; "
+                "%ld of another view, main %ux%u; scene constants unread at %ld), game exposure "
                 "%.4g, factor %.3f (weather hold %.3f, clear %s; night -%.2f EV, day %.2f, day exposure %.3g), curve %s, in the grade %s, "
                 "time %.2f h", (long)InterlockedExchange(&draws, 0), (long)InterlockedExchange(&g_eyeInstancedCombines, 0),
+                (long)InterlockedExchange(&g_eyeOtherViews, 0), g_eyeMainW, g_eyeMainH, (long)InterlockedExchange(&g_eyeReadMissed, 0),
                 (double)g_expFox, (double)g_expK, (double)g_eyeHoldShown, g_eyeClearOk ? "known" : "not yet", (double)g_expNightShown,
                 (double)g_atmo.day, (double)(g_expDayLit > 0.0f ? g_expDayLit : kExpNightDayRef), g_eyeCurveReady ? "ready" : "not built",
                 eye_grade_on() ? "yes" : "no", (double)g_atmo.todHours);
             log_core(line);
+            if (g_cloudsExposureV2 || g_cloudsSkyLight > 0.0f)
+            {
+                // am. 18: the weather light (W1 scale from the add-on, W2 lock)
+                float wl[8] = {};
+                const int got = clouds_weather_light(wl);
+                _snprintf_s(line, sizeof(line), _TRUNCATE, "mgsvcs_core: weather light: ambient scale %.3f %.3f %.3f (%s, W1 %.2f) | sky sun "
+                    "x exposure %.4g (sky %s), lock %.3f (weight %.2f, %d half hours learned, W2 %s) | cover %.2f, weather %d -> %d blend %.2f",
+                    (double)wl[0], (double)wl[1], (double)wl[2], got >= 8 && wl[3] > 0.5f ? "current" : "none", (double)g_cloudsSkyLight,
+                    (double)wl[5], got >= 8 && wl[7] > 0.5f ? "read" : "not read", (double)g_eyeLockShown, (double)g_eyeLockWeight,
+                    g_eyeLockBins, g_cloudsExposureV2 ? "on" : "off", (double)g_cloudCoverShown, g_atmo.weather[0], g_atmo.weather[2],
+                    (double)g_atmo.blend);
+                log_core(line);
+            }
         }
     }
     if (g_expHuman)

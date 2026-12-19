@@ -35,6 +35,7 @@ _mgsvcs_backup/
 captures/inbox/**
 captures/reference/**
 captures/results/**
+captures/recon/**
 !captures/inbox/.gitkeep
 !captures/inbox/README.md
 !captures/reference/.gitkeep

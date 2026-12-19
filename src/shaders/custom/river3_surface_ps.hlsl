@@ -956,7 +956,9 @@ float4 main(RiverIn i, out float4 oSub : SV_Target1) : SV_Target0
             // overhang, a bridge, a tree above the water) mirror the shaded underside instead of the sky. Fox's picture keeps its
             // share (r9.y); the real sky takes r16.y where the map has seen it.
             float seen;
-            float3 skyPic = WSkyPanoOver(g_r3SkyPano, g_r3SkyRows, Rr, cube, W_REFL_DISPLAY, 0.0, seen);
+            // r16.z = -1: rays only (ADR-0071 am. 4): no sky map is bound, the sky is Fox's look's own (its shadow factor on the
+            // picture), no blocked-ray guess
+            float3 skyPic = WSkyPanoOver(g_r3SkyPano, g_r3SkyRows, Rr, r16.z < -0.5 ? shadowFactor * cube : cube, W_REFL_DISPLAY, 0.0, seen);
             WReflIn ri;
             ri.wp = i.world;
             ri.R = Rr;

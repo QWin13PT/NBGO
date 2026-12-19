@@ -88,7 +88,10 @@ cbuffer FilmParams : register(b12)
 {
     float4 g_film0;   // x strength (0..1), y exposure (stops), z Fox LUT contrast kept (0..1), w LUT size n
     float4 g_film1;   // x LUT min stops, y LUT range in stops, z table size, w timing on (0 / 1)
-    float4 g_film2;   // x halation strength (0 = off), y filter: 0 = 80s movie print, 1 = E3 2013 grade; zw unused
+    float4 g_film2;   // x halation strength (0 = off), y filter: 0 = 80s movie print, 1 = E3 2013 grade (archived),
+                      // 2 = the filter system (ADR-0073); z display (system): 0 game, 2 UE5 Filmic; w unused
+    float4 g_film3;   // system: x k (1 = the look judged relative to the frame average), y exposure bias (stops),
+                      // z table min stops, w table range in stops
 };
 
 // Halation colour: light bounced off the film base comes back through the bottom, red-sensitive layer first.
@@ -204,6 +207,170 @@ float3 film_print(float3 c, float3 fox, float2 uv)
     float3 uvw = (saturate((st - g_film1.x) / g_film1.y) * (n - 1.0) + 0.5) / n;
     return g_filmLut.SampleLevel(inLinearClamp, uvw, 0).rgb;
 }
+
+// ---- ADR-0073: the filter system. Scene light -> exposure -> the look's baked table (t20: n^3 RGBA16F, [b][g][r] =
+// z y x, log2(light / 0.18) in the display's working space; tools/filter_system.py bake) -> a shared display step ->
+// Oklab intensity mix with the game's picture. Same maths as tools/filter_system.py grade (the offline reference).
+
+float3 fs_tpp(float3 x, float3 k)
+{
+    return x <= k.y ? x : k.y + k.z - 1.0 / (k.x * (max(x, k.y) - k.y + k.z));
+}
+
+float3 fs_tpp_inv(float3 y, float3 k)
+{
+    y = min(y, k.y + k.z - 1e-3 * k.z);
+    return y <= k.y ? y : (k.y - k.z) + 1.0 / (k.x * (k.y + k.z - y));
+}
+
+// Light from the game's tone curve undone on the brightest channel (the others keep their ratio to it)
+float3 fs_untone(float3 lin, float3 k)
+{
+    float m = max(max(lin.r, lin.g), lin.b);
+    return lin * (fs_tpp_inv(m.xxx, k).x / max(m, 1e-6));
+}
+
+// UE5 Filmic (TonemapCommon.ush FilmToneMap, defaults slope 0.88, toe 0.55, shoulder 0.26, black clip 0, white clip 0.04)
+static const float kUeSlope = 0.88;
+static const float kUeToe = 0.55;
+static const float kUeShoulder = 0.26;
+static const float kUeWhite = 0.04;
+
+float3 fs_ue_curve(float3 x)
+{
+    const float toeScale = 1.0 - kUeToe;
+    const float shScale = 1.0 + kUeWhite - kUeShoulder;
+    const float bt = 0.18 / toeScale - 1.0;
+    const float toeM = log10(0.18) - 0.5 * log((1.0 + bt) / (1.0 - bt)) * (toeScale / kUeSlope);
+    const float straightM = (1.0 - kUeToe) / kUeSlope - toeM;
+    const float shM = kUeShoulder / kUeSlope - straightM;
+    float3 lc = log10(max(x, 1e-10));
+    float3 straight = kUeSlope * (lc + straightM);
+    float3 toe = (2.0 * toeScale) / (1.0 + exp((-2.0 * kUeSlope / toeScale) * (lc - toeM)));
+    float3 sh = (1.0 + kUeWhite) - (2.0 * shScale) / (1.0 + exp((2.0 * kUeSlope / shScale) * (lc - shM)));
+    toe = lc < toeM ? toe : straight;
+    sh = lc > shM ? sh : straight;
+    float3 t = saturate((lc - toeM) / (shM - toeM));
+    // UE: t = ShoulderMatch < ToeMatch ? 1 - t : t. With the defaults the shoulder match IS below the toe match (-0.61 vs
+    // -0.39): without the flip the blend runs backwards and everything under the frame average went black (in game
+    // 2026-10-29 09:42, MGS DELTA)
+    t = shM < toeM ? 1.0 - t : t;
+    t = (3.0 - 2.0 * t) * t * t;
+    return lerp(toe, sh, t);
+}
+
+static const float3x3 kSrgbToAp1 = float3x3(0.6130974024, 0.3395231462, 0.0473794514, 0.0701937225, 0.9163538791, 0.0134523985,
+    0.0206155929, 0.1095697729, 0.8698146342);
+static const float3x3 kAp1ToSrgb = float3x3(1.7050509927, -0.6217921207, -0.0832588720, -0.1302564175, 1.1408047366, -0.0105483191,
+    -0.0240033568, -0.1289689761, 1.1529723329);
+// UE's blue correction (0.6) undone after the curve, in AP1 (PostProcessCombineLUTs)
+static const float3x3 kUeBlueInvAp1 = float3x3(1.0653718815, 0.0, -0.0653718814, 0.0, 1.2036676240, -0.2036676240, 0.0, 0.0, 1.0);
+static const float3 kAp1Y = float3(0.27222872, 0.67408177, 0.05368952);
+// HDR: the curve's own slope (log2 / log2) continued from where it gives half paper white, rolled off into the peak
+static const float kUeKneeStops = 1.39654;
+static const float kUeKneeSlope = 0.69078;
+
+// UE Filmic display: graded light in AP1 -> display light (sRGB, 1 = paper white); HDR continued past the knee
+float3 fs_ue_display(float3 y, bool hdr, float peak)
+{
+    float3 d = fs_ue_curve(y);
+    if (hdr)
+    {
+        float3 u = log2(max(y, 1e-12) / 0.18);
+        float3 lin = log2(0.5) + kUeKneeSlope * (u - kUeKneeStops);
+        float k = log2(peak) - log2(0.5);
+        float3 roll = log2(0.5) + k * tanh(max(lin - log2(0.5), 0.0) / k);
+        d = u > kUeKneeStops ? exp2(roll) : d;
+    }
+    float lum = dot(d, kAp1Y);
+    d = max(lum + (d - lum) * 0.93, 0.0);                       // UE's post-desaturation
+    d = lerp(d, mul(kUeBlueInvAp1, d), 0.6);
+    return max(mul(kAp1ToSrgb, d), 0.0);
+}
+
+// Stops that give the frame average the brightness the game's curve gives it, under UE Filmic (bisection on the grey axis)
+float fs_ue_keep_avg(float avg, float3 k)
+{
+    float target = fs_tpp(avg.xxx, k).x;
+    float lo = -12.0;
+    float hi = 8.0;
+    [unroll]
+    for (int i = 0; i < 16; ++i)
+    {
+        float mid = 0.5 * (lo + hi);
+        bool below = fs_ue_curve((0.18 * exp2(mid)).xxx).x < target;
+        lo = below ? mid : lo;
+        hi = below ? hi : mid;
+    }
+    return clamp(0.5 * (lo + hi) - log2(avg / 0.18), -3.0, 3.0);
+}
+
+// The game's display: TppTonemap, then Fox's per-scene LUT grey axis per channel (contrast, no tint); sRGB-encoded out
+float3 fs_game_display(float3 y, float3 k)
+{
+    float3 v = film_srgb_encode(saturate(fs_tpp(y, k)));
+    float3 o;
+    [unroll]
+    for (int ch = 0; ch < 3; ++ch)
+    {
+        o[ch] = dot(sample_filterlut(v[ch].xxx), kLumaWeights);
+    }
+    return o;
+}
+
+float3 fs_oklab(float3 c)
+{
+    float3 lms = mul(float3x3(0.4122214708, 0.5363325363, 0.0514459929, 0.2119034982, 0.6806995451, 0.1073969566,
+        0.0883024619, 0.2817188376, 0.6299787005), max(c, 0.0));
+    lms = pow(lms, 1.0 / 3.0);
+    return mul(float3x3(0.2104542553, 0.7936177850, -0.0040720468, 1.9779984951, -2.4285922050, 0.4505937099,
+        0.0259040371, 0.7827717662, -0.8086757660), lms);
+}
+
+float3 fs_oklab_inv(float3 lab)
+{
+    float3 lms = mul(float3x3(1.0, 0.3963377774, 0.2158037573, 1.0, -0.1055613458, -0.0638541728, 1.0, -0.0894841775,
+        -1.2914855480), lab);
+    lms = lms * lms * lms;
+    return max(mul(float3x3(4.0767416621, -3.3077115913, 0.2309699292, -1.2684380046, 2.6097574011, -0.3413193965,
+        -0.0041960863, -0.7034186147, 1.7076147010), lms), 0.0);
+}
+
+// The look applied to scene light L. Returns display light (linear sRGB, 1 = paper white); `hdr`: continued past
+// paper white (UE Filmic) or the game's HDR form (the light its curve took, given back).
+float3 fs_filter(float3 L, float3 k, bool hdr, float peak)
+{
+    float4 st = g_filmState.Load(int3(0, 0, 0));
+    float avg = st.y > 0.5 ? exp2(st.z) : 0.18;
+    float stops = g_film3.y + (g_film2.z > 1.5 ? fs_ue_keep_avg(avg, k) : 0.0);
+    float norm = pow(max(avg, 1e-6) / 0.18, g_film3.x);
+    float3 x = L * exp2(stops) / norm;
+    float n = g_film0.w;
+    float3 uvw = (saturate((log2(max(x, 1e-12) / 0.18) - g_film3.z) / g_film3.w) * (n - 1.0) + 0.5) / n;
+    float4 t = g_filmLut.SampleLevel(inLinearClamp, uvw, 0);
+    // alpha: the stops of the look that are a daylight move (E3's darker cast shadows, am. 3), taken back out as the
+    // frame average falls to night (filter_system.py day_weight)
+    float day = smoothstep(-5.5, -3.0, log2(max(avg, 1e-6)));
+    float3 y = 0.18 * exp2(t.rgb - t.a * (1.0 - day)) * norm;
+    float3 d;
+    if (g_film2.z > 1.5)
+    {
+        d = fs_ue_display(y, hdr, peak);
+    }
+    else
+    {
+        d = film_srgb_decode(fs_game_display(y, k));
+        float taken = hdr ? max(dot(y, kFilmLuma709) - dot(saturate(fs_tpp(y, k)), kFilmLuma709), 0.0) : 0.0;
+        float gl = dot(d, kFilmLuma709);
+        d = gl > 0.0 ? d * ((gl + taken) / gl) : d;
+    }
+    return d;
+}
+
+float3 fs_mix(float3 game, float3 filt, float a)
+{
+    return fs_oklab_inv(lerp(fs_oklab(game), fs_oklab(filt), saturate(a)));
+}
 #endif
 
 #if MGSVCS_EYE
@@ -303,6 +470,7 @@ float4 main(float4 position : SV_Position) : SV_Target
     c0 = eye_apply(c0);
 #endif
 #endif
+    float3 c0enc = c0;   // the image before the bloom (the filter system takes the bloom's light from the difference)
     c0 *= c0;
 
     // Bloom: bilinear, offset by 2 full-res pixels (Fox: pixelSize * 4 * 0.5), capped at 0.5.
@@ -317,7 +485,33 @@ float4 main(float4 position : SV_Position) : SV_Target
 
     float3 rgb = sample_filterlut(c);
 #if MGSVCS_FILM
-    rgb = lerp(rgb, g_film2.y > 0.5 ? e3_grade(c) : film_print(c, rgb, position.xy / size), saturate(g_film0.x));
+    if (g_film2.y > 1.5)
+    {
+        // ADR-0073 filter system: scene light, the look, the shared display, Oklab mix with the game's own picture
+#if MGSVCS_HDR
+        float4 fk = g_hdrCurve[0];
+        float3 k = (fk.x > 0.0 && fk.z > 0.0) ? fk.xyz : float3(4.9, 0.6, 0.45);
+        float3 L = light + max(fs_untone(hdr_srgb_decode(c), k) - fs_untone(hdr_srgb_decode(c0enc), k), 0.0);
+        float3 gameD = hdr_srgb_decode(rgb);
+        float gTaken = max(dot(light, kHdrLuma709) - dot(toned, kHdrLuma709), 0.0);
+        float gl = dot(gameD, kHdrLuma709);
+        gameD = gl > 0.0 ? gameD * ((gl + gTaken) / gl) : gameD;
+        float3 outD = fs_mix(gameD, fs_filter(L, k, true, max(g_film2.w, 1.0)), g_film0.x);
+        return float4(hdr_srgb_encode(outD), dot(rgb, kLumaWeights));
+#else
+        float3 k = float3(4.9, 0.6, 0.45);
+#if MGSVCS_EYE
+        float4 ek = g_eyeCurve[0];
+        k = (ek.x > 0.0 && ek.z > 0.0) ? ek.xyz : k;
+#endif
+        float3 L = fs_untone(film_srgb_decode(c), k);
+        rgb = film_srgb_encode(fs_mix(film_srgb_decode(rgb), fs_filter(L, k, false, 1.0), g_film0.x));
+#endif
+    }
+    else
+    {
+        rgb = lerp(rgb, g_film2.y > 0.5 ? e3_grade(c) : film_print(c, rgb, position.xy / size), saturate(g_film0.x));
+    }
 #endif
 
 #if !MGSVCS_FILM

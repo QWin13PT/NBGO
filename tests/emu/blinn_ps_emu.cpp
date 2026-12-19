@@ -379,13 +379,14 @@ static int WrModeOf(const std::string& ps)
 {
     if (ps == "9eb0160f77826c1a") return 1;   // fox3ddf_blin_lym_subnm_nu (rocks): t5 g_tex_subNormal
     if (ps == "709aad56cac3109a") return 2;   // fox3ddf_blin_ly_sbl_2snm_nu (cliffs): t5 + t6 g_tex_subNormal_Small
+    if (ps == "c0083949156c6f00" || ps == "375663097f33f17b") return 3;   // ADR-0074 roads: NewTerrain_Decal(Orthogonal), t1
     return 0;
 }
 
 static ID3D11PixelShader* CompilePs(const std::string& src, const std::vector<std::string>& defs, bool debug, UINT flags,
     int wrMode = 0)
 {
-    static const char* const kModes[3] = { "0", "1", "2" };
+    static const char* const kModes[4] = { "0", "1", "2", "3" };
     std::vector<D3D_SHADER_MACRO> mac;
     for (auto& d : defs) mac.push_back({ d.c_str(), "1" });
     if (debug) mac.push_back({ "WR_DEBUG", "1" });
@@ -560,10 +561,11 @@ static int PatchTests(const std::vector<MDraw>& mds, const std::vector<std::arra
     for (size_t i = 0; i < mds.size(); ++i)
     {
         const int mode = WrModeOf(mds[i].ps);
-        for (int j = 0; j < (mode == 0 ? 1 : 3); ++j)
+        const bool own = mode == 0 || mode == 3;   // walls, roads: the draw's own normal map (t1)
+        for (int j = 0; j < (own ? 1 : 3); ++j)
         {
             if (mode == 1 && j == 1) continue;
-            auto it = g_tex.find(PsTex(g_draws[i], mode == 0 || j == 2 ? 1 : 5 + j));
+            auto it = g_tex.find(PsTex(g_draws[i], own || j == 2 ? 1 : 5 + j));
             if (it == g_tex.end() || it->second.tex == nullptr) continue;
             ID3D11ShaderResourceView* s = nullptr;
             g_dev->CreateShaderResourceView(it->second.tex, nullptr, &s);
@@ -639,8 +641,10 @@ static int PatchTests(const std::vector<MDraw>& mds, const std::vector<std::arra
         const int mode = brick ? 0 : WrModeOf(mds[i].ps);
         WrFrameCb fc = { { on ? 1.0f : 0.0f, 1.0f, 32.0f, 3.0f }, { pr[0], pr[1], 1.0f / w, 1.0f / h }, { 1000.0f, 2000.0f, 5.0f, 4.0f },
             WR_F3 };
+        // roads (mode 3): the walls' layout, aspect 1 (the march measures v's stretch), gain MGSVCS_WR_STRENGTH
         WrTexCb tc = { { on ? 1.0f : 0.0f, (float)slot, mode == 0 ? 1.0f : WrEnv("MGSVCS_WR_STRENGTH", 1.0f), (float)n },
-            { mode == 0 ? aspect[slot] : (float)(slot + 1), mode == 2 ? 1.0f : 0.0f, (float)(slot + 2), mode == 0 ? 0.0f : mainWeight } };
+            { mode == 0 ? aspect[slot] : (mode == 3 ? 1.0f : (float)(slot + 1)), mode == 2 ? 1.0f : 0.0f, (float)(slot + 2),
+              mode == 0 || mode == 3 ? 0.0f : mainWeight } };
         g_ctx->UpdateSubresource(cbF, 0, nullptr, &fc, 0, 0);
         g_ctx->UpdateSubresource(cbT, 0, nullptr, &tc, 0, 0);
         return [=]() {
@@ -684,7 +688,7 @@ static int PatchTests(const std::vector<MDraw>& mds, const std::vector<std::arra
         fox_source_from_dxbc(fox->GetBufferPointer(), fox->GetBufferSize(), src);
         fox->Release();
         std::string patched = src;
-        if (!fox_patch_parallax(patched, march))
+        if (!(WrModeOf(kv.first) == 3 ? fox_patch_road(patched, march) : fox_patch_parallax(patched, march)))
         {
             printf("W4 PS %s: patch anchors not found\n", kv.first.c_str());
             offOk = 0;
@@ -954,7 +958,7 @@ static int PatchTests(const std::vector<MDraw>& mds, const std::vector<std::arra
         for (auto& kv : byPs)
         {
             const int mode = WrModeOf(kv.first);
-            if (mode == 0 || !defsOf.count(kv.first) || !vs) continue;
+            if (mode == 0 || mode == 3 || !defsOf.count(kv.first) || !vs) continue;
             const size_t i = kv.second[0];
             ID3DBlob* fox = LoadBlob("sh_" + kv.first + ".dxbc");
             std::string patched;
@@ -1002,6 +1006,121 @@ static int PatchTests(const std::vector<MDraw>& mds, const std::vector<std::arra
             }
             printf("W4 %s close up: eid %d's textures and material, 4 x 3 m 2 m away, zw 6 m per unit, main map weight %.2f, "
                    "deepest %.3f m\n", mode == 1 ? "rock" : "cliff", mds[i].eid, mainWeight, WrCapMetres());
+            if (ps) ps->Release();
+        }
+        if (cbv) cbv->Release();
+        if (rs) rs->Release();
+        if (vs) vs->Release();
+    }
+    // road close up (ADR-0074): the captures hold roads only far away (their heights at mip 4, where the march fades
+    // out). A flat 4 x 8 m patch of ground, the eye 1.7 m above its near edge looking along it and down 35 / 15 degrees,
+    // drawn with Fox's road decal source compiled as its orthogonal variant (uv = the texcoord through Fox's
+    // m_materials[4]; the march is the same after the uv) and each road texture's first draw's own textures and
+    // constants; u across the 4 m (0..1), v along 2 m per unit. No blending (the albedo's alpha is not shown).
+    {
+        static const char kRoadVs[] =
+            "cbuffer c : register(b0) { float4 g0; float4 g1; float4 g2; };"   // g0: sin, cos of the pitch, eye height; g1: tan half fov x, y; g2: Fox's m_materials[4]
+            "struct O { float4 pos : SV_Position; float4 col : COLOR0; float2 vuv : TEXCOORD0; float2 tc : TEXCOORD1; float3 p : TEXCOORD2;"
+            "  float3 t : TEXCOORD5; float3 b : TEXCOORD6; float3 n : TEXCOORD7; float4 clip : TEXCOORD3; };"   // Fox's ps_main order
+            "O main(uint id : SV_VertexID) {"
+            "  const float2 k[6] = { float2(0,0), float2(1,0), float2(0,1), float2(0,1), float2(1,0), float2(1,1) };"
+            "  float2 q = k[id];"
+            "  float3 w = float3((q.x - 0.5) * 4.0, -g0.z, 0.5 + q.y * 8.0);"   // world, eye at the origin
+            "  float3 up = float3(0, g0.y, g0.x), f = float3(0, -g0.x, g0.y);"   // the camera pitched down
+            "  float3 p = float3(w.x, dot(w, up), dot(w, f));"
+            "  O o; o.pos = float4(p.x / g1.x, p.y / g1.y, 0.5 * p.z, p.z); o.col = 1; o.vuv = 0; o.p = 0; o.clip = 1;"
+            "  float2 uv = float2(q.x, q.y * 4.0);"                          // across 0..1, along 2 m per unit
+            "  o.tc = ((uv - g2.zw) / g2.xy).yx;"                             // Fox's orthogonal uv = tc.yx x m4.xy + m4.zw
+            "  o.t = float3(1, 0, 0); o.b = -float3(0, dot(float3(0,0,1), up), dot(float3(0,0,1), f));"   // binormal along -v
+            "  o.n = float3(0, dot(float3(0,1,0), up), dot(float3(0,1,0), f)); return o; }";
+        ID3DBlob* vb = nullptr;
+        ID3DBlob* ve = nullptr;
+        ID3D11VertexShader* vs = nullptr;
+        if (SUCCEEDED(D3DCompile(kRoadVs, sizeof(kRoadVs) - 1, "road_vs", nullptr, nullptr, "main", "vs_5_0", 0, 0, &vb, &ve)))
+        {
+            g_dev->CreateVertexShader(vb->GetBufferPointer(), vb->GetBufferSize(), nullptr, &vs);
+            vb->Release();
+        }
+        else
+        {
+            printf("W4 road VS: %s\n", ve ? (const char*)ve->GetBufferPointer() : "?");
+        }
+        if (ve) ve->Release();
+        D3D11_RASTERIZER_DESC rd = {};
+        rd.FillMode = D3D11_FILL_SOLID;
+        rd.CullMode = D3D11_CULL_NONE;
+        rd.DepthClipEnable = TRUE;
+        ID3D11RasterizerState* rs = nullptr;
+        g_dev->CreateRasterizerState(&rd, &rs);
+        ID3D11Buffer* cbv = MakeCb(48);
+        const float tx = tanf(0.5f * 0.7854f) * w / h, ty = tanf(0.5f * 0.7854f);
+        std::set<int> done;   // one close-up per road normal map
+        for (auto& kv : byPs)
+        {
+            if (WrModeOf(kv.first) != 3 || !defsOf.count(kv.first) || !vs) continue;
+            ID3DBlob* fox = LoadBlob("sh_" + kv.first + ".dxbc");
+            std::string patched;
+            fox_source_from_dxbc(fox->GetBufferPointer(), fox->GetBufferSize(), patched);
+            fox->Release();
+            fox_patch_road(patched, march);
+            std::vector<std::string> defs = defsOf.at(kv.first);
+            defs.push_back("ORTHOGONAL");
+            ID3D11PixelShader* ps = CompilePs(patched, defs, false, D3DCOMPILE_OPTIMIZATION_LEVEL3, 3);
+            for (size_t i : kv.second)
+            {
+                const int nrmId = PsTex(g_draws[i], 1);
+                if (!ps || done.count(nrmId)) continue;
+                done.insert(nrmId);
+                std::vector<char> mat = ReadFile("cb_" + std::to_string(mds[i].eid) + "_PS_4.bin");   // cPSMaterial
+                float m4[4] = { 1.0f, 1.0f, 0.0f, 0.0f };
+                if (mat.size() >= 80) memcpy(m4, mat.data() + 64, 16);
+                if (fabsf(m4[0]) < 1e-6f || fabsf(m4[1]) < 1e-6f) m4[0] = m4[1] = 1.0f;   // the close-up inverts it
+                const float pitches[2] = { 35.0f, 15.0f };
+                for (int a = 0; a < 2; ++a)
+                {
+                    const float pa = pitches[a] * 3.14159265f / 180.0f;
+                    const float g[12] = { sinf(pa), cosf(pa), 1.7f, 0.0f, tx, ty, 0.0f, 0.0f, m4[0], m4[1], m4[2], m4[3] };
+                    g_ctx->UpdateSubresource(cbv, 0, nullptr, g, 0, 0);
+                    std::vector<unsigned char> img[2][2];   // [off / on][albedo / lit]
+                    for (int on = 0; on < 2; ++on)
+                    {
+                        WrFrameCb fc = { { (float)on, 1.0f, 32.0f, 3.0f }, { tx, ty, 1.0f / w, 1.0f / h }, { 1000.0f, 2000.0f, 5.0f, 4.0f },
+                            WR_F3 };
+                        WrTexCb tc = { { (float)on, (float)(3 * i), WrEnv("MGSVCS_WR_STRENGTH", 1.0f), (float)n }, { 1.0f, 0.0f, 0.0f, 0.0f } };
+                        g_ctx->UpdateSubresource(cbF, 0, nullptr, &fc, 0, 0);
+                        g_ctx->UpdateSubresource(cbT, 0, nullptr, &tc, 0, 0);
+                        Clear(fR, false);
+                        g_ctx->ClearState();
+                        BindStage(g_draws[i], "PS");
+                        g_ctx->PSSetConstantBuffers(12, 1, &cbF);
+                        g_ctx->PSSetConstantBuffers(11, 1, &cbT);
+                        g_ctx->PSSetShaderResources(13, 1, &r.texS);
+                        g_ctx->PSSetSamplers(13, 1, &r.smp);
+                        g_ctx->VSSetConstantBuffers(0, 1, &cbv);
+                        g_ctx->VSSetShader(vs, nullptr, 0);
+                        g_ctx->PSSetShader(ps, nullptr, 0);
+                        g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                        g_ctx->RSSetState(rs);
+                        D3D11_VIEWPORT vp = { 0, 0, (float)w, (float)h, 0, 1 };
+                        g_ctx->RSSetViewports(1, &vp);
+                        g_ctx->OMSetRenderTargets(3, fR.rtv, nullptr);
+                        g_ctx->Draw(6, 0);
+                        g_ctx->ClearState();
+                        std::vector<unsigned char> alb = ReadRt(fR.rt[0], w, h), nrm = ReadRt(fR.rt[1], w, h);
+                        img[on][0] = alb;
+                        img[on][1] = Lit(alb, nrm, (size_t)w * h);
+                    }
+                    const int bx[4] = { 0, h / 3, w, h };   // the near ground
+                    const std::string tag = out + "\\w4_road" + std::to_string(mds[i].eid) + "_" + std::to_string((int)pitches[a]);
+                    WritePpm(tag + "_lit_a_fox.ppm", img[0][1], w, bx);
+                    WritePpm(tag + "_lit_b_pom.ppm", img[1][1], w, bx);
+                    WritePpm(tag + "_alb_a_fox.ppm", img[0][0], w, bx);
+                    WritePpm(tag + "_alb_b_pom.ppm", img[1][0], w, bx);
+                }
+                printf("W4 road close up: eid %d's textures and material (heights sigma %.2f grid texels), 4 x 8 m ground, eye 1.7 m, "
+                       "down 35 / 15 degrees, deepest %.3f m, m4 %.3f %.3f %.3f %.3f\n", mds[i].eid, sigma[3 * i], WrCapMetres(),
+                    m4[0], m4[1], m4[2], m4[3]);
+            }
             if (ps) ps->Release();
         }
         if (cbv) cbv->Release();

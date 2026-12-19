@@ -154,6 +154,9 @@ static int g_rtCharCast = 1;            // with same-frame tracing, characters a
 // The map the player is on (mgsvcs_photolua.h: the game's TppLocation each second): 0 unknown, 1 Afghanistan, 2 Africa,
 // 3 Mother Base; the clouds' cover / base / type depend on it (mgsvcs_clouds.h)
 static volatile LONG g_skyRegion = 0;
+// ADR-0070 am. 22 Local Air ([phantom_fx] local_air, Sky & Fog page): the physical sky's haze and ground per map (mgsvcs_clouds.h
+// kLocalAir). Off by default: a new visual layer, A/B it on its own.
+static int g_localAir = 0;
 static float g_cloudsCoverTest = -1.0f;   // [clouds] cover_override: >= 0 = this cover everywhere (testing), < 0 = weather x region
 static float g_cloudBaseNow = 1500.0f;    // the clouds' base this frame (m, clouds_run), for the shadow map's plane
 static float g_cloudCoverShown = 0.0f;    // the clouds' cover and wetness as drawn (clouds_run), for the fog's sky light

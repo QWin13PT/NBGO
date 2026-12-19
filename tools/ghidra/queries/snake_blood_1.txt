@@ -1,0 +1,4 @@
+strd ResetDirtyEffect
+strre (?i)dirty|blood|bloody|demon|ogre|horn|wet(ness)?effect
+str playerOgrePointOnStartMission
+str GetOgrePoint

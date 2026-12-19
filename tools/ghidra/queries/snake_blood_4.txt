@@ -1,0 +1,8 @@
+maxfuncs 8
+maxlines 300
+strd AddBlood
+strd blood
+str dirtyEffectCount
+str dirtyEffectBoneIndex
+str playerOgrePointOnStartMission
+str BLOOD_EFFECT

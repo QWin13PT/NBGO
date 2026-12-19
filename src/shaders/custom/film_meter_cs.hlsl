@@ -12,6 +12,8 @@ cbuffer MeterParams : register(b0)
 {
     float4 g_m0;   // x timing strength (0..1), y ease per frame (0..1), z table size, w LUT min stops
     float4 g_m1;   // x LUT range in stops, y image width, z image height, w 1 = reset (jump to the target)
+    float4 g_m2;   // x 1 = the input already holds scene light (a float image: the lighting add-on's HDR form, ADR-0073);
+                   // read as it is, not through the game's curve undone (which took every highlight as a clipped one)
 };
 
 static const float3 kLuma = float3(0.2126, 0.7152, 0.0722);
@@ -45,9 +47,19 @@ void main(uint3 gt : SV_GroupThreadID, uint gi : SV_GroupIndex)
         {
             float2 uv = (float2(gt.x * 4 + i, gt.y * 3 + j) + 0.5) / float2(64.0, 48.0);
             int2 px = min(int2(uv * g_m1.yz), int2(g_m1.yz) - 1);
-            float3 lin = srgb_decode(g_image.Load(int3(px, 0)).rgb);
-            float m = max(max(lin.r, lin.g), lin.b);
-            float y = dot(lin, kLuma) * exp2(table(0, m)) / max(m, 1e-6);
+            float3 v = g_image.Load(int3(px, 0)).rgb;
+            float y;
+            if (g_m2.x > 0.5)
+            {
+                float3 e = max(v, 0.0);
+                y = dot(e <= 0.04045 ? e / 12.92 : pow((e + 0.055) / 1.055, 2.4), kLuma);
+            }
+            else
+            {
+                float3 lin = srgb_decode(v);
+                float m = max(max(lin.r, lin.g), lin.b);
+                y = dot(lin, kLuma) * exp2(table(0, m)) / max(m, 1e-6);
+            }
             acc += clamp(log2(max(y, 1e-5)), -16.0, 6.0);
         }
     }
