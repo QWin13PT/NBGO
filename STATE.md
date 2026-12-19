@@ -1,6 +1,6 @@
 # STATE
 
-Last updated: 2026-12-19 (README feature list added; commit author names rewritten to the GitHub username). Previous: 2026-12-19 (human paused the project; remaining local work saved for the GitHub copy). Previous: 2026-10-16 (clean-up: one line per thread). The full history up to this date, with every build, test and
+Last updated: 2026-12-19 (project renamed to NBGO). Previous: 2026-12-19 (README feature list added; commit author names rewritten to the GitHub username). Previous: 2026-12-19 (human paused the project; remaining local work saved for the GitHub copy). Previous: 2026-10-16 (clean-up: one line per thread). The full history up to this date, with every build, test and
 amendment note, is kept in `docs/state_history/STATE_2026-10-16.md`. Read that before resuming a thread; add only short
 lines here. Checkpoint tag: `checkpoint/2026-10-16-before-cleanup` (whole tree, one commit per area).
 

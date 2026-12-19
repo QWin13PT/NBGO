@@ -1,4 +1,4 @@
-# MGSV-CS — Metal Gear Solid V graphics overhaul (working name)
+# NBGO — Metal Gear Solid V graphics overhaul
 
 A modular, toggleable graphics and gameplay package for **Metal Gear Solid V: The Phantom Pain** (Steam, DirectX 11). Inspired by Skyrim Community Shaders and GTA IV Fusion Fix.
 
